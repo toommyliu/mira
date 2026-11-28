@@ -461,7 +461,7 @@ fn run(
             },
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
-            automation.watch_out_of_sight(),
+            automation.watch_background(),
             {
                 let automation = automation.clone();
                 move |fps| automation.settle_frame_rate(fps)

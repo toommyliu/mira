@@ -530,18 +530,20 @@ impl RuffleView {
         self.native.set_shown(tiled || active);
         self.tiled = tiled;
         self.selected = active;
-        self.automation.set_hidden(!(tiled || active));
         self.throttle(window);
         cx.notify();
     }
 
     fn throttle(&self, window: &Window) {
-        self.session
-            .send(ViewEvent::Throttle(match (self.selected, self.tiled) {
-                (true, _) if window.is_window_active() => None,
-                (true, _) | (false, true) => Some(UNFOCUSED_FRAME),
+        let focused = self.selected && window.is_window_active();
+        self.automation.set_unfocused(!focused);
+        self.session.send(ViewEvent::Throttle(
+            match (focused, self.selected || self.tiled) {
+                (true, _) => None,
+                (false, true) => Some(UNFOCUSED_FRAME),
                 (false, false) => Some(HIDDEN_TAB_FRAME),
-            }));
+            },
+        ));
     }
 
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {

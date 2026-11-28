@@ -10,7 +10,7 @@ pub(crate) struct Automation {
     frame_rate: watch::Sender<Option<u32>>,
     stage_frame_rate: watch::Sender<Option<u32>>,
     frame_rate_requests: watch::Sender<Option<u32>>,
-    out_of_sight: watch::Sender<game_settings::OutOfSight>,
+    background: watch::Sender<game_settings::Background>,
     quests: watch::Sender<quests::State>,
     drops: watch::Sender<drops::State>,
     quest_items: watch::Sender<Vec<String>>,
@@ -236,16 +236,16 @@ impl Automation {
         self.frame_rate_requests.subscribe()
     }
 
-    pub(crate) fn watch_out_of_sight(&self) -> watch::Receiver<game_settings::OutOfSight> {
-        self.out_of_sight.subscribe()
+    pub(crate) fn watch_background(&self) -> watch::Receiver<game_settings::Background> {
+        self.background.subscribe()
     }
 
-    pub(crate) fn set_hidden(&self, hidden: bool) {
-        update(&self.out_of_sight, |state| state.hidden_tab = hidden);
+    pub(crate) fn set_unfocused(&self, unfocused: bool) {
+        update(&self.background, |state| state.unfocused_tab = unfocused);
     }
 
     pub(crate) fn set_occluded(&self, occluded: bool) {
-        update(&self.out_of_sight, |state| state.occluded_window = occluded);
+        update(&self.background, |state| state.occluded_window = occluded);
     }
 
     pub(crate) fn observe_frame_rate(&self, fps: f64) {
