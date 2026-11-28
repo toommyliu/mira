@@ -526,6 +526,7 @@ impl RuffleView {
         self.native.set_shown(tiled || active);
         self.tiled = tiled;
         self.selected = active;
+        self.automation.set_hidden(!(tiled || active));
         self.throttle(window);
         cx.notify();
     }
