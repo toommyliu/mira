@@ -250,10 +250,21 @@ impl Automation {
 
     pub(crate) fn observe_frame_rate(&self, fps: f64) {
         let fps = Some(fps.round() as u32);
-        let replace = |current: &mut Option<u32>| std::mem::replace(current, fps) != fps;
-        if self.stage_frame_rate.send_if_modified(replace) {
-            self.frame_rate.send_if_modified(replace);
+        if self
+            .stage_frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps)
+        {
+            self.frame_rate
+                .send_if_modified(|current| std::mem::replace(current, fps) != fps);
         }
+    }
+
+    pub(crate) fn settle_frame_rate(&self, fps: u32) {
+        let fps = Some(fps);
+        self.stage_frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
+        self.frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
     }
 }
 

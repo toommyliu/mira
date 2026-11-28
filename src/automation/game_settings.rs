@@ -184,21 +184,24 @@ pub(crate) async fn run(
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
     mut out_of_sight: watch::Receiver<OutOfSight>,
-    applied_frame_rate: impl Fn(u32),
+    settled_frame_rate: impl Fn(u32),
 ) {
     let mut desired = settings.borrow_and_update().clone();
     let mut applied = Settings::default();
     let mut stage = Stage::default();
-    let mut request = *frame_rate_requests.borrow_and_update();
+    frame_rate_requests.mark_changed();
     let mut next_tick = None;
     loop {
         // The stage is asked for its rate before a request or a limit acts, so neither works from
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
-        stage.request(request.take());
+        if frame_rate_requests.has_changed().unwrap_or(false) {
+            stage.request(*frame_rate_requests.borrow_and_update());
+        }
         stage.limit = limit(&desired, *out_of_sight.borrow_and_update());
-        if let Some(fps) = stage.apply(&loader) {
-            applied_frame_rate(fps);
+        stage.apply(&loader);
+        if let Some(fps) = stage.settled() {
+            settled_frame_rate(fps);
         }
         let ticking =
             desired != applied || desired.acts() || desired.overrides_the_game() || stage.pending();
@@ -220,7 +223,7 @@ pub(crate) async fn run(
                 if changed.is_err() {
                     return;
                 }
-                request = *frame_rate_requests.borrow_and_update();
+                frame_rate_requests.mark_changed();
             }
             changed = out_of_sight.changed() => {
                 if changed.is_err() {
@@ -278,19 +281,22 @@ impl Stage {
         self.target() != self.current
     }
 
-    fn apply(&mut self, loader: &impl Loader) -> Option<u32> {
+    fn settled(&self) -> Option<u32> {
+        self.current.filter(|_| !self.pending())
+    }
+
+    fn apply(&mut self, loader: &impl Loader) {
         let sent = self.target().filter(|_| self.pending());
         if let Some(fps) = sent {
             if let Err(error) = settings::set_frame_rate(loader, whole(fps)) {
                 tracing::debug!(%error, "couldn't apply the frame rate");
-                return None;
+                return;
             }
             self.current = sent;
         }
         if self.current == self.own {
             self.requested = false;
         }
-        sent
     }
 }
 
@@ -432,7 +438,7 @@ mod tests {
             requested,
             hidden,
             move |fps| {
-                applied.send_replace(Some(fps));
+                applied.send_if_modified(|current| current.replace(fps) != Some(fps));
             },
         );
         tokio::task::spawn_local(async move {
@@ -479,7 +485,7 @@ mod tests {
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_out_of_sight(),
-            move |fps| stage.observe_frame_rate(f64::from(fps)),
+            move |fps| stage.settle_frame_rate(fps),
         ));
         (sent, automation)
     }
@@ -727,6 +733,8 @@ mod tests {
                 assert_eq!(drain(&sent), [set(8.0)]);
 
                 automation.set_frame_rate(30);
+                tokio::task::yield_now().await;
+                assert_eq!(automation.frame_rate(), Some(8));
                 automation.observe_frame_rate(30.0);
                 tokio::task::yield_now().await;
                 assert_eq!(

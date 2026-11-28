@@ -464,7 +464,7 @@ fn run(
             automation.watch_out_of_sight(),
             {
                 let automation = automation.clone();
-                move |fps| automation.observe_frame_rate(f64::from(fps))
+                move |fps| automation.settle_frame_rate(fps)
             },
         ),
     );
