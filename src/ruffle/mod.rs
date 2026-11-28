@@ -461,7 +461,7 @@ fn run(
             },
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
-            automation.watch_hidden(),
+            automation.watch_out_of_sight(),
             {
                 let automation = automation.clone();
                 move |fps| automation.observe_frame_rate(f64::from(fps))

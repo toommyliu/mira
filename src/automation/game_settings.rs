@@ -13,7 +13,7 @@ use crate::{
 
 const TICK: Duration = Duration::from_millis(500);
 const MINIMAL_FPS: u32 = 2;
-const HIDDEN_FPS: u32 = 10;
+pub(crate) const BACKGROUND_FPS: u32 = 8;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -114,6 +114,12 @@ pub(crate) struct Settings {
     pub(crate) auto_zone: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OutOfSight {
+    pub(crate) hidden_tab: bool,
+    pub(crate) occluded_window: bool,
+}
+
 pub(crate) struct FrameRate;
 
 impl FrameRate {
@@ -177,7 +183,7 @@ pub(crate) async fn run(
     stage_frame_rate: impl Fn() -> Option<u32>,
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
-    mut hidden: watch::Receiver<bool>,
+    mut out_of_sight: watch::Receiver<OutOfSight>,
     applied_frame_rate: impl Fn(u32),
 ) {
     let mut desired = settings.borrow_and_update().clone();
@@ -190,7 +196,7 @@ pub(crate) async fn run(
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         stage.request(request.take());
-        stage.limit = limit(&desired, *hidden.borrow_and_update());
+        stage.limit = limit(&desired, *out_of_sight.borrow_and_update());
         if let Some(fps) = stage.apply(&loader) {
             applied_frame_rate(fps);
         }
@@ -216,7 +222,7 @@ pub(crate) async fn run(
                 }
                 request = *frame_rate_requests.borrow_and_update();
             }
-            changed = hidden.changed() => {
+            changed = out_of_sight.changed() => {
                 if changed.is_err() {
                     return;
                 }
@@ -229,11 +235,11 @@ pub(crate) async fn run(
     }
 }
 
-fn limit(settings: &Settings, hidden: bool) -> Option<u32> {
+fn limit(settings: &Settings, out_of_sight: OutOfSight) -> Option<u32> {
     if settings.rendering.minimal() {
         Some(MINIMAL_FPS)
     } else {
-        hidden.then_some(HIDDEN_FPS)
+        (out_of_sight.hidden_tab || out_of_sight.occluded_window).then_some(BACKGROUND_FPS)
     }
 }
 
@@ -416,7 +422,7 @@ mod tests {
         let (sender, receiver) = watch::channel(settings);
         let (stage, reports) = watch::channel(None);
         let (requests, requested) = watch::channel(None);
-        let (shown, hidden) = watch::channel(false);
+        let (shown, hidden) = watch::channel(OutOfSight::default());
         let (applied, live) = (stage.clone(), stage.clone());
         let running = run(
             loader.clone(),
@@ -472,7 +478,7 @@ mod tests {
             move || unsampled.get().or(*live.borrow()),
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
-            automation.watch_hidden(),
+            automation.watch_out_of_sight(),
             move |fps| stage.observe_frame_rate(f64::from(fps)),
         ));
         (sent, automation)
@@ -676,7 +682,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_hidden_tab_holds_ten_fps_then_returns_to_its_own_rate() {
+    async fn a_tab_out_of_sight_holds_eight_fps_then_returns_to_its_own_rate() {
         LocalSet::new()
             .run_until(async {
                 let (sent, automation) = frame_rates(|| true);
@@ -684,13 +690,24 @@ mod tests {
                 tokio::task::yield_now().await;
                 automation.set_hidden(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)]);
-                assert_eq!(automation.frame_rate(), Some(10));
+                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(automation.frame_rate(), Some(8));
 
                 automation.observe_frame_rate(24.0);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)], "the game put its rate back");
+                assert_eq!(drain(&sent), [set(8.0)], "the game put its rate back");
 
+                automation.set_hidden(false);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(24.0)]);
+
+                automation.set_occluded(true);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(8.0)]);
+                automation.set_hidden(true);
+                automation.set_occluded(false);
+                tokio::task::yield_now().await;
+                assert!(drain(&sent).is_empty());
                 automation.set_hidden(false);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(24.0)]);
@@ -707,14 +724,14 @@ mod tests {
                 tokio::task::yield_now().await;
                 automation.set_hidden(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)]);
+                assert_eq!(drain(&sent), [set(8.0)]);
 
                 automation.set_frame_rate(30);
                 automation.observe_frame_rate(30.0);
                 tokio::task::yield_now().await;
                 assert_eq!(
                     drain(&sent),
-                    [set(10.0)],
+                    [set(8.0)],
                     "the game went to that rate itself"
                 );
                 automation.set_hidden(false);
@@ -723,7 +740,7 @@ mod tests {
 
                 automation.set_hidden(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)]);
+                assert_eq!(drain(&sent), [set(8.0)]);
                 automation.set_frame_rate(5);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(5.0)]);
@@ -746,7 +763,7 @@ mod tests {
                 automation.observe_frame_rate(48.0);
                 automation.set_hidden(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)]);
+                assert_eq!(drain(&sent), [set(8.0)]);
                 automation.set_hidden(false);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(48.0)]);
@@ -765,7 +782,7 @@ mod tests {
                 unsampled.set(Some(48));
                 automation.set_hidden(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(10.0)]);
+                assert_eq!(drain(&sent), [set(8.0)]);
                 automation.set_hidden(false);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(48.0)]);

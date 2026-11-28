@@ -124,7 +124,8 @@ fn close_tools(client: gpui::EntityId, cx: &mut gpui::App) {
     packets::close(client, cx);
 }
 
-const UNFOCUSED_FRAME: std::time::Duration = std::time::Duration::from_millis(125);
+const UNFOCUSED_FRAME: std::time::Duration =
+    std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
 const HIDDEN_TAB_FRAME: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct RuffleView {
@@ -196,8 +197,11 @@ impl RuffleView {
         let inbox = session.inbox();
         native.connect_frames(move |shown_at| inbox.request_frame(shown_at));
         let inbox = session.inbox();
-        native
-            .connect_visibility(move |visible| inbox.post(Msg::View(ViewEvent::Visible(visible))));
+        let occlusion = Automation::clone(&automation);
+        native.connect_visibility(move |visible| {
+            occlusion.set_occluded(!visible);
+            inbox.post(Msg::View(ViewEvent::Visible(visible)));
+        });
         let relogin_changes = automation.watch_auto_relogin();
         let game_changes = automation.watch_game_settings();
         let frame_rate_changes = automation.watch_frame_rate();
