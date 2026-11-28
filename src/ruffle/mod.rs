@@ -451,7 +451,21 @@ fn run(
         game_settings::run(
             bridge.clone(),
             automation.watch_game_settings(),
-            automation.watch_frame_rate(),
+            {
+                let player = Arc::downgrade(&player);
+                move || {
+                    let player = player.upgrade()?;
+                    let rate = player.try_lock().ok()?.frame_rate();
+                    Some(rate.round() as u32)
+                }
+            },
+            automation.watch_stage_frame_rate(),
+            automation.watch_frame_rate_requests(),
+            automation.watch_background(),
+            {
+                let automation = automation.clone();
+                move |fps| automation.settle_frame_rate(fps)
+            },
         ),
     );
     spawn_local(
@@ -518,7 +532,6 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
-    let mut frame_rate = f64::NAN;
     let mut rendering = automation.watch_game_settings();
     rendering.mark_changed();
     let mut wait = Duration::ZERO;
@@ -657,10 +670,7 @@ fn run(
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
         last_tick = clock;
-        if player.frame_rate() != frame_rate {
-            frame_rate = player.frame_rate();
-            automation.observe_frame_rate(frame_rate);
-        }
+        automation.observe_frame_rate(player.frame_rate());
         if rendering.has_changed().unwrap_or(false) {
             pacing.minimal = rendering.borrow_and_update().rendering.minimal();
         }
