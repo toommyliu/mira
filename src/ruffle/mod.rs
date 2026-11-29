@@ -42,6 +42,7 @@ use crate::{
         retreat, rotation,
         world::{self, Location},
     },
+    roster::Viewer,
     scripting::{self, Calls, ToPlayer},
 };
 use backends::{Navigator, Storage, Tasks, Ui, spawn, spawn_local};
@@ -145,6 +146,7 @@ impl Runtime {
         extras: tokio::sync::watch::Receiver<extras::Extras>,
         profiles: tokio::sync::watch::Receiver<Arc<Library>>,
         armies: Armies,
+        roster: Viewer,
         span: tracing::Span,
     ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
@@ -170,6 +172,7 @@ impl Runtime {
                     extras,
                     profiles,
                     armies,
+                    roster,
                 ) {
                     tracing::error!(%error, "player failed");
                     let _ = failures.try_send(error.to_string());
@@ -238,6 +241,7 @@ fn run(
     extras: tokio::sync::watch::Receiver<extras::Extras>,
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
+    roster: Viewer,
 ) -> anyhow::Result<()> {
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
@@ -571,6 +575,7 @@ fn run(
                             logins.clone(),
                             automation.clone(),
                             armies.clone(),
+                            roster.clone(),
                             counter_attacks.clone(),
                             cooldown.clone(),
                             profiles.clone(),

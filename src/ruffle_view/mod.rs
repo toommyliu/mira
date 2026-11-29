@@ -161,6 +161,7 @@ pub struct RuffleView {
     queue: queue::Queue,
     account: Option<account::Link>,
     status: Option<crate::automation::sign_in::Status>,
+    seat: crate::roster::Seat,
     _subscriptions: [Subscription; 4],
 }
 
@@ -169,6 +170,7 @@ impl RuffleView {
         storage: std::path::PathBuf,
         device: reqwest::header::HeaderValue,
         armies: crate::army::Armies,
+        roster: &crate::roster::Roster,
         extras: Rc<extras::Store>,
         window: &mut Window,
         cx: &mut App,
@@ -178,6 +180,7 @@ impl RuffleView {
         let (outputs_tx, outputs) = async_channel::unbounded();
         let (stats_tx, mut stats) = tokio::sync::watch::channel(None);
         let automation = Automation::default();
+        let seat = roster.seat();
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
@@ -193,6 +196,7 @@ impl RuffleView {
             extras.watch(),
             crate::combat_profiles::watch(cx),
             armies,
+            seat.viewer(),
             span.clone(),
         )?;
         let inbox = session.inbox();
@@ -361,6 +365,7 @@ impl RuffleView {
                                     if unlinked {
                                         this.changed(cx);
                                     } else {
+                                        this.publish_status(cx);
                                         cx.emit(Updated);
                                         cx.notify();
                                     }
@@ -520,6 +525,7 @@ impl RuffleView {
                 queue: queue::Queue::default(),
                 account: None,
                 status: None,
+                seat,
                 _subscriptions: subscriptions,
             }
         }))

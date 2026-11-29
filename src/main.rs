@@ -19,6 +19,7 @@ mod logging;
 mod net;
 mod packages;
 mod quit;
+mod roster;
 mod ruffle;
 mod ruffle_view;
 mod script_inputs;

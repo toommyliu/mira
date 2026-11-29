@@ -3159,6 +3159,87 @@ export default function* () {
     );
 }
 
+#[test]
+fn session_watches_pick_up_after_the_version_they_last_saw() {
+    use super::session::Request as SE;
+    let player = FakePlayer::default();
+    let leader = json!({
+        "username": "Leader", "self": false, "script": null,
+        "place": { "server": "Twilly", "map": "battleon", "room": 1234, "cell": "r2", "pad": "Left" },
+    });
+    let reply = leader.clone();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Script, Session } from "mira";
+
+export default function* () {
+  console.log((yield* Session.getAll()).map((tab) => tab.username).join(","));
+  console.log(`${(yield* Session.get("leader"))?.place?.map}`);
+  const leader = yield* Session.watch("Leader");
+  console.log(`${(yield* leader.next())?.username}`);
+  const place = (yield* leader.next())?.place;
+  console.log(`${place?.map}-${place?.room} ${place?.cell}`);
+  yield* Session.on("Other", function* (status) {
+    console.log(`on ${status?.username ?? "none"}`);
+  });
+  yield* Script.sleep("100 millis");
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(move |request, _| {
+            Some(Ok(match request {
+                Request::Session(SE::All) => json!([reply]),
+                Request::Session(SE::Get { .. }) => reply.clone(),
+                Request::Session(SE::Watch { username, after }) => match (username.as_str(), after)
+                {
+                    ("Leader", None) => json!({ "version": 3, "status": null }),
+                    ("Leader", Some(3)) => json!({ "version": 5, "status": reply }),
+                    ("Other", None) => json!({ "version": 7, "status": null }),
+                    ("Other", Some(7)) => return None,
+                    other => panic!("unexpected watch {other:?}"),
+                },
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "Leader",
+            "battleon",
+            "undefined",
+            "battleon-1234 r2",
+            "on none"
+        ]
+    );
+    let watches: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, Request::Session(watch @ SE::Watch { .. })) => Some(watch),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        watches,
+        [
+            ("Leader", None),
+            ("Leader", Some(3)),
+            ("Other", None),
+            ("Other", Some(7))
+        ]
+        .map(|(username, after)| SE::Watch {
+            username: username.into(),
+            after
+        })
+    );
+}
+
 fn army_info() -> serde_json::Value {
     json!({ "name": "ultras", "number": 2, "size": 2, "room": 4321, "players": ["player1", "player2"] })
 }

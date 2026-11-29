@@ -3,12 +3,14 @@ use serde_json::json;
 
 use super::calls::Reply;
 use crate::{
-    bridge::{self, Event, Loader, Packets, Subscription},
+    bridge::{self, CallError, Event, Loader, Packets, Subscription},
     domain::{
-        self, auras,
+        self, auras, auth,
         player::{Arrival, Boost},
         rooms::{self, Rooms},
+        world,
     },
+    roster::{Place, Viewer},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -117,10 +119,30 @@ impl Request {
     }
 }
 
+fn open_tab(
+    loader: &impl Loader,
+    roster: &Viewer,
+    username: &str,
+) -> Result<Option<Place>, CallError> {
+    let Some(place) = roster
+        .get(username)
+        .filter(|listed| !listed.own)
+        .and_then(|listed| listed.status.place)
+        .filter(|place| place.room.is_some() && !place.map.eq_ignore_ascii_case(world::HOUSE))
+    else {
+        return Ok(None);
+    };
+    let here = auth::current_server(loader)?;
+    Ok(here
+        .is_some_and(|here| here.eq_ignore_ascii_case(&place.server))
+        .then_some(place))
+}
+
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     rooms: Rooms,
+    roster: &Viewer,
     request: Request,
 ) -> Reply {
     use bridge::player;
@@ -145,6 +167,25 @@ pub(super) async fn serve(
             json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
         }
         Request::GoToPlayer { username } => {
+            if username.trim().is_empty()
+                || !domain::wait_until_ready(loader).await?
+                || !domain::player::respawned(loader).await?
+            {
+                return Ok(json!(false));
+            }
+            if let Some(place) = open_tab(loader, roster, &username)?
+                && domain::player::join(
+                    loader,
+                    &subscribe,
+                    &place.area(),
+                    Some(&place.cell),
+                    Some(&place.pad),
+                )
+                .await?
+                && domain::world::room_number(loader)? == place.room
+            {
+                return Ok(json!(true));
+            }
             json!(domain::player::go_to(loader, &subscribe, &username).await? == Arrival::Arrived)
         }
         Request::WalkTo { x, y, speed } => {
@@ -198,11 +239,16 @@ pub(super) async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
 
     use super::*;
     use crate::bridge::{Events, Value};
     use crate::domain::testing::FakeLoader;
+    use crate::roster::Roster;
 
     async fn ask(loader: &FakeLoader, request: Request) -> Reply {
         let events = Events::default();
@@ -210,6 +256,7 @@ mod tests {
             loader,
             |wants| events.subscribe(wants),
             Rooms::Public,
+            &Roster::default().seat().viewer(),
             request,
         )
         .await
@@ -222,6 +269,130 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), value.clone()))
                 .collect(),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_to_a_character_open_in_another_tab_joins_its_room_without_goto() {
+        let roster = Roster::default();
+        let mut leader = roster.seat();
+        let mut follower = roster.seat();
+        let at = |username: &str, server: &str| crate::roster::Status {
+            username: username.into(),
+            place: Some(Place {
+                server: server.into(),
+                map: "battleon".into(),
+                room: Some(1234),
+                house: None,
+                cell: "r2".into(),
+                pad: "Left".into(),
+            }),
+            script: None,
+        };
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = calls.clone();
+        let dead = Rc::new(Cell::new(false));
+        let lying = dead.clone();
+        let jumps = Rc::new(RefCell::new(Vec::new()));
+        let landed = jumps.clone();
+        let loader = FakeLoader::new(move |callback, args| {
+            seen.borrow_mut().push(callback.to_owned());
+            assert!(
+                !(lying.get() && callback == "player.jump"),
+                "jumped while dead"
+            );
+            if callback == "player.jump" {
+                landed.borrow_mut().push(args[0].clone());
+            }
+            Ok(match callback {
+                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
+                    Value::String(r#""Twilly""#.into())
+                }
+                "flash.getGameObject" => Value::String(r#""battleon-1234""#.into()),
+                "player.getMap" => Value::String("battleon".into()),
+                "world.getCells" => {
+                    Value::List(vec![Value::String("r2".into()), Value::String("r3".into())])
+                }
+                "player.jump" | "world.isCellReady" | "world.isActionAvailable" => {
+                    Value::Bool(true)
+                }
+                "flash.isNull" => Value::Bool(false),
+                "player.getHp" => Value::Number(if lying.get() { 0.0 } else { 100.0 }),
+                "player.getState" => Value::Number(1.0),
+                "player.goToPlayer" => {
+                    return Err(CallError::Threw {
+                        callback: "player.goToPlayer",
+                        message: "sent /goto".into(),
+                    });
+                }
+                other => panic!("unexpected call {other} {args:?}"),
+            })
+        });
+        let events = Events::default();
+        let viewer = follower.viewer();
+        let go_to = async |username: &str| {
+            calls.borrow_mut().clear();
+            let reply = serve(
+                &loader,
+                |wants| events.subscribe(wants),
+                Rooms::Public,
+                &viewer,
+                Request::GoToPlayer {
+                    username: username.into(),
+                },
+            )
+            .await;
+            let jumped = calls.borrow().contains(&"player.jump".into());
+            let sent_goto = calls.borrow().contains(&"player.goToPlayer".into());
+            (reply == Ok(json!(true)), jumped, sent_goto)
+        };
+
+        leader.publish(Some(at("Leader", "Twilly")));
+        follower.publish(Some(at("Follower", "Twilly")));
+        assert_eq!(go_to("leader").await, (true, true, false));
+
+        dead.set(true);
+        let asked = tokio::time::Instant::now();
+        assert_eq!(go_to(" ").await, (false, false, false));
+        assert_eq!(asked.elapsed(), Duration::ZERO);
+        let (went, ()) = tokio::join!(go_to("leader"), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            leader.publish(Some(crate::roster::Status {
+                place: Some(Place {
+                    cell: "r3".into(),
+                    ..at("Leader", "Twilly").place.unwrap()
+                }),
+                ..at("Leader", "Twilly")
+            }));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dead.set(false);
+        });
+        assert_eq!(went, (true, true, false));
+        assert_eq!(jumps.borrow().last(), Some(&Value::String("r3".into())));
+
+        for place in [
+            Place {
+                map: "house".into(),
+                house: None,
+                ..at("Leader", "Twilly").place.unwrap()
+            },
+            Place {
+                room: None,
+                ..at("Leader", "Twilly").place.unwrap()
+            },
+        ] {
+            leader.publish(Some(crate::roster::Status {
+                place: Some(place),
+                ..at("Leader", "Twilly")
+            }));
+            assert_eq!(go_to("Leader").await, (false, false, true));
+        }
+
+        leader.publish(Some(at("Leader", "Yorumi")));
+        assert_eq!(go_to("Leader").await, (false, false, true));
+
+        assert_eq!(go_to("Follower").await, (false, false, true));
+        assert_eq!(go_to("Stranger").await, (false, false, true));
     }
 
     #[tokio::test]
@@ -618,7 +789,14 @@ mod tests {
                         }
                         replies
                     };
-                    let answer = serve(&loader, subscribe, Rooms::Public, wear()).await;
+                    let answer = serve(
+                        &loader,
+                        subscribe,
+                        Rooms::Public,
+                        &Roster::default().seat().viewer(),
+                        wear(),
+                    )
+                    .await;
                     assert_eq!(answer, Ok(json!(expected)), "{stale} {replies:?}");
                 }
             })

@@ -335,14 +335,18 @@ async fn answer(warnings: &Packets<WarningLine>, notices: &Packets<ServerLine>) 
     }
 }
 
-pub(super) async fn ready_to_transfer(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn respawned(loader: &impl Loader) -> Result<bool, CallError> {
     Ok(
         poll(POLL, RESPAWN_TIMEOUT, || Ok(alive(loader)?.then_some(())))
             .await?
-            .is_some()
-            && combat::exit(loader).await?
-            && wait_for_action(loader, GameAction::Tfer).await?,
+            .is_some(),
     )
+}
+
+pub(super) async fn ready_to_transfer(loader: &impl Loader) -> Result<bool, CallError> {
+    Ok(respawned(loader).await?
+        && combat::exit(loader).await?
+        && wait_for_action(loader, GameAction::Tfer).await?)
 }
 
 pub(crate) async fn jump(
