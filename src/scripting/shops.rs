@@ -22,6 +22,9 @@ pub(crate) enum Request {
     Load {
         shop_id: i32,
     },
+    LoadHairShop {
+        shop_id: i32,
+    },
     Current,
     Items,
     Item {
@@ -73,6 +76,7 @@ pub(super) async fn serve(
 ) -> Reply {
     Ok(match request {
         Request::Load { shop_id } => json!(shops::load(loader, shop_id).await?),
+        Request::LoadHairShop { shop_id } => json!(shops::load_hair_shop(loader, shop_id).await?),
         Request::Buy { query, quantity } => {
             json!(shops::buy(loader, subscribe, &query, quantity.unwrap_or(1)).await?)
         }
@@ -118,6 +122,7 @@ mod tests {
         let gem = || ShopItemQuery::Item(ItemQuery::Name("Gem".into()));
         for (request, expected) in [
             (Request::Load { shop_id: 1 }, json!(false)),
+            (Request::LoadHairShop { shop_id: 1 }, json!(false)),
             (Request::Current, json!(null)),
             (Request::Items, json!([])),
             (Request::Item { query: gem() }, json!(null)),
