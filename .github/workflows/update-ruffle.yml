@@ -1,0 +1,90 @@
+name: Update Ruffle
+
+on:
+  schedule:
+    - cron: "0 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-ruffle
+
+jobs:
+  update:
+    name: Update the Ruffle fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BRANCH: chore/update-ruffle
+      FORK: toommyliu/ruffle
+      TITLE: "chore: update the Ruffle fork to the latest desktop commit"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Compare the pin with the fork
+        id: pin
+        run: |
+          current=$(grep -o "$FORK\", rev = \"[0-9a-f]\{40\}" Cargo.toml | grep -o '[0-9a-f]\{40\}' | sort -u)
+          if [ "$(printf '%s\n' "$current" | wc -l)" -ne 1 ]; then
+            echo "::error::Cargo.toml pins more than one Ruffle revision"
+            exit 1
+          fi
+          latest=$(git ls-remote "https://github.com/$FORK" refs/heads/desktop | cut -f1)
+          proposed=""
+          if git fetch --depth=1 origin "$BRANCH" 2>/dev/null; then
+            proposed=$(git show FETCH_HEAD:Cargo.toml | grep -o "$FORK\", rev = \"[0-9a-f]\{40\}" | grep -o '[0-9a-f]\{40\}' | sort -u)
+          fi
+          echo "Main pins ${current:0:8}, $BRANCH pins ${proposed:0:8}, desktop is ${latest:0:8}."
+          if [ "$current" = "$latest" ]; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$proposed" = "$latest" ]; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+      - name: Move the pin
+        if: steps.pin.outputs.stale == 'true' && steps.pin.outputs.pushed == 'false'
+        env:
+          CURRENT: ${{ steps.pin.outputs.current }}
+          LATEST: ${{ steps.pin.outputs.latest }}
+        run: |
+          sed -i "s/$CURRENT/$LATEST/g" Cargo.toml
+          cargo update -p ruffle_core
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "$TITLE"
+          git push --force origin "$BRANCH"
+
+      - name: Open or update the pull request
+        if: steps.pin.outputs.stale == 'true'
+        env:
+          CURRENT: ${{ steps.pin.outputs.current }}
+          LATEST: ${{ steps.pin.outputs.latest }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "Pins Ruffle to \`${LATEST:0:8}\`."
+            echo
+            gh api "repos/$FORK/compare/$CURRENT...$LATEST" --jq '.commits[] | "- [`\(.sha[0:8])`](\(.html_url)) \(.commit.message | split("\n")[0] | sub(" \\[skip ci\\]$"; ""))"'
+          } > "$body"
+          head=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
+          open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          closed=$(gh pr list --head "$BRANCH" --state closed --json number,headRefOid --jq "map(select(.headRefOid == \"$head\")) | .[0].number")
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body-file "$body"
+          elif [ -n "$closed" ]; then
+            echo "#$closed was closed at ${head:0:8}; waiting for the fork to move."
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$body"
+          fi
