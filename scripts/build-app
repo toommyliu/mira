@@ -18,12 +18,4 @@ resources=target/Mira.app/Contents/Resources
 rm -rf "$resources/script-packages" "$resources/script-packages.json"
 if git cat-file -e HEAD:script-packages 2>/dev/null; then
     git archive HEAD script-packages | tar -x -C "$resources"
-    commit=$(git rev-parse HEAD)
-    trees=
-    for package in $(git ls-tree -d --name-only HEAD script-packages/); do
-        name=${package#script-packages/}
-        tree=$(git rev-parse "HEAD:$package")
-        trees="$trees${trees:+,}\"$name\":\"$tree\""
-    done
-    printf '{"commit":"%s","trees":{%s}}\n' "$commit" "$trees" > "$resources/script-packages.json"
 fi
