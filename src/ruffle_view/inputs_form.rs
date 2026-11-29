@@ -7,7 +7,9 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    StyledExt as _, Theme, Tone, h_flex,
+    StyledExt as _, Theme, Tone,
+    components::Empty,
+    h_flex,
     primitives::{
         Alert, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Select, Switch,
         button::{Size, Variant},
@@ -441,7 +443,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     .into_any_element(),
             ];
         }
-        FormState::Plain { unread } => return vec![no_inputs(theme, unread.as_ref())],
+        FormState::Plain { unread } => return vec![no_inputs(unread.as_ref())],
         FormState::Fields {
             definition,
             drafts,
@@ -613,9 +615,15 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
         .collect()
 }
 
-pub(super) fn no_inputs(theme: &Theme, unread: Option<&SharedString>) -> AnyElement {
+pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
     match unread {
-        None => muted(theme, "This script has no inputs.").into_any_element(),
+        None => div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .child(Empty::new("No inputs", "Nothing to set before it runs.").compact())
+            .into_any_element(),
         Some(reason) => Alert::new(
             "options-unread",
             Tone::Warning,
