@@ -7,6 +7,7 @@ esac
 scripts=$(cd "$(dirname "$0")" && pwd)
 app="$(cd "$(dirname "$1")" && pwd)/Mira (Dev).app"
 "$scripts/bundle-app" --dev "$1" "$app" "$CARGO_PKG_VERSION"
+ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$app/Contents/Resources/script-packages"
 runner="$app/Contents/Resources/skua"
 built="$app/Contents/skua-built"
 if [ ! -e "$built" ] || [ -n "$(find "$scripts/../skua" \( -name bin -o -name obj -o -name .git \) -prune -o -type f -newer "$built" -print | head -n 1)" ]; then
