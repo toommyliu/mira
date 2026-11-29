@@ -2,14 +2,14 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Div, ElementId, FollowMode, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, list,
+    ListAlignment, ListState, MouseButton, ParentElement as _, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, list,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     ActiveTheme as _, Theme, Tone, h_flex,
-    nav::{self, Step},
+    nav::{self, Axis, Step},
     primitives::{
         Button, ContextMenu, MenuItem, Scrollbar,
         button::{Size, Variant},
@@ -18,7 +18,7 @@ use crate::{
     theme::tabular,
 };
 
-const CONTEXT: &str = "LogView";
+pub const KEY_CONTEXT: &str = "LogView";
 const LINE: Pixels = px(17.0);
 const ROW_INSET: Pixels = px(1.5);
 const OPTICAL_LIFT: Pixels = px(0.5);
@@ -26,8 +26,8 @@ const SECTION_GAP: Pixels = px(6.0);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-c", text_field::Copy, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", text_field::SelectAll, Some(CONTEXT)),
+        KeyBinding::new("cmd-c", text_field::Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-a", text_field::SelectAll, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -289,23 +289,6 @@ impl LogView {
     }
 }
 
-fn step_for(event: &KeyDownEvent) -> Option<(Step, bool)> {
-    let modifiers = event.keystroke.modifiers;
-    if modifiers.control || modifiers.alt {
-        return None;
-    }
-    let step = match (event.keystroke.key.as_str(), modifiers.platform) {
-        ("down", true) | ("end", _) => Step::Last,
-        ("up", true) | ("home", _) => Step::First,
-        ("down", false) => Step::Next,
-        ("up", false) => Step::Prev,
-        ("pagedown", _) => Step::PageDown,
-        ("pageup", _) => Step::PageUp,
-        _ => return None,
-    };
-    Some((step, modifiers.shift))
-}
-
 fn ink(theme: &Theme, level: LogLevel) -> gpui::Hsla {
     match level {
         LogLevel::Debug => theme.muted_foreground,
@@ -520,7 +503,7 @@ impl RenderOnce for LogView {
         let menu_copy = self.on_copy.clone();
         let trace = div()
             .id(self.id.clone())
-            .key_context(CONTEXT)
+            .key_context(KEY_CONTEXT)
             .role(Role::ListBox)
             .aria_label(self.label)
             .track_focus(&focus.tab_stop(true))
@@ -528,7 +511,7 @@ impl RenderOnce for LogView {
             .size_full()
             .overflow_hidden()
             .on_key_down(move |event, window, cx| {
-                let Some((step, extend)) = step_for(event) else {
+                let Some((step, extend)) = Step::extending(event, Axis::Vertical) else {
                     return;
                 };
                 let next = match keys.head() {
