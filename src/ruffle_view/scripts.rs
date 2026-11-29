@@ -27,8 +27,8 @@ use mira_ui::{
     h_flex,
     primitives::{
         Activity, Alert, Align, Button, DropdownMenu, HoverCard, Icon, Input, InputEvent, List,
-        ListItem, MenuItem, Placement, Popover, Scrollbar, Side, Switch, Tab, Tabs, Toaster,
-        VirtualList, VirtualListState,
+        ListItem, Marquee, MenuItem, Placement, Popover, Scrollbar, Side, Switch, Tab, Tabs,
+        Toaster, VirtualList, VirtualListState,
         button::{Size, Variant},
         icon, small_icon,
         text_field::Find,
@@ -3331,7 +3331,7 @@ fn heading(
                 .text_size(typography.secondary)
                 .line_height(typography.secondary_line)
                 .text_color(theme.muted_foreground)
-                .child(detail)
+                .child(Marquee::new(detail.clone(), detail))
                 .children(description)
                 .children(tags),
         )
