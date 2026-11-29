@@ -37,6 +37,10 @@ pub(crate) enum Kind {
         required: bool,
         default: String,
     },
+    MultiText {
+        required: bool,
+        default: Vec<String>,
+    },
     Number {
         integer: bool,
         min: Option<f64>,
@@ -111,6 +115,7 @@ impl Field {
     pub(crate) fn initial(&self) -> Option<Json> {
         match &self.kind {
             Kind::Text { default, .. } => Some(Json::from(default.as_str())),
+            Kind::MultiText { default, .. } => Some(Json::from(default.clone())),
             Kind::Number { default, .. } => default.map(number),
             Kind::Boolean { default } => Some(Json::from(*default)),
             Kind::Select { default, .. } => default.as_deref().map(Json::from),
@@ -125,6 +130,17 @@ impl Field {
                 if *required && text.trim().is_empty() {
                     return Err("is required".into());
                 }
+                Ok(value.clone())
+            }
+            Kind::MultiText { required, .. } => {
+                let entries: Vec<&str> = value
+                    .as_array()
+                    .and_then(|items| items.iter().map(Json::as_str).collect())
+                    .ok_or("must be a list of text")?;
+                if *required && entries.is_empty() {
+                    return Err("is required".into());
+                }
+                check_entries(&entries)?;
                 Ok(value.clone())
             }
             Kind::Number {
@@ -172,6 +188,21 @@ fn choices(options: &[String], chosen: &[&str]) -> Result<Vec<String>, String> {
         .filter(|option| chosen.contains(&option.as_str()))
         .cloned()
         .collect())
+}
+
+fn check_entries(entries: &[&str]) -> Result<(), String> {
+    if entries.iter().any(|entry| entry.trim().is_empty()) {
+        return Err("has an empty entry".into());
+    }
+    if let Some(duplicate) = entries
+        .iter()
+        .enumerate()
+        .find(|(index, entry)| entries[..*index].contains(entry))
+        .map(|(_, entry)| entry)
+    {
+        return Err(format!("lists {duplicate:?} twice"));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_number(
@@ -650,7 +681,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
         ));
     };
     let allowed: &[&str] = match kind_name.as_str() {
-        "string" => &["required", "default"],
+        "string" => &["required", "multiple", "default"],
         "number" => &["integer", "min", "max", "default"],
         "boolean" => &["default"],
         "select" => &["options", "multiple", "default"],
@@ -732,6 +763,25 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
     };
     let description = text("description")?.map(|(text, _)| text.clone());
     let kind = match kind_name.as_str() {
+        "string" if boolean("multiple")?.unwrap_or(false) => {
+            let required = boolean("required")?.unwrap_or(false);
+            let default = match texts("default")? {
+                Some((default, at)) => {
+                    if required && default.is_empty() {
+                        return Err(error(
+                            at,
+                            format!("{path}.default can't be empty when the input is required"),
+                        ));
+                    }
+                    let entries: Vec<&str> = default.iter().map(String::as_str).collect();
+                    check_entries(&entries)
+                        .map_err(|reason| error(at, format!("{path}.default {reason}")))?;
+                    default.clone()
+                }
+                None => Vec::new(),
+            };
+            Kind::MultiText { required, default }
+        }
         "string" => {
             let required = boolean("required")?.unwrap_or(false);
             let default = text("default")?;
@@ -895,6 +945,8 @@ mod tests {
               daily: { type: "select", label: "Daily", options: ["All", "Class"], default: "Class" },
               room: { "type": "select", label: "Room", options: ["Public", "Private"] },
               buy: { type: "select", label: "Buy", options: ["A", "B", "C"], multiple: true, default: ["C", "A"] },
+              targets: { type: "string", label: "Targets", multiple: true, default: ["Frogzard", "Slime"] },
+              maps: { type: "string", label: "Maps", multiple: true, required: true },
             } as const satisfies Inputs;
             export default function* () {}
         "#;
@@ -959,6 +1011,20 @@ mod tests {
                     Kind::MultiSelect {
                         options: options(&["A", "B", "C"]),
                         default: options(&["A", "C"])
+                    }
+                ),
+                (
+                    "targets".into(),
+                    Kind::MultiText {
+                        required: false,
+                        default: options(&["Frogzard", "Slime"])
+                    }
+                ),
+                (
+                    "maps".into(),
+                    Kind::MultiText {
+                        required: true,
+                        default: Vec::new()
                     }
                 ),
             ]
@@ -1215,6 +1281,22 @@ mod tests {
                 "export const inputs = { day: { type: \"select\", label: \"Day\", options: [\"A\"], multiple: true, default: [\"A\", \"A\"] } };",
                 "inputs.day.default lists an option twice",
             ),
+            (
+                "export const inputs = { maps: { type: \"string\", label: \"Maps\", multiple: true, default: \"battleon\" } };",
+                "inputs.maps.default must be a list of text, not text",
+            ),
+            (
+                "export const inputs = { maps: { type: \"string\", label: \"Maps\", multiple: true, default: [\"a\", \"a\"] } };",
+                "inputs.maps.default lists \"a\" twice",
+            ),
+            (
+                "export const inputs = { maps: { type: \"string\", label: \"Maps\", multiple: true, default: [\" \"] } };",
+                "inputs.maps.default has an empty entry",
+            ),
+            (
+                "export const inputs = { maps: { type: \"string\", label: \"Maps\", multiple: true, required: true, default: [] } };",
+                "inputs.maps.default can't be empty when the input is required",
+            ),
             ("export const inputs = {", "hunt.ts:1:"),
             (
                 "export const meta = makeMeta();",
@@ -1264,6 +1346,8 @@ mod tests {
               potions: { type: "boolean", label: "Potions" },
               day: { type: "select", label: "Day", options: ["A", "B"] },
               buy: { type: "select", label: "Buy", options: ["A", "B", "C"], multiple: true },
+              targets: { type: "string", label: "Targets", multiple: true, default: ["Frogzard"] },
+              maps: { type: "string", label: "Maps", multiple: true, required: true },
             };"#,
         )
         .unwrap()
@@ -1273,6 +1357,7 @@ mod tests {
             "rate": 0.25,
             "day": "B",
             "buy": ["C", "A"],
+            "maps": ["lair", "battleon"],
             "removed": "ignored",
         })));
         assert_eq!(
@@ -1284,11 +1369,13 @@ mod tests {
                 "potions": false,
                 "day": "B",
                 "buy": ["A", "C"],
+                "targets": ["Frogzard"],
+                "maps": ["lair", "battleon"],
             })))
         );
         assert_eq!(
             definition.resolve(&values(
-                json!({ "kills": 0, "day": "C", "buy": ["A", "A"] })
+                json!({ "kills": 0, "day": "C", "buy": ["A", "A"], "targets": ["a", "a"] })
             )),
             Err(vec![
                 Problem::Invalid {
@@ -1305,6 +1392,13 @@ mod tests {
                 Problem::Invalid {
                     label: "Buy".into(),
                     reason: "lists an option twice (got [\"A\",\"A\"])".into()
+                },
+                Problem::Invalid {
+                    label: "Targets".into(),
+                    reason: "lists \"a\" twice (got [\"a\",\"a\"])".into()
+                },
+                Problem::Missing {
+                    label: "Maps".into()
                 },
             ])
         );

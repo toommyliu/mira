@@ -46,6 +46,13 @@ export const inputs = {
     multiple: true,
     default: ["Helm"],
   },
+  monsters: {
+    type: "string",
+    label: "Monsters",
+    description: "Hunted in this order. Drag one to move it.",
+    multiple: true,
+    default: ["Frogzard", "Slime"],
+  },
 } as const satisfies Inputs;
 
 export default function* () {

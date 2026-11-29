@@ -805,8 +805,16 @@ export type InputOptions = readonly [string, ...string[]];
 export type Input =
   | (InputCommon & {
       readonly type: "string";
+      readonly multiple?: false;
       readonly required?: boolean;
       readonly default?: string;
+    })
+  | (InputCommon & {
+      readonly type: "string";
+      readonly multiple: true;
+      /** Needs at least one entry. */
+      readonly required?: boolean;
+      readonly default?: readonly string[];
     })
   | (InputCommon & {
       readonly type: "number";
@@ -845,7 +853,9 @@ export type InputValue<F> = F extends { readonly type: "number" }
       ? readonly O[]
       : F extends { readonly type: "select"; readonly options: readonly (infer O)[] }
         ? O
-        : string;
+        : F extends { readonly multiple: true }
+          ? readonly string[]
+          : string;
 
 export type InputValues<D extends Inputs> = { readonly [K in keyof D]: InputValue<D[K]> };
 
