@@ -211,7 +211,7 @@ pub(crate) async fn join(
     if !moved {
         return Ok(false);
     }
-    arrive(loader, deadline - Instant::now(), || {
+    let landed = arrive(loader, deadline - Instant::now(), || {
         let loaded = bridge::world::is_loaded(loader)?
             && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
         if !loaded {
@@ -220,11 +220,18 @@ pub(crate) async fn join(
         if !world::has_cell(loader, cell)? {
             return Ok(Some(false));
         }
-        Ok((bridge::world::is_cell_ready(loader, cell, None)?
+        let Some(here) = bridge::player::get_cell(loader)? else {
+            return Ok(None);
+        };
+        Ok((bridge::world::is_cell_ready(loader, &here, None)?
             && bridge::player::is_loaded(loader)?)
         .then_some(true))
     })
-    .await
+    .await?;
+    if !landed || bridge::player::get_cell(loader)?.is_some_and(|here| here == cell) {
+        return Ok(landed);
+    }
+    jump(loader, cell, Some(pad), true).await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -929,6 +936,33 @@ mod tests {
             assert_eq!(arrived, Ok(answer));
             assert_eq!(started.elapsed(), Duration::from_secs(1));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_join_that_lands_at_enter_moves_on_to_the_named_cell() {
+        let (loader, place) = traveller(in_map("battleon", "Enter"));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let started = Instant::now();
+        let (joined, ()) = tokio::join!(
+            join(
+                &loader,
+                &subscribe,
+                "yulgar-1234",
+                Some("Room"),
+                Some("Left")
+            ),
+            transfer_later(&place, &events, "yulgar", "Enter", 0),
+        );
+        assert_eq!(joined, Ok(true));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        let place = place.borrow();
+        assert_eq!(place.cell, "Room");
+        assert_eq!(place.jumps, [vec!["Room".into(), "Left".into()]]);
     }
 
     #[tokio::test(start_paused = true)]
