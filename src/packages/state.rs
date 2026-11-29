@@ -75,18 +75,11 @@ pub(crate) fn init_against(api: String, root: PathBuf, cx: &mut App) {
 pub(crate) fn start(cx: &mut App) {
     let resources = bundled::resources();
     packages(cx).update(cx, |packages, cx| {
-        packages.resources = resources.clone();
+        packages.resources = resources;
         packages.activity = Some(Activity::Preparing);
         cx.notify();
         let store = packages.store.clone();
-        let prepared = cx.background_spawn(async move {
-            if let Some(resources) = &resources
-                && let Err(error) = bundled::seed(resources, &store)
-            {
-                tracing::warn!(%error, "couldn't add the bundled packages");
-            }
-            store.sweep()
-        });
+        let prepared = cx.background_spawn(async move { store.sweep() });
         cx.spawn(async move |this, cx| {
             if let Err(error) = prepared.await {
                 tracing::warn!(%error, "couldn't clean up unfinished package downloads");
