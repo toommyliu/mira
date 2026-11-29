@@ -19,3 +19,5 @@ rm -rf "$resources/script-packages" "$resources/script-packages.json"
 if git cat-file -e HEAD:script-packages 2>/dev/null; then
     git archive HEAD script-packages | tar -x -C "$resources"
 fi
+rm -rf "$resources/skua"
+scripts/build-skua "$resources/skua"

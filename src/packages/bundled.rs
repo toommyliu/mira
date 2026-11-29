@@ -64,6 +64,7 @@ pub(crate) fn recommended(resources: &Path, store: &Store) -> Vec<Recommended> {
 mod tests {
     use super::*;
     use crate::packages::{
+        Kind,
         archive::tests::scratch,
         store::{
             Receipt,
@@ -94,7 +95,7 @@ mod tests {
         let root = scratch("bundled");
         let resources = bundle(&root);
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash);
+        let store = Store::new(root.join("packages"), trash, Kind::Mira);
         let names = |store: &Store| -> Vec<String> {
             recommended(&resources, store)
                 .into_iter()
