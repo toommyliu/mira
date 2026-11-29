@@ -53,19 +53,19 @@ struct Held {
     status: Status,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Entry {
     version: u64,
     held: Option<Held>,
 }
 
 impl Entry {
-    fn set(&mut self, held: Option<Held>) -> bool {
+    fn set(&mut self, held: Option<Held>, version: u64) -> bool {
         if self.held == held {
             return false;
         }
         self.held = held;
-        self.version += 1;
+        self.version = version;
         true
     }
 }
@@ -76,6 +76,7 @@ pub(crate) struct Roster(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
     tabs: AtomicU64,
+    versions: AtomicU64,
     entries: Mutex<HashMap<String, watch::Sender<Entry>>>,
 }
 
@@ -92,14 +93,47 @@ impl Roster {
         }
     }
 
-    fn update(&self, key: &str, change: impl FnOnce(&mut Entry) -> bool) {
-        self.0
-            .entries
-            .lock()
-            .unwrap()
-            .entry(key.to_owned())
-            .or_insert_with(|| watch::Sender::new(Entry::default()))
-            .send_if_modified(change);
+    fn version(&self) -> u64 {
+        self.0.versions.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn entry<'a>(
+        entries: &'a mut HashMap<String, watch::Sender<Entry>>,
+        key: &str,
+    ) -> &'a watch::Sender<Entry> {
+        entries.entry(key.to_owned()).or_insert_with(|| {
+            watch::Sender::new(Entry {
+                version: 0,
+                held: None,
+            })
+        })
+    }
+
+    fn update(&self, key: &str, change: impl FnOnce(&mut Entry, u64) -> bool) {
+        let mut entries = self.0.entries.lock().unwrap();
+        let version = self.version();
+        Self::entry(&mut entries, key).send_if_modified(|entry| change(entry, version));
+        prune(&mut entries, key);
+    }
+}
+
+fn prune(entries: &mut HashMap<String, watch::Sender<Entry>>, key: &str) {
+    if entries
+        .get(key)
+        .is_some_and(|entry| entry.receiver_count() == 0 && entry.borrow().held.is_none())
+    {
+        entries.remove(key);
+    }
+}
+
+struct Pruning<'a> {
+    roster: &'a Roster,
+    key: &'a str,
+}
+
+impl Drop for Pruning<'_> {
+    fn drop(&mut self) {
+        prune(&mut self.roster.0.entries.lock().unwrap(), self.key);
     }
 }
 
@@ -121,8 +155,8 @@ impl Seat {
         let key = status.as_ref().map(|status| key(&status.username));
         if let Some(old) = self.key.take_if(|old| key.as_ref() != Some(old)) {
             let tab = self.tab;
-            self.roster.update(&old, |entry| {
-                entry.held.as_ref().is_some_and(|held| held.tab == tab) && entry.set(None)
+            self.roster.update(&old, |entry, version| {
+                entry.held.as_ref().is_some_and(|held| held.tab == tab) && entry.set(None, version)
             });
         }
         if let (Some(key), Some(status)) = (&key, status) {
@@ -130,7 +164,8 @@ impl Seat {
                 tab: self.tab,
                 status,
             };
-            self.roster.update(key, |entry| entry.set(Some(held)));
+            self.roster
+                .update(key, |entry, version| entry.set(Some(held), version));
         }
         self.key = key;
     }
@@ -180,12 +215,13 @@ impl Viewer {
         after: Option<u64>,
     ) -> (u64, Option<Listed>) {
         let key = key(username);
+        let _pruning = Pruning {
+            roster: &self.roster,
+            key: &key,
+        };
         let mut changes = {
             let mut entries = self.roster.0.entries.lock().unwrap();
-            entries
-                .entry(key)
-                .or_insert_with(|| watch::Sender::new(Entry::default()))
-                .subscribe()
+            Roster::entry(&mut entries, &key).subscribe()
         };
         loop {
             {
@@ -303,5 +339,41 @@ mod tests {
         leader.publish(Some(status("Leader", "Exit")));
         let (_, listed) = waiting.await.unwrap();
         assert_eq!(cell(listed), Some("Exit".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn names_no_tab_holds_or_watches_are_forgotten() {
+        let roster = Roster::default();
+        let viewer = roster.seat().viewer();
+        let remembered = || roster.0.entries.lock().unwrap().len();
+
+        let (version, _) = viewer.changed("Nobody", None).await;
+        let waited = tokio::time::timeout(
+            Duration::from_secs(1),
+            viewer.changed("Nobody", Some(version)),
+        )
+        .await;
+        assert!(waited.is_err(), "a watch on a name no tab holds returned");
+        assert_eq!(remembered(), 0);
+
+        let mut tab = roster.seat();
+        tab.publish(Some(status("Leader", "Enter")));
+        assert_eq!(remembered(), 1);
+        drop(tab);
+        assert_eq!(remembered(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_from_before_a_name_was_forgotten_sees_the_next_status() {
+        let roster = Roster::default();
+        let viewer = roster.seat().viewer();
+        let mut first = roster.seat();
+        first.publish(Some(status("Leader", "Enter")));
+        let (seen, _) = viewer.changed("Leader", None).await;
+        drop(first);
+        let mut second = roster.seat();
+        second.publish(Some(status("Leader", "Boss")));
+        let (_, listed) = viewer.changed("Leader", Some(seen)).await;
+        assert_eq!(cell(listed), Some("Boss".into()));
     }
 }
