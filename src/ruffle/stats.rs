@@ -3,6 +3,8 @@ use std::{num::NonZeroUsize, time::Duration};
 use ruffle_core::{Player, ViewportDimensions, stats::StatsSample};
 use tokio::sync::watch;
 
+use crate::automation::game_settings::Rendering;
+
 pub(crate) const GRAPH_SAMPLES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -109,26 +111,30 @@ impl Session {
 
 pub(super) struct Collector {
     reports: watch::Sender<Option<Report>>,
+    enabled: bool,
     session: Option<Session>,
 }
 
 impl Collector {
-    pub(super) fn new(reports: watch::Sender<Option<Report>>) -> Self {
+    pub(super) fn new(reports: watch::Sender<Option<Report>>, enabled: bool) -> Self {
         Self {
             reports,
+            enabled,
             session: None,
         }
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.session.is_some()
+        self.enabled
     }
 
-    pub(super) fn set_enabled(&mut self, player: &mut Player, enabled: bool) {
-        if self.enabled() == enabled {
+    pub(super) fn configure(&mut self, player: &mut Player, enabled: bool, rendering: Rendering) {
+        self.enabled = enabled;
+        let collecting = enabled && !rendering.minimal();
+        if self.session.is_some() == collecting {
             return;
         }
-        if enabled {
+        if collecting {
             player.enable_stats(NonZeroUsize::new(1).unwrap());
             let baseline = player.sample_stats(None).unwrap();
             player.drain_stats().for_each(drop);
@@ -176,40 +182,70 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automation::game_settings::RenderingMode;
 
     #[test]
     fn collection_is_opt_in_immediate_and_restarts_with_fresh_counters() {
         let (reports, mut receiver) = watch::channel(None);
-        let mut collector = Collector::new(reports);
+        let mut collector = Collector::new(reports, false);
         let player = ruffle_core::PlayerBuilder::new().build();
         let mut player = player.lock().unwrap();
         let viewport = player.viewport_dimensions();
+        let mut rendering = Rendering::default();
         collector.sample(&mut player, viewport);
         assert!(!player.stats_enabled());
         assert!(receiver.borrow().is_none());
-        collector.set_enabled(&mut player, true);
+        collector.configure(&mut player, true, rendering);
         assert!(receiver.borrow_and_update().is_some());
         player.run_frame();
         player.render();
         collector.sample(&mut player, viewport);
-        collector.set_enabled(&mut player, true);
+        collector.configure(&mut player, true, rendering);
         assert_eq!(player.sample_stats(None).unwrap().game_frames, 1);
-        collector.set_enabled(&mut player, false);
+        assert_eq!(receiver.borrow_and_update().unwrap().frames().len(), 1);
+
+        rendering.set(RenderingMode::Minimal);
+        collector.configure(&mut player, collector.enabled(), rendering);
+        assert!(collector.enabled());
+        assert!(receiver.borrow_and_update().is_none());
+        assert!(!player.stats_enabled());
+        player.run_frame();
+        collector.sample(&mut player, viewport);
+        assert!(!receiver.has_changed().unwrap());
+
+        rendering.resume();
+        collector.configure(&mut player, collector.enabled(), rendering);
+        let resumed = receiver.borrow_and_update().unwrap();
+        assert_eq!(resumed.frames().len(), 0);
+        assert_eq!(resumed.game_fps, None);
+        assert_eq!(player.sample_stats(None).unwrap().game_frames, 0);
+        player.run_frame();
+        player.render();
+        collector.sample(&mut player, viewport);
+        assert_eq!(receiver.borrow_and_update().unwrap().frames().len(), 1);
+
+        collector.configure(&mut player, false, rendering);
         assert!(!player.stats_enabled());
         assert!(receiver.borrow_and_update().is_none());
-        collector.set_enabled(&mut player, true);
-        assert_eq!(receiver.borrow_and_update().unwrap().frame_count, 0);
-        assert_eq!(player.sample_stats(None).unwrap().game_frames, 0);
+        rendering.set(RenderingMode::Minimal);
+        collector.configure(&mut player, true, rendering);
+        assert!(collector.enabled());
+        assert!(!receiver.has_changed().unwrap());
+        collector.configure(&mut player, false, rendering);
+        assert!(!collector.enabled());
+        rendering.resume();
+        collector.configure(&mut player, collector.enabled(), rendering);
+        assert!(!receiver.has_changed().unwrap());
     }
 
     #[test]
     fn reports_cpu_ranges_and_game_fps_at_both_render_cadences() {
         for fps in [24, 60, 144] {
             let (reports, _) = watch::channel(None);
-            let mut collector = Collector::new(reports);
+            let mut collector = Collector::new(reports, true);
             let player = ruffle_core::PlayerBuilder::new().build();
             let mut player = player.lock().unwrap();
-            collector.set_enabled(&mut player, true);
+            collector.configure(&mut player, true, Rendering::default());
             let session = collector.session.as_mut().unwrap();
             let baseline = session.window_start;
             for frame in 1..=fps * 2 {

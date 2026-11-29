@@ -527,8 +527,7 @@ fn run(
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
-    let mut stats = stats::Collector::new(stats);
-    stats.set_enabled(&mut player.lock().unwrap(), preferences.performance_stats);
+    let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
@@ -649,8 +648,8 @@ fn run(
                         let mut player = player.lock().unwrap();
                         menu.close(&mut player, selection);
                         if matches!(selection, Some(MenuSelection::Stats)) {
-                            let enabled = !stats.enabled();
-                            stats.set_enabled(&mut player, enabled);
+                            let mode = rendering.borrow().rendering;
+                            stats.configure(&mut player, !stats.enabled(), mode);
                         }
                     }
                 }
@@ -666,14 +665,16 @@ fn run(
         }
         let now = Instant::now();
         let mut player = player.lock().unwrap();
+        if rendering.has_changed().unwrap_or(false) {
+            let mode = rendering.borrow_and_update().rendering;
+            pacing.minimal = mode.minimal();
+            stats.configure(&mut player, stats.enabled(), mode);
+        }
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
         last_tick = clock;
         automation.observe_frame_rate(player.frame_rate());
-        if rendering.has_changed().unwrap_or(false) {
-            pacing.minimal = rendering.borrow_and_update().rendering.minimal();
-        }
         let interpolating = player.interpolating();
         let frame_clock = pacing.frame_clock(interpolating);
         if frame_clock != frame_clock_enabled {
