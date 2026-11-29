@@ -167,22 +167,30 @@ pub enum Step {
 
 impl Step {
     pub fn from_key(event: &KeyDownEvent, axis: Axis) -> Option<Step> {
+        match Self::extending(event, axis)? {
+            (step, false) => Some(step),
+            (_, true) => None,
+        }
+    }
+
+    pub fn extending(event: &KeyDownEvent, axis: Axis) -> Option<(Step, bool)> {
         let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.shift {
+        if modifiers.control || modifiers.alt {
             return None;
         }
         let cmd = modifiers.platform;
-        match (event.keystroke.key.as_str(), axis) {
-            ("down", Axis::Vertical) | ("right", Axis::Horizontal) if cmd => Some(Step::Last),
-            ("up", Axis::Vertical) | ("left", Axis::Horizontal) if cmd => Some(Step::First),
-            ("down", Axis::Vertical) | ("right", Axis::Horizontal) => Some(Step::Next),
-            ("up", Axis::Vertical) | ("left", Axis::Horizontal) => Some(Step::Prev),
-            ("home", _) => Some(Step::First),
-            ("end", _) => Some(Step::Last),
-            ("pagedown", Axis::Vertical) => Some(Step::PageDown),
-            ("pageup", Axis::Vertical) => Some(Step::PageUp),
-            _ => None,
-        }
+        let step = match (event.keystroke.key.as_str(), axis) {
+            ("down", Axis::Vertical) | ("right", Axis::Horizontal) if cmd => Step::Last,
+            ("up", Axis::Vertical) | ("left", Axis::Horizontal) if cmd => Step::First,
+            ("down", Axis::Vertical) | ("right", Axis::Horizontal) => Step::Next,
+            ("up", Axis::Vertical) | ("left", Axis::Horizontal) => Step::Prev,
+            ("home", _) => Step::First,
+            ("end", _) => Step::Last,
+            ("pagedown", Axis::Vertical) => Step::PageDown,
+            ("pageup", Axis::Vertical) => Step::PageUp,
+            _ => return None,
+        };
+        Some((step, modifiers.shift))
     }
 }
 
