@@ -32,10 +32,10 @@ pub(crate) struct Options {
 
 impl Options {
     pub(crate) fn apply_to(&self, automation: &Automation) {
-        if let Some(fps) = self.frame_rate {
-            automation.set_frame_rate(fps);
-        }
         automation.update_game_settings(|settings| *settings = self.game.clone());
+        if let Some(fps) = self.frame_rate {
+            automation.request_frame_rate(fps);
+        }
         automation.update_auto_attack(|settings| {
             settings.profile.clone_from(&self.auto_attack_profile);
         });

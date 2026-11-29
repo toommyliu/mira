@@ -8,6 +8,7 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
+    cell::Cell,
     num::NonZeroU32,
     path::PathBuf,
     rc::Rc,
@@ -334,8 +335,11 @@ fn run(
     );
     let reported = outputs.clone();
     let identified = bridge.clone();
+    let session = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        if matches!(status, sign_in::Status::Online(_)) {
+        let online = matches!(status, sign_in::Status::Online(_));
+        session.set_online(online);
+        if online {
             match player::identity(&identified) {
                 Ok(identity) => {
                     let _ = reported.try_send(Output::Identity(identity));
@@ -445,6 +449,7 @@ fn run(
             },
         ),
     );
+    let minimal = Rc::new(Cell::new(false));
     spawn_local(
         &inbox,
         &tasks,
@@ -461,10 +466,16 @@ fn run(
             },
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
-            automation.watch_background(),
+            automation.watch_presentation(),
             {
                 let automation = automation.clone();
-                move |fps| automation.settle_frame_rate(fps)
+                let minimal = minimal.clone();
+                move |active, fps| {
+                    minimal.set(active);
+                    if let Some(fps) = fps {
+                        automation.settle_frame_rate(fps);
+                    }
+                }
             },
         ),
     );
@@ -531,8 +542,6 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
-    let mut rendering = automation.watch_game_settings();
-    rendering.mark_changed();
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -648,8 +657,7 @@ fn run(
                         let mut player = player.lock().unwrap();
                         menu.close(&mut player, selection);
                         if matches!(selection, Some(MenuSelection::Stats)) {
-                            let mode = rendering.borrow().rendering;
-                            stats.configure(&mut player, !stats.enabled(), mode);
+                            stats.configure(&mut player, !stats.enabled(), minimal.get());
                         }
                     }
                 }
@@ -665,11 +673,8 @@ fn run(
         }
         let now = Instant::now();
         let mut player = player.lock().unwrap();
-        if rendering.has_changed().unwrap_or(false) {
-            let mode = rendering.borrow_and_update().rendering;
-            pacing.minimal = mode.minimal();
-            stats.configure(&mut player, stats.enabled(), mode);
-        }
+        pacing.minimal = minimal.get();
+        stats.configure(&mut player, stats.enabled(), pacing.minimal);
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
