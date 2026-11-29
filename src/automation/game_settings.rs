@@ -115,9 +115,20 @@ pub(crate) struct Settings {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Background {
+pub(crate) struct Presentation {
+    pub(crate) online: bool,
     pub(crate) unfocused_tab: bool,
     pub(crate) occluded_window: bool,
+}
+
+impl Presentation {
+    fn frame_rate_limit(self, minimal: bool) -> Option<u32> {
+        if minimal {
+            Some(MINIMAL_FPS)
+        } else {
+            (self.unfocused_tab || self.occluded_window).then_some(BACKGROUND_FPS)
+        }
+    }
 }
 
 pub(crate) struct FrameRate;
@@ -168,12 +179,18 @@ impl Settings {
         }
     }
 
-    fn acts(&self) -> bool {
-        self.infinite_range || self.provoke_cell || self.enemy_magnet || self.skip_cutscenes
-    }
-
-    fn overrides_the_game(&self) -> bool {
-        !self.rendering.shows_world() || self.walk_speed != Self::default().walk_speed
+    fn needs_tick(&self, applied: &Self, online: bool) -> bool {
+        if !online {
+            return self.custom_name != applied.custom_name
+                || self.custom_guild != applied.custom_guild;
+        }
+        self != applied
+            || self.infinite_range
+            || self.provoke_cell
+            || self.enemy_magnet
+            || self.skip_cutscenes
+            || !self.rendering.shows_world()
+            || self.walk_speed != Self::default().walk_speed
     }
 }
 
@@ -183,28 +200,34 @@ pub(crate) async fn run(
     stage_frame_rate: impl Fn() -> Option<u32>,
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
-    mut background: watch::Receiver<Background>,
-    settled_frame_rate: impl Fn(u32),
+    mut presentation: watch::Receiver<Presentation>,
+    present: impl Fn(bool, Option<u32>),
 ) {
     let mut desired = settings.borrow_and_update().clone();
     let mut applied = Settings::default();
     let mut stage = Stage::default();
     frame_rate_requests.mark_changed();
+    let mut request = None;
     let mut next_tick = None;
     loop {
         // The stage is asked for its rate before a request or a limit acts, so neither works from
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
+        let display = *presentation.borrow_and_update();
+        let minimal = display.online && desired.rendering.minimal();
         if frame_rate_requests.has_changed().unwrap_or(false) {
-            stage.request(*frame_rate_requests.borrow_and_update());
+            request = *frame_rate_requests.borrow_and_update();
         }
-        stage.limit = limit(&desired, *background.borrow_and_update());
+        if let Some(fps) = request
+            && (display.online || !settings.borrow().rendering.minimal())
+        {
+            stage.request(fps);
+            request = None;
+        }
+        stage.limit = display.frame_rate_limit(minimal);
         stage.apply(&loader);
-        if let Some(fps) = stage.settled() {
-            settled_frame_rate(fps);
-        }
-        let ticking =
-            desired != applied || desired.acts() || desired.overrides_the_game() || stage.pending();
+        present(minimal, stage.settled());
+        let ticking = stage.pending() || desired.needs_tick(&applied, display.online);
         next_tick = ticking.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
         tokio::select! {
             changed = settings.changed() => {
@@ -225,7 +248,7 @@ pub(crate) async fn run(
                 }
                 frame_rate_requests.mark_changed();
             }
-            changed = background.changed() => {
+            changed = presentation.changed() => {
                 if changed.is_err() {
                     return;
                 }
@@ -235,14 +258,6 @@ pub(crate) async fn run(
                 step(&loader, &desired, &mut applied, true);
             }
         }
-    }
-}
-
-fn limit(settings: &Settings, background: Background) -> Option<u32> {
-    if settings.rendering.minimal() {
-        Some(MINIMAL_FPS)
-    } else {
-        (background.unfocused_tab || background.occluded_window).then_some(BACKGROUND_FPS)
     }
 }
 
@@ -265,11 +280,9 @@ impl Stage {
         }
     }
 
-    fn request(&mut self, fps: Option<u32>) {
-        if fps.is_some() {
-            self.own = fps;
-            self.requested = true;
-        }
+    fn request(&mut self, fps: u32) {
+        self.own = Some(fps);
+        self.requested = true;
     }
 
     fn target(&self) -> Option<u32> {
@@ -428,7 +441,10 @@ mod tests {
         let (sender, receiver) = watch::channel(settings);
         let (stage, reports) = watch::channel(None);
         let (requests, requested) = watch::channel(None);
-        let (foreground, background) = watch::channel(Background::default());
+        let (foreground, presentation) = watch::channel(Presentation {
+            online: true,
+            ..Presentation::default()
+        });
         let (applied, live) = (stage.clone(), stage.clone());
         let running = run(
             loader.clone(),
@@ -436,9 +452,11 @@ mod tests {
             move || *live.borrow(),
             reports,
             requested,
-            background,
-            move |fps| {
-                applied.send_if_modified(|current| current.replace(fps) != Some(fps));
+            presentation,
+            move |_, fps| {
+                if let Some(fps) = fps {
+                    applied.send_if_modified(|current| current.replace(fps) != Some(fps));
+                }
             },
         );
         tokio::task::spawn_local(async move {
@@ -477,6 +495,7 @@ mod tests {
             Ok(Value::Bool(true))
         }));
         let automation = Automation::default();
+        automation.set_online(true);
         let (stage, live) = (automation.clone(), automation.watch_stage_frame_rate());
         tokio::task::spawn_local(run(
             loader,
@@ -484,8 +503,12 @@ mod tests {
             move || unsampled.get().or(*live.borrow()),
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
-            automation.watch_background(),
-            move |fps| stage.settle_frame_rate(fps),
+            automation.watch_presentation(),
+            move |_, fps| {
+                if let Some(fps) = fps {
+                    stage.settle_frame_rate(fps);
+                }
+            },
         ));
         (sent, automation)
     }
@@ -808,6 +831,7 @@ mod tests {
                     let ready = ready.clone();
                     move || ready.get()
                 });
+                automation.set_online(false);
                 tokio::task::yield_now().await;
                 automation.set_frame_rate(5);
                 tokio::task::yield_now().await;
@@ -850,22 +874,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_accounts_saved_frame_rate_returns_when_minimal_rendering_resumes() {
+    async fn a_saved_minimal_account_keeps_its_login_rate_until_the_world_is_ready() {
         LocalSet::new()
             .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                let mut options = crate::characters::Options::default();
-                options.game.rendering.set(RenderingMode::Minimal);
-                options.frame_rate = Some(15);
-                options.apply_to(&automation);
-                ticks(1).await;
-                automation.update_game_settings(|settings| settings.rendering.resume());
-                ticks(1).await;
-                let sent = drain(&sent);
-                assert_eq!(
-                    sent.last(),
-                    Some(&("settings.setFrameRate", vec![Value::Number(15.0)]))
-                );
+                for saved in [2, 15] {
+                    let (sent, automation) = frame_rates(|| true);
+                    automation.set_online(false);
+                    let options: crate::characters::Options =
+                        serde_json::from_value(serde_json::json!({
+                            "game": { "rendering": "minimal" }, "frameRate": saved
+                        }))
+                        .unwrap();
+                    automation.observe_frame_rate(24.0);
+                    options.apply_to(&automation);
+                    ticks(24).await;
+                    assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
+                    assert_eq!(automation.frame_rate(), Some(24));
+                    automation.set_online(true);
+                    tokio::task::yield_now().await;
+                    assert_eq!(drain(&sent), [set(2.0)]);
+                    automation.set_online(false);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                    automation.set_online(true);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(2));
+                    automation.update_game_settings(|settings| settings.rendering.resume());
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                }
             })
             .await;
     }

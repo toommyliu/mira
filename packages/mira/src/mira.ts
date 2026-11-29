@@ -763,7 +763,8 @@ export type GameSettings = {
    * The game's current frame rate, from 1 to 60, or `null` before the game loads.
    * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option;
    * other rates last until the game or Mira changes it again.
-   * While rendering is `"minimal"` this reads 2 and setting it has no effect.
+   * Minimal rendering caps the rate at 2 FPS once the world is ready.
+   * Frame rate changes are ignored while minimal rendering is selected.
    */
   readonly frameRate: number | null;
   /** Shown only to this client. `null` restores the character's own name. */

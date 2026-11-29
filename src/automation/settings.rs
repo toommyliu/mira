@@ -10,7 +10,7 @@ pub(crate) struct Automation {
     frame_rate: watch::Sender<Option<u32>>,
     stage_frame_rate: watch::Sender<Option<u32>>,
     frame_rate_requests: watch::Sender<Option<u32>>,
-    background: watch::Sender<game_settings::Background>,
+    presentation: watch::Sender<game_settings::Presentation>,
     quests: watch::Sender<quests::State>,
     drops: watch::Sender<drops::State>,
     quest_items: watch::Sender<Vec<String>>,
@@ -225,27 +225,35 @@ impl Automation {
         if self.game.borrow().rendering.minimal() {
             return self.frame_rate();
         }
+        Some(self.request_frame_rate(fps))
+    }
+
+    pub(crate) fn request_frame_rate(&self, fps: u32) -> u32 {
         let (min, max) = game_settings::FrameRate::RANGE;
         let fps = fps.clamp(min, max);
         self.frame_rate_requests.send_replace(Some(fps));
         self.frame_rate.send_replace(Some(fps));
-        Some(fps)
+        fps
     }
 
     pub(crate) fn watch_frame_rate_requests(&self) -> watch::Receiver<Option<u32>> {
         self.frame_rate_requests.subscribe()
     }
 
-    pub(crate) fn watch_background(&self) -> watch::Receiver<game_settings::Background> {
-        self.background.subscribe()
+    pub(crate) fn watch_presentation(&self) -> watch::Receiver<game_settings::Presentation> {
+        self.presentation.subscribe()
+    }
+
+    pub(crate) fn set_online(&self, online: bool) {
+        update(&self.presentation, |state| state.online = online);
     }
 
     pub(crate) fn set_unfocused(&self, unfocused: bool) {
-        update(&self.background, |state| state.unfocused_tab = unfocused);
+        update(&self.presentation, |state| state.unfocused_tab = unfocused);
     }
 
     pub(crate) fn set_occluded(&self, occluded: bool) {
-        update(&self.background, |state| state.occluded_window = occluded);
+        update(&self.presentation, |state| state.occluded_window = occluded);
     }
 
     pub(crate) fn observe_frame_rate(&self, fps: f64) {

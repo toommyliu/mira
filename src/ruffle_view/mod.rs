@@ -841,7 +841,7 @@ impl Render for RuffleView {
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
-        let minimal = self.automation.game_settings().rendering.minimal();
+        let minimal = self.online() && self.automation.game_settings().rendering.minimal();
         let player = div()
             .id("game")
             .role(Role::Application)
