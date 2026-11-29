@@ -48,7 +48,11 @@ package mira.game {
 
     [BridgeExport]
     public static function skipCutscenes():void {
-      Main.Game.clearExternamSWF();
+      var game:* = Main.Game;
+      if (game.mcExtSWF == null || game.mcExtSWF.numChildren == 0) {
+        return;
+      }
+      game.clearExternamSWF();
       applyWorldVisibility();
     }
 
@@ -112,6 +116,26 @@ package mira.game {
     [BridgeExport]
     public static function setOtherPlayersVisible(visible:Boolean):void {
       setModuleEnabled("HidePlayers", !visible);
+    }
+
+    [BridgeExport]
+    public static function setAuraHudsActive(active:Boolean):void {
+      setAuraHudActive("pAurasUI", active);
+      setAuraHudActive("tAurasUI", active);
+    }
+
+    private static function setAuraHudActive(field:String, active:Boolean):void {
+      var game:* = Main.Game;
+      var hud:* = game[field];
+      if (hud == null || (hud.parent != null) == active) {
+        return;
+      }
+      if (active) {
+        game[field] = new (Object(hud).constructor)(game);
+      }
+      else {
+        hud.cleanup();
+      }
     }
 
     [BridgeExport]

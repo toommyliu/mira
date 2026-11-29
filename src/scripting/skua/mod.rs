@@ -264,7 +264,7 @@ pub(super) fn serve(
 fn item(event: &LoaderEvent) -> Option<Json> {
     Some(match event {
         LoaderEvent::ExtensionResponse { packet } => {
-            json!({ "event": "extensionResponse", "packet": packet })
+            json!({ "event": "extensionResponse", "packet": packet.text() })
         }
         LoaderEvent::SmartFoxDebug { line } => json!({ "event": "smartFoxDebug", "line": line }),
         LoaderEvent::Loaded => json!({ "event": "loaded" }),

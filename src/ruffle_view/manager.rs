@@ -123,7 +123,7 @@ enum View {
 }
 
 pub(crate) struct Manager {
-    accounts: Result<Accounts, SharedString>,
+    accounts: Result<Accounts, Unloaded>,
     device: HeaderValue,
     servers: Servers,
     view: View,
@@ -144,6 +144,18 @@ pub(crate) struct Manager {
     fake: Option<Fake>,
     watching: HashMap<EntityId, [Subscription; 2]>,
     _subscriptions: [Subscription; 4],
+}
+
+struct Unloaded {
+    path: PathBuf,
+    error: SharedString,
+}
+
+fn load(path: PathBuf) -> Result<Accounts, Unloaded> {
+    Accounts::open(path.clone()).map_err(|error| Unloaded {
+        path,
+        error: error.into(),
+    })
 }
 
 #[cfg(test)]
@@ -188,7 +200,7 @@ impl Servers {
                 0 => "Checked just now".into(),
                 minutes => format!("Checked {minutes} min ago").into(),
             },
-            Check::Failed(_) => "Couldn't check the servers. Refresh to try again.".into(),
+            Check::Failed(_) => "Couldn't check servers".into(),
         }
     }
 }
@@ -324,9 +336,8 @@ fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presen
 }
 
 fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
-    if let Some((place, _)) = client.waiting(account) {
+    if client.waiting(account).is_some() {
         return Presence::Waiting {
-            place,
             script: client
                 .waiting_script(account)
                 .map(|script| ScriptState::queued(&script, cx)),
@@ -446,7 +457,7 @@ impl Manager {
             .map(|client| (client.entity_id(), watch(client, cx)))
             .collect();
         Self {
-            accounts: Accounts::open(path).map_err(Into::into),
+            accounts: load(path),
             device,
             servers: Servers {
                 list: Vec::new(),
@@ -514,6 +525,13 @@ impl Manager {
     fn check_stale_servers(&mut self, cx: &mut Context<Self>) {
         if self.servers.stale() {
             self.check_servers(cx);
+        }
+    }
+
+    fn reload_accounts(&mut self, cx: &mut Context<Self>) {
+        if let Err(unloaded) = &self.accounts {
+            self.accounts = load(unloaded.path.clone());
+            cx.notify();
         }
     }
 
@@ -787,13 +805,15 @@ impl Manager {
         if setup.is_some() {
             let (running, waiting) = (found.running.len(), found.waiting.len());
             description.push_str(&match (running, waiting) {
-                (0, waiting) => format!(
-                    "This stops {} that haven't started. ",
-                    plural(waiting, "script")
-                ),
+                (0, waiting) => {
+                    format!(
+                        "This stops {} waiting to start. ",
+                        plural(waiting, "script")
+                    )
+                }
                 (running, 0) => format!("This stops {}. ", plural(running, "running script")),
                 (running, waiting) => format!(
-                    "This stops {} and {waiting} that haven't started. ",
+                    "This stops {} and {waiting} waiting to start. ",
                     plural(running, "running script")
                 ),
             });
@@ -802,15 +822,6 @@ impl Manager {
             Some(name) => format!("{name} stays logged in."),
             None => "The accounts stay logged in.".to_owned(),
         });
-        if let Some(setup) = setup {
-            let done = self.done(setup, cx).len();
-            if done > 0 {
-                description.push_str(&format!(
-                    " Starting {} again later skips the {done} already done.",
-                    setup.name
-                ));
-            }
-        }
         self.ask(
             Ask::Stop {
                 targets,
@@ -911,6 +922,9 @@ impl Manager {
     }
 
     fn set_filter(&mut self, filter: Option<Filter>, cx: &mut Context<Self>) {
+        if self.filter == filter {
+            return;
+        }
         self.filter = filter;
         self.checked.clear();
         cx.notify();

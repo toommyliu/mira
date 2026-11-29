@@ -181,6 +181,46 @@ fn a_long_select_fits_a_window_shorter_than_its_menu(cx: &mut TestAppContext) {
     );
 }
 
+struct NarrowSelect {
+    focus: FocusHandle,
+}
+
+impl Render for NarrowSelect {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::px;
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .items_end()
+            .p(px(16.0))
+            .child(div().debug_selector(|| "field".into()).child(
+                Select::new("target", "Send to", ["Server", "Client"], Some(0)).width(px(88.0)),
+            ))
+    }
+}
+
+#[gpui::test]
+fn a_list_wider_than_its_select_starts_at_the_selects_start_edge(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        NarrowSelect { focus }
+    });
+    cx.run_until_parked();
+    press(cx, "tab");
+    press(cx, "enter");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let field = cx.debug_bounds("field").unwrap();
+    let list = cx.debug_bounds("menu-panel").unwrap();
+    assert!(list.size.width > field.size.width, "{list:?} {field:?}");
+    assert_eq!(list.left(), field.left());
+}
+
 struct Sources {
     focus: FocusHandle,
 }
@@ -439,6 +479,11 @@ fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
     let current = cx.debug_bounds("current").unwrap();
     assert!(current.top() > px(240.0), "{current:?}");
     let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    assert!(
+        arrow.left() > panel.center().x && arrow.right() < panel.right(),
+        "the arrow sits over the check column, clear of the row labels: {arrow:?} in {panel:?}"
+    );
     cx.simulate_click(arrow.center(), Modifiers::none());
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -1050,6 +1095,7 @@ fn a_dialog_leaves_focus_where_its_response_moved_it(cx: &mut TestAppContext) {
 
 struct SaveChanges {
     pressed: Rc<Cell<Option<&'static str>>>,
+    saves_by_default: bool,
 }
 
 impl Render for SaveChanges {
@@ -1063,24 +1109,36 @@ impl Render for SaveChanges {
                 .alert()
                 .footer_start_slot(Button::new("discard", "Don't save").on_click(press("discard")))
                 .action(Button::new("cancel", "Cancel").on_click(press("cancel")))
-                .action(Button::new("save", "Save all").on_click(press("save"))),
+                .map(|dialog| {
+                    let save = Button::new("save", "Save all").on_click(press("save"));
+                    if self.saves_by_default {
+                        dialog.default_action(save)
+                    } else {
+                        dialog.action(save)
+                    }
+                }),
         )
     }
 }
 
 #[gpui::test]
-fn return_in_a_dialog_never_starts_on_its_footer_start_control(cx: &mut TestAppContext) {
+fn return_in_a_dialog_starts_on_its_default_action_or_its_first_end_action(
+    cx: &mut TestAppContext,
+) {
     cx.update(mira_ui::init);
-    let pressed = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, _| {
-        window.activate_window();
-        SaveChanges {
-            pressed: pressed.clone(),
-        }
-    });
-    cx.run_until_parked();
-    press(cx, "enter");
-    assert_eq!(pressed.get(), Some("cancel"));
+    for (saves_by_default, starts_on) in [(false, "cancel"), (true, "save")] {
+        let pressed = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|window, _| {
+            window.activate_window();
+            SaveChanges {
+                pressed: pressed.clone(),
+                saves_by_default,
+            }
+        });
+        cx.run_until_parked();
+        press(cx, "enter");
+        assert_eq!(pressed.get(), Some(starts_on));
+    }
 }
 
 struct BoostPicker;
@@ -1346,7 +1404,8 @@ fn a_select_in_a_popover_picks_options_that_hang_below_the_popover(cx: &mut Test
         select.bottom() + px(4.0 + 4.0 + 28.0 * 8.0 + 14.0),
     );
     cx.simulate_mouse_down(eighth, MouseButton::Left, Modifiers::none());
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     cx.simulate_mouse_up(eighth, MouseButton::Left, Modifiers::none());
@@ -1613,6 +1672,10 @@ fn clearing_a_search_keeps_it_ready_for_the_next_query(cx: &mut TestAppContext) 
     cx.simulate_click(clear, gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(text(&input, cx), "");
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "Twig");
+    press(cx, "cmd-shift-z");
+    assert_eq!(text(&input, cx), "");
 
     for key in ["enter", "space"] {
         cx.simulate_input("Yulgar");
@@ -1627,6 +1690,8 @@ fn clearing_a_search_keeps_it_ready_for_the_next_query(cx: &mut TestAppContext) 
     assert_eq!(text(&input, cx), "Battleon");
     press(cx, "escape");
     assert_eq!(text(&input, cx), "");
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "Battleon");
 }
 
 #[gpui::test]
@@ -1656,6 +1721,9 @@ fn input_undoes_typing_as_one_step_and_redoes_it(cx: &mut TestAppContext) {
     assert_eq!(text(&input, cx), "");
     press(cx, "cmd-shift-z");
     assert_eq!(text(&input, cx), "Battleon");
+    cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("Swordhaven", cx)));
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "Swordhaven");
 }
 
 #[gpui::test]
@@ -1684,7 +1752,7 @@ fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn password_input_hides_its_text_until_revealed_and_keeps_it_off_the_clipboard(
+fn password_input_hides_its_text_and_keeps_it_off_the_clipboard_until_revealed(
     cx: &mut TestAppContext,
 ) {
     use gpui::{Bounds, ClipboardItem, EntityInputHandler as _, Modifiers, point, px};
@@ -1712,29 +1780,25 @@ fn password_input_hides_its_text_until_revealed_and_keeps_it_off_the_clipboard(
         point(px(300.0), mira_ui::theme::CONTROL_MD / 2.0),
         Modifiers::none(),
     );
+    let clipboard =
+        |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
     cx.simulate_input("c");
-    press(cx, "shift-left");
     cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+    press(cx, "cmd-a");
     press(cx, "cmd-c");
     press(cx, "cmd-x");
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("unchanged".into())
-    );
-    assert_eq!(
-        input.read_with(cx, |input, _| input.text().to_string()),
-        "ab\u{1F642}c"
-    );
+    assert_eq!(clipboard(cx), Some("unchanged".into()));
+    assert_eq!(text(&input, cx), "ab\u{1F642}c");
 
     cx.update(|_, cx| input.update(cx, |input, cx| input.reveal(true, cx)));
     cx.run_until_parked();
     assert!((caret_x(4, cx) - 3.0 * bullet).abs() > 1.0);
+    press(cx, "cmd-a");
+    press(cx, "cmd-c");
+    assert_eq!(clipboard(cx), Some("ab\u{1F642}c".into()));
     press(cx, "shift-left");
     press(cx, "cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("unchanged".into())
-    );
+    assert_eq!(clipboard(cx), Some("ab\u{1F642}".into()));
 
     press(cx, "home");
     let viewport = cx.update(|window, _| window.viewport_size());
@@ -2046,7 +2110,7 @@ fn a_replaced_toast_shows_its_final_size_on_the_first_frame(cx: &mut TestAppCont
     };
     let settle = |cx: &mut gpui::VisualTestContext| {
         for _ in 0..3 {
-            std::thread::sleep(mira_ui::motion::GLIDE / 2);
+            cx.executor().advance_clock(mira_ui::motion::GLIDE / 2);
             draw(cx);
         }
     };
@@ -2685,7 +2749,8 @@ fn show(
 fn hold(cx: &mut VisualTestContext, x: f32, y: f32) {
     use gpui::{Modifiers, MouseButton, point, px};
     for _ in 0..8 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
         cx.simulate_mouse_move(point(px(x), px(y)), MouseButton::Left, Modifiers::none());
     }
 }
@@ -3454,6 +3519,133 @@ fn a_tab_menu_opens_for_the_selected_tab_from_the_keyboard(cx: &mut TestAppConte
     press(cx, "down");
     press(cx, "enter");
     assert_eq!(*chosen.borrow(), ["rename 1", "rename 2"]);
+}
+
+struct Shelf {
+    focus: FocusHandle,
+    rows: Vec<&'static str>,
+    selected: Option<usize>,
+    chosen: Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl Render for Shelf {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::primitives::{ListItem, MenuItem, VirtualList};
+        let (chosen, rows) = (self.chosen.clone(), self.rows.clone());
+        let this = cx.weak_entity();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                VirtualList::new("items", "Items", rows.len(), move |index| {
+                    let chosen = chosen.clone();
+                    let name = rows[index];
+                    ListItem::new(name).context_menu(name, move |_, _| {
+                        let chosen = chosen.clone();
+                        vec![MenuItem::action("Copy ID", move |_, _| {
+                            chosen.borrow_mut().push(format!("copy {name}"))
+                        })]
+                    })
+                })
+                .height(gpui::px(200.0))
+                .selected(self.selected)
+                .on_select(move |index, _, cx| {
+                    this.update(cx, |view, cx| {
+                        view.selected = Some(index);
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_row_menu_opens_for_the_selected_row_from_the_keyboard(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    cx.update(mira_ui::init);
+    let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (shelf, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Shelf {
+            focus,
+            rows: vec!["Sword", "Helm", "Cape"],
+            selected: Some(1),
+            chosen: chosen.clone(),
+        }
+    });
+    cx.run_until_parked();
+
+    press(cx, "tab");
+    press(cx, "shift-f10");
+    press(cx, "enter");
+    assert_eq!(*chosen.borrow(), ["copy Helm"]);
+
+    let third = cx.debug_bounds("row-2").unwrap().center();
+    cx.simulate_mouse_down(third, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(third, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    press(cx, "down");
+    press(cx, "enter");
+    assert_eq!(*chosen.borrow(), ["copy Helm", "copy Cape"]);
+    assert_eq!(shelf.read_with(cx, |shelf, _| shelf.selected), Some(1));
+
+    press(cx, "shift-f10");
+    shelf.update(cx, |shelf, cx| {
+        shelf.rows.remove(1);
+        shelf.selected = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let cape = cx.debug_bounds("row-1").unwrap().center();
+    cx.simulate_click(cape, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-panel").is_none());
+}
+
+struct Reveal {
+    focus: FocusHandle,
+    pressed: Rc<Cell<usize>>,
+}
+
+impl Render for Reveal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pressed = self.pressed.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                mira_ui::h_flex().group("row").child("Bone Dust").child(
+                    Button::new("register", "Register drop")
+                        .revealed_by("row")
+                        .on_click(move |_, _, _| pressed.set(pressed.get() + 1)),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_button_revealed_by_its_row_is_still_reached_by_tab(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let pressed = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Reveal {
+            focus,
+            pressed: pressed.clone(),
+        }
+    });
+    cx.run_until_parked();
+
+    press(cx, "tab");
+    press(cx, "space");
+    assert_eq!(pressed.get(), 1);
 }
 
 struct Skills {
@@ -4630,4 +4822,50 @@ fn resizing_a_paused_log_keeps_its_scrollbar_from_jumping_to_the_end(cx: &mut Te
         !state.following(),
         "dragging the thumb up jumped the log to its newest row"
     );
+}
+
+struct ScriptPath {
+    width: Rc<Cell<f32>>,
+}
+
+impl Render for ScriptPath {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .debug_selector(|| "marquee-box".into())
+                .w(gpui::px(self.width.get()))
+                .child(mira_ui::primitives::Marquee::new(
+                    "path",
+                    "~/Library/Application Support/Mira/scripts/daily.ts",
+                )),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_scrolled_path_keeps_its_end_in_view_when_its_box_narrows(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let width = Rc::new(Cell::new(160.0));
+    let (view, cx) = cx.add_window_view(|_, _| ScriptPath {
+        width: width.clone(),
+    });
+    cx.run_until_parked();
+    let pointer = cx.debug_bounds("marquee-box").unwrap().center();
+    cx.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let gap = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("marquee-text").unwrap().right()
+            - cx.debug_bounds("marquee-box").unwrap().right()
+    };
+    assert!(gap(cx).abs() < gpui::px(1.0), "{:?}", gap(cx));
+
+    width.set(120.0);
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(gap(cx).abs() < gpui::px(1.0), "{:?}", gap(cx));
 }

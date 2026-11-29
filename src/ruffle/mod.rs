@@ -8,6 +8,7 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
+    cell::Cell,
     num::NonZeroU32,
     path::PathBuf,
     rc::Rc,
@@ -46,7 +47,7 @@ use crate::{
 use backends::{Navigator, Storage, Tasks, Ui, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
 pub(crate) use surface::Surface;
-use view::{Effect, ViewEvent};
+use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
     View(ViewEvent),
@@ -60,7 +61,6 @@ pub(crate) enum Msg {
         credentials: Credentials,
         server: Option<String>,
     },
-    WatchSignIn,
     Wake,
     Stop,
 }
@@ -129,6 +129,7 @@ impl Inbox {
 pub(crate) struct Runtime {
     inbox: Inbox,
     thread: Option<thread::JoinHandle<()>>,
+    viewport: Option<Viewport>,
 }
 
 impl Runtime {
@@ -144,7 +145,6 @@ impl Runtime {
         extras: tokio::sync::watch::Receiver<extras::Extras>,
         profiles: tokio::sync::watch::Receiver<Arc<Library>>,
         armies: Armies,
-        display_frames: bool,
         span: tracing::Span,
     ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
@@ -170,7 +170,6 @@ impl Runtime {
                     extras,
                     profiles,
                     armies,
-                    display_frames,
                 ) {
                     tracing::error!(%error, "player failed");
                     let _ = failures.try_send(error.to_string());
@@ -179,11 +178,18 @@ impl Runtime {
         Ok(Self {
             inbox,
             thread: Some(thread),
+            viewport: None,
         })
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
         self.inbox.post(Msg::View(event));
+    }
+
+    pub(crate) fn resize(&mut self, viewport: Viewport) {
+        if self.viewport.replace(viewport) != Some(viewport) {
+            self.send(ViewEvent::Resized(viewport));
+        }
     }
 
     pub(crate) fn inbox(&self) -> Inbox {
@@ -207,10 +213,6 @@ impl Runtime {
             credentials,
             server,
         });
-    }
-
-    pub(crate) fn watch_sign_in(&self) {
-        self.inbox.post(Msg::WatchSignIn);
     }
 }
 
@@ -236,9 +238,8 @@ fn run(
     extras: tokio::sync::watch::Receiver<extras::Extras>,
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
-    display_frames: bool,
 ) -> anyhow::Result<()> {
-    let mut pacing = pacing::Pacing::new(display_frames, Instant::now());
+    let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
     let mut viewport = loop {
         match rx.recv()? {
@@ -274,7 +275,7 @@ fn run(
             tasks.clone(),
             outputs.clone(),
         ))
-        .with_boxed_audio(backends::audio::audio())
+        .with_boxed_audio(Box::new(backends::audio::audio()))
         .with_external_interface(Box::new(bridge.clone()))
         .with_ui(Ui::new(arboard::Clipboard::new()?, outputs.clone()))
         .with_storage(Box::new(Storage::new(storage)))
@@ -332,6 +333,33 @@ fn run(
             },
         ),
     );
+    let reported = outputs.clone();
+    let identified = bridge.clone();
+    let session = automation.clone();
+    let statuses = Rc::new(sign_in::Statuses::new(move |status| {
+        let online = matches!(status, sign_in::Status::Online(_));
+        session.set_online(online);
+        if online {
+            match player::identity(&identified) {
+                Ok(identity) => {
+                    let _ = reported.try_send(Output::Identity(identity));
+                }
+                Err(error) => tracing::debug!(%error, "couldn't read the player's name and guild"),
+            }
+        }
+        let _ = reported.try_send(Output::SignIn(status));
+    }));
+    let watched = bridge.clone();
+    let watch = sign_in::watch(
+        bridge.clone(),
+        logins.clone(),
+        bridge.subscribe(auto_relogin::wants),
+        statuses.clone(),
+    );
+    spawn_local(&inbox, &tasks, async move {
+        watched.ready().await;
+        watch.await
+    });
     spawn_local(
         &inbox,
         &tasks,
@@ -421,13 +449,34 @@ fn run(
             },
         ),
     );
+    let minimal = Rc::new(Cell::new(false));
     spawn_local(
         &inbox,
         &tasks,
         game_settings::run(
             bridge.clone(),
             automation.watch_game_settings(),
-            automation.watch_frame_rate(),
+            {
+                let player = Arc::downgrade(&player);
+                move || {
+                    let player = player.upgrade()?;
+                    let rate = player.try_lock().ok()?.frame_rate();
+                    Some(rate.round() as u32)
+                }
+            },
+            automation.watch_stage_frame_rate(),
+            automation.watch_frame_rate_requests(),
+            automation.watch_presentation(),
+            {
+                let automation = automation.clone();
+                let minimal = minimal.clone();
+                move |active, fps| {
+                    minimal.set(active);
+                    if let Some(fps) = fps {
+                        automation.settle_frame_rate(fps);
+                    }
+                }
+            },
         ),
     );
     spawn_local(
@@ -451,17 +500,19 @@ fn run(
     );
     let capture_bridge = bridge.clone();
     let captured = outputs.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        packet_capture::capture(
-            move || capture_bridge.subscribe(packet_capture::wants),
-            automation.watch_capture(),
-            move |batch| {
-                let _ = captured.try_send(Output::Packets(batch));
-            },
-        ),
+    let capture = packet_capture::capture(
+        bridge.clone(),
+        move || capture_bridge.subscribe(packet_capture::wants),
+        automation.watch_capture(),
+        move |batch| {
+            let _ = captured.try_send(Output::Packets(batch));
+        },
     );
+    let capture_ready = bridge.clone();
+    spawn_local(&inbox, &tasks, async move {
+        capture_ready.ready().await;
+        capture.await
+    });
     let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
     let loading_bridge = bridge.clone();
     let loading_outputs = outputs.clone();
@@ -487,14 +538,10 @@ fn run(
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
-    let mut stats = stats::Collector::new(stats);
-    stats.set_enabled(&mut player.lock().unwrap(), preferences.performance_stats);
+    let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
-    let mut frame_rate = f64::NAN;
-    let mut rendering = automation.watch_game_settings();
-    rendering.mark_changed();
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -536,50 +583,18 @@ fn run(
                     credentials,
                     server,
                 }) => {
-                    let statuses = outputs.clone();
                     let bridge = commands_bridge.clone();
-                    let connections = bridge.subscribe(auto_relogin::wants);
-                    let logins = logins.clone();
-                    let settings = automation.auto_relogin();
+                    let attempt = sign_in::run(
+                        bridge.clone(),
+                        logins.clone(),
+                        credentials,
+                        server,
+                        automation.auto_relogin(),
+                        statuses.clone(),
+                    );
                     drop(signing_in.replace(spawn(&inbox, async move {
                         bridge.ready().await;
-                        sign_in::run(
-                            bridge,
-                            logins,
-                            connections,
-                            credentials,
-                            server,
-                            settings,
-                            move |status| {
-                                let _ = statuses.try_send(Output::SignIn(status));
-                            },
-                        )
-                        .await
-                    })));
-                }
-                Some(Msg::WatchSignIn) => {
-                    let statuses = outputs.clone();
-                    let bridge = commands_bridge.clone();
-                    let connections = bridge.subscribe(auto_relogin::wants);
-                    let identified = bridge.clone();
-                    let logins = logins.clone();
-                    drop(signing_in.replace(spawn(&inbox, async move {
-                        bridge.ready().await;
-                        sign_in::watch(bridge, logins, connections, move |status| {
-                            if matches!(status, sign_in::Status::Online(_)) {
-                                match player::identity(&identified) {
-                                    Ok(identity) => {
-                                        let _ = statuses.try_send(Output::Identity(identity));
-                                    }
-                                    Err(error) => tracing::debug!(
-                                        %error,
-                                        "couldn't read the player's name and guild"
-                                    ),
-                                }
-                            }
-                            let _ = statuses.try_send(Output::SignIn(status));
-                        })
-                        .await
+                        attempt.await
                     })));
                 }
                 Some(Msg::Command(command)) => spawn_local(
@@ -642,8 +657,7 @@ fn run(
                         let mut player = player.lock().unwrap();
                         menu.close(&mut player, selection);
                         if matches!(selection, Some(MenuSelection::Stats)) {
-                            let enabled = !stats.enabled();
-                            stats.set_enabled(&mut player, enabled);
+                            stats.configure(&mut player, !stats.enabled(), minimal.get());
                         }
                     }
                 }
@@ -659,16 +673,13 @@ fn run(
         }
         let now = Instant::now();
         let mut player = player.lock().unwrap();
+        pacing.minimal = minimal.get();
+        stats.configure(&mut player, stats.enabled(), pacing.minimal);
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
+        backends::audio::follow_game_volume(&mut player);
         last_tick = clock;
-        if player.frame_rate() != frame_rate {
-            frame_rate = player.frame_rate();
-            automation.observe_frame_rate(frame_rate);
-        }
-        if rendering.has_changed().unwrap_or(false) {
-            pacing.minimal = rendering.borrow_and_update().rendering.minimal();
-        }
+        automation.observe_frame_rate(player.frame_rate());
         let interpolating = player.interpolating();
         let frame_clock = pacing.frame_clock(interpolating);
         if frame_clock != frame_clock_enabled {
@@ -688,7 +699,7 @@ fn run(
             player.render();
         }
         stats.sample(&mut player, viewport.dimensions());
-        wait = pacing.wait(Instant::now(), interpolating, player.time_til_next_frame());
+        wait = player.time_til_next_frame();
     }
     drop(scripts);
     tasks.borrow_mut().clear();
@@ -726,7 +737,9 @@ async fn run_command(
             }));
             Ok(())
         }
-        Command::Jump { cell, pad } => player::jump(&bridge, &cell, Some(&pad)).await.map(drop),
+        Command::Jump { cell, pad } => player::jump(&bridge, &cell, Some(&pad), true)
+            .await
+            .map(drop),
         Command::OpenBank => bank::open(&bridge).await.map(drop),
         Command::SendPacket {
             target,
@@ -747,7 +760,7 @@ async fn run_command(
             tokio::select! {
                 biased;
                 () = moved.closed() => {}
-                result = retreat::retreat(&bridge, &subscribe, automation.rooms()) => {
+                result = retreat::retreat(&bridge, &subscribe, automation.scripts().rooms) => {
                     let _ = moved.try_send(result);
                 }
             }
@@ -777,6 +790,33 @@ fn stage_fit(player: &mut Player) -> Option<view::StageFit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_layout_sends_no_resize() {
+        let (messages, received) = mpsc::channel();
+        let mut runtime = Runtime {
+            inbox: Inbox {
+                messages,
+                shown_at: Arc::default(),
+            },
+            thread: None,
+            viewport: None,
+        };
+        let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
+        let scaled = Viewport::new(250.0, 150.0, 2.0).unwrap();
+        let resized = Viewport::new(300.0, 150.0, 2.0).unwrap();
+        for viewport in [first, first, scaled, scaled, resized, resized] {
+            runtime.resize(viewport);
+        }
+        let sent: Vec<_> = received
+            .try_iter()
+            .map(|message| match message {
+                Msg::View(ViewEvent::Resized(viewport)) => viewport,
+                _ => panic!("unexpected player message"),
+            })
+            .collect();
+        assert_eq!(sent, [first, scaled, resized]);
+    }
 
     #[test]
     fn display_frames_coalesce_while_input_still_arrives() {

@@ -3,7 +3,6 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    time::Instant,
 };
 
 use gpui::{
@@ -32,6 +31,8 @@ pub(crate) type ItemsBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuItem>
 pub(crate) const MENU_MAX_HEIGHT: Pixels = px(360.0);
 pub(crate) const SELECT_MAX_HEIGHT: Pixels = px(288.0);
 pub(crate) const PANEL_INSET: Pixels = px(4.0);
+const LEAD_SLOT: Pixels = px(14.0);
+const CHECK_SLOT: Pixels = px(12.0);
 const DISMISS_SIZE: Pixels = px(18.0);
 pub(crate) use super::placement::COLLISION_MARGIN as WINDOW_MARGIN;
 
@@ -246,26 +247,13 @@ pub(crate) fn attach(
     state: &Entity<MenuState>,
     on_outside: PressHandler,
     window: &mut Window,
-    cx: &App,
     panel: impl FnOnce(&mut Window) -> AnyElement,
 ) -> Div {
-    let measured = state.read(cx).panel_size.clone();
-    let (positioner, _) = placement.resolve(anchor, measured.get(), window.viewport_size());
-    let measure = canvas(
-        move |area, window, _| {
-            if measured.replace(area.size) != area.size {
-                window.refresh();
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0();
     popup_layer(
-        positioner,
+        placement.anchored_to(anchor),
         state,
         on_outside,
-        [panel(window), measure.into_any_element()],
+        [panel(window)],
     )
 }
 
@@ -309,7 +297,6 @@ pub(crate) struct MenuState {
     hovered: bool,
     row: Option<FocusHandle>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
-    panel_size: Rc<Cell<gpui::Size<Pixels>>>,
     reveal: Cell<bool>,
     pointer: Option<Point<Pixels>>,
     started: bool,
@@ -348,7 +335,6 @@ impl MenuState {
             hovered: false,
             row: None,
             trigger_bounds: Rc::default(),
-            panel_size: Rc::default(),
             reveal: Cell::new(false),
             pointer: None,
             started: false,
@@ -579,10 +565,10 @@ fn typeahead(
     state: &Entity<MenuState>,
     cx: &mut App,
 ) -> Option<usize> {
-    state.update(cx, |menu, _| {
+    state.update(cx, |menu, cx| {
         menu.typeahead.find(
             &event.keystroke,
-            Instant::now(),
+            cx.background_executor().now(),
             metas
                 .iter()
                 .enumerate()
@@ -617,8 +603,12 @@ fn key_down(
         menu.typeahead.end_unless_typed(&event.keystroke)
     });
     let (highlighted, submenu) = current(metas, state.read(cx));
-    let activates =
-        key == "enter" || (key == "space" && !state.read(cx).typeahead.typing(Instant::now()));
+    let activates = key == "enter"
+        || (key == "space"
+            && !state
+                .read(cx)
+                .typeahead
+                .typing(cx.background_executor().now()));
     if key == "tab" {
         close(state, true, window, cx);
         return;
@@ -734,23 +724,24 @@ fn reveal_highlighted(
     highlighted: Option<usize>,
     scrolled: Range<usize>,
     window: &mut Window,
-) {
+) -> Option<usize> {
     if !menu.reveal.get() {
-        return;
+        return None;
     }
     let Some(index) = highlighted
         .filter(|index| scrolled.contains(index))
         .map(|index| index - scrolled.start)
     else {
         menu.reveal.set(false);
-        return;
+        return None;
     };
     if menu.rest_scroll.bounds().size.height <= Pixels::ZERO {
         window.request_animation_frame();
-        return;
+        return Some(index);
     }
     menu.reveal.set(false);
     menu.rest_scroll.scroll_to_item(index);
+    Some(index)
 }
 
 fn current(metas: &[Meta], menu: &MenuState) -> (Option<usize>, Option<(usize, Option<usize>)>) {
@@ -777,15 +768,30 @@ fn scrolled(items: &[MenuItem]) -> Range<usize> {
     start..end
 }
 
-fn checked(items: &[MenuItem], scrolled: &Range<usize>) -> Option<(usize, SharedString)> {
+struct Checked {
+    index: usize,
+    label: SharedString,
+    leads: bool,
+}
+
+fn checks_lead(items: &[MenuItem]) -> bool {
+    items
+        .iter()
+        .any(|item| item.checked.is_some() && item.mark != Mark::Switch)
+        && items.iter().any(|item| item.shortcut.is_some())
+}
+
+fn checked(items: &[MenuItem], scrolled: &Range<usize>) -> Option<Checked> {
     let mut checked = items
         .iter()
         .enumerate()
         .filter(|(_, item)| item.checked == Some(true) && item.mark != Mark::Switch);
     let (index, item) = checked.next().filter(|_| checked.next().is_none())?;
-    scrolled
-        .contains(&index)
-        .then(|| (index - scrolled.start, item.label.clone()))
+    scrolled.contains(&index).then(|| Checked {
+        index: index - scrolled.start,
+        label: item.label.clone(),
+        leads: checks_lead(items),
+    })
 }
 
 fn split(mut rows: Vec<AnyElement>, scrolled: &Range<usize>) -> [Vec<AnyElement>; 3] {
@@ -860,10 +866,10 @@ fn rows(
     let gutter = items
         .iter()
         .any(|item| item.checked.is_some() && item.mark != Mark::Switch);
-    let checks_lead = gutter && items.iter().any(|item| item.shortcut.is_some());
+    let checks_lead = checks_lead(&items);
     let dismissible = items.iter().any(|item| item.dismiss.is_some());
     let lead = checks_lead || items.iter().any(|item| item.current.is_some());
-    let lead_slot = layout.space(3.5);
+    let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
     items
@@ -1021,7 +1027,7 @@ fn rows(
                         })
                         .when(gutter && !checks_lead && mark != Mark::Switch, |row| {
                             row.child(
-                                div().flex_none().w(theme.space(3.0)).when(
+                                div().flex_none().w(CHECK_SLOT).when(
                                     checked == Some(true) && mark != Mark::Switch,
                                     |gutter| gutter.child(Icon::Check),
                                 ),
@@ -1079,8 +1085,8 @@ fn rows(
                                                 .submenu_rows
                                                 .borrow_mut()
                                                 .insert(index, area);
-                                            if previous != Some(area) {
-                                                window.refresh();
+                                            if open && previous != Some(area) {
+                                                window.request_animation_frame();
                                             }
                                         },
                                         |_, _, _, _| {},
@@ -1119,8 +1125,6 @@ impl RenderOnce for OpenSubmenu {
             align_offset: px(-3.0),
             ..Placement::new(super::Side::Right, Align::Start)
         };
-        let (positioner, _) =
-            placement.resolve(self.row, measured.get().size, window.viewport_size());
         let index = self.index;
         let max_height = MENU_MAX_HEIGHT.min(window.viewport_size().height - WINDOW_MARGIN * 2.0);
         let scroll = self.state.read(cx).submenu_scroll.clone();
@@ -1143,16 +1147,9 @@ impl RenderOnce for OpenSubmenu {
             .role(Role::Menu)
             .aria_label(self.label)
             .child(
-                canvas(
-                    move |area, window, _| {
-                        if measured.replace(area).size != area.size {
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
+                canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
             )
             .children(before)
             .child(scrolling(
@@ -1169,7 +1166,7 @@ impl RenderOnce for OpenSubmenu {
             .relative()
             .child(panel)
             .child(theme.surface_ring(theme.radius.panel));
-        deferred(positioner.child(panel)).with_priority(super::layer::POPUP)
+        deferred(placement.anchored_to(self.row).child(panel)).with_priority(super::layer::POPUP)
     }
 }
 
@@ -1257,8 +1254,8 @@ pub(super) fn popup_panel(
     let prev_state = state.clone();
     let rest_scroll = menu.rest_scroll.clone();
     let scrolled = scrolled(&items);
-    let checked = checked(&items, &scrolled);
-    reveal_highlighted(menu, highlighted, scrolled.clone(), window);
+    let revealing = reveal_highlighted(menu, highlighted, scrolled.clone(), window);
+    let checked = checked(&items, &scrolled).filter(|checked| revealing != Some(checked.index));
     let [before, rest, after] = split(
         rows(
             items,
@@ -1340,12 +1337,17 @@ fn away(handle: &ScrollHandle, index: usize) -> Option<Away> {
 fn scroll_to_checked(
     id: ElementId,
     away: Away,
-    label: SharedString,
-    index: usize,
+    Checked {
+        index,
+        label,
+        leads,
+    }: Checked,
     handle: &ScrollHandle,
     theme: &Theme,
 ) -> Div {
     let handle = handle.clone();
+    let layout = theme.layout;
+    let half = layout.space(3.0);
     let glyph = match away {
         Away::Above => Icon::ArrowUp,
         Away::Below => Icon::ArrowDown,
@@ -1360,7 +1362,7 @@ fn scroll_to_checked(
         .flex()
         .items_center()
         .justify_center()
-        .size(theme.layout.space(6.0))
+        .size(half * 2.0)
         .rounded_full()
         .bg(theme.popover)
         .shadow(theme.popup_shadow())
@@ -1382,8 +1384,22 @@ fn scroll_to_checked(
             Away::Below => edge.bottom(PANEL_INSET),
         })
         .flex()
-        .justify_center()
+        .map(|edge| {
+            if leads {
+                edge.pl(PANEL_INSET + layout.space(2.0) + LEAD_SLOT / 2.0 - half)
+            } else {
+                edge.justify_end().pr(Scrollbar::GUTTER
+                    + px(2.0)
+                    + layout.space(2.0)
+                    + CHECK_SLOT / 2.0
+                    - half)
+            }
+        })
         .child(button)
+}
+
+fn overflows(handle: &ScrollHandle) -> bool {
+    handle.max_offset().y > Pixels::ZERO
 }
 
 fn scrolling(
@@ -1392,11 +1408,11 @@ fn scrolling(
     fixed: bool,
     rows: Vec<AnyElement>,
     handle: &ScrollHandle,
-    checked: Option<(usize, SharedString)>,
+    checked: Option<Checked>,
     theme: &Theme,
 ) -> Div {
-    let overflows = handle.max_offset().y > Pixels::ZERO;
-    let index = checked.as_ref().map(|(index, _)| *index);
+    let overflows = overflows(handle);
+    let index = checked.as_ref().map(|checked| checked.index);
     let shown = index.and_then(|index| away(handle, index));
     let measured = handle.clone();
     div()
@@ -1404,7 +1420,7 @@ fn scrolling(
         .flex()
         .flex_col()
         .min_h_0()
-        .mr(-PANEL_INSET)
+        .mx(-PANEL_INSET)
         .child(
             div()
                 .id(id.clone())
@@ -1413,6 +1429,7 @@ fn scrolling(
                 .min_h_0()
                 .max_h(height)
                 .when(fixed, |rest| rest.h(height))
+                .pl(PANEL_INSET)
                 .pr(if overflows {
                     Scrollbar::GUTTER + px(2.0)
                 } else {
@@ -1425,7 +1442,7 @@ fn scrolling(
         .child(
             canvas(
                 move |_, window, _| {
-                    if (measured.max_offset().y > Pixels::ZERO) != overflows
+                    if self::overflows(&measured) != overflows
                         || index.and_then(|index| away(&measured, index)) != shown
                     {
                         window.request_animation_frame();
@@ -1436,15 +1453,8 @@ fn scrolling(
             .absolute()
             .size_0(),
         )
-        .children(shown.zip(checked).map(|(away, (index, label))| {
-            scroll_to_checked(
-                (id.clone(), "checked").into(),
-                away,
-                label,
-                index,
-                handle,
-                theme,
-            )
+        .children(shown.zip(checked).map(|(away, checked)| {
+            scroll_to_checked((id.clone(), "checked").into(), away, checked, handle, theme)
         }))
         .child(Scrollbar::new((id, "scrollbar"), handle.clone()).persistent())
 }
@@ -1490,8 +1500,9 @@ impl RenderOnce for MenuList {
         let keys_metas = metas.clone();
         let leave_state = state.clone();
         let scrolled = scrolled(&self.items);
-        let checked = checked(&self.items, &scrolled);
-        reveal_highlighted(state.read(cx), highlighted, scrolled.clone(), window);
+        let revealing = reveal_highlighted(state.read(cx), highlighted, scrolled.clone(), window);
+        let checked =
+            checked(&self.items, &scrolled).filter(|checked| revealing != Some(checked.index));
         let [before, rest, after] = split(
             rows(
                 self.items,
@@ -1759,7 +1770,6 @@ impl RenderOnce for DropdownMenu {
                     &state,
                     on_outside,
                     window,
-                    cx,
                     |window| {
                         let panel = popup(&id, label, items, max_height, &state, window, cx);
                         match width {

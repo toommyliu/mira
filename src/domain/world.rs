@@ -29,7 +29,7 @@ pub(crate) enum MonsterQuery {
 }
 
 impl MonsterQuery {
-    fn matches(&self, monster: &Monster) -> bool {
+    pub(super) fn matches(&self, monster: &Monster) -> bool {
         match self {
             MonsterQuery::Name(name) => {
                 let name = name.trim();
@@ -54,7 +54,7 @@ pub(crate) struct Monster {
     pub(super) state: Option<State>,
     pub(super) auras: Vec<Aura>,
     #[serde(skip)]
-    available: bool,
+    pub(super) available: bool,
     pub(crate) aggressive: bool,
 }
 
@@ -217,6 +217,14 @@ fn own_move(loader: &impl Loader, next: Result<Event, Lagged>) -> Option<Settle>
     })
 }
 
+pub(super) fn left_cell(loader: &impl Loader, event: Event, here: &str) -> bool {
+    match own_move(loader, Ok(event)) {
+        Some(Settle::Left | Settle::Anywhere) => true,
+        Some(Settle::At { cell, .. }) => !cell.eq_ignore_ascii_case(here),
+        None => false,
+    }
+}
+
 fn shows(loader: &impl Loader, at: Option<(&str, &str)>) -> Result<bool, CallError> {
     let flag = |path| {
         Ok::<_, CallError>(bridge::flash::get_game_object(loader, path)?.as_deref() == Some("true"))
@@ -318,6 +326,17 @@ pub(crate) fn monster(
     query: &MonsterQuery,
 ) -> Result<Option<Monster>, CallError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
+    Ok(monsters(loader, None)?
+        .into_iter()
+        .filter(|monster| query.matches(monster))
+        .min_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&cell)))
+}
+
+pub(crate) fn monster_here(
+    loader: &impl Loader,
+    query: &MonsterQuery,
+) -> Result<Option<Monster>, CallError> {
+    let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
     Ok(monsters(loader, Some(&cell))?
         .into_iter()
         .find(|monster| query.matches(monster)))
@@ -355,34 +374,26 @@ pub(crate) fn first_available_mon_map_id(
     }))
 }
 
-pub(crate) fn hunt_target(
-    loader: &impl Loader,
+pub(super) fn hunt_target<'a>(
+    alive: impl Iterator<Item = &'a Monster>,
     here: &str,
-    query: &MonsterQuery,
     most_matches: bool,
-) -> Result<Option<Monster>, CallError> {
-    let mut alive: Vec<Monster> = monsters(loader, None)?
-        .into_iter()
-        .filter(|monster| {
-            !monster.cell.is_empty()
-                && matches!(monster.state, Some(State::Idle | State::Combat))
-                && query.matches(monster)
-        })
-        .collect();
-    alive.sort_by_key(|monster| !monster.cell.eq_ignore_ascii_case(here));
+) -> Option<&'a Monster> {
+    let elsewhere = |monster: &Monster| !monster.cell.eq_ignore_ascii_case(here);
     if !most_matches {
-        return Ok(alive.into_iter().next());
+        return alive.min_by_key(|monster| elsewhere(monster));
     }
+    let alive: Vec<_> = alive.collect();
     let crowd = |cell: &str| {
         alive
             .iter()
             .filter(|monster| monster.cell.eq_ignore_ascii_case(cell))
             .count()
     };
-    Ok(alive
+    alive
         .iter()
-        .min_by_key(|monster| Reverse(crowd(&monster.cell)))
-        .cloned())
+        .copied()
+        .min_by_key(|monster| (Reverse(crowd(&monster.cell)), elsewhere(monster)))
 }
 
 pub(crate) async fn monster_drops(
@@ -393,7 +404,7 @@ pub(crate) async fn monster_drops(
     if !wait_until_ready(loader).await? {
         return Ok(None);
     }
-    let Some(monster) = monster(loader, query)? else {
+    let Some(monster) = monster_here(loader, query)? else {
         return Ok(None);
     };
     replies.clear();
@@ -402,13 +413,8 @@ pub(crate) async fn monster_drops(
     }
     Ok(replies
         .answer(DROPS_TIMEOUT, |packet| {
-            (packet.mon_map_id == Some(monster.mon_map_id)).then(|| {
-                packet
-                    .items
-                    .into_iter()
-                    .filter_map(DropItem::into_drop)
-                    .collect()
-            })
+            (packet.mon_map_id == Some(monster.mon_map_id))
+                .then(|| packet.items.iter().filter_map(DropItem::as_drop).collect())
         })
         .await)
 }
@@ -540,6 +546,31 @@ impl Packet for RespawnMonLine {
     const CMD: &'static str = "respawnMon";
 }
 
+#[derive(Deserialize)]
+pub(crate) struct MonsterStateLine {
+    _cmd: String,
+    _room: serde::de::IgnoredAny,
+    #[serde(deserialize_with = "wire::number")]
+    pub(crate) id: Option<f64>,
+    _state: serde::de::IgnoredAny,
+}
+
+impl Packet for MonsterStateLine {
+    const FORMAT: Format = Format::Str;
+    const CMD: &'static str = "mtls";
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MonsterStatePacket {
+    #[serde(default, deserialize_with = "wire::number")]
+    pub(crate) id: Option<f64>,
+}
+
+impl Packet for MonsterStatePacket {
+    const FORMAT: Format = Format::Json;
+    const CMD: &'static str = "mtls";
+}
+
 fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<i32>, D::Error> {
     let ids = match serde_json::Value::deserialize(input)? {
         serde_json::Value::String(ids) => ids,
@@ -615,7 +646,7 @@ fn names<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
 }
 
 impl DropItem {
-    fn into_drop(self) -> Option<Drop> {
+    fn as_drop(&self) -> Option<Drop> {
         let item_id = self.item_id.filter(|id| *id > 0)?;
         let quantity = self.quantity.unwrap_or(1);
         let divisor = if self.varies {
@@ -634,7 +665,7 @@ impl DropItem {
         }
         Some(Drop {
             item_id,
-            name: self.name,
+            name: self.name.clone(),
             quantity,
             rate: self.rate.map(|rate| (rate / divisor).min(100.0)),
             boosted_rate: self.boosted_rate.map(|rate| (rate / divisor).min(100.0)),
@@ -643,14 +674,14 @@ impl DropItem {
                 || !self.gating_quests.is_empty()
                 || !required_quest_ids.is_empty(),
             required_quest_ids,
-            category: self.category,
+            category: self.category.clone(),
             member: self.member,
             coins: self.coins,
             rarity: self.rarity.filter(|rarity| *rarity > 0),
             max_stack: self.max_stack.filter(|stack| *stack > 0),
             varies: self.varies,
-            gating_quests: self.gating_quests,
-            objective_of: self.objective_of,
+            gating_quests: self.gating_quests.clone(),
+            objective_of: self.objective_of.clone(),
         })
     }
 }
@@ -754,7 +785,7 @@ mod tests {
                         for reply in replies {
                             tokio::time::sleep(Duration::from_millis(300)).await;
                             events.publish(&Event::ExtensionResponse {
-                                packet: reply.to_string(),
+                                packet: reply.to_string().into(),
                             });
                         }
                     });
@@ -822,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn queries_match_within_the_current_cell() {
+    fn queries_prefer_the_current_cell_and_search_the_whole_map() {
         let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
         let id = |query: MonsterQuery| {
             monster(&loader, &query)
@@ -832,7 +863,14 @@ mod tests {
         assert_eq!(id(MonsterQuery::Name("  FROGZARD ".into())), Some(1.0));
         assert_eq!(id(MonsterQuery::Name("*".into())), Some(1.0));
         assert_eq!(id(MonsterQuery::MonMapId { mon_map_id: 2.0 }), Some(2.0));
-        assert_eq!(id(MonsterQuery::Name("Slime".into())), None);
+        assert_eq!(id(MonsterQuery::MonMapId { mon_map_id: 3.0 }), Some(3.0));
+        assert_eq!(id(MonsterQuery::Name("Slime".into())), Some(3.0));
+        assert_eq!(id(MonsterQuery::Name("Goblin".into())), None);
+        let slime = MonsterQuery::Name("Slime".into());
+        assert_eq!(crate::domain::taunt::sight(&loader, &slime).unwrap(), None);
+        let (elsewhere, _) = scene(quiet("r3"), Rc::default(), Vec::new());
+        let nearest = monster(&elsewhere, &MonsterQuery::Name("*".into())).unwrap();
+        assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(3.0));
         let available = |query: MonsterQuery| monster_available(&loader, &query).unwrap();
         assert!(available(MonsterQuery::Name("frogzard".into())));
         assert!(!available(MonsterQuery::MonMapId { mon_map_id: 2.0 }));
@@ -956,7 +994,7 @@ mod tests {
                 let settle = || tokio::time::sleep(Duration::from_millis(150));
                 let publish = |packet: serde_json::Value| {
                     events.publish(&Event::ExtensionResponse {
-                        packet: packet.to_string(),
+                        packet: packet.to_string().into(),
                     });
                     settle()
                 };
@@ -1049,7 +1087,7 @@ mod tests {
                 events.publish(&Event::ExtensionResponse {
                     packet:
                         json!({ "type": "json", "dataObj": { "cmd": "monsterDrops", "MonMapID": 1, "items": {} } })
-                            .to_string(),
+                            .to_string().into(),
                 });
                 let drops = monster_drops(&loader, replies, &MonsterQuery::Name("Frogzard".into()))
                     .await

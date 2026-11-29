@@ -58,11 +58,14 @@ package mira.generated
       external.externalize("drops.isUsingCustomDrops", DropList.isUsingCustomDrops);
       external.externalize("drops.reject", DropList.reject);
       external.externalize("drops.toggleUi", DropList.toggleUi);
+      external.externalize("extras.setAuraTextEnabled", Extras.setAuraTextEnabled);
       external.externalize("extras.setBankSearchEnabled", Extras.setBankSearchEnabled);
       external.externalize("extras.setChatRecallEnabled", Extras.setChatRecallEnabled);
       external.externalize("extras.setCopyMenusEnabled", Extras.setCopyMenusEnabled);
+      external.externalize("extras.setDamageTextEnabled", Extras.setDamageTextEnabled);
       external.externalize("extras.setHideMusicButtonEnabled", Extras.setHideMusicButtonEnabled);
       external.externalize("extras.setPercentagesEnabled", Extras.setPercentagesEnabled);
+      external.externalize("extras.setTimersEnabled", Extras.setTimersEnabled);
       external.externalize("flash.callGameFunction", Main.callGameFunction);
       external.externalize("flash.callGameFunction0", Main.callGameFunction0);
       external.externalize("flash.getArrayObject", Main.getArrayObject);
@@ -79,6 +82,7 @@ package mira.generated
       external.externalize("flash.setArrayObject", Main.setArrayObject);
       external.externalize("flash.setGameObject", Main.setGameObject);
       external.externalize("flash.setGameObjectKey", Main.setGameObjectKey);
+      external.externalize("flash.setServerPacketLines", Main.setServerPacketLines);
       external.externalize("house.getItem", House.getItem);
       external.externalize("house.getItems", House.getItems);
       external.externalize("house.getSlots", House.getSlots);
@@ -131,11 +135,14 @@ package mira.generated
       external.externalize("quests.fakeComplete", Quests.fakeComplete);
       external.externalize("quests.get", Quests.get);
       external.externalize("quests.getAccepted", Quests.getAccepted);
+      external.externalize("quests.getDropNames", Quests.getDropNames);
       external.externalize("quests.getLoaded", Quests.getLoaded);
       external.externalize("quests.getMaxTurnIns", Quests.getMaxTurnIns);
+      external.externalize("quests.getPresence", Quests.getPresence);
       external.externalize("quests.isAvailable", Quests.isAvailable);
       external.externalize("quests.isInProgress", Quests.isInProgress);
       external.externalize("quests.load", Quests.load);
+      external.externalize("quests.needsRewardChoice", Quests.needsRewardChoice);
       external.externalize("settings.enemyMagnet", Settings.enemyMagnet);
       external.externalize("settings.infiniteRange", Settings.infiniteRange);
       external.externalize("settings.provokeCell", Settings.provokeCell);
@@ -143,6 +150,7 @@ package mira.generated
       external.externalize("settings.resetCustomName", Settings.resetCustomName);
       external.externalize("settings.setAdsVisible", Settings.setAdsVisible);
       external.externalize("settings.setAnimationsEnabled", Settings.setAnimationsEnabled);
+      external.externalize("settings.setAuraHudsActive", Settings.setAuraHudsActive);
       external.externalize("settings.setCollisionsEnabled", Settings.setCollisionsEnabled);
       external.externalize("settings.setCustomGuild", Settings.setCustomGuild);
       external.externalize("settings.setCustomName", Settings.setCustomName);

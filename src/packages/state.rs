@@ -21,6 +21,7 @@ const BUSY: &str = "Wait for the current package action to finish.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
+    Preparing,
     Installing,
     Checking,
     Updating(PathBuf),
@@ -29,6 +30,7 @@ pub(crate) enum Activity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
+    Current,
     Available(Sha),
     Failed(String),
 }
@@ -80,7 +82,7 @@ pub(crate) fn start(cx: &mut App) {
     let resources = bundled::resources();
     packages(cx).update(cx, |packages, cx| {
         packages.resources = resources.clone();
-        packages.activity = Some(Activity::Checking);
+        packages.activity = Some(Activity::Preparing);
         cx.notify();
         let stores = [packages.mira.clone(), packages.skua.clone()];
         let prepared = cx.background_spawn(async move {
@@ -248,7 +250,7 @@ impl Packages {
                             this.status.insert(root, Status::Available(head.commit));
                         }
                         Ok(None) => {
-                            this.status.remove(&root);
+                            this.status.insert(root, Status::Current);
                         }
                         Err(message) if quiet => {
                             tracing::info!(root = %root.display(), error = %message, "couldn't check a package for updates");
@@ -292,17 +294,16 @@ impl Packages {
         let work = self.start(Activity::Updating(root.clone()), cx, async move |github| {
             service::update(&github, &store, &dir, overwrite_edits).await
         });
-        let settled = self.settle(
-            root.clone(),
-            work,
-            |updated| !matches!(updated, Updated::Edited(_)),
-            cx,
-        );
         cx.spawn(async move |this, cx| {
-            let result = settled.await;
-            if let Err(message) = &result {
+            let result = work.await;
+            let status = match &result {
+                Ok(Updated::Edited(_)) => None,
+                Ok(Updated::Replaced | Updated::Current) => Some(Status::Current),
+                Err(message) => Some(Status::Failed(message.clone())),
+            };
+            if let Some(status) = status {
                 let _ = this.update(cx, |this, cx| {
-                    this.status.insert(root, Status::Failed(message.clone()));
+                    this.status.insert(root, status);
                     cx.notify();
                 });
             }
@@ -323,21 +324,9 @@ impl Packages {
                 .uninstall(&dir)
                 .map_err(|error| format!("Couldn't move it to the Trash: {error}."))
         });
-        self.settle(root, work, |_| true, cx)
-    }
-
-    fn settle<T: 'static>(
-        &mut self,
-        root: PathBuf,
-        work: Task<Result<T, String>>,
-        clears: fn(&T) -> bool,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<T, String>> {
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            if let Ok(value) = &result
-                && clears(value)
-            {
+            if result.is_ok() {
                 let _ = this.update(cx, |this, cx| {
                     this.status.remove(&root);
                     cx.notify();
@@ -650,6 +639,25 @@ mod tests {
             assert_eq!(
                 packages.status(&store.package("o-r")),
                 Some(&Status::Failed(message))
+            );
+        });
+
+        fake.route(
+            "/repos/o/r/branches/main",
+            Reply::json(format!(
+                r#"{{"commit":{{"sha":"{}","commit":{{"tree":{{"sha":"{}"}}}}}}}}"#,
+                "a".repeat(40),
+                "b".repeat(40)
+            )),
+        );
+        packages
+            .update(cx, |packages, cx| packages.check(false, cx))
+            .await
+            .unwrap();
+        packages.read_with(cx, |packages, _| {
+            assert_eq!(
+                packages.status(&store.package("o-r")),
+                Some(&Status::Current)
             );
         });
         fs::remove_dir_all(root).unwrap();

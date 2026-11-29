@@ -91,25 +91,15 @@ impl State {
             accept_requirements,
             ..
         } = self.config;
-        let mut names = Vec::new();
         if self.quests.is_empty() || (!accept_rewards && !accept_requirements) {
-            return Ok((names, true));
+            return Ok((Vec::new(), true));
         }
-        let loaded = quests::load_batch(loader, &self.quest_ids(), true)
+        let quest_ids = self.quest_ids();
+        let loaded = quests::load_batch(loader, &quest_ids, true)
             .await?
             .into_iter()
             .all(|loaded| loaded);
-        for registered in &self.quests {
-            let Some(quest) = quests::quest(loader, registered.quest_id)? else {
-                continue;
-            };
-            if accept_rewards {
-                names.extend(quest.reward_names().map(str::to_owned));
-            }
-            if accept_requirements {
-                names.extend(quest.requirement_names().map(str::to_owned));
-            }
-        }
+        let names = quests::drop_names(loader, &quest_ids, accept_rewards, accept_requirements)?;
         Ok((names, loaded))
     }
 }
@@ -159,7 +149,7 @@ pub(crate) async fn run(
             tracing::debug!(%error, "registered quests skipped a check");
         }
         tokio::select! {
-            _ = gained.next() => {}
+            _ = gained.next() => gained.clear(),
             changed = state.changed() => if changed.is_err() {
                 return;
             },
@@ -224,9 +214,7 @@ async fn advance(
         if !bridge::quests::can_complete(loader, quest_id)? {
             continue;
         }
-        if reward_item_id.is_none()
-            && quests::quest(loader, quest_id)?.is_some_and(|quest| quest.needs_reward_choice())
-        {
+        if reward_item_id.is_none() && bridge::quests::needs_reward_choice(loader, quest_id)? {
             if !memory.warned.contains(&quest_id) {
                 memory.warned.push(quest_id);
                 tracing::warn!(
@@ -280,41 +268,17 @@ mod tests {
         unregister_on_complete: bool,
         refuse_complete: bool,
         action_blocked: bool,
+        checks: u32,
         accepted: u32,
         completed: Vec<(f64, f64)>,
     }
 
     fn packet(data: serde_json::Value) -> Event {
         Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data }).to_string(),
+            packet: json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
         }
-    }
-
-    fn quest_row(choice: bool) -> Value {
-        let reward = Value::Object(
-            [
-                ("itemId", Value::Number(50.0)),
-                ("name", Value::String("Prize".into())),
-                ("quantity", Value::Number(1.0)),
-                (
-                    "kind",
-                    Value::String(if choice { "choice" } else { "guaranteed" }.into()),
-                ),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-        );
-        Value::Object(
-            [
-                ("id", Value::Number(7.0)),
-                ("name", Value::String("Quest".into())),
-                ("rewards", Value::List(vec![reward])),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-        )
     }
 
     fn start(log: Log) -> (Rc<RefCell<Log>>, Rc<Events>, Rc<watch::Sender<State>>) {
@@ -328,7 +292,11 @@ mod tests {
             Ok(match callback {
                 "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
                 "world.isActionAvailable" => Value::Bool(!log.action_blocked),
-                "quests.get" => quest_row(log.choice),
+                "quests.getPresence" => {
+                    log.checks += 1;
+                    Value::List(vec![Value::Bool(true)])
+                }
+                "quests.needsRewardChoice" => Value::Bool(log.choice),
                 "quests.isInProgress" => Value::Bool(log.in_progress),
                 "quests.isAvailable" => Value::Bool(true),
                 "quests.canComplete" => Value::Bool(log.in_progress && log.has_items),
@@ -407,6 +375,26 @@ mod tests {
                 let log = log.borrow();
                 assert_eq!(log.completed, [(3.0, -1.0)]);
                 assert_eq!(log.accepted, 2, "the repeatable quest is accepted again");
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn items_gained_in_a_burst_are_checked_once() {
+        LocalSet::new()
+            .run_until(async {
+                let (log, events, state) = start(Log {
+                    in_progress: true,
+                    ..Log::default()
+                });
+                register(&state, None);
+                settle().await;
+                let before = log.borrow().checks;
+                for _ in 0..5 {
+                    gain_items(&events);
+                }
+                settle().await;
+                assert_eq!(log.borrow().checks - before, 1);
             })
             .await;
     }

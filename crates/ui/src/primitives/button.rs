@@ -141,6 +141,7 @@ pub struct Button {
     joined: Option<Joined>,
     swatch: bool,
     shows_value: bool,
+    reveal: Option<SharedString>,
     style: StyleRefinement,
 }
 
@@ -174,6 +175,7 @@ impl Button {
             joined: None,
             swatch: false,
             shows_value: false,
+            reveal: None,
             style: StyleRefinement::default(),
         }
     }
@@ -244,6 +246,11 @@ impl Button {
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn revealed_by(mut self, group: impl Into<SharedString>) -> Self {
+        self.reveal = Some(group.into());
         self
     }
 
@@ -379,9 +386,9 @@ impl RenderOnce for Button {
                     clear,
                 ),
                 Variant::Inset => (
+                    clear,
                     theme.foreground.opacity(0.08),
-                    theme.foreground.opacity(0.16),
-                    theme.foreground,
+                    theme.muted_foreground,
                     clear,
                 ),
                 Variant::Danger => (
@@ -425,6 +432,13 @@ impl RenderOnce for Button {
         let icon_size = self.icon_size.unwrap_or(self.size.icon_size());
         let tip = self.tooltip.clone();
         let describe = tip.clone().filter(|tip| *tip != self.label);
+        let glyph = self.icon.map(|glyph| {
+            icon(glyph, fg)
+                .size(icon_size)
+                .when(self.variant == Variant::Inset && !inert, |icon| {
+                    icon.group_hover(FACE_GROUP, |icon| icon.text_color(theme.foreground))
+                })
+        });
         let content = h_flex()
             .id("content")
             .flex_1()
@@ -445,8 +459,8 @@ impl RenderOnce for Button {
             .when_some(self.start, |content, start| {
                 content.child(h_flex().flex_none().child(start))
             })
-            .map(|content| match (self.icon, self.children.is_empty()) {
-                (Some(glyph), true) => content.child(icon(glyph, fg).size(icon_size)),
+            .map(|content| match (glyph, self.children.is_empty()) {
+                (Some(glyph), true) => content.child(glyph),
                 (_, true) => content.child(div().truncate().child(self.label.clone())),
                 (_, false) => content.children(self.children),
             })
@@ -620,6 +634,12 @@ impl RenderOnce for Button {
                 button.child(corners(paint, radius + px(2.0), self.joined))
             });
         button.style().refine(&self.style);
+        let button = match self.reveal.filter(|_| !ring) {
+            Some(group) => button
+                .opacity(0.0)
+                .group_hover(group, |button| button.opacity(1.0)),
+            None => button,
+        };
         match tip {
             Some(tip) => tooltip::attach(button, (self.id, "tooltip"), tip, ring, window, cx),
             None => button,

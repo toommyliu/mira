@@ -22,6 +22,7 @@ use mira_ui::{
         Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, Radio, RadioGroup,
         Scrollbar, Select, Switch, Tab, Tabs,
         button::{Size, Variant as ButtonVariant},
+        text_field::Find,
     },
     theme::Typography,
     theme::{parse_hex, to_hex},
@@ -34,8 +35,9 @@ mod previews;
 use crate::{
     data_file, packages,
     ruffle::extras::Extras,
-    ruffle_view::{CloseSession, bar_title, drag_area, window_bar},
+    ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
+    updates::Channel,
 };
 
 actions!(
@@ -238,7 +240,7 @@ struct Settings {
     start: Start,
     quit_shortcut: QuitShortcut,
     skip_close_confirmation: bool,
-    sidebar: bool,
+    hide_sidebar: bool,
     appearance: Appearance,
     pointer_cursors: bool,
     font_smoothing: bool,
@@ -250,6 +252,7 @@ struct Settings {
     script_folders: Vec<PathBuf>,
     skip_shop_warning: bool,
     skip_update_checks: bool,
+    update_channel: Option<Channel>,
     separate_aqw_settings: bool,
     hidden_recent_scripts: Vec<PathBuf>,
     start_replacements: bool,
@@ -417,6 +420,13 @@ pub(crate) fn set_confirm_close(on: bool, cx: &mut App) {
     change(cx, |settings| settings.skip_close_confirmation = !on);
 }
 
+pub(crate) fn update_channel(cx: &App) -> Channel {
+    cx.global::<Store>()
+        .settings
+        .update_channel
+        .unwrap_or_else(Channel::running)
+}
+
 pub(crate) fn check_updates(cx: &App) -> bool {
     !cx.global::<Store>().settings.skip_update_checks
 }
@@ -426,11 +436,11 @@ pub(crate) fn separate_aqw_settings(cx: &App) -> bool {
 }
 
 pub(crate) fn sidebar(cx: &App) -> bool {
-    cx.global::<Store>().settings.sidebar
+    !cx.global::<Store>().settings.hide_sidebar
 }
 
 pub(crate) fn set_sidebar(open: bool, cx: &mut App) {
-    change(cx, |settings| settings.sidebar = open);
+    change(cx, |settings| settings.hide_sidebar = !open);
 }
 
 pub(crate) fn start_replacements(cx: &App) -> bool {
@@ -767,7 +777,9 @@ fn open(cx: &mut App) {
             settings.load_fonts(cx);
             settings
         });
-        window.focus(&view.read(cx).focus.clone(), cx);
+        let root = view.read(cx).focus.clone();
+        window.focus(&root, cx);
+        refocus_root_when_lost(&view, root, window, cx);
         view
     }) {
         Ok(window) => cx.set_global(Open(window)),
@@ -885,7 +897,8 @@ fn contains(text: &str, query: &str) -> bool {
 
 struct SettingsWindow {
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    page_scrolls: [ScrollHandle; Pane::ALL.len()],
+    search_scroll: ScrollHandle,
     pane: Pane,
     advanced: bool,
     search: Entity<Input>,
@@ -945,13 +958,14 @@ impl SettingsWindow {
         );
         let search_changes = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Changed) {
-                this.scroll.set_offset(point(px(0.0), px(0.0)));
+                this.search_scroll.set_offset(point(px(0.0), px(0.0)));
                 cx.notify();
             }
         });
         Self {
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            page_scrolls: std::array::from_fn(|_| ScrollHandle::new()),
+            search_scroll: ScrollHandle::new(),
             pane: Pane::General,
             advanced: false,
             resetting: None,
@@ -1008,6 +1022,7 @@ impl SettingsWindow {
         let quit = QuitShortcut::ALL
             .iter()
             .position(|&mode| mode == settings.quit_shortcut);
+        let channel = settings.update_channel.unwrap_or_else(Channel::running);
         vec![
             Block::Section(Section::default().row(Row::new(
                 "Open at launch",
@@ -1044,6 +1059,13 @@ impl SettingsWindow {
                         )
                         .hide_label()
                         .on_toggle(|on, _, cx| set_confirm_close(on, cx)),
+                    ))
+                    .row(Row::new(
+                        "Shop load warning",
+                        Some("Ask before loading a shop by ID."),
+                        Switch::new("shop-warning", "Shop load warning", shop_warning(cx))
+                            .hide_label()
+                            .on_toggle(|on, _, cx| set_shop_warning(on, cx)),
                     )),
             ),
             Block::Section(
@@ -1062,24 +1084,47 @@ impl SettingsWindow {
                 )),
             ),
             Block::Section(
-                Section::titled("Updates").row(Row::new(
-                    "Check automatically",
-                    Some("Look for new versions at launch and every 4 hours."),
-                    Switch::new(
-                        "check-updates-automatically",
+                Section::titled("Updates")
+                    .row(Row::new(
                         "Check automatically",
-                        !settings.skip_update_checks,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| {
-                        change(cx, |settings| settings.skip_update_checks = !on);
-                        if on {
-                            crate::updates::Updates::check(false, cx).detach();
-                            crate::packages::packages(cx)
-                                .update(cx, |packages, cx| packages.check_when_idle(true, cx));
-                        }
-                    }),
-                )),
+                        Some("Look for Mira and package updates at launch and every 4 hours."),
+                        Switch::new(
+                            "check-updates-automatically",
+                            "Check automatically",
+                            !settings.skip_update_checks,
+                        )
+                        .hide_label()
+                        .on_toggle(|on, _, cx| {
+                            change(cx, |settings| settings.skip_update_checks = !on);
+                            if on {
+                                crate::updates::Updates::check(false, cx).detach();
+                                crate::packages::packages(cx)
+                                    .update(cx, |packages, cx| packages.check_when_idle(true, cx));
+                            }
+                        }),
+                    ))
+                    .row(Row::new(
+                        "Channel",
+                        Some(channel.description()),
+                        Select::new(
+                            "update-channel",
+                            "Update channel",
+                            Channel::ALL.map(Channel::label),
+                            Channel::ALL.iter().position(|&option| option == channel),
+                        )
+                        .width(px(136.0))
+                        .disabled(matches!(
+                            cx.try_global::<crate::updates::Updates>(),
+                            Some(crate::updates::Updates::Restarting(_))
+                        ))
+                        .on_select(|index, _, cx| {
+                            let picked = Channel::ALL[index];
+                            if update_channel(cx) != picked {
+                                change(cx, |settings| settings.update_channel = Some(picked));
+                                crate::updates::Updates::channel_changed(cx);
+                            }
+                        }),
+                    )),
             ),
             Block::Section(Section::titled("GitHub").row(Row::new(
                 "Token",
@@ -1383,7 +1428,6 @@ impl SettingsWindow {
         });
         if self.pane != pane {
             self.pane = pane;
-            self.scroll.set_offset(point(px(0.0), px(0.0)));
             cx.notify();
         }
     }
@@ -1392,8 +1436,13 @@ impl SettingsWindow {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = cx.theme().layout;
-        mira_ui::nav::set_scroll_root(&self.scroll, window, cx);
         let query = self.search.read(cx).text().trim().to_lowercase();
+        let scroll = if query.is_empty() {
+            &self.page_scrolls[self.pane as usize]
+        } else {
+            &self.search_scroll
+        };
+        mira_ui::nav::set_scroll_root(scroll, window, cx);
         let groups: Vec<AnyElement> = if query.is_empty() {
             self.blocks(self.pane, self.advanced, cx)
                 .into_iter()
@@ -1458,6 +1507,7 @@ impl Render for SettingsWindow {
                     Button::new("reset-page", "Reset to defaults…")
                         .variant(ButtonVariant::Ghost)
                         .size(Size::Small)
+                        .mr(-layout.space(2.0))
                         .disabled(!changed)
                         .on_click(confirm_reset),
                 )
@@ -1470,6 +1520,7 @@ impl Render for SettingsWindow {
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .on_action(|_: &CloseSession, window, _| window.remove_window())
+            .on_action(Find::in_search(&self.search))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
             .child(reset_dialog)
@@ -1510,7 +1561,7 @@ impl Render for SettingsWindow {
                                         .max_w(px(600.0))
                                         .mx_auto()
                                         .overflow_y_scroll()
-                                        .track_scroll(&self.scroll)
+                                        .track_scroll(scroll)
                                         .flex()
                                         .flex_col()
                                         .gap(layout.space(4.0))
@@ -1519,7 +1570,7 @@ impl Render for SettingsWindow {
                                         .pb(layout.space(4.0))
                                         .children(groups),
                                 )
-                                .when(self.scroll.offset().y < px(0.0), |pane| {
+                                .when(scroll.offset().y < px(0.0), |pane| {
                                     pane.child(
                                         div()
                                             .absolute()
@@ -1537,7 +1588,7 @@ impl Render for SettingsWindow {
                                             )),
                                     )
                                 })
-                                .child(Scrollbar::new("settings-scrollbar", self.scroll.clone())),
+                                .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
                         ),
                     ),
             )
@@ -1565,14 +1616,14 @@ mod tests {
         assert_eq!(Settings::default().start, Start::Client);
         assert_eq!(Settings::default().quit_shortcut, QuitShortcut::Hold);
         assert!(!Settings::default().skip_close_confirmation);
-        assert!(!Settings::default().sidebar);
+        assert!(!Settings::default().hide_sidebar);
         assert!(!Settings::default().skip_update_checks);
         assert!(!Settings::default().separate_aqw_settings);
         let chosen = Settings {
             start: Start::Manager,
             quit_shortcut: QuitShortcut::DoublePress,
             skip_close_confirmation: true,
-            sidebar: true,
+            hide_sidebar: true,
             appearance: Appearance::Dark,
             pointer_cursors: true,
             font_smoothing: true,
@@ -1587,6 +1638,7 @@ mod tests {
             script_folders: vec![PathBuf::from("/Volumes/USB/bots")],
             skip_shop_warning: true,
             skip_update_checks: true,
+            update_channel: Some(Channel::Nightly),
             separate_aqw_settings: true,
             hidden_recent_scripts: vec![PathBuf::from("/Volumes/USB/bots/old.ts")],
             start_replacements: true,
@@ -1612,6 +1664,18 @@ mod tests {
         assert_eq!(saved["player"]["smoothMotion"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
         assert_eq!(saved["extras"]["copyMenus"], false);
+        assert_eq!(saved["updateChannel"], "nightly");
+        Settings {
+            start: Start::Manager,
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().update_channel,
+            None,
+            "saving another setting leaves the channel following the running build"
+        );
         assert_eq!(
             serde_json::from_str::<Settings>(r#"{"textSize":40}"#)
                 .unwrap()
@@ -1707,6 +1771,52 @@ mod tests {
         assert_eq!(size(cx), TextSize::default());
         assert_eq!(cx.update(|_, cx| input.read(cx).text().to_owned()), "13");
         fs::remove_file(path).ok();
+    }
+
+    #[gpui::test]
+    fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::TestAppContext) {
+        let dir = crate::storyboard::scratch("settings-page-scroll");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            init(dir.join("settings.json"), |_| {}, cx);
+            packages::init(
+                dir.join("packages"),
+                dir.join("skua"),
+                dir.join("github-token"),
+                cx,
+            );
+        });
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            SettingsWindow::new(cx)
+        });
+        settings.update(cx, |settings, cx| {
+            settings.show(Pane::Shortcuts, cx);
+            settings.page_scrolls[Pane::Shortcuts as usize].set_offset(point(px(0.0), px(-180.0)));
+        });
+        cx.run_until_parked();
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            settings.read_with(cx, |settings, _| {
+                settings.page_scrolls[settings.pane as usize].offset().y
+            })
+        };
+        let scrolled = offset(cx);
+        assert!(scrolled < px(0.0));
+
+        settings.update(cx, |settings, cx| settings.show(Pane::General, cx));
+        cx.run_until_parked();
+        assert_eq!(offset(cx), px(0.0));
+        settings.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
+        cx.run_until_parked();
+        assert_eq!(offset(cx), scrolled);
+
+        let search = settings.read_with(cx, |settings, _| settings.search.clone());
+        for query in ["font", ""] {
+            search.update(cx, |input, cx| input.set_text(query, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(offset(cx), scrolled);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[gpui::test]
@@ -2016,7 +2126,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_search_clear_stands_out_at_rest_and_on_hover() {
+    fn settings_search_clear_fills_only_on_hover() {
         use gpui::Focusable as _;
 
         let dir = crate::storyboard::scratch("settings-search-clear");
@@ -2032,17 +2142,39 @@ mod tests {
                     cx,
                 );
                 let settings = cx.new(SettingsWindow::new);
-                window.focus(&settings.read(cx).search.focus_handle(cx), cx);
+                let focus = settings.read(cx).focus.clone();
+                window.focus(&focus, cx);
                 settings
             },
             |cx, owner| {
-                for key in ["c", "o", "l", "o", "r"] {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                let press = |cx: &mut gpui::HeadlessAppContext, keys: &[&'static str]| {
+                    for key in keys {
+                        cx.update_window(owner, |_, window, cx| {
+                            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                        })
+                        .unwrap();
+                        cx.run_until_parked();
+                    }
+                };
+                let assert_query = |cx: &mut gpui::HeadlessAppContext, query| {
+                    cx.update_window(owner, |root, window, cx| {
+                        let settings = root.downcast::<SettingsWindow>().unwrap();
+                        let search = settings.read(cx).search.read(cx);
+                        assert!(search.focus_handle(cx).is_focused(window));
+                        assert_eq!(search.text(), query);
                     })
                     .unwrap();
-                }
+                };
+                press(cx, &["cmd-f", "c", "o", "l", "d", "end"]);
+                press(cx, &["cmd-f", "f", "o", "n", "t"]);
+                assert_query(cx, "font");
+
+                cx.update(|cx| cx.dispatch_action(&Find));
                 cx.run_until_parked();
+                press(cx, &["c", "o", "l", "o", "r"]);
+                assert_query(cx, "color");
+                press(cx, &["cmd-f"]);
+
                 let rest = cx.capture_screenshot(owner).unwrap();
                 let scale = rest.width() / SETTINGS_WIDTH as u32;
                 let field = rest.get_pixel(164 * scale, 60 * scale)[0];
@@ -2062,8 +2194,8 @@ mod tests {
                 let hovered = cx.capture_screenshot(owner).unwrap();
                 let hover = hovered.get_pixel(179 * scale, 60 * scale)[0];
                 assert!(
-                    field.abs_diff(button) >= 12 && button.abs_diff(hover) >= 12,
-                    "clear button should stand out against the field and respond to hover: field {field}, button {button}, hover {hover}"
+                    field == button && button.abs_diff(hover) >= 12,
+                    "clear button should match the field at rest and fill on hover: field {field}, button {button}, hover {hover}"
                 );
             },
         );
@@ -2154,6 +2286,16 @@ mod tests {
                 "",
             ),
             (
+                "settings-nightly",
+                SETTINGS_HEIGHT,
+                Pane::General,
+                Settings {
+                    update_channel: Some(Channel::Nightly),
+                    ..Settings::default()
+                },
+                "channel",
+            ),
+            (
                 "settings-search",
                 SETTINGS_HEIGHT,
                 Pane::General,
@@ -2198,7 +2340,8 @@ mod tests {
                             pane == Pane::Appearance && name != "settings-appearance-light";
                         settings.resetting = (name == "settings-reset").then_some(pane);
                         if name == "settings-shortcuts-scrolled" {
-                            settings.scroll.set_offset(point(px(0.0), px(-40.0)));
+                            settings.page_scrolls[pane as usize]
+                                .set_offset(point(px(0.0), px(-40.0)));
                         }
                         if !query.is_empty() {
                             settings

@@ -6,7 +6,7 @@ import flash.display.DisplayObject;
 [BridgeNamespace("world")]
 public class World
   {
-    private static var padNames:RegExp = /(Spawn|Center|Left|Right|Up|Down|Top|Bottom)/;
+    private static var padNames:RegExp = /^(Spawn|Center|Left|Right|Up|Down|Top|Bottom)$/i;
 
     private static function getStringSelector(selector:Object, key:String):String
     {
@@ -47,7 +47,8 @@ public class World
 
       try
       {
-        if (!world.map.currentScene || !world.map.currentScene.labels)
+        var scene:Object = world.map.currentScene;
+        if (!scene || !scene.labels)
         {
           return false;
         }

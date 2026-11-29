@@ -38,11 +38,14 @@ pub(crate) const EXPORTS: &[&str] = &[
     "drops.isUsingCustomDrops",
     "drops.reject",
     "drops.toggleUi",
+    "extras.setAuraTextEnabled",
     "extras.setBankSearchEnabled",
     "extras.setChatRecallEnabled",
     "extras.setCopyMenusEnabled",
+    "extras.setDamageTextEnabled",
     "extras.setHideMusicButtonEnabled",
     "extras.setPercentagesEnabled",
+    "extras.setTimersEnabled",
     "flash.callGameFunction",
     "flash.callGameFunction0",
     "flash.getArrayObject",
@@ -59,6 +62,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "flash.setArrayObject",
     "flash.setGameObject",
     "flash.setGameObjectKey",
+    "flash.setServerPacketLines",
     "house.getItem",
     "house.getItems",
     "house.getSlots",
@@ -111,11 +115,14 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.fakeComplete",
     "quests.get",
     "quests.getAccepted",
+    "quests.getDropNames",
     "quests.getLoaded",
     "quests.getMaxTurnIns",
+    "quests.getPresence",
     "quests.isAvailable",
     "quests.isInProgress",
     "quests.load",
+    "quests.needsRewardChoice",
     "settings.enemyMagnet",
     "settings.infiniteRange",
     "settings.provokeCell",
@@ -123,6 +130,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.resetCustomName",
     "settings.setAdsVisible",
     "settings.setAnimationsEnabled",
+    "settings.setAuraHudsActive",
     "settings.setCollisionsEnabled",
     "settings.setCustomGuild",
     "settings.setCustomName",
@@ -219,7 +227,7 @@ pub(crate) const EXPORTS: &[&str] = &[
 pub(crate) enum Event {
     Connection { status: String },
     Debug { message: String },
-    ExtensionResponse { packet: String },
+    ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
     Progress { percent: i32 },
     SmartFoxDebug { line: String },
@@ -499,6 +507,15 @@ pub(crate) mod drops {
 pub(crate) mod extras {
     use crate::bridge::{CallError, Loader, Value, decode};
 
+    pub(crate) fn set_aura_text_enabled(
+        loader: &impl Loader,
+        enabled: bool,
+    ) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("extras.setAuraTextEnabled", call_args)?;
+        Ok(decode("extras.setAuraTextEnabled", reply)?)
+    }
+
     pub(crate) fn set_bank_search_enabled(
         loader: &impl Loader,
         enabled: bool,
@@ -526,6 +543,15 @@ pub(crate) mod extras {
         Ok(decode("extras.setCopyMenusEnabled", reply)?)
     }
 
+    pub(crate) fn set_damage_text_enabled(
+        loader: &impl Loader,
+        enabled: bool,
+    ) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("extras.setDamageTextEnabled", call_args)?;
+        Ok(decode("extras.setDamageTextEnabled", reply)?)
+    }
+
     pub(crate) fn set_hide_music_button_enabled(
         loader: &impl Loader,
         enabled: bool,
@@ -542,6 +568,12 @@ pub(crate) mod extras {
         let call_args = vec![Value::Bool(enabled)];
         let reply = loader.call("extras.setPercentagesEnabled", call_args)?;
         Ok(decode("extras.setPercentagesEnabled", reply)?)
+    }
+
+    pub(crate) fn set_timers_enabled(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("extras.setTimersEnabled", call_args)?;
+        Ok(decode("extras.setTimersEnabled", reply)?)
     }
 }
 
@@ -706,6 +738,15 @@ pub(crate) mod flash {
         ];
         let reply = loader.call("flash.setGameObjectKey", call_args)?;
         Ok(decode("flash.setGameObjectKey", reply)?)
+    }
+
+    pub(crate) fn set_server_packet_lines(
+        loader: &impl Loader,
+        enabled: bool,
+    ) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("flash.setServerPacketLines", call_args)?;
+        Ok(decode("flash.setServerPacketLines", reply)?)
     }
 }
 
@@ -1095,6 +1136,21 @@ pub(crate) mod quests {
         Ok(decode("quests.getAccepted", reply)?)
     }
 
+    pub(crate) fn get_drop_names(
+        loader: &impl Loader,
+        quest_ids: Value,
+        include_rewards: bool,
+        include_requirements: bool,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![
+            quest_ids,
+            Value::Bool(include_rewards),
+            Value::Bool(include_requirements),
+        ];
+        let reply = loader.call("quests.getDropNames", call_args)?;
+        Ok(decode("quests.getDropNames", reply)?)
+    }
+
     pub(crate) fn get_loaded(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];
         let reply = loader.call("quests.getLoaded", call_args)?;
@@ -1105,6 +1161,12 @@ pub(crate) mod quests {
         let call_args = vec![Value::Number(f64::from(quest_id))];
         let reply = loader.call("quests.getMaxTurnIns", call_args)?;
         Ok(decode("quests.getMaxTurnIns", reply)?)
+    }
+
+    pub(crate) fn get_presence(loader: &impl Loader, quest_ids: Value) -> Result<Value, CallError> {
+        let call_args = vec![quest_ids];
+        let reply = loader.call("quests.getPresence", call_args)?;
+        Ok(decode("quests.getPresence", reply)?)
     }
 
     pub(crate) fn is_available(loader: &impl Loader, quest_id: i32) -> Result<bool, CallError> {
@@ -1127,6 +1189,15 @@ pub(crate) mod quests {
         let call_args = vec![Value::String(quest_ids.to_owned()), Value::Bool(silent)];
         let reply = loader.call("quests.load", call_args)?;
         Ok(decode("quests.load", reply)?)
+    }
+
+    pub(crate) fn needs_reward_choice(
+        loader: &impl Loader,
+        quest_id: i32,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![Value::Number(f64::from(quest_id))];
+        let reply = loader.call("quests.needsRewardChoice", call_args)?;
+        Ok(decode("quests.needsRewardChoice", reply)?)
     }
 }
 
@@ -1176,6 +1247,15 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(enabled)];
         let reply = loader.call("settings.setAnimationsEnabled", call_args)?;
         Ok(decode("settings.setAnimationsEnabled", reply)?)
+    }
+
+    pub(crate) fn set_aura_huds_active(
+        loader: &impl Loader,
+        active: bool,
+    ) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(active)];
+        let reply = loader.call("settings.setAuraHudsActive", call_args)?;
+        Ok(decode("settings.setAuraHudsActive", reply)?)
     }
 
     pub(crate) fn set_collisions_enabled(

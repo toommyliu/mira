@@ -408,7 +408,8 @@ mod tests {
                             packet: json!({ "type": "json", "dataObj": {
                                 "cmd": "getDrop", "ItemID": drop.id, "bSuccess": 1
                             } })
-                            .to_string(),
+                            .to_string()
+                            .into(),
                         });
                         Value::Number(drop.id)
                     }
@@ -421,12 +422,11 @@ mod tests {
                     }
                     None => Value::Bool(false),
                 },
-                "quests.get" if list.quest_loaded => object(vec![
-                    ("id", Value::Number(7.0)),
-                    ("name", Value::String("Quest".into())),
-                    ("rewards", Value::List(vec![row(&PRIZE)])),
-                ]),
-                "quests.get" => Value::Null,
+                "quests.getPresence" => Value::List(vec![Value::Bool(list.quest_loaded)]),
+                "quests.getDropNames" if list.quest_loaded && args[1] == Value::Bool(true) => {
+                    Value::List(vec![Value::String(PRIZE.name.into())])
+                }
+                "quests.getDropNames" => Value::List(Vec::new()),
                 "quests.load" => {
                     list.quest_loaded = true;
                     Value::String("sent".into())
@@ -468,7 +468,7 @@ mod tests {
                 "cmd": "dropItem",
                 "items": { drop.id.to_string(): { "ItemID": drop.id, "sName": drop.name, "iQty": 1 } }
             } })
-            .to_string(),
+            .to_string().into(),
         });
     }
 
@@ -495,7 +495,8 @@ mod tests {
                 events.publish(&Event::ExtensionResponse {
                     packet:
                         json!({ "type": "json", "dataObj": { "cmd": "dropItem", "items": {} } })
-                            .to_string(),
+                            .to_string()
+                            .into(),
                 });
                 settle().await;
                 let list = list.borrow();
@@ -564,7 +565,9 @@ mod tests {
                     list.waiting.push(GEM);
                 }
                 events.publish(&Event::ExtensionResponse {
-                    packet: json!({ "type": "json", "dataObj": { "cmd": "dropItem" } }).to_string(),
+                    packet: json!({ "type": "json", "dataObj": { "cmd": "dropItem" } })
+                        .to_string()
+                        .into(),
                 });
                 settle().await;
                 rules.send_modify(|state| state.config.enabled = false);
@@ -588,7 +591,8 @@ mod tests {
                     list.borrow_mut().waiting.push(PRIZE);
                     events.publish(&Event::ExtensionResponse {
                         packet: json!({ "type": "json", "dataObj": { "cmd": "dropItem" } })
-                            .to_string(),
+                            .to_string()
+                            .into(),
                     });
                 };
                 rules.send_modify(|state| state.config.reject_others = true);
@@ -695,6 +699,7 @@ mod tests {
 
         let waiting = newly_taken(&loader, &drops, &before, &after).await;
         assert_eq!(waiting.map(names), Ok(vec!["Prize".to_owned()]));
+        assert_eq!(loader.count("quests.get"), 0);
         let waiting = newly_taken(&loader, &drops, &after, &after).await;
         assert_eq!(waiting.map(names), Ok(Vec::new()), "already picked up");
 

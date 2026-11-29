@@ -28,6 +28,7 @@ actions!(
         SelectLeft,
         SelectRight,
         SelectAll,
+        Find,
         Home,
         End,
         SelectHome,
@@ -64,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
+        KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
@@ -90,6 +92,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-up", IncrementMore, Some(CONTEXT)),
         KeyBinding::new("shift-down", DecrementMore, Some(CONTEXT)),
     ]);
+}
+
+impl Find {
+    pub fn in_search(search: &Entity<Input>) -> impl Fn(&Self, &mut Window, &mut App) + 'static {
+        let search = search.downgrade();
+        Self::route(move |_| search.upgrade())
+    }
+
+    pub fn route(
+        search: impl Fn(&mut App) -> Option<Entity<Input>> + 'static,
+    ) -> impl Fn(&Self, &mut Window, &mut App) + 'static {
+        move |_, window, cx| {
+            if !crate::nav::in_modal(window)
+                && let Some(search) = search(cx)
+            {
+                search.update(cx, |input, cx| input.focus_query(window, cx));
+            }
+        }
+    }
 }
 
 pub enum InputEvent {
@@ -253,6 +274,7 @@ impl Input {
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.typing = false;
+        self.undo.clear();
         self.redo.clear();
         self.content = text.into();
         self.selected = self.content.len()..self.content.len();
@@ -539,9 +561,23 @@ impl Input {
         self.select_to(self.next_boundary(self.cursor()), cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-        self.select_to(self.content.len(), cx);
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.select_text();
+        cx.notify();
+    }
+
+    fn select_text(&mut self) {
+        self.selected = 0..self.content.len();
+        self.reversed = false;
+        self.typing = false;
+    }
+
+    fn focus_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search && !self.disabled {
+            window.focus(&self.focus, cx);
+            self.select_text();
+            cx.notify();
+        }
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
@@ -581,7 +617,7 @@ impl Input {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.password && !self.selected.is_empty() {
+        if !self.masked() && !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_string(),
             ));
@@ -589,7 +625,7 @@ impl Input {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.password && !self.selected.is_empty() {
+        if !self.masked() && !self.selected.is_empty() {
             self.copy(&Copy, window, cx);
             self.replace_text_in_range(None, "", window, cx);
         }
@@ -599,9 +635,19 @@ impl Input {
         cx.emit(InputEvent::Submitted);
     }
 
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.remember(false);
+        self.content = SharedString::default();
+        self.selected = 0..0;
+        self.reversed = false;
+        self.marked = None;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         if self.search && !self.content.is_empty() {
-            self.set_text("", cx);
+            self.clear(cx);
             return;
         }
         cx.propagate();
@@ -869,9 +915,7 @@ impl Render for Input {
         let typography = theme.typography;
         let focused = !self.disabled && self.focus.is_focused(window);
         if focused && !self.was_focused && crate::nav::keyboard_input(window, cx) {
-            self.selected = 0..self.content.len();
-            self.reversed = false;
-            self.typing = false;
+            self.select_text();
         }
         if !focused || !window.is_window_active() {
             self.drag = None;
@@ -920,7 +964,7 @@ impl Render for Input {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
@@ -962,7 +1006,13 @@ impl Render for Input {
             .when(frame == Frame::Boxed, |field| {
                 field
                     .pl(layout.space(2.0))
-                    .pr(px(if clearable || self.password { 2.0 } else { 8.0 }))
+                    .pr(px(if clearable {
+                        3.0
+                    } else if self.password {
+                        2.0
+                    } else {
+                        8.0
+                    }))
                     .rounded(radius)
                     .bg(theme.input_fill())
                     .border_1()
@@ -1050,7 +1100,7 @@ impl Render for Input {
             .when(clearable, |field| {
                 let entity = cx.entity();
                 field.child(clear_search_button(&self.focus, move |cx| {
-                    entity.update(cx, |field, cx| field.set_text("", cx));
+                    entity.update(cx, |field, cx| field.clear(cx));
                 }))
             })
     }

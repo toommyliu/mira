@@ -1,15 +1,16 @@
 use tokio::sync::watch;
 
-use crate::domain::rooms::Rooms;
-
-use super::{auto_attack, auto_relogin, boosts, drops, game_settings, quests, spammer};
+use super::{auto_attack, auto_relogin, boosts, drops, game_settings, quests, scripts, spammer};
 
 #[derive(Clone, Default)]
 pub(crate) struct Automation {
     relogin: watch::Sender<auto_relogin::Settings>,
     attack: watch::Sender<auto_attack::Settings>,
     game: watch::Sender<game_settings::Settings>,
-    frame_rate: watch::Sender<Option<game_settings::FrameRate>>,
+    frame_rate: watch::Sender<Option<u32>>,
+    stage_frame_rate: watch::Sender<Option<u32>>,
+    frame_rate_requests: watch::Sender<Option<u32>>,
+    presentation: watch::Sender<game_settings::Presentation>,
     quests: watch::Sender<quests::State>,
     drops: watch::Sender<drops::State>,
     quest_items: watch::Sender<Vec<String>>,
@@ -17,7 +18,7 @@ pub(crate) struct Automation {
     capture: watch::Sender<bool>,
     spammer: watch::Sender<spammer::Settings>,
     spammer_status: watch::Sender<spammer::Status>,
-    rooms: watch::Sender<Rooms>,
+    scripts: watch::Sender<scripts::Settings>,
 }
 
 impl Automation {
@@ -124,12 +125,19 @@ impl Automation {
         update(&self.boosts, change)
     }
 
-    pub(crate) fn rooms(&self) -> Rooms {
-        *self.rooms.borrow()
+    pub(crate) fn scripts(&self) -> scripts::Settings {
+        *self.scripts.borrow()
     }
 
-    pub(crate) fn set_rooms(&self, rooms: Rooms) {
-        update(&self.rooms, |current| *current = rooms);
+    pub(crate) fn watch_scripts(&self) -> watch::Receiver<scripts::Settings> {
+        self.scripts.subscribe()
+    }
+
+    pub(crate) fn update_scripts(
+        &self,
+        change: impl FnOnce(&mut scripts::Settings),
+    ) -> scripts::Settings {
+        update(&self.scripts, change)
     }
 
     pub(crate) fn capturing(&self) -> bool {
@@ -202,38 +210,69 @@ impl Automation {
     }
 
     pub(crate) fn frame_rate(&self) -> Option<u32> {
-        self.frame_rate.borrow().map(|rate| rate.fps)
+        *self.frame_rate.borrow()
     }
 
-    pub(crate) fn watch_frame_rate(&self) -> watch::Receiver<Option<game_settings::FrameRate>> {
+    pub(crate) fn watch_frame_rate(&self) -> watch::Receiver<Option<u32>> {
         self.frame_rate.subscribe()
+    }
+
+    pub(crate) fn watch_stage_frame_rate(&self) -> watch::Receiver<Option<u32>> {
+        self.stage_frame_rate.subscribe()
     }
 
     pub(crate) fn set_frame_rate(&self, fps: u32) -> Option<u32> {
         if self.game.borrow().rendering.minimal() {
             return self.frame_rate();
         }
+        Some(self.request_frame_rate(fps))
+    }
+
+    pub(crate) fn request_frame_rate(&self, fps: u32) -> u32 {
         let (min, max) = game_settings::FrameRate::RANGE;
         let fps = fps.clamp(min, max);
-        self.frame_rate.send_replace(Some(game_settings::FrameRate {
-            fps,
-            by: game_settings::Writer::Mira,
-        }));
-        Some(fps)
+        self.frame_rate_requests.send_replace(Some(fps));
+        self.frame_rate.send_replace(Some(fps));
+        fps
+    }
+
+    pub(crate) fn watch_frame_rate_requests(&self) -> watch::Receiver<Option<u32>> {
+        self.frame_rate_requests.subscribe()
+    }
+
+    pub(crate) fn watch_presentation(&self) -> watch::Receiver<game_settings::Presentation> {
+        self.presentation.subscribe()
+    }
+
+    pub(crate) fn set_online(&self, online: bool) {
+        update(&self.presentation, |state| state.online = online);
+    }
+
+    pub(crate) fn set_unfocused(&self, unfocused: bool) {
+        update(&self.presentation, |state| state.unfocused_tab = unfocused);
+    }
+
+    pub(crate) fn set_occluded(&self, occluded: bool) {
+        update(&self.presentation, |state| state.occluded_window = occluded);
     }
 
     pub(crate) fn observe_frame_rate(&self, fps: f64) {
-        let fps = fps.round() as u32;
-        self.frame_rate.send_if_modified(|current| {
-            if current.is_some_and(|rate| rate.fps == fps) {
-                return false;
-            }
-            *current = Some(game_settings::FrameRate {
-                fps,
-                by: game_settings::Writer::Game,
-            });
-            true
-        });
+        let fps = Some(fps.round() as u32);
+        if self
+            .stage_frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps)
+        {
+            self.frame_rate
+                .send_if_modified(|current| std::mem::replace(current, fps) != fps);
+        }
+    }
+
+    pub(crate) fn settle_frame_rate(&self, fps: u32) {
+        let fps = Some(fps);
+        self.stage_frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
+        self.frame_rate
+            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
     }
 }
 

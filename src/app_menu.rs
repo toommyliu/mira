@@ -1,6 +1,10 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use mira_ui::primitives::text_field;
-use objc2_app_kit::NSApplication;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionVersion, NSApplication,
+};
+use objc2_foundation::{NSDictionary, NSString, ns_string};
 
 use crate::{quit::Quit, ruffle_view as game, settings};
 
@@ -13,8 +17,7 @@ actions!(
         ShowAll,
         Minimize,
         Zoom,
-        ToggleFullScreen,
-        Find
+        ToggleFullScreen
     ]
 );
 
@@ -24,7 +27,6 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new("cmd-f", Find, None),
     ]);
     cx.on_action(|_: &About, _| show_about());
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -36,9 +38,22 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 fn show_about() {
-    if let Some(main) = objc2::MainThreadMarker::new() {
-        NSApplication::sharedApplication(main).orderFrontStandardAboutPanel(None);
-    }
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
+    let keys = unsafe {
+        [
+            NSAboutPanelOptionApplicationVersion,
+            NSAboutPanelOptionVersion,
+        ]
+    };
+    // An empty build version stops AppKit from appending CFBundleVersion, the workflow run number.
+    let values: [&AnyObject; 2] = [&version, ns_string!("")];
+    let options = NSDictionary::from_slices(&keys, &values);
+    unsafe {
+        NSApplication::sharedApplication(main).orderFrontStandardAboutPanelWithOptions(&options)
+    };
 }
 
 fn in_active_window(cx: &mut App, act: fn(&Window)) {
@@ -80,7 +95,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::os_action("Paste", text_field::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", text_field::SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
-            MenuItem::action("Find", Find),
+            MenuItem::action("Find", text_field::Find),
         ]),
         Menu::new("View").items([
             settings::appearance_menu(cx),
@@ -98,12 +113,6 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Packets", game::OpenPackets),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
-        ]),
-        Menu::new("Script").items([
-            MenuItem::action("Load Script…", game::LoadScript),
-            MenuItem::action("Edit Inputs…", game::EditScriptInputs),
-            MenuItem::separator(),
-            MenuItem::action("Start/Stop Script", game::ToggleScript),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

@@ -142,7 +142,7 @@ pub(super) async fn serve(
             )
         }
         Request::JumpToCell { cell, pad } => {
-            json!(domain::player::jump(loader, &cell, pad.as_deref()).await?)
+            json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
         }
         Request::GoToPlayer { username } => {
             json!(domain::player::go_to(loader, &subscribe, &username).await? == Arrival::Arrived)
@@ -577,7 +577,8 @@ mod tests {
                                 packet: json!({ "type": "json", "dataObj": {
                                     "cmd": "wearLoadout", "uid": uid, "success": success, "msg": ""
                                 }})
-                                .to_string(),
+                                .to_string()
+                                .into(),
                             });
                         }
                     });
@@ -611,7 +612,8 @@ mod tests {
                                 packet: json!({ "type": "json", "dataObj": {
                                     "cmd": "wearLoadout", "uid": 1, "success": true
                                 }})
-                                .to_string(),
+                                .to_string()
+                                .into(),
                             });
                         }
                         replies

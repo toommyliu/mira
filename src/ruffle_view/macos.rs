@@ -8,7 +8,7 @@ use gpui::{Bounds, Pixels, Window};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObject, NSObjectProtocol},
+    runtime::{AnyObject, NSObject},
     sel,
 };
 use objc2_app_kit::{
@@ -37,6 +37,7 @@ pub(super) struct NativeView {
     view: Retained<NSView>,
     input_view: Retained<NSView>,
     layer: Retained<CAMetalLayer>,
+    geometry: Option<(NSRect, f32)>,
     frame_clock: Option<Retained<CADisplayLink>>,
     occlusion_observer: Option<Retained<Callback>>,
 }
@@ -110,20 +111,13 @@ impl NativeView {
             view,
             input_view,
             layer,
+            geometry: None,
             frame_clock: None,
             occlusion_observer: None,
         })
     }
 
-    pub(super) fn supports_display_frames(&self) -> bool {
-        self.view
-            .respondsToSelector(sel!(displayLinkWithTarget:selector:))
-    }
-
     pub(super) fn connect_frames(&mut self, on_frame: impl Fn(Instant) + 'static) {
-        if !self.supports_display_frames() {
-            return;
-        }
         let target = Callback::new(move |sender| {
             if let Some(clock) = sender.downcast_ref::<CADisplayLink>() {
                 let ahead = clock.targetTimestamp() - CACurrentMediaTime();
@@ -187,7 +181,7 @@ impl NativeView {
         (self.view.clone(), self.input_view.clone())
     }
 
-    pub(super) fn set_frame(&self, bounds: Bounds<Pixels>, scale: f32) {
+    pub(super) fn set_frame(&mut self, bounds: Bounds<Pixels>, scale: f32) {
         let Some(content) = (unsafe { self.view.superview() }) else {
             return;
         };
@@ -195,9 +189,12 @@ impl NativeView {
         let height = f64::from(f32::from(bounds.size.height));
         let x = f64::from(f32::from(bounds.origin.x));
         let y = content.bounds().size.height - f64::from(f32::from(bounds.origin.y)) - height;
+        let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        if self.geometry.replace((frame, scale)) == Some((frame, scale)) {
+            return;
+        }
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
         self.view.setFrame(frame);
         self.layer.setFrame(frame);
         self.layer.setContentsScale(scale.into());

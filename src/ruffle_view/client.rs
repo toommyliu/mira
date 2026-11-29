@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent, MouseButton,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable,
+    Global, InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TitlebarOptions, WeakEntity,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div,
@@ -22,7 +22,9 @@ use super::{
     script::{CloseTab, Finished},
 };
 use mira_ui::{
-    ActiveTheme as _, Theme, Tone, h_flex,
+    ActiveTheme as _, Theme, Tone,
+    components::Empty,
+    h_flex,
     primitives::{
         Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, HoverCard, Icon, Kbd,
         MenuItem, Placement, Side, Tab as TabItem, Tabs,
@@ -66,30 +68,6 @@ const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
-
-fn fully_visible(
-    viewport: (f32, f32),
-    scrolled: f32,
-    max_scroll: f32,
-    tabs: &[(f32, f32)],
-) -> Vec<usize> {
-    let scrolled = scrolled.clamp(-max_scroll, 0.0);
-    tabs.iter()
-        .enumerate()
-        .filter(|(_, (top, bottom))| {
-            top + scrolled >= viewport.0 && bottom + scrolled <= viewport.1
-        })
-        .map(|(index, _)| index)
-        .take(9)
-        .collect()
-}
-
-fn shortcut_for(shortcuts: &[usize], index: usize) -> Option<usize> {
-    shortcuts
-        .iter()
-        .position(|&tab| tab == index)
-        .map(|position| position + 1)
-}
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -153,6 +131,7 @@ struct Replacing {
 }
 
 struct Status {
+    session: Option<usize>,
     states: [SharedString; 2],
     on: bool,
     entered: Instant,
@@ -186,13 +165,13 @@ struct SessionTab {
     title: SharedString,
     glance: Option<Glance>,
     details: Details,
-    hint: Option<usize>,
+    hint: Option<SharedString>,
 }
 
 impl SessionTab {
     fn tab(&self, theme: &Theme, active: bool) -> TabItem {
         let mut tab = TabItem::new(self.title.clone())
-            .child(tab_title(theme, &self.title, active, self.hint))
+            .child(tab_title(theme, &self.title, active, self.hint.clone()))
             .detail(tab_glance(theme, self.glance.clone()));
         if let Some(glance) = &self.glance {
             tab = tab.description(glance.label.clone());
@@ -619,9 +598,6 @@ impl Client {
             view.layout(player, window)
         });
         let player = view.read(cx).session.inbox();
-        if account.is_none() {
-            view.read(cx).session.watch_sign_in();
-        }
         self.numbered += 1;
         self.sessions.push(Session {
             number: self.numbered,
@@ -1261,11 +1237,13 @@ impl Client {
                 cx.notify();
             });
         });
+        let session = self.sessions.get(self.active).map(|session| session.number);
         let entered = match &self.status {
-            Some(status) if status.left.is_none() => status.entered,
+            Some(status) if status.left.is_none() && status.session == session => status.entered,
             _ => cx.background_executor().now(),
         };
         self.status = Some(Status {
+            session,
             states: [
                 format!("{option}: Off").into(),
                 format!("{option}: On").into(),
@@ -1278,10 +1256,18 @@ impl Client {
         cx.notify();
     }
 
-    fn status(&mut self, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+    fn status(
+        &mut self,
+        top: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<impl IntoElement + use<>> {
         let layout = cx.theme().layout;
         let typography = cx.theme().typography;
-        let status = self.status.as_ref()?;
+        let status = self
+            .status
+            .as_ref()
+            .filter(|status| status.session == self.sessions.get(self.active).map(|s| s.number))?;
         let progress = match status.left {
             None => mira_ui::motion::settling(status.entered, window, cx),
             Some(since) => match mira_ui::motion::leaving(since, window, cx) {
@@ -1336,7 +1322,7 @@ impl Client {
         Some(
             h_flex()
                 .absolute()
-                .top(cx.theme().layout.chrome + px(12.0))
+                .top(top + px(12.0))
                 .left_0()
                 .right_0()
                 .justify_center()
@@ -1352,23 +1338,6 @@ impl Client {
         }
     }
 
-    fn shortcut_tabs(&self) -> Vec<usize> {
-        if self.sidebar == Sidebar::Hidden {
-            return (0..self.sessions.len().min(9)).collect();
-        }
-        let viewport = self.tab_scroll.bounds();
-        let tabs: Vec<_> = (0..self.sessions.len())
-            .map_while(|index| self.tab_scroll.bounds_for_item(index))
-            .map(|tab| (f32::from(tab.top()), f32::from(tab.bottom())))
-            .collect();
-        fully_visible(
-            (f32::from(viewport.top()), f32::from(viewport.bottom())),
-            f32::from(self.tab_scroll.offset().y),
-            f32::from(self.tab_scroll.max_offset().y),
-            &tabs,
-        )
-    }
-
     fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.sessions.len() as isize;
         if count > 1 {
@@ -1380,7 +1349,6 @@ impl Client {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let layout = theme.layout;
-        let shortcuts = self.shortcut_tabs();
         let rows: Rc<[SessionTab]> = self
             .sessions
             .iter()
@@ -1395,7 +1363,7 @@ impl Client {
                     details: view.details(cx),
                     hint: self
                         .shortcut_hints
-                        .then(|| shortcut_for(&shortcuts, index))
+                        .then(|| keys_for(&SelectSession(index), cx))
                         .flatten(),
                 }
             })
@@ -1407,7 +1375,7 @@ impl Client {
         let face_theme = theme.clone();
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
-            let tab = row.tab(&face_theme, index == active).menu({
+            let tab = row.tab(&face_theme, index == active).context_menu({
                 let client = client.clone();
                 let (view, title) = (row.view, row.title.clone());
                 move |_, _| tool_menu(&client, view, &title)
@@ -1516,7 +1484,6 @@ impl Client {
                     return Vec::new();
                 };
                 let this = this.read(cx);
-                let shortcuts = this.shortcut_tabs();
                 let tabs = this
                     .sessions
                     .iter()
@@ -1525,8 +1492,7 @@ impl Client {
                         title: session.title(cx),
                         glance: session.view.read(cx).glance(cx).map(|glance| glance.label),
                         active: index == this.active,
-                        shortcut: shortcut_for(&shortcuts, index)
-                            .and_then(|number| keys_for(&SelectSession(number - 1), cx)),
+                        shortcut: keys_for(&SelectSession(index), cx),
                     })
                     .collect();
                 tab_items(&client, tabs, this.layout, cx)
@@ -1581,7 +1547,11 @@ impl Client {
             }))
     }
 
-    fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn grid(
+        &self,
+        mut status: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let (columns, rows) = grid_shape(self.sessions.len());
         div()
@@ -1600,6 +1570,7 @@ impl Client {
                     .children((0..columns).map(|column| {
                         let index = row * columns + column;
                         let cell = div()
+                            .relative()
                             .flex()
                             .h_full()
                             .min_w_0()
@@ -1607,6 +1578,7 @@ impl Client {
                             .flex_grow(1.0);
                         if index < self.sessions.len() {
                             cell.child(self.tile(&theme, index, cx))
+                                .when(index == self.active, |cell| cell.children(status.take()))
                         } else {
                             cell.bg(theme.background)
                         }
@@ -1615,30 +1587,31 @@ impl Client {
     }
 
     fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let layout = theme.layout;
-        let typography = theme.typography;
         div()
+            .relative()
             .flex()
-            .flex_col()
             .flex_1()
             .w_full()
             .items_center()
             .justify_center()
-            .gap(layout.space(1.5))
-            .bg(theme.background)
-            .text_size(typography.body)
-            .text_color(theme.muted_foreground)
-            .child("No tabs are open.")
+            .bg(cx.theme().background)
             .child(
-                Button::new("open-session", "New tab")
-                    .variant(Variant::Outline)
-                    .mt(layout.space(2.0))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Err(error) = this.open_session(None, window, cx) {
-                            tracing::error!(%error, "couldn't open a session");
-                        }
-                    })),
+                drag_area()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(cx.theme().layout.chrome),
+            )
+            .child(
+                Empty::new("No tabs open", "Open a tab to play.").action(
+                    Button::new("open-session", "New tab")
+                        .variant(Variant::Outline)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Err(error) = this.open_session(None, window, cx) {
+                                tracing::error!(%error, "couldn't open a session");
+                            }
+                        })),
+                ),
             )
     }
 }
@@ -1720,7 +1693,7 @@ fn tab_title(
     theme: &Theme,
     label: &SharedString,
     active: bool,
-    hint: Option<usize>,
+    hint: Option<SharedString>,
 ) -> impl IntoElement {
     let typography = theme.typography;
     div()
@@ -1737,7 +1710,7 @@ fn tab_title(
                 .when(active, |name| name.font_weight(gpui::FontWeight::MEDIUM))
                 .child(label.clone()),
         )
-        .children(hint.map(|number| Kbd::new(format!("⌘{number}"))))
+        .children(hint.map(Kbd::new))
 }
 
 fn tab_glance(theme: &Theme, glance: Option<Glance>) -> impl IntoElement {
@@ -1817,6 +1790,18 @@ pub(crate) fn bar(cx: &App) -> gpui::Div {
         .border_color(theme.border)
 }
 
+pub(crate) fn refocus_root_when_lost<V: 'static>(
+    view: &Entity<V>,
+    root: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    view.update(cx, |_, cx| {
+        cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
+            .detach();
+    });
+}
+
 pub(crate) fn window_bar(window: &Window, cx: &App) -> gpui::Div {
     bar(cx).child(drag_area().flex_none().w(traffic_lights_inset(window)))
 }
@@ -1854,9 +1839,18 @@ impl Render for Client {
                 session.view.update(cx, |view, _| view.bar_inset = inset);
             }
         }
+        let tiled = self.layout == Layout::Grid && !self.sessions.is_empty();
+        let status_top = if tiled {
+            Pixels::ZERO
+        } else {
+            cx.theme().layout.chrome
+        };
+        let mut status = self
+            .status(status_top, window, cx)
+            .map(IntoElement::into_any_element);
         let body = if self.sessions.is_empty() {
             self.empty(cx).into_any_element()
-        } else if self.layout == Layout::Grid {
+        } else if tiled {
             let bar = self.sessions[self.active]
                 .view
                 .update(cx, |view, cx| view.bar(cx));
@@ -1867,7 +1861,7 @@ impl Render for Client {
                 .w_full()
                 .min_h_0()
                 .child(bar)
-                .child(self.grid(cx))
+                .child(self.grid(status.take(), cx))
                 .into_any_element()
         } else {
             div()
@@ -1878,7 +1872,7 @@ impl Render for Client {
                 .child(self.sessions[self.active].view.clone())
                 .into_any_element()
         };
-        self.frame(body, window, cx)
+        self.frame(body, status, window, cx)
     }
 }
 
@@ -1886,11 +1880,10 @@ impl Client {
     fn frame(
         &mut self,
         body: impl IntoElement,
+        status: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (bar_background, bar_border) = (cx.theme().frame, cx.theme().border);
-        let show_empty_bar = self.sessions.is_empty();
         div()
             .window_text(cx.theme())
             .id("client")
@@ -1936,9 +1929,7 @@ impl Client {
                 },
             )
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
-                if let Some(&index) = this.shortcut_tabs().get(action.0) {
-                    this.select(index, window, cx)
-                }
+                this.select(action.0, window, cx)
             }))
             .when(self.sidebar == Sidebar::Full, |root| {
                 root.child(self.sidebar(cx))
@@ -1951,19 +1942,8 @@ impl Client {
                     .relative()
                     .min_w_0()
                     .h_full()
-                    .when(show_empty_bar, |column| {
-                        column.child(
-                            drag_area()
-                                .flex_none()
-                                .w_full()
-                                .h(cx.theme().layout.chrome)
-                                .bg(bar_background)
-                                .border_b_1()
-                                .border_color(bar_border),
-                        )
-                    })
                     .child(body)
-                    .children(self.status(window, cx)),
+                    .children(status),
             )
             .child(self.bar_start(window, cx))
             .children(self.close_dialog(cx))
@@ -2016,23 +1996,6 @@ fn queued_script(script: Option<PathBuf>, cx: &App) -> anyhow::Result<Option<(Pa
 mod tests {
     use super::*;
 
-    #[test]
-    fn shortcuts_number_only_the_tabs_fully_in_view() {
-        let tabs: Vec<_> = (0..12)
-            .map(|index| (index as f32 * 30.0, index as f32 * 30.0 + 28.0))
-            .collect();
-        assert_eq!(fully_visible((0.0, 130.0), 0.0, 228.0, &tabs), [0, 1, 2, 3]);
-        assert_eq!(fully_visible((0.0, 130.0), -45.0, 228.0, &tabs), [2, 3, 4]);
-        assert_eq!(
-            fully_visible((0.0, 130.0), -1000.0, 228.0, &tabs),
-            [8, 9, 10, 11]
-        );
-        assert_eq!(
-            fully_visible((0.0, 1000.0), 0.0, 0.0, &tabs),
-            (0..9).collect::<Vec<_>>()
-        );
-    }
-
     struct Shown(Entity<Client>);
 
     impl Render for Shown {
@@ -2072,7 +2035,7 @@ mod tests {
                 cx,
             );
         });
-        let (account, entry) = (AccountId::of("wildfox"), PathBuf::from("daily.ts"));
+        let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
             .unwrap();
@@ -2209,7 +2172,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         for path in mira_ui::snapshot(
             "hotkey-status",
-            gpui::size(px(640.0), px(200.0)),
+            gpui::size(px(640.0), px(300.0)),
             move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
@@ -2402,7 +2365,7 @@ mod tests {
                             Tabs::new("sessions", "Tabs", 1, move |_| {
                                 let (view, title) = (row.view, row.title.clone());
                                 row.tab(&theme, true)
-                                    .menu(move |_, _| {
+                                    .context_menu(move |_, _| {
                                         tool_menu(&WeakEntity::new_invalid(), view, &title)
                                     })
                                     .on_close(|_, _| {})
@@ -2421,10 +2384,10 @@ mod tests {
             let theme = cx.theme().clone();
             let view = cx.entity_id();
             let rows: Vec<SessionTab> = [
-                ("The Legendary Hero Of Battleon And Beyond", "Swordhaven (EU) · tercessuinotlim-99999", Tone::Neutral, Some(1)),
-                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", "legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you", Tone::Attention, Some(2)),
-                ("a", "Couldn't join house-73675086, the room is full", Tone::Danger, None),
-                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", "Logging in, attempt 2 of 3", Tone::Neutral, Some(10)),
+                ("The Legendary Hero Of Battleon And Beyond", "Swordhaven (EU) · tercessuinotlim-99999", Tone::Neutral, Some("⌘1".into())),
+                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", "legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you", Tone::Attention, Some("⌘2".into())),
+                ("a", "Couldn't join house-12345678, the room is full", Tone::Danger, None),
+                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", "Logging in, attempt 2 of 3", Tone::Neutral, Some("⌘10".into())),
             ]
             .into_iter()
             .enumerate()
@@ -2436,7 +2399,7 @@ mod tests {
                 details: Details {
                     server: Some("Swordhaven (EU)".into()),
                     script: Some("/Users/player/Mira/scripts/legion/daily-quests-and-weekly-bosses/legion-revenant-fealty-and-exalted-crown-farm.ts".into()),
-                    error: Some("Couldn't join house-73675086, the room is full and the fallback room house-73675087 is full too".into()),
+                    error: Some("Couldn't join house-12345678, the room is full and the fallback room house-12345679 is full too".into()),
                 },
                 hint,
             })
@@ -2454,11 +2417,13 @@ mod tests {
                             Tabs::new("sessions", "Tabs", rows.len(), move |index| {
                                 let row = &rows[index];
                                 let (view, title) = (row.view, row.title.clone());
-                                row.tab(&theme, index == 0)
-                                    .menu(move |_, _| {
-                                        tool_menu(&WeakEntity::new_invalid(), view, &title)
-                                    })
-                                    .on_close(|_, _| {})
+                                let tab = row.tab(&theme, index == 0).context_menu(move |_, _| {
+                                    tool_menu(&WeakEntity::new_invalid(), view, &title)
+                                });
+                                if row.hint.is_some() {
+                                    return tab;
+                                }
+                                tab.on_close(|_, _| {})
                             })
                             .vertical()
                             .on_reorder(|_, _, _, _| {}),
@@ -2550,6 +2515,39 @@ mod tests {
     }
 
     #[test]
+    fn hovered_close_button_stands_out_from_the_current_row() {
+        mira_ui::snapshot_with(
+            "session-close-hover",
+            gpui::size(px(220.0), px(60.0)),
+            |_, cx| cx.new(|_| SessionRow),
+            |cx, owner| {
+                for nudge in [0.0, 1.0] {
+                    cx.update_window(owner, |_, window, cx| {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: point(px(186.0 + nudge), px(30.0)),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        window.refresh();
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                }
+                let image = cx.capture_screenshot(owner).unwrap();
+                let scale = image.width() / 220;
+                let lightness = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0[0];
+                let (row, button) = (lightness(150, 23), lightness(175, 23));
+                assert!(
+                    row.abs_diff(button) >= 8,
+                    "hover fill {button} is too close to the row fill {row}"
+                );
+            },
+        );
+    }
+
+    #[test]
     fn snapshot_session_tool_menu() {
         mira_ui::snapshot_with(
             "session-tool-menu",
@@ -2574,6 +2572,71 @@ mod tests {
     }
 
     #[test]
+    fn empty_client_fills_the_stage() {
+        for (sidebar, name, size) in [
+            (
+                Sidebar::Full,
+                "empty-client",
+                gpui::size(px(960.0), px(588.0)),
+            ),
+            (
+                Sidebar::Hidden,
+                "empty-client-sidebar-hidden",
+                gpui::size(px(920.0), px(566.0)),
+            ),
+        ] {
+            let folder = crate::storyboard::scratch(name);
+            mira_ui::snapshot_with(
+                name,
+                size,
+                |_, cx| {
+                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    let client = Client::empty_for_tests(&folder, cx);
+                    client.update(cx, |client, _| client.sidebar = sidebar);
+                    cx.new(|_| Shown(client))
+                },
+                |cx, window| {
+                    let image = cx.capture_screenshot(window).unwrap();
+                    let (width, height) = image.dimensions();
+                    let background = image.get_pixel(width * 3 / 4, height * 31 / 32);
+                    assert_eq!(
+                        image.get_pixel(width * 3 / 4, height / 32),
+                        background,
+                        "the empty pane reaches the top of the window"
+                    );
+
+                    let scale = width as f32 / f32::from(size.width);
+                    let (stage_left, chrome_bottom) = cx.update(|cx| {
+                        let theme = cx.theme();
+                        (
+                            (f32::from(sidebar.width(theme)) * scale).round() as u32,
+                            (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        )
+                    });
+                    let (left, right, top, bottom) = image
+                        .enumerate_pixels()
+                        .filter(|&(x, y, pixel)| {
+                            x >= stage_left && y >= chrome_bottom && pixel != background
+                        })
+                        .map(|(x, y, _)| (x, x, y, y))
+                        .reduce(|(left, right, top, bottom), (x, _, y, _)| {
+                            (left.min(x), right.max(x), top.min(y), bottom.max(y))
+                        })
+                        .expect("the empty prompt is visible");
+                    let center_x = (left + right + 1) as f32 / 2.0;
+                    let center_y = (top + bottom + 1) as f32 / 2.0;
+                    let tolerance = 4.0 * scale;
+                    assert!(
+                        (center_x - (stage_left + width) as f32 / 2.0).abs() <= tolerance
+                            && (center_y - height as f32 / 2.0).abs() <= tolerance,
+                        "the empty prompt is centered in the stage, got ({center_x}, {center_y})"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
     fn native_player_shows_through_the_client_while_chrome_stays_opaque() {
         struct PlayerFrame(Entity<Client>);
 
@@ -2581,7 +2644,7 @@ mod tests {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let frame = self.0.update(cx, |client, cx| {
                     let body = div().flex_1().child(bar(cx));
-                    client.frame(body, window, cx)
+                    client.frame(body, None, window, cx)
                 });
                 div().size_full().bg(gpui::rgb(0xff00ff)).child(frame)
             }
