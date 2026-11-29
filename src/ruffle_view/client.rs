@@ -1588,12 +1588,20 @@ impl Client {
 
     fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
+            .relative()
             .flex()
             .flex_1()
             .w_full()
             .items_center()
             .justify_center()
             .bg(cx.theme().background)
+            .child(
+                drag_area()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(cx.theme().layout.chrome),
+            )
             .child(
                 Empty::new("No tabs open", "Open a tab to play.").action(
                     Button::new("open-session", "New tab")
@@ -1876,8 +1884,6 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (bar_background, bar_border) = (cx.theme().frame, cx.theme().border);
-        let show_empty_bar = self.sessions.is_empty();
         div()
             .window_text(cx.theme())
             .id("client")
@@ -1936,17 +1942,6 @@ impl Client {
                     .relative()
                     .min_w_0()
                     .h_full()
-                    .when(show_empty_bar, |column| {
-                        column.child(
-                            drag_area()
-                                .flex_none()
-                                .w_full()
-                                .h(cx.theme().layout.chrome)
-                                .bg(bar_background)
-                                .border_b_1()
-                                .border_color(bar_border),
-                        )
-                    })
                     .child(body)
                     .children(status),
             )
@@ -2574,6 +2569,43 @@ mod tests {
                 cx.run_until_parked();
             },
         );
+    }
+
+    #[test]
+    fn empty_client_fills_the_stage() {
+        for (sidebar, name, size) in [
+            (
+                Sidebar::Full,
+                "empty-client",
+                gpui::size(px(960.0), px(588.0)),
+            ),
+            (
+                Sidebar::Hidden,
+                "empty-client-sidebar-hidden",
+                gpui::size(px(920.0), px(566.0)),
+            ),
+        ] {
+            let folder = crate::storyboard::scratch(name);
+            mira_ui::snapshot_with(
+                name,
+                size,
+                |_, cx| {
+                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    let client = Client::empty_for_tests(&folder, cx);
+                    client.update(cx, |client, _| client.sidebar = sidebar);
+                    cx.new(|_| Shown(client))
+                },
+                |cx, window| {
+                    let image = cx.capture_screenshot(window).unwrap();
+                    let (width, height) = image.dimensions();
+                    assert_eq!(
+                        image.get_pixel(width * 3 / 4, height / 32),
+                        image.get_pixel(width * 3 / 4, height * 31 / 32),
+                        "the empty pane reaches the top of the window"
+                    );
+                },
+            );
+        }
     }
 
     #[test]
