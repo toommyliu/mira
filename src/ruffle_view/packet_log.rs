@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, time::SystemTime};
+use std::{
+    collections::VecDeque,
+    ops::{Range, RangeInclusive},
+    time::SystemTime,
+};
 
 use gpui::SharedString;
 
@@ -156,6 +160,12 @@ impl Visible {
     #[cfg(test)]
     fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.ids.iter().copied()
+    }
+
+    pub(crate) fn rows(&self, ids: RangeInclusive<u64>) -> Range<usize> {
+        let start = self.ids.partition_point(|id| id < ids.start());
+        let end = self.ids.partition_point(|id| id <= ids.end());
+        start..end
     }
 
     pub(crate) fn index_of(&self, id: u64) -> Option<usize> {

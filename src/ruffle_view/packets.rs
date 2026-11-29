@@ -1,6 +1,7 @@
 use std::{
+    ops::{Range, RangeInclusive},
     rc::Rc,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use gpui::{
@@ -28,7 +29,7 @@ use mira_ui::{
 use super::{
     Client, RuffleView,
     client::{CloseSession, refocus_root_when_lost},
-    packet_lines::{LinesState, PacketLines, Row},
+    packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
     shown_tab::{self, ShownTab, watch_changes},
 };
@@ -128,6 +129,29 @@ impl Notice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Selection {
+    anchor: u64,
+    head: u64,
+}
+
+impl Selection {
+    fn one(id: u64) -> Self {
+        Self {
+            anchor: id,
+            head: id,
+        }
+    }
+
+    fn single(self) -> Option<u64> {
+        (self.anchor == self.head).then_some(self.anchor)
+    }
+
+    fn ids(self) -> RangeInclusive<u64> {
+        self.anchor.min(self.head)..=self.anchor.max(self.head)
+    }
+}
+
 pub(crate) struct Packets {
     client: Entity<Client>,
     focus: FocusHandle,
@@ -140,7 +164,7 @@ pub(crate) struct Packets {
     visible: Visible,
     log_lines: Rc<LinesState>,
     send_scroll: ScrollHandle,
-    selected: Option<u64>,
+    selection: Option<Selection>,
     inspector_scroll: ScrollHandle,
     times: bool,
     search: Entity<Input>,
@@ -229,7 +253,7 @@ impl Packets {
             visible: Visible::default(),
             log_lines: Rc::default(),
             send_scroll: ScrollHandle::new(),
-            selected: None,
+            selection: None,
             inspector_scroll: ScrollHandle::new(),
             times: true,
             search,
@@ -547,26 +571,28 @@ impl Packets {
         cx.notify();
     }
 
-    fn lines_text(&self, times: bool, cx: &App) -> String {
+    fn copy(&self, rows: Range<usize>, cx: &App) {
         let Some(log) = &self.log else {
-            return String::new();
+            return;
         };
-        log.read(cx)
-            .lines()
-            .map(|line| {
-                let (at, tag, text) = describe(line);
-                if times {
-                    format!("{}  {tag:<4}  {text}", clock::time(at.into()))
-                } else {
-                    format!("{tag:<4}  {text}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        let log = log.read(cx);
+        let lines: Vec<_> = rows
+            .filter_map(|index| log.line(self.visible.id(index)?))
+            .map(|line| copied(line, self.times))
+            .collect();
+        if !lines.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        }
     }
 
     fn export(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let text = self.lines_text(true, cx);
+        let text = self.log.as_ref().map_or_else(String::new, |log| {
+            log.read(cx)
+                .lines()
+                .map(|line| copied(line, true))
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         let directory = dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_default();
@@ -624,14 +650,26 @@ impl Packets {
         items
     }
 
-    fn line_menu(&self, this: WeakEntity<Self>, id: u64, cx: &App) -> Vec<MenuItem> {
-        let Some(packet) = self.packet(id, cx) else {
+    fn line_menu(&self, this: WeakEntity<Self>, index: usize, cx: &App) -> Vec<MenuItem> {
+        let copy = MenuItem::action("Copy", {
+            let this = this.clone();
+            move |_, cx| {
+                if let Some(this) = this.upgrade() {
+                    let this = this.read(cx);
+                    this.copy(this.selected_rows(), cx);
+                }
+            }
+        });
+        if self
+            .selection
+            .is_some_and(|selection| selection.single().is_none())
+        {
+            return vec![copy];
+        }
+        let Some(packet) = self.visible.id(index).and_then(|id| self.packet(id, cx)) else {
             return Vec::new();
         };
-        let copy = packet.text.to_string();
-        let mut items = vec![MenuItem::action("Copy", move |_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-        })];
+        let mut items = vec![copy];
         items.extend(self.packet_actions(&this, &packet));
         let (label, from) = match self.filter.from {
             Some(_) => ("Show all packets", None),
@@ -689,20 +727,6 @@ impl Packets {
                 );
                 items.push(MenuItem::separator());
                 items.push(
-                    MenuItem::action("Copy packets", {
-                        let this = this.clone();
-                        move |_, cx| {
-                            if let Some(text) = this
-                                .upgrade()
-                                .map(|this| this.read(cx).lines_text(times, cx))
-                            {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            }
-                        }
-                    })
-                    .disabled(!logged),
-                );
-                items.push(
                     MenuItem::action("Export packets…", {
                         let this = this.clone();
                         move |window, cx| {
@@ -755,6 +779,12 @@ impl Packets {
             .child(div().flex_1())
             .child(capture)
             .child(
+                Button::new("copy-lines", "Copy")
+                    .variant(Variant::Ghost)
+                    .disabled(self.visible.len() == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(0..this.visible.len(), cx))),
+            )
+            .child(
                 Button::new("clear-lines", "Clear")
                     .variant(Variant::Ghost)
                     .disabled(empty)
@@ -773,7 +803,8 @@ impl Packets {
         let lines = self.lines(empty, capturing, cx);
         let side = window.viewport_size().width >= theme.layout.split_packets;
         let panel = self
-            .selected
+            .selection
+            .and_then(Selection::single)
             .and_then(|id| self.packet(id, cx))
             .map(|packet| self.packet_panel(theme, &packet, side, cx));
         let trace = v_flex()
@@ -817,10 +848,17 @@ impl Packets {
                 .into_any_element();
         }
         let times = self.times;
-        let selected = self.selected.and_then(|id| self.visible.index_of(id));
+        let head = self
+            .selection
+            .and_then(|selection| self.visible.index_of(selection.head));
+        let single = self
+            .selection
+            .and_then(Selection::single)
+            .and_then(|id| self.visible.index_of(id));
         let rows = cx.weak_entity();
         let menus = cx.weak_entity();
         let picks = cx.weak_entity();
+        let copies = cx.weak_entity();
         let opens = cx.weak_entity();
         PacketLines::new(
             self.log_lines.clone(),
@@ -846,20 +884,23 @@ impl Packets {
             move |index, cx| {
                 menus
                     .upgrade()
-                    .and_then(|this| {
-                        let this = this.read(cx);
-                        Some(this.line_menu(menus.clone(), this.visible.id(index)?, cx))
-                    })
+                    .map(|this| this.read(cx).line_menu(menus.clone(), index, cx))
                     .unwrap_or_default()
             },
         )
         .dropped(self.visible.dropped())
-        .selected(selected)
-        .on_select(move |index, _, cx| {
+        .selected(self.selected_rows(), head, single)
+        .on_select(move |pick, _, cx| {
             let _ = picks.update(cx, |this, cx| {
-                this.select(this.visible.id(index));
+                this.pick(pick, cx);
                 cx.notify();
             });
+        })
+        .on_copy(move |cx| {
+            if let Some(this) = copies.upgrade() {
+                let this = this.read(cx);
+                this.copy(this.selected_rows(), cx);
+            }
         })
         .on_activate(move |index, window, cx| {
             let _ = opens.update(cx, |this, cx| {
@@ -873,10 +914,40 @@ impl Packets {
     }
 
     fn select(&mut self, packet: Option<u64>) {
-        if self.selected != packet {
-            self.selected = packet;
+        self.set_selection(packet.map(Selection::one));
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &App) {
+        let first = self.log.as_ref().map_or(0, |log| log.read(cx).dropped());
+        let visible = &self.visible;
+        let selection = match pick {
+            Pick::Row(index) => visible.id(index).map(Selection::one),
+            Pick::Extend(index) => visible.id(index).map(|head| Selection {
+                anchor: self
+                    .selection
+                    .filter(|selection| *selection.ids().end() >= first)
+                    .map_or(head, |selection| selection.anchor),
+                head,
+            }),
+            Pick::All => visible
+                .id(0)
+                .zip(visible.id(visible.len().saturating_sub(1)))
+                .map(|(anchor, head)| Selection { anchor, head }),
+        };
+        self.set_selection(selection);
+    }
+
+    fn set_selection(&mut self, selection: Option<Selection>) {
+        let inspected = self.selection.and_then(Selection::single);
+        self.selection = selection;
+        if self.selection.and_then(Selection::single) != inspected {
             self.inspector_scroll = ScrollHandle::new();
         }
+    }
+
+    fn selected_rows(&self) -> Range<usize> {
+        self.selection
+            .map_or(0..0, |selection| self.visible.rows(selection.ids()))
     }
 
     fn packet_panel(
@@ -1394,10 +1465,15 @@ fn tag(from: Sender) -> &'static str {
     }
 }
 
-fn describe(line: &Line) -> (SystemTime, &'static str, SharedString) {
-    match line {
-        Line::Packet(packet) => (packet.at, tag(packet.from), packet.text.clone()),
-        Line::Lost { at } => (*at, "lost", LOST.into()),
+fn copied(line: &Line, times: bool) -> String {
+    let (at, tag, text) = match line {
+        Line::Packet(packet) => (packet.at, tag(packet.from), packet.text.as_str()),
+        Line::Lost { at } => (*at, "lost", LOST),
+    };
+    if times {
+        format!("{}  {tag:<4}  {text}", clock::time(at.into()))
+    } else {
+        format!("{tag:<4}  {text}")
     }
 }
 
@@ -1505,6 +1581,8 @@ impl Render for Packets {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1554,6 +1632,7 @@ mod tests {
         let target = (60.0, HEIGHT - 18.0);
         for (name, page, capturing, (w, h), click) in [
             ("packets-log", Page::Log, true, (WIDTH, HEIGHT), None),
+            ("packets-log-range", Page::Log, true, (WIDTH, HEIGHT), None),
             (
                 "packets-log-min",
                 Page::Log,
@@ -1633,7 +1712,11 @@ mod tests {
                             },
                         );
                         log.extend(lines);
-                        packets.selected = Some(1);
+                        packets.selection = Some(if name == "packets-log-range" {
+                            Selection { anchor: 1, head: 4 }
+                        } else {
+                            Selection::one(1)
+                        });
                         packets.queued = Some(1);
                     }
                     packets.shown = Some(ShownTab::fake("Battleon", automation));
@@ -1852,6 +1935,78 @@ mod tests {
         press(cx, "cmd-f");
         assert!(packets.read_with(cx, |packets, _| packets.page == Page::Send));
         assert!(cx.update(|window, _| focus.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn shift_extends_the_packet_selection_and_copy_takes_the_shown_rows_in_order(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton};
+
+        let (packets, _, cx) = open(cx);
+        let search = packets.update(cx, |packets, cx| {
+            let mut log = PacketLog::default();
+            log.extend(
+                [
+                    (Sender::Client, "%xt%zm%a%1%"),
+                    (Sender::Server, "%xt%b%-1%"),
+                    (Sender::Client, "%xt%zm%c%1%"),
+                    (Sender::Server, "%xt%d%-1%"),
+                    (Sender::Client, "%xt%zm%e%1%"),
+                ]
+                .map(
+                    |(from, text)| crate::automation::packets::Captured::Packet {
+                        at: SystemTime::UNIX_EPOCH,
+                        from,
+                        text: text.into(),
+                    },
+                )
+                .into(),
+            );
+            packets.log = Some(cx.new(|_| log));
+            packets.times = false;
+            packets.page = Page::Log;
+            cx.notify();
+            packets.search.clone()
+        });
+        cx.run_until_parked();
+        let line = |cx: &mut VisualTestContext, index: usize| {
+            cx.debug_bounds(Box::leak(format!("line-{index}").into_boxed_str()))
+                .expect("the line is shown")
+                .center()
+        };
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        };
+        let range = "in    %xt%b%-1%\nout   %xt%zm%c%1%\nin    %xt%d%-1%";
+
+        let first = line(cx, 1);
+        cx.simulate_click(first, Modifiers::default());
+        let last = line(cx, 3);
+        cx.simulate_click(last, Modifiers::shift());
+        press(cx, "cmd-c");
+        assert_eq!(clipboard(cx), range);
+
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        let inside = line(cx, 2);
+        cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(inside, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        press(cx, "down");
+        press(cx, "enter");
+        assert_eq!(clipboard(cx), range);
+
+        search.update(cx, |input, cx| input.set_text("zm", cx));
+        cx.run_until_parked();
+        let shown = line(cx, 0);
+        cx.simulate_click(shown, Modifiers::default());
+        press(cx, "cmd-a cmd-c");
+        assert_eq!(
+            clipboard(cx),
+            "out   %xt%zm%a%1%\nout   %xt%zm%c%1%\nout   %xt%zm%e%1%"
+        );
     }
 
     #[gpui::test]
