@@ -22,7 +22,7 @@ Mira checks packages for updates when it checks for its own updates. An update r
 
 **Install package** lists these packages under **Recommended** until you install them.
 
-- [`@mira/dailies`](/reference/packages/dailies/) runs the Elders' Blood and Wheel of Doom quests. Mira installs it on first launch.
+- [`@mira/dailies`](/reference/packages/dailies/) runs the Elders' Blood and Wheel of Doom quests.
 - [**Skua**](/docs/scripting/skua/setup/) runs Skua's C# scripts.
 
 ## Create a package
