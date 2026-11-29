@@ -24,6 +24,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
 
       - name: Compare the pin with the fork
         id: pin
@@ -33,10 +35,16 @@ jobs:
             echo "::error::Cargo.toml pins more than one Ruffle revision"
             exit 1
           fi
-          latest=$(git ls-remote "https://github.com/$FORK" refs/heads/desktop | cut -f1)
+          latest=$(git ls-remote --exit-code "https://github.com/$FORK" refs/heads/desktop)
+          latest=${latest%%[[:space:]]*}
           proposed=""
-          if git fetch --depth=1 origin "$BRANCH" 2>/dev/null; then
+          found=0
+          git ls-remote --exit-code origin "refs/heads/$BRANCH" > /dev/null || found=$?
+          if [ "$found" -eq 0 ]; then
+            git fetch --depth=1 origin "$BRANCH"
             proposed=$(git show FETCH_HEAD:Cargo.toml | grep -o "$FORK\", rev = \"[0-9a-f]\{40\}" | grep -o '[0-9a-f]\{40\}' | sort -u)
+          elif [ "$found" -ne 2 ]; then
+            exit "$found"
           fi
           echo "Main pins ${current:0:8}, $BRANCH pins ${proposed:0:8}, desktop is ${latest:0:8}."
           if [ "$current" = "$latest" ]; then
