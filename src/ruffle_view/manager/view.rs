@@ -260,7 +260,7 @@ struct StartLabel {
     name: SharedString,
     again: bool,
     start: Start,
-    tooltip: String,
+    tooltip: Option<String>,
 }
 
 impl StartLabel {
@@ -934,21 +934,21 @@ impl Manager {
                 verb: "Start",
                 again: true,
                 start: Start::Fresh,
-                tooltip: format!("Runs {name} on every account again"),
+                tooltip: Some(format!("Runs {name} on every account again")),
                 name,
             },
             _ if done > 0 => StartLabel {
                 verb: "Continue",
                 again: false,
                 start: Start::Continue,
-                tooltip: format!("Skips the {done} already done"),
+                tooltip: Some(format!("Skips the {done} already done")),
                 name,
             },
             _ => StartLabel {
                 verb: "Start",
                 again: false,
                 start: Start::Continue,
-                tooltip: home_relative(script).to_string(),
+                tooltip: None,
                 name,
             },
         })
@@ -1062,7 +1062,9 @@ impl Manager {
                     .joined(Joined::Next)
                     .flex_shrink(1.0)
                     .min_w(fit.min_width)
-                    .tooltip(label.tooltip.clone())
+                    .when_some(label.tooltip.as_ref(), |button, tip| {
+                        button.tooltip(tip.clone())
+                    })
                     .disabled(empty)
                     .child(if fit.named {
                         h_flex()
