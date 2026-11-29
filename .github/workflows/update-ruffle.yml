@@ -38,17 +38,22 @@ jobs:
           if git fetch --depth=1 origin "$BRANCH" 2>/dev/null; then
             proposed=$(git show FETCH_HEAD:Cargo.toml | grep -o "$FORK\", rev = \"[0-9a-f]\{40\}" | grep -o '[0-9a-f]\{40\}' | sort -u)
           fi
-          if [ "$current" = "$latest" ] || [ "$proposed" = "$latest" ]; then
-            echo "Nothing to do: main pins ${current:0:8}, $BRANCH pins ${proposed:0:8}, desktop is ${latest:0:8}."
+          echo "Main pins ${current:0:8}, $BRANCH pins ${proposed:0:8}, desktop is ${latest:0:8}."
+          if [ "$current" = "$latest" ]; then
             echo "stale=false" >> "$GITHUB_OUTPUT"
           else
             echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$proposed" = "$latest" ]; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
           fi
           echo "current=$current" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
       - name: Move the pin
-        if: steps.pin.outputs.stale == 'true'
+        if: steps.pin.outputs.stale == 'true' && steps.pin.outputs.pushed == 'false'
         env:
           CURRENT: ${{ steps.pin.outputs.current }}
           LATEST: ${{ steps.pin.outputs.latest }}
@@ -73,9 +78,13 @@ jobs:
             echo
             gh api "repos/$FORK/compare/$CURRENT...$LATEST" --jq '.commits[] | "- [`\(.sha[0:8])`](\(.html_url)) \(.commit.message | split("\n")[0] | sub(" \\[skip ci\\]$"; ""))"'
           } > "$body"
+          head=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
           open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          closed=$(gh pr list --head "$BRANCH" --state closed --json number,headRefOid --jq "map(select(.headRefOid == \"$head\")) | .[0].number")
           if [ -n "$open" ]; then
             gh pr edit "$open" --body-file "$body"
+          elif [ -n "$closed" ]; then
+            echo "#$closed was closed at ${head:0:8}; waiting for the fork to move."
           else
             gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$body"
           fi
