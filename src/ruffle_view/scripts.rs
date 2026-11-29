@@ -2518,7 +2518,7 @@ impl ScriptsWindow {
                     .into_any_element(),
             ],
             Some(FormState::Plain { unread }) => {
-                vec![inputs_form::no_inputs(theme, unread.as_ref())]
+                vec![inputs_form::no_inputs(unread.as_ref())]
             }
             Some(FormState::Fields { definition, .. }) => queued
                 .values
@@ -4752,6 +4752,16 @@ export default function* () {}"#,
             (MIN_WIDTH, MIN_HEIGHT),
             "Alt 1",
             &[("scripts/hunt.ts", include_str!("../../examples/hunt.ts"))],
+            |_| {},
+        );
+        snapshot_window(
+            "scripts-no-inputs-min",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[(
+                "scripts/daily.ts",
+                r#"export const meta = { name: "Daily", description: "Run daily" };"#,
+            )],
             |_| {},
         );
     }
