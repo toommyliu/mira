@@ -366,11 +366,12 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 
 #[test]
 fn snapshot_a_setup_before_during_and_after_a_run() {
-    shoot(
+    shoot_with(
         "manager-not-started",
         opening(),
         Scene::NotStarted,
         Some("Daily"),
+        hover_at(910.0, 62.0),
         |_, _, _| {},
     );
     shoot(
