@@ -22,6 +22,7 @@ mod players;
 mod quests;
 mod runtime;
 mod script;
+mod session;
 mod shops;
 mod skua;
 mod typings;

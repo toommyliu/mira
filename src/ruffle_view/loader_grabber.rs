@@ -1957,6 +1957,7 @@ mod tests {
         let location = |map: &str| Location {
             map: map.into(),
             room: None,
+            house: None,
             cell: "Enter".into(),
             pad: "Spawn".into(),
             cells: Vec::new(),
@@ -1995,6 +1996,7 @@ mod tests {
         Location {
             map: map.into(),
             room: None,
+            house: None,
             cell: "Enter".into(),
             pad: "Spawn".into(),
             cells: Vec::new(),

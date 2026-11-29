@@ -1714,6 +1714,7 @@ mod tests {
         let location = Location {
             map: "battleon".into(),
             room: None,
+            house: None,
             cell: "r2".into(),
             pad: "Left".into(),
             cells: vec!["Enter".into(), "r2".into(), "r3".into()],
@@ -2466,6 +2467,7 @@ mod tests {
             let location = Location {
                 map: "battleon".into(),
                 room: None,
+                house: None,
                 cell: "r16".into(),
                 pad: "Left".into(),
                 cells: (1..=24).map(|cell| format!("r{cell}")).collect(),

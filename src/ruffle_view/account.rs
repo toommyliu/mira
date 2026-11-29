@@ -10,6 +10,7 @@ use super::{Loading, RuffleView, script_names};
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
+    roster,
     scripting::Values,
 };
 
@@ -238,8 +239,35 @@ impl RuffleView {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.publish_status(cx);
         cx.emit(Changed);
         cx.notify();
+    }
+
+    pub(super) fn publish_status(&mut self, cx: &App) {
+        let server = match &self.status {
+            Some(Status::Online(server)) => server.clone(),
+            _ => None,
+        };
+        let status = self.bar.identity().map(|identity| roster::Status {
+            username: identity.name.clone(),
+            place: server
+                .zip(self.bar.location())
+                .map(|(server, location)| roster::Place {
+                    server,
+                    map: location.map.clone(),
+                    room: location.room,
+                    house: location.house.clone(),
+                    cell: location.cell.clone(),
+                    pad: location.pad.clone(),
+                }),
+            script: self
+                .script
+                .state(cx)
+                .filter(ScriptState::running)
+                .map(|state| state.name.into()),
+        });
+        self.seat.publish(status);
     }
 
     pub(crate) fn summary(&self, cx: &App) -> Summary {

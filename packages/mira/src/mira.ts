@@ -83,6 +83,9 @@ const settings = <A>(op: string, args: object = {}): Effect.Effect<A> =>
 const feeds = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "feeds", op, ...args });
 
+const session = <A>(op: string, args: object = {}): Effect.Effect<A> =>
+  call<A>({ domain: "session", op, ...args });
+
 const millis = (duration: Duration | undefined): number | undefined =>
   duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
 
@@ -224,7 +227,10 @@ export const Player = {
   walkTo: (x: number, y: number, options: WalkOptions = {}) =>
     player<boolean>("walkTo", { x, y, ...options }),
   rest: (options: RestOptions = {}) => player<boolean>("rest", options),
-  /** Joins the player's room and cell, wherever they are. Waits to respawn and leaves combat first. */
+  /**
+   * Joins the player's room and cell, wherever they are. Waits to respawn and leaves combat first.
+   * A character open in another tab on your server is joined directly, even in a private room.
+   */
   goToPlayer: (username: string) => player<boolean>("goToPlayer", { username }),
   /** Registrations and config last until the session closes, after scripts end. */
   boosts: {
@@ -1361,6 +1367,79 @@ export const Wait = {
     filter: EventFilter<T>,
     options: ForOptions = {},
   ): Effect.Effect<EventOf<T> | null> => waitFor(openEvents(filter), options),
+};
+
+export type SessionPlace = {
+  readonly server: string;
+  readonly map: string;
+  readonly room: number | null;
+  /** Whose house it is when `map` is `"house"`. `joinMap` can't enter a house, and `Player.goToPlayer` can. */
+  readonly house: string | null;
+  readonly cell: string;
+  readonly pad: string;
+};
+
+export type SessionStatus = {
+  readonly username: string;
+  /** The tab running this script. */
+  readonly self: boolean;
+  /** Null while the tab is offline or not in a map. */
+  readonly place: SessionPlace | null;
+  /** The name of the script the tab is running. */
+  readonly script: string | null;
+};
+
+type Watched = { readonly version: number; readonly status: SessionStatus | null };
+
+const watchSession = (username: string): Subscription<SessionStatus | null> => {
+  let after: number | null = null;
+  return {
+    next: () =>
+      Effect.suspend(() =>
+        Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
+          after = version;
+          return status;
+        }),
+      ),
+  };
+};
+
+/** See what your other tabs are doing. */
+export const Session = {
+  /** Every tab with a character, this one included. */
+  getAll: () => session<readonly SessionStatus[]>("all"),
+  /** Null when no tab is playing as `username`. */
+  get: (username: string) => session<SessionStatus | null>("get", { username }),
+  /**
+   * The first `next()` returns the current status. Each later one waits for a change and returns
+   * only the newest, skipping any in between. Null means no tab is playing as `username`.
+   *
+   * @example
+   * ```ts
+   * import { Player, Session } from "mira";
+   *
+   * export default function* () {
+   *   const leader = yield* Session.watch("Leader");
+   *   while (true) {
+   *     const place = (yield* leader.next())?.place;
+   *     if (place == null) continue;
+   *     const area = place.room === null ? place.map : `${place.map}-${place.room}`;
+   *     yield* Player.joinMap(area, { cell: place.cell, pad: place.pad });
+   *   }
+   * }
+   * ```
+   */
+  watch: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
+    Effect.sync(() => watchSession(username)),
+  /**
+   * Runs `handler` with the current status, then after each change. Changes made while it runs
+   * reach it once, as the newest status.
+   */
+  on: (
+    username: string,
+    handler: Handler<SessionStatus | null>,
+  ): Effect.Effect<void, never, Scope.Scope> =>
+    Effect.suspend(() => listen(watchSession(username).next, handler)),
 };
 
 export type Json =

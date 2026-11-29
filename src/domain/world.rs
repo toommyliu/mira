@@ -134,6 +134,7 @@ pub(crate) const PADS: [&str; 8] = [
 pub(crate) struct Location {
     pub(crate) map: String,
     pub(crate) room: Option<u32>,
+    pub(crate) house: Option<String>,
     pub(crate) cell: String,
     pub(crate) pad: String,
     pub(crate) cells: Vec<String>,
@@ -144,14 +145,29 @@ pub(crate) fn location(loader: &impl Loader) -> Result<Option<Location>, CallErr
     if !ready(loader)? {
         return Ok(None);
     }
+    let map = bridge::player::get_map(loader)?.unwrap_or_default();
     Ok(Some(Location {
-        map: bridge::player::get_map(loader)?.unwrap_or_default(),
+        house: house_owner(loader, &map)?,
+        map,
         room: room_number(loader)?,
         cell: bridge::player::get_cell(loader)?.unwrap_or_default(),
         pad: bridge::player::get_pad(loader)?.unwrap_or_default(),
         cells: cells(loader)?,
         cell_pads: cell_pads(loader)?,
     }))
+}
+
+pub(crate) const HOUSE: &str = "house";
+
+pub(crate) fn house_owner(loader: &impl Loader, map: &str) -> Result<Option<String>, CallError> {
+    if !map.eq_ignore_ascii_case(HOUSE) {
+        return Ok(None);
+    }
+    Ok(
+        bridge::flash::get_game_object(loader, "world.objHouseData.unm")?
+            .and_then(|json| serde_json::from_str::<Option<String>>(&json).ok().flatten())
+            .filter(|owner| !owner.is_empty()),
+    )
 }
 
 pub(crate) fn moves(event: &Event) -> bool {

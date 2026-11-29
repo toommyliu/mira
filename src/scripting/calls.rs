@@ -12,13 +12,14 @@ use super::{
     feeds::{self, Feeds},
     house, http, inventory, packets, player, players, quests,
     runtime::Command,
-    script, shops, skua, world,
+    script, session, shops, skua, world,
 };
 use crate::{
     army::Armies,
     automation::settings::Automation,
     bridge::{Bridge, CallError},
     domain::{CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::Library},
+    roster::Viewer,
 };
 use tokio::sync::watch;
 
@@ -55,6 +56,7 @@ pub(crate) enum Request {
     Feeds(feeds::Request),
     Http(http::Request),
     Script(script::Request),
+    Session(session::Request),
     #[serde(skip)]
     Skua(skua::Request),
 }
@@ -151,6 +153,7 @@ pub(crate) async fn answer(
     logins: Rc<Logins>,
     automation: Automation,
     armies: Armies,
+    roster: Viewer,
     counter_attacks: CounterAttacks,
     cooldown: CombatCooldown,
     profiles: watch::Receiver<Arc<Library>>,
@@ -170,6 +173,7 @@ pub(crate) async fn answer(
             &logins,
             &automation,
             &armies,
+            &roster,
             &counter_attacks,
             &cooldown,
             &profiles,
@@ -186,6 +190,7 @@ async fn serve(
     logins: &Logins,
     automation: &Automation,
     armies: &Armies,
+    roster: &Viewer,
     counter_attacks: &CounterAttacks,
     cooldown: &CombatCooldown,
     profiles: &watch::Receiver<Arc<Library>>,
@@ -222,6 +227,7 @@ async fn serve(
         Request::Feeds(request) => feeds::serve(feeds, request).await,
         Request::Http(request) => Ok(http::serve(&state.http, request).await),
         Request::Script(request) => Ok(script::serve(request).await),
+        Request::Session(request) => Ok(session::serve(roster, request).await),
         Request::Skua(request) => skua::serve(
             bridge,
             bridge.loaded(),
@@ -234,6 +240,7 @@ async fn serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
                 automation.scripts().rooms,
+                roster,
                 request,
             )
             .await
