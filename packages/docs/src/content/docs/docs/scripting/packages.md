@@ -18,6 +18,13 @@ Installed packages appear under **Packages** in **Scripts** and are stored in `~
 
 Mira checks packages for updates when it checks for its own updates. An update replaces the package with its newest version from GitHub. If an update would replace local edits, Mira asks before continuing.
 
+## Recommended packages
+
+**Install package** lists these packages under **Recommended** until you install them.
+
+- [`@mira/dailies`](/reference/packages/dailies/) runs the Elders' Blood and Wheel of Doom quests. Mira installs it on first launch.
+- [**Skua**](/docs/scripting/skua/setup/) runs Skua's C# scripts.
+
 ## Create a package
 
 A package has a `package.json` with a name and a `mira` object. Its scripts go under `scripts/`. Set `mira.requires` to the minimum Mira version when needed.
