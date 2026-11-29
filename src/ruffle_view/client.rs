@@ -2598,10 +2598,38 @@ mod tests {
                 |cx, window| {
                     let image = cx.capture_screenshot(window).unwrap();
                     let (width, height) = image.dimensions();
+                    let background = image.get_pixel(width * 3 / 4, height * 31 / 32);
                     assert_eq!(
                         image.get_pixel(width * 3 / 4, height / 32),
-                        image.get_pixel(width * 3 / 4, height * 31 / 32),
+                        background,
                         "the empty pane reaches the top of the window"
+                    );
+
+                    let scale = width as f32 / f32::from(size.width);
+                    let (stage_left, chrome_bottom) = cx.update(|cx| {
+                        let theme = cx.theme();
+                        (
+                            (f32::from(sidebar.width(theme)) * scale).round() as u32,
+                            (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        )
+                    });
+                    let (left, right, top, bottom) = image
+                        .enumerate_pixels()
+                        .filter(|&(x, y, pixel)| {
+                            x >= stage_left && y >= chrome_bottom && pixel != background
+                        })
+                        .map(|(x, y, _)| (x, x, y, y))
+                        .reduce(|(left, right, top, bottom), (x, _, y, _)| {
+                            (left.min(x), right.max(x), top.min(y), bottom.max(y))
+                        })
+                        .expect("the empty prompt is visible");
+                    let center_x = (left + right + 1) as f32 / 2.0;
+                    let center_y = (top + bottom + 1) as f32 / 2.0;
+                    let tolerance = 4.0 * scale;
+                    assert!(
+                        (center_x - (stage_left + width) as f32 / 2.0).abs() <= tolerance
+                            && (center_y - height as f32 / 2.0).abs() <= tolerance,
+                        "the empty prompt is centered in the stage, got ({center_x}, {center_y})"
                     );
                 },
             );
