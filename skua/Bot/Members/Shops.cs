@@ -52,7 +52,7 @@ public sealed class Shops : IScriptShop
 
     public void LoadArmourCustomizer() => paths.Call("openArmorCustomize");
 
-    public void LoadHairShop(int id) => throw Unsupported.Member("Shops.LoadHairShop");
+    public void LoadHairShop(int id) => game.Request("shops", "loadHairShop", new { shopId = id });
 
     public List<string> GetUnmetPurchaseRequirements(ShopItem item, int quantity = -1)
     {
