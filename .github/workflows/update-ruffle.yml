@@ -6,7 +6,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  actions: write
+  contents: write
+  pull-requests: write
 
 concurrency:
   group: update-ruffle
@@ -20,11 +22,9 @@ jobs:
       BRANCH: chore/update-ruffle
       FORK: toommyliu/ruffle
       TITLE: "chore: update the Ruffle fork to the latest desktop commit"
-      GH_TOKEN: ${{ secrets.RUFFLE_UPDATE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          token: ${{ secrets.RUFFLE_UPDATE_TOKEN }}
 
       - name: Compare the pin with the fork
         id: pin
@@ -80,3 +80,4 @@ jobs:
           else
             gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$body"
           fi
+          gh workflow run ci.yml --ref "$BRANCH"
