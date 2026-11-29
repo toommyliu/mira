@@ -682,6 +682,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn return_adds_typed_entries_to_a_list_and_starts_once_the_field_is_empty(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = scratch("entries");
+        let (cx, host, _) = host(
+            cx,
+            &folder,
+            r#"export const inputs = { maps: { type: "string", label: "Maps", multiple: true, required: true } };"#,
+            Purpose::Start,
+        );
+        let maps = text(&host, 0, cx);
+        assert!(focused(&maps, cx));
+        for typed in ["lair, battleon, lair", "  ", "yulgar"] {
+            maps.update(cx, |input, cx| input.set_text(typed, cx));
+            cx.run_until_parked();
+            press(cx, "enter");
+            assert_eq!(state(&host, cx), (true, vec![]), "{typed}");
+            assert_eq!(maps.read_with(cx, |input, _| input.text().to_owned()), "");
+        }
+        press(cx, "enter");
+        assert_eq!(state(&host, cx), (false, vec!["closed", "start"]));
+        assert_eq!(
+            host.read_with(cx, |host, _| host.started.borrow().clone()),
+            Some(values(json!({ "maps": ["lair", "battleon", "yulgar"] })))
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn escape_closes_and_keeps_what_was_saved(cx: &mut TestAppContext) {
         let folder = scratch("escape");
         fs::write(folder.join("inputs.json"), "{}").unwrap();

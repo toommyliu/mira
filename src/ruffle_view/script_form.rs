@@ -12,6 +12,10 @@ pub(super) enum Draft {
     Toggle(bool),
     Choice(Option<usize>),
     Choices(Vec<bool>),
+    Entries {
+        entries: Vec<SharedString>,
+        typing: SharedString,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +69,14 @@ fn draft_of(field: &Field, value: &Json) -> Draft {
                 .map(|option| chosen.iter().any(|item| item.as_str() == Some(option)))
                 .collect(),
         ),
+        (Kind::MultiText { .. }, Json::Array(entries)) => Draft::Entries {
+            entries: entries
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|entry| SharedString::from(entry.to_owned()))
+                .collect(),
+            typing: SharedString::default(),
+        },
         (_, Json::String(text)) => Draft::Text(text.clone().into()),
         (_, Json::Number(value)) => Draft::Text(
             value
@@ -100,6 +112,16 @@ pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> 
             check_number(parsed, *integer, *min, *max)
                 .map_err(|reason| SharedString::from(super::capitalized(&reason)))?;
             Ok(number(parsed))
+        }
+        (Kind::MultiText { required, .. }, Draft::Entries { entries, typing }) => {
+            let entries = with_entries(entries.clone(), entries.len(), typing);
+            if *required && entries.is_empty() {
+                Err("Required".into())
+            } else {
+                Ok(Json::from(
+                    entries.iter().map(SharedString::as_ref).collect::<Vec<_>>(),
+                ))
+            }
         }
         (Kind::Boolean { .. }, Draft::Toggle(on)) => Ok(Json::from(*on)),
         (Kind::Select { options, .. }, Draft::Choice(choice)) => choice
@@ -137,6 +159,20 @@ pub(super) fn values(definition: &Definition, drafts: &[FieldDraft]) -> Option<V
             Some((field.key.clone(), value(field, &draft.draft).ok()?))
         })
         .collect()
+}
+
+pub(super) fn with_entries(
+    mut entries: Vec<SharedString>,
+    mut at: usize,
+    text: &str,
+) -> Vec<SharedString> {
+    for entry in text.split(',').map(str::trim) {
+        if !entry.is_empty() && !entries.iter().any(|known| known == entry) {
+            entries.insert(at, entry.to_owned().into());
+            at += 1;
+        }
+    }
+    entries
 }
 
 fn parse_number(text: &str) -> Option<f64> {
@@ -335,6 +371,52 @@ mod tests {
             ]
         );
         assert_eq!(values(&definition, &drafts), None);
+    }
+
+    #[test]
+    fn a_list_of_text_counts_what_is_typed_and_drops_blanks_and_repeats() {
+        let definition = extract(
+            "hunt.ts",
+            Path::new("hunt.ts"),
+            r#"export const inputs = {
+              maps: { type: "string", label: "Maps", multiple: true, required: true },
+            };"#,
+        )
+        .unwrap()
+        .inputs
+        .unwrap()
+        .unwrap();
+        let field = &definition.fields()[0];
+        let entries = |entries: &[&str], typing: &str| FieldDraft {
+            draft: Draft::Entries {
+                entries: entries.iter().map(|&entry| entry.into()).collect(),
+                typing: typing.into(),
+            },
+            stale: None,
+        };
+        let fresh = drafts(&definition, &Values::new());
+        assert_eq!(fresh, vec![entries(&[], "")]);
+        assert_eq!(error(field, &fresh[0]), Some("Required".into()));
+        assert_eq!(
+            values(
+                &definition,
+                &[entries(&["lair"], " battleon, , lair,yulgar ")]
+            ),
+            Some(saved(json!({ "maps": ["lair", "battleon", "yulgar"] })))
+        );
+        assert_eq!(
+            with_entries(vec!["a".into(), "c".into()], 1, "b, c, d"),
+            ["a", "b", "d", "c"].map(SharedString::from)
+        );
+        let stale = drafts(&definition, &saved(json!({ "maps": ["lair", "lair"] })));
+        assert_eq!(
+            error(field, &stale[0]),
+            Some("Saved value [\"lair\",\"lair\"] lists \"lair\" twice".into())
+        );
+        assert_eq!(
+            rows(&definition, &saved(json!({ "maps": ["lair", "yulgar"] }))),
+            [("Maps".into(), "lair, yulgar".into())]
+        );
     }
 
     #[test]

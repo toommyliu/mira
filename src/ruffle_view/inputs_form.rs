@@ -3,12 +3,12 @@ use std::{fs, path::PathBuf, rc::Rc};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, Tone,
-    components::Empty,
+    components::{Chips, Empty},
     h_flex,
     primitives::{
         Alert, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Select, Switch,
@@ -20,7 +20,7 @@ use mira_ui::{
 use super::{
     account::file_name,
     form::{muted, note},
-    script_form::{Draft, FieldDraft, drafts, error, starting, values},
+    script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
 };
 use crate::{
     script_inputs,
@@ -162,15 +162,23 @@ impl InputsForm {
                     .collect();
                 let mut changes = Vec::new();
                 for (index, (field, draft)) in definition.fields().iter().zip(&drafts).enumerate() {
-                    let Draft::Text(text) = &draft.draft else {
-                        texts.push(None);
-                        continue;
+                    let (text, placeholder) = match &draft.draft {
+                        Draft::Text(text) => (text.clone(), None),
+                        Draft::Entries { typing, .. } => {
+                            (typing.clone(), Some("Separate entries with commas"))
+                        }
+                        Draft::Toggle(_) | Draft::Choice(_) | Draft::Choices(_) => {
+                            texts.push(None);
+                            continue;
+                        }
                     };
                     let invalid = error(field, draft).is_some();
                     let label = field.label.clone();
-                    let text = text.clone();
                     let input = cx.new(|cx| {
                         let mut input = Input::new(label, cx);
+                        if let Some(placeholder) = placeholder {
+                            input = input.placeholder(placeholder);
+                        }
                         input.set_text(text, cx);
                         input.set_invalid(invalid, cx);
                         input
@@ -180,9 +188,13 @@ impl InputsForm {
                         move |this, input, event: &InputEvent, cx| match event {
                             InputEvent::Changed => {
                                 let text = input.read(cx).text().to_owned().into();
-                                this.set_draft(index, Draft::Text(text), cx);
+                                this.typed(index, text, cx);
                             }
-                            InputEvent::Submitted => cx.emit(Submitted),
+                            InputEvent::Submitted => {
+                                if !this.add_typed(index, cx) {
+                                    cx.emit(Submitted);
+                                }
+                            }
                         },
                     ));
                     texts.push(Some(input));
@@ -291,6 +303,62 @@ impl InputsForm {
         }
     }
 
+    fn draft(&self, index: usize) -> Option<&Draft> {
+        match &self.state {
+            FormState::Fields { drafts, .. } => drafts.get(index).map(|draft| &draft.draft),
+            FormState::Broken { .. } | FormState::Plain { .. } => None,
+        }
+    }
+
+    fn typed(&mut self, index: usize, text: SharedString, cx: &mut Context<Self>) {
+        let draft = match self.draft(index) {
+            Some(Draft::Entries { entries, .. }) => Draft::Entries {
+                entries: entries.clone(),
+                typing: text,
+            },
+            _ => Draft::Text(text),
+        };
+        self.set_draft(index, draft, cx);
+    }
+
+    fn add_typed(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(Draft::Entries { entries, typing }) = self.draft(index) else {
+            return false;
+        };
+        if typing.is_empty() {
+            return false;
+        }
+        let entries = with_entries(entries.clone(), entries.len(), typing);
+        self.set_draft(
+            index,
+            Draft::Entries {
+                entries,
+                typing: SharedString::default(),
+            },
+            cx,
+        );
+        if let Some(input) = self.text(index) {
+            input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        true
+    }
+
+    fn change_entries(
+        &mut self,
+        index: usize,
+        change: impl FnOnce(&mut Vec<SharedString>),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(Draft::Entries { entries, typing }) = self.draft(index) else {
+            return false;
+        };
+        let (mut entries, typing) = (entries.clone(), typing.clone());
+        change(&mut entries);
+        let emptied = entries.is_empty();
+        self.set_draft(index, Draft::Entries { entries, typing }, cx);
+        emptied
+    }
+
     pub(super) fn set_draft(&mut self, index: usize, draft: Draft, cx: &mut Context<Self>) {
         let FormState::Fields {
             definition,
@@ -305,7 +373,7 @@ impl InputsForm {
         else {
             return;
         };
-        if matches!(draft, Draft::Text(_)) && slot.draft == draft {
+        if matches!(draft, Draft::Text(_) | Draft::Entries { .. }) && slot.draft == draft {
             return;
         }
         *slot = FieldDraft { draft, stale: None };
@@ -419,7 +487,9 @@ fn show_drafts(
     cx: &mut App,
 ) {
     for ((field, draft), input) in definition.fields().iter().zip(drafts).zip(texts) {
-        if let (Some(input), Draft::Text(text)) = (input, &draft.draft) {
+        if let (Some(input), Draft::Text(text) | Draft::Entries { typing: text, .. }) =
+            (input, &draft.draft)
+        {
             let invalid = error(field, draft).is_some();
             let text = text.clone();
             input.update(cx, |input, cx| {
@@ -508,6 +578,18 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     }
                 };
                 let label = SharedString::from(field.label.clone());
+                let chips = match (&draft.draft, &texts[index]) {
+                    (Draft::Entries { entries, .. }, Some(input)) if !entries.is_empty() => {
+                        Some(entry_chips(
+                            this.clone(),
+                            index,
+                            label.clone(),
+                            entries,
+                            input.focus_handle(cx),
+                        ))
+                    }
+                    _ => None,
+                };
                 let control = match (&field.kind, &draft.draft, &texts[index]) {
                     (Kind::Boolean { .. }, Draft::Toggle(on), _) => {
                         Switch::new(("input", index), label.clone(), *on)
@@ -606,6 +688,9 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                         }
                         (None, None) => column,
                     })
+                    .when_some(chips, |column, chips| {
+                        column.child(div().mt(layout.space(1.0)).child(chips))
+                    })
             });
     store
         .map(IntoElement::into_any_element)
@@ -632,6 +717,64 @@ pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
         .body(format!("It runs with its defaults. {reason}"))
         .into_any_element(),
     }
+}
+
+fn entry_chips(
+    form: WeakEntity<InputsForm>,
+    index: usize,
+    label: SharedString,
+    entries: &[SharedString],
+    input: FocusHandle,
+) -> Chips {
+    let shown: Rc<[SharedString]> = entries.into();
+    let change = move |at: usize, change: &dyn Fn(&mut Vec<SharedString>, usize), cx: &mut App| {
+        let Some(entry) = shown.get(at) else {
+            return false;
+        };
+        form.update(cx, |form, cx| {
+            form.change_entries(
+                index,
+                |entries| {
+                    if let Some(at) = entries.iter().position(|known| known == entry) {
+                        change(entries, at);
+                    }
+                },
+                cx,
+            )
+        })
+        .unwrap_or(false)
+    };
+    let change = Rc::new(change);
+    let (removing, editing, moving) = (change.clone(), change.clone(), change);
+    Chips::new(("input-entries", index), label, entries.iter().cloned())
+        .on_remove(move |at, window, cx| {
+            if removing(at, &|entries, at| drop(entries.remove(at)), cx) {
+                window.focus(&input, cx);
+            }
+        })
+        .on_edit(move |at, text, _, cx| {
+            if text.split(',').all(|entry| entry.trim().is_empty()) {
+                return;
+            }
+            editing(
+                at,
+                &|entries, at| {
+                    entries.remove(at);
+                    *entries = with_entries(std::mem::take(entries), at, &text);
+                },
+                cx,
+            );
+        })
+        .on_reorder(move |from, to, _, cx| {
+            moving(
+                from,
+                &|entries, from| {
+                    let entry = entries.remove(from);
+                    entries.insert(to.min(entries.len()), entry);
+                },
+                cx,
+            );
+        })
 }
 
 pub(super) fn error_steps(

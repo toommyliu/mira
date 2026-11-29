@@ -24,11 +24,12 @@ export const inputs = {
     multiple: true,
     default: ["Helm"],
   },
+  maps: { type: "string", label: "Maps", multiple: true, default: ["battleon", "yulgar"] },
 } as const satisfies Inputs;
 
 export default function* () {
   const values = Script.inputs<typeof inputs>();
-  console.log(values.name, values.count, values.loot, values.mode, values.items);
+  console.log(values.name, values.count, values.loot, values.mode, values.items, values.maps);
 }
 ```
 
@@ -36,6 +37,6 @@ export default function* () {
 
 Every input has a `label` and an optional `description`.
 
-Strings accept `required` and `default`. Numbers accept `integer`, `min`, `max`, and `default`. Booleans accept `default`.
+Strings accept `required` and `default`. Set `multiple: true` for a list of text that you type yourself, such as monster or map names, with an array default. You add entries by pressing Return, and commas separate several at once. Blank and repeated entries are dropped, and `required` asks for at least one entry. Numbers accept `integer`, `min`, `max`, and `default`. Booleans accept `default`.
 
 Select inputs require a nonempty `options` list. Set `multiple: true` for a list of selections and an array default. See [`Input`](/reference/script/#Input) for the types.
