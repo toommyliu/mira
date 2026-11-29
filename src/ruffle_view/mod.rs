@@ -841,6 +841,7 @@ impl Render for RuffleView {
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
+        let minimal = self.automation.game_settings().rendering.minimal();
         let player = div()
             .id("game")
             .role(Role::Application)
@@ -874,11 +875,8 @@ impl Render for RuffleView {
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
                 |view| view.child(loading(cx.theme(), self.loading)),
             )
-            .when(
-                self.automation.game_settings().rendering.minimal(),
-                |view| view.child(minimal_rendering(cx)),
-            )
-            .when_some(self.stats, |view, stats| {
+            .when(minimal, |view| view.child(minimal_rendering(cx)))
+            .when_some(self.stats.filter(|_| !minimal), |view, stats| {
                 view.child(stats::overlay(
                     stats,
                     &self.stats_placement,
