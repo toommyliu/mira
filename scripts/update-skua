@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+ref="${1:-master}"
+vendor=skua/vendor/Skua
+upstream=$(mktemp -d)
+trap 'rm -rf "$upstream"' EXIT
+git -C "$upstream" init -q
+git -C "$upstream" fetch -q --depth 1 https://github.com/auqw/Skua "$ref"
+rm -rf "$vendor"
+mkdir -p "$vendor"
+git -C "$upstream" archive FETCH_HEAD -- \
+    'Skua.Core.Generators/*.cs' \
+    'Skua.Core.Interfaces/*.cs' \
+    'Skua.Core.Models/*.cs' \
+    'Skua.Core.Utils/*.cs' \
+    $(sed -n 's|.*Include="\.\./vendor/Skua/\(Skua\.Core/[^"]*\)".*|\1|p' skua/Core/Skua.Core.csproj) |
+    tar -x -C "$vendor"
+git -C "$upstream" rev-parse FETCH_HEAD >"$vendor/COMMIT"
