@@ -1,2 +1,2 @@
-api/ is Skua.AS3/skua/src/skua/api from the skua/vendor/Skua submodule, unchanged. Copy it again whenever the submodule moves.
+api/ is Skua.AS3/skua/src/skua/api from Skua at skua/vendor/Skua/COMMIT, except that Skills.useSkill also checks World.hasCellUserData. Copy it again whenever scripts/update-skua moves that commit.
 Main.as and module/ModalMC.as are Mira's stand-ins for the two things api/ uses outside itself.

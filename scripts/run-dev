@@ -10,7 +10,7 @@ app="$(cd "$(dirname "$1")" && pwd)/Mira (Dev).app"
 ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$app/Contents/Resources/script-packages"
 runner="$app/Contents/Resources/skua"
 built="$app/Contents/skua-built"
-if [ ! -e "$built" ] || [ -n "$(find "$scripts/../skua" \( -name bin -o -name obj -o -name .git \) -prune -o -type f -newer "$built" -print | head -n 1)" ]; then
+if [ ! -e "$built" ] || [ -n "$(find "$scripts/../skua" \( -name bin -o -name obj \) -prune -o -type f -newer "$built" -print | head -n 1)" ]; then
     dotnet=$(command -v dotnet || "${SHELL:-/bin/zsh}" -lic 'command -v dotnet' 2>/dev/null | tail -n 1)
     if [ -x "$dotnet" ]; then
         if PATH="$(dirname "$dotnet"):$PATH" "$scripts/build-skua" "$runner"; then
