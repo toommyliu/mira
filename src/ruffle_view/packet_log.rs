@@ -1,16 +1,18 @@
 use std::{
     collections::VecDeque,
     ops::{Range, RangeInclusive},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-use gpui::SharedString;
+use gpui::{Context, SharedString, Task};
 
-use crate::{automation::packets::Captured, bridge::packets::Sender};
+use crate::{
+    automation::packets::{Captured, Inbox, MAX_BYTES, MAX_LINES, Pending},
+    bridge::packets::Sender,
+};
 
-const MAX_LINES: usize = 5_000;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
 const PREVIEW: usize = 300;
+const FRAME: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Line {
@@ -38,12 +40,45 @@ impl Line {
 
 #[derive(Default)]
 pub(crate) struct PacketLog {
+    capture: Option<(Inbox, Task<()>)>,
     lines: VecDeque<Line>,
     bytes: usize,
     dropped: u64,
 }
 
 impl PacketLog {
+    pub(crate) fn new(inbox: Inbox, cx: &mut Context<Self>) -> Self {
+        let receiver = inbox.clone();
+        let drain = cx.spawn(async move |log, cx| {
+            while let Some(batch) = receiver.recv().await {
+                if !batch.captured.is_empty()
+                    && log
+                        .update(cx, |log, cx| {
+                            log.append_pending(batch);
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(FRAME).await;
+            }
+        });
+        Self {
+            capture: Some((inbox, drain)),
+            ..Self::default()
+        }
+    }
+
+    fn append_pending(&mut self, pending: Pending) {
+        if pending.evicted > 0 {
+            // The evicted packets were newer than every line already displayed.
+            self.retire_displayed();
+            self.dropped += pending.evicted;
+        }
+        self.extend(pending.captured.into());
+    }
+
     pub(crate) fn extend(&mut self, batch: Vec<Captured>) {
         for captured in batch {
             let line = match captured {
@@ -71,6 +106,14 @@ impl PacketLog {
     }
 
     pub(crate) fn clear(&mut self) {
+        if let Some((inbox, _)) = &self.capture {
+            let pending = inbox.take();
+            self.dropped += pending.evicted + pending.captured.len() as u64;
+        }
+        self.retire_displayed();
+    }
+
+    fn retire_displayed(&mut self) {
         self.dropped += self.lines.len() as u64;
         self.lines.clear();
         self.bytes = 0;
@@ -206,6 +249,10 @@ fn preview(text: &str) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        automation::packets,
+        bridge::{Drained, Event},
+    };
 
     fn packet(from: Sender, text: impl Into<String>) -> Captured {
         Captured::Packet {
@@ -270,6 +317,45 @@ mod tests {
         assert_eq!(previews[2], format!("{}…", "é".repeat(PREVIEW)));
     }
 
+    #[gpui::test]
+    fn clearing_during_the_drain_delay_retires_unread_packets(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let (outbox, inbox) = packets::pending();
+        let log = cx.new(|cx| PacketLog::new(inbox, cx));
+        let send = |text: &str| {
+            let drained = Drained {
+                events: vec![Event::SmartFoxDebug {
+                    line: format!("[ RECEIVED ]: {text}"),
+                }],
+                lagged: false,
+            };
+            outbox.send(&drained, SystemTime::UNIX_EPOCH);
+        };
+
+        send("visible");
+        cx.run_until_parked();
+        log.read_with(cx, |log, _| assert_eq!(texts(log), ["visible"]));
+        send("unread");
+        log.update(cx, |log, _| log.clear());
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        log.read_with(cx, |log, _| assert_eq!((log.len(), log.dropped()), (0, 2)));
+
+        send("next");
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        log.read_with(cx, |log, _| {
+            assert_eq!(texts(log), ["next"]);
+            assert!(log.line(2).is_some());
+        });
+        send(&"x".repeat(MAX_BYTES + 1));
+        send("after oversize");
+        log.update(cx, |log, _| log.clear());
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        log.read_with(cx, |log, _| assert_eq!((log.len(), log.dropped()), (0, 5)));
+    }
+
     #[test]
     fn clearing_keeps_counting_dropped_lines() {
         let mut log = PacketLog::default();
@@ -281,6 +367,87 @@ mod tests {
         ]);
         log.clear();
         assert_eq!((log.len(), log.dropped()), (0, 2));
+    }
+
+    #[tokio::test]
+    async fn a_backlog_drained_late_shows_the_same_lines_as_one_drained_as_it_arrived() {
+        let received = |text: String| Event::SmartFoxDebug {
+            line: format!("[ RECEIVED ]: {text}"),
+        };
+        let small = |range: Range<usize>| range.map(|n| received(format!("%xt%n%-1%{n}%")));
+        let chunks = [
+            Drained {
+                events: small(0..4_000).collect(),
+                lagged: false,
+            },
+            Drained {
+                events: small(4_000..6_000).collect(),
+                lagged: true,
+            },
+            Drained {
+                events: vec![received("x".repeat(MAX_BYTES + 1))],
+                lagged: false,
+            },
+            Drained {
+                events: small(6_000..6_050).collect(),
+                lagged: true,
+            },
+            Drained {
+                events: (0..3_000)
+                    .map(|n| received(format!("{n:06}{}\n{}", "x".repeat(400), "y".repeat(3_689))))
+                    .collect(),
+                lagged: false,
+            },
+            Drained {
+                events: small(6_050..11_040).collect(),
+                lagged: true,
+            },
+        ];
+
+        let (outbox, inbox) = packets::pending();
+        let mut live = PacketLog::default();
+        for chunk in &chunks {
+            outbox.send(chunk, SystemTime::UNIX_EPOCH);
+            live.append_pending(inbox.recv().await.unwrap());
+        }
+        let mut late = PacketLog::default();
+        for chunk in &chunks {
+            outbox.send(chunk, SystemTime::UNIX_EPOCH);
+        }
+        late.append_pending(inbox.recv().await.unwrap());
+
+        assert!(live.lines().any(|line| matches!(line, Line::Lost { .. })));
+        let received = chunks
+            .iter()
+            .map(|chunk| chunk.events.len() + usize::from(chunk.lagged))
+            .sum::<usize>();
+        assert_eq!(live.dropped() + live.len() as u64, received as u64);
+        assert_eq!(late.dropped(), live.dropped());
+        assert_eq!(
+            late.lines().collect::<Vec<_>>(),
+            live.lines().collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_eviction_retires_previous_log_rows_and_their_ids() {
+        let (outbox, inbox) = packets::pending();
+        let mut log = PacketLog::default();
+        log.extend(vec![packet(Sender::Client, "existing")]);
+        for text in ["x".repeat(MAX_BYTES + 1), "newest".to_owned()] {
+            let drained = Drained {
+                lagged: false,
+                events: vec![Event::SmartFoxDebug {
+                    line: format!("[ RECEIVED ]: {text}"),
+                }],
+            };
+            outbox.send(&drained, SystemTime::UNIX_EPOCH);
+        }
+        log.append_pending(inbox.recv().await.unwrap());
+        assert_eq!(texts(&log), ["newest"]);
+        assert_eq!(log.dropped(), 2);
+        assert!(log.line(0).is_none());
+        assert!(log.line(2).is_some());
     }
 
     #[test]

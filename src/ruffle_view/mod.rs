@@ -187,6 +187,7 @@ impl RuffleView {
         let mut native = NativeView::attach(window)?;
         let (failed, failures) = async_channel::bounded(1);
         let (outputs_tx, outputs) = async_channel::unbounded();
+        let (captured_tx, captured) = crate::automation::packets::pending();
         let (stats_tx, mut stats) = tokio::sync::watch::channel(None);
         let automation = Automation::default();
         let seat = roster.seat();
@@ -200,6 +201,7 @@ impl RuffleView {
             device,
             failed,
             outputs_tx,
+            captured_tx,
             stats_tx,
             Automation::clone(&automation),
             extras.watch(),
@@ -266,23 +268,13 @@ impl RuffleView {
                 }
             })
             .detach();
+            let packets = cx.new(|cx| packet_log::PacketLog::new(captured, cx));
             cx.spawn_in(window, async move |this, cx| {
                 while let Ok(output) = outputs.recv().await {
                     let menu = match output {
                         Output::Menu(menu) => menu,
                         Output::Beep => {
                             objc2_app_kit::NSBeep();
-                            continue;
-                        }
-                        Output::Packets(batch) => {
-                            let Ok(log) = this.read_with(cx, |this: &Self, _| this.packets.clone())
-                            else {
-                                break;
-                            };
-                            log.update(cx, |log, cx| {
-                                log.extend(batch);
-                                cx.notify();
-                            });
                             continue;
                         }
                         Output::Link(url) => {
@@ -523,7 +515,7 @@ impl RuffleView {
                 marked: None,
                 modifiers: Default::default(),
                 automation,
-                packets: cx.new(|_| packet_log::PacketLog::default()),
+                packets,
                 settings_account: None,
                 extras,
                 auto_relogin: auto_relogin::Phase::Off,
