@@ -3,13 +3,14 @@ package mira.ui {
   import flash.display.DisplayObjectContainer;
   import flash.display.Stage;
   import flash.events.Event;
+  import flash.utils.Dictionary;
 
   import mira.Main;
 
   public class MusicButton {
     private static const NAME:String = "btnSong";
 
-    private static var hidden:DisplayObject;
+    private static var hidden:Dictionary = new Dictionary(true);
 
     public static function setEnabled(enabled:Boolean):void {
       var stage:Stage = Main.getInstance().getStage();
@@ -20,10 +21,10 @@ package mira.ui {
       }
 
       stage.removeEventListener(Event.ADDED, onAdded);
-      if (hidden != null) {
-        hidden.visible = true;
-        hidden = null;
+      for (var button:Object in hidden) {
+        DisplayObject(button).visible = true;
       }
+      hidden = new Dictionary(true);
     }
 
     private static function onAdded(event:Event):void {
@@ -48,7 +49,7 @@ package mira.ui {
 
     private static function hide(button:DisplayObject):void {
       button.visible = false;
-      hidden = button;
+      hidden[button] = true;
     }
   }
 }
