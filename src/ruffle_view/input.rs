@@ -1,9 +1,8 @@
 use crate::ruffle::view::{
     Key, KeyCode, Modifiers, MouseButton, NamedKey, Point, StageFit, ViewEvent, Viewport,
-    WheelDelta,
 };
 use gpui::{Bounds, Keystroke, Pixels, ScrollDelta, px, size};
-use ruffle_core::StageAlign;
+use ruffle_core::{StageAlign, events::MouseWheelDelta};
 
 #[derive(Default)]
 pub(super) struct Mouse {
@@ -182,10 +181,12 @@ pub(super) fn point(position: gpui::Point<Pixels>, origin: gpui::Point<Pixels>) 
     }
 }
 
-pub(super) fn wheel(delta: ScrollDelta) -> WheelDelta {
+pub(super) fn wheel(delta: ScrollDelta, scale: f32) -> MouseWheelDelta {
     match delta {
-        ScrollDelta::Lines(lines) => WheelDelta::Lines(lines.y),
-        ScrollDelta::Pixels(pixels) => WheelDelta::Pixels(pixels.y.into()),
+        ScrollDelta::Lines(lines) => MouseWheelDelta::Lines(lines.y.into()),
+        ScrollDelta::Pixels(pixels) => {
+            MouseWheelDelta::Pixels(f64::from(f32::from(pixels.y)) * f64::from(scale))
+        }
     }
 }
 
@@ -306,6 +307,24 @@ mod tests {
             size(px(1232.0), px(860.0)),
         );
         assert_eq!(stage_bounds(area, None, 2.0), area);
+    }
+
+    #[test]
+    fn expanding_a_tile_preserves_trackpad_scroll_distance() {
+        use crate::ruffle::view::{Effect, translate};
+        let tile = Viewport::new(200., 140., 2.).unwrap();
+        let full = Viewport::new(800., 400., 2.).unwrap();
+        for viewport in [tile, full.displayed_in(tile)] {
+            let scroll = ScrollDelta::Pixels(gpui::point(px(0.), px(6.)));
+            let mut effects = Vec::new();
+            translate(ViewEvent::Wheel(wheel(scroll, 2.)), viewport, &mut effects);
+            let [Effect::Event(ruffle_core::PlayerEvent::MouseWheel { delta })] =
+                effects.as_slice()
+            else {
+                panic!("expected one scroll event");
+            };
+            assert_eq!(*delta, MouseWheelDelta::Pixels(12.0));
+        }
     }
 
     #[test]

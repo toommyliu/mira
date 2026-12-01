@@ -1,9 +1,6 @@
-use std::{
-    ptr::NonNull,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use crate::ruffle::Surface;
+use crate::ruffle::{PlayerLayer, Surface};
 use gpui::{Bounds, Pixels, Window};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -36,7 +33,7 @@ pub enum Error {
 pub(super) struct NativeView {
     view: Retained<NSView>,
     input_view: Retained<NSView>,
-    layer: Retained<CAMetalLayer>,
+    layer: Retained<PlayerLayer>,
     geometry: Option<(NSRect, f32)>,
     frame_clock: Option<Retained<CADisplayLink>>,
     occlusion_observer: Option<Retained<Callback>>,
@@ -68,15 +65,45 @@ fn is_visible(window: &NSWindow) -> bool {
         .contains(NSWindowOcclusionState::Visible)
 }
 
-// GPUI presents `displayLayer:` frames in the same CATransaction as our layer changes.
+fn gpui_metal_layer(window: &Window) -> Option<Retained<CAMetalLayer>> {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    unsafe { handle.ns_view.cast::<NSView>().as_ref() }
+        .layer()?
+        .downcast()
+        .ok()
+}
+
 pub(super) fn present_next_frame_with_players(window: &Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    unsafe { handle.ns_view.cast::<NSView>().as_ref() }.setNeedsDisplay(true);
+    if let Some(layer) = gpui_metal_layer(window) {
+        layer.setNeedsDisplay();
+    }
+}
+
+// GPUI's displayLayer: draws in the current transaction. A display-link callback can arrive first.
+pub(super) fn presents_with_players(window: &Window) -> bool {
+    gpui_metal_layer(window).is_none_or(|layer| layer.presentsWithTransaction())
+}
+
+// A player thread can commit its Metal drawable while the main thread lays out the window.
+pub(super) fn apply_layout(update: impl FnOnce()) {
+    struct LayoutTransaction;
+    impl Drop for LayoutTransaction {
+        fn drop(&mut self) {
+            // SAFETY: The transaction and recursive lock both belong to this thread.
+            unsafe { CATransaction::unlock() };
+            CATransaction::commit();
+        }
+    }
+
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    // SAFETY: The guard releases the lock before returning or unwinding.
+    unsafe { CATransaction::lock() };
+    let _transaction = LayoutTransaction;
+    update();
 }
 
 impl NativeView {
@@ -92,7 +119,7 @@ impl NativeView {
             window.setBackgroundColor(Some(&NSColor::blackColor()));
         }
         let mtm = MainThreadMarker::new().unwrap();
-        let layer = CAMetalLayer::new();
+        let layer = PlayerLayer::new();
         layer.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
         layer.setOpaque(true);
         // Until the player draws at a new size, Core Animation scales the previous frame into the layer's bounds.
@@ -174,7 +201,9 @@ impl NativeView {
     }
 
     pub(super) fn surface(&self) -> Surface {
-        unsafe { Surface::from_metal_layer(NonNull::from(&*self.layer).cast()) }
+        Surface {
+            layer: self.layer.clone(),
+        }
     }
 
     pub(super) fn menu_views(&self) -> (Retained<NSView>, Retained<NSView>) {
@@ -211,5 +240,55 @@ impl Drop for NativeView {
             unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
         }
         self.view.removeFromSuperview();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Barrier, thread};
+
+    #[test]
+    fn a_player_thread_sees_the_bounds_and_neighbor_visibility_change_together() {
+        let player = PlayerLayer::new();
+        let neighbor = PlayerLayer::new();
+        let surfaces = [
+            Surface {
+                layer: player.clone(),
+            },
+            Surface {
+                layer: neighbor.clone(),
+            },
+        ];
+        let step = Barrier::new(2);
+        thread::scope(|scope| {
+            let step = &step;
+            let observer = scope.spawn(move || {
+                let [player, neighbor] = &surfaces;
+                let mut mixed = 0;
+                for _ in 0..128 {
+                    step.wait();
+                    // Sample one coherent layer-tree state, as a transaction commit does.
+                    unsafe { CATransaction::lock() };
+                    let expanded = player.layer.bounds().size.width == 320.;
+                    mixed += usize::from(expanded != neighbor.layer.isHidden());
+                    unsafe { CATransaction::unlock() };
+                    step.wait();
+                }
+                mixed
+            });
+            for i in 0..128 {
+                let expanded = i % 2 == 0;
+                let width = if expanded { 320. } else { 160. };
+                apply_layout(|| {
+                    player.setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(width, 90.)));
+                    step.wait();
+                    thread::yield_now();
+                    neighbor.setHidden(expanded);
+                });
+                step.wait();
+            }
+            assert_eq!(observer.join().unwrap(), 0, "a partial layout was visible");
+        });
     }
 }

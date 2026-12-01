@@ -51,7 +51,7 @@ use crate::{
         Msg, Output, Runtime,
         context_menu::MenuSelection,
         extras,
-        view::{Edit, StageFit, ViewEvent},
+        view::{Edit, StageFit, ViewEvent, Viewport},
     },
 };
 use gpui::{
@@ -146,6 +146,8 @@ pub struct RuffleView {
     stats: Option<crate::ruffle::stats::Report>,
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
+    layout_pending: bool,
+    expansion: Option<(Viewport, async_channel::Receiver<()>)>,
     stage: Option<StageFit>,
     native: NativeView,
     focus: FocusHandle,
@@ -510,6 +512,8 @@ impl RuffleView {
                 stats: None,
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
+                layout_pending: false,
+                expansion: None,
                 stage: None,
                 native,
                 focus,
@@ -543,11 +547,22 @@ impl RuffleView {
     }
 
     fn present(&mut self, tiled: bool, active: bool, window: &Window, cx: &mut Context<Self>) {
-        self.native.set_shown(tiled || active);
+        self.end_expansion();
+        self.layout_pending = true;
         self.tiled = tiled;
         self.selected = active;
         self.throttle(window);
         cx.notify();
+    }
+
+    fn present_layout(&mut self, window: &Window) {
+        self.layout_pending = false;
+        let shown = self.selected || self.tiled;
+        if shown {
+            self.native
+                .set_frame(self.player_bounds, window.scale_factor());
+        }
+        self.native.set_shown(shown);
     }
 
     fn throttle(&self, window: &Window) {
@@ -562,13 +577,56 @@ impl RuffleView {
         ));
     }
 
+    fn single_viewport(&self, area: Bounds<Pixels>, scale: f32) -> Option<Viewport> {
+        input::viewport(input::stage_bounds(area, self.stage, scale), scale)
+    }
+
+    fn prepare_expansion(
+        &mut self,
+        area: Bounds<Pixels>,
+        scale: f32,
+    ) -> Option<async_channel::Receiver<()>> {
+        let tile = input::viewport(self.player_bounds, scale)?;
+        let target = self.single_viewport(area, scale)?;
+        if self
+            .expansion
+            .as_ref()
+            .is_some_and(|(ready, _)| *ready == target)
+            || (target == tile && self.expansion.is_none())
+            || self.error.is_some()
+            || self.minimal()
+            || !matches!(self.loading, Loading::Done)
+        {
+            return None;
+        }
+        let frame = self.session.prepare_frame(target.displayed_in(tile));
+        self.expansion = Some((target, frame.clone()));
+        Some(frame)
+    }
+
+    fn end_expansion(&mut self) {
+        if let Some((_, frame)) = self.expansion.take() {
+            frame.close();
+        }
+    }
+
+    fn minimal(&self) -> bool {
+        self.online() && self.automation.game_settings().rendering.minimal()
+    }
+
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
         let scale = window.scale_factor();
         let bounds = input::stage_bounds(area, self.stage, scale);
         self.player_bounds = bounds;
-        self.native.set_frame(bounds, scale);
+        if !self.layout_pending {
+            self.native.set_frame(bounds, scale);
+        }
         if let Some(viewport) = input::viewport(bounds, scale) {
-            self.session.resize(viewport);
+            self.session.resize(
+                self.expansion
+                    .as_ref()
+                    .map_or(viewport, |(target, _)| target.displayed_in(viewport)),
+            );
         }
         bounds
     }
@@ -764,8 +822,10 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
             this.update(cx, |this, _| {
-                this.session
-                    .send(ViewEvent::Wheel(input::wheel(event.delta)))
+                this.session.send(ViewEvent::Wheel(input::wheel(
+                    event.delta,
+                    window.scale_factor(),
+                )))
             });
         }
     });
@@ -873,7 +933,10 @@ impl Render for RuffleView {
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
-        let minimal = self.online() && self.automation.game_settings().rendering.minimal();
+        let minimal = self.minimal();
+        if minimal || self.error.is_some() {
+            self.end_expansion();
+        }
         let inactive_tile = self.tiled && !self.selected;
         let player = div()
             .id("game")

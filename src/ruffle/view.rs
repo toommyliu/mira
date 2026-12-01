@@ -7,7 +7,6 @@ use ruffle_core::{PlayerEvent, StageAlign, ViewportDimensions};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
-    Resized(Viewport),
     MouseMove(Point),
     MouseDown {
         at: Point,
@@ -19,7 +18,7 @@ pub enum ViewEvent {
         button: MouseButton,
     },
     MouseLeave,
-    Wheel(WheelDelta),
+    Wheel(MouseWheelDelta),
     KeyDown(Key),
     KeyUp(Key),
     Edit(Edit),
@@ -35,6 +34,8 @@ pub struct Viewport {
     width: NonZeroU32,
     height: NonZeroU32,
     scale: f64,
+    input_scale: f64,
+    input_offset: (f64, f64),
 }
 
 impl Viewport {
@@ -52,6 +53,8 @@ impl Viewport {
             width,
             height,
             scale: scale.into(),
+            input_scale: scale.into(),
+            input_offset: (0.0, 0.0),
         })
     }
 
@@ -65,6 +68,31 @@ impl Viewport {
 
     pub(crate) fn scale(self) -> f64 {
         self.scale
+    }
+
+    pub(crate) fn displayed_in(mut self, tile: Viewport) -> Self {
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        let tile_width = f64::from(tile.width());
+        let tile_height = f64::from(tile.height());
+        let fit = (width / tile_width).max(height / tile_height);
+        self.input_scale = tile.scale * fit;
+        self.input_offset = (
+            (width - tile_width * fit) / 2.0,
+            (height - tile_height * fit) / 2.0,
+        );
+        self
+    }
+
+    pub(super) fn view_point(self, x: f64, y: f64) -> Point {
+        Point {
+            x: ((x - self.input_offset.0) / self.input_scale) as f32,
+            y: ((y - self.input_offset.1) / self.input_scale) as f32,
+        }
+    }
+
+    pub(super) fn same_render_size(self, other: Viewport) -> bool {
+        self.width == other.width && self.height == other.height && self.scale == other.scale
     }
 
     pub(crate) fn dimensions(self) -> ViewportDimensions {
@@ -95,12 +123,6 @@ pub enum MouseButton {
     Right,
     Middle,
     Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WheelDelta {
-    Lines(f32),
-    Pixels(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +204,6 @@ pub enum Ime {
 #[derive(Debug)]
 pub(crate) enum Effect {
     Event(PlayerEvent),
-    Resize(Viewport),
     MouseInStage(bool),
     Visible(bool),
     Throttle(Option<Duration>),
@@ -227,7 +248,8 @@ impl Edit {
 
 pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effect>) {
     use PlayerEvent as Event;
-    let scale = viewport.scale();
+    let x = |at: Point| f64::from(at.x) * viewport.input_scale + viewport.input_offset.0;
+    let y = |at: Point| f64::from(at.y) * viewport.input_scale + viewport.input_offset.1;
     let button = |button| match button {
         MouseButton::Left => ruffle_core::events::MouseButton::Left,
         MouseButton::Right => ruffle_core::events::MouseButton::Right,
@@ -235,10 +257,6 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
         MouseButton::Other => ruffle_core::events::MouseButton::Unknown,
     };
     let event = match event {
-        ViewEvent::Resized(viewport) => {
-            out.push(Effect::Resize(viewport));
-            return;
-        }
         ViewEvent::Visible(visible) => {
             out.push(Effect::Visible(visible));
             return;
@@ -249,18 +267,15 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
         }
         ViewEvent::MouseMove(at) => {
             out.push(Effect::MouseInStage(true));
-            Event::MouseMove {
-                x: f64::from(at.x) * scale,
-                y: f64::from(at.y) * scale,
-            }
+            Event::MouseMove { x: x(at), y: y(at) }
         }
         ViewEvent::MouseDown {
             at,
             button: pressed,
             clicks,
         } => Event::MouseDown {
-            x: f64::from(at.x) * scale,
-            y: f64::from(at.y) * scale,
+            x: x(at),
+            y: y(at),
             button: button(pressed),
             index: Some(clicks.saturating_sub(1)),
         },
@@ -268,20 +283,15 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
             at,
             button: released,
         } => Event::MouseUp {
-            x: f64::from(at.x) * scale,
-            y: f64::from(at.y) * scale,
+            x: x(at),
+            y: y(at),
             button: button(released),
         },
         ViewEvent::MouseLeave => {
             out.push(Effect::MouseInStage(false));
             Event::MouseLeave
         }
-        ViewEvent::Wheel(delta) => Event::MouseWheel {
-            delta: match delta {
-                WheelDelta::Lines(n) => MouseWheelDelta::Lines(n.into()),
-                WheelDelta::Pixels(n) => MouseWheelDelta::Pixels(f64::from(n) * scale),
-            },
-        },
+        ViewEvent::Wheel(delta) => Event::MouseWheel { delta },
         ViewEvent::KeyDown(key) => {
             out.push(Effect::Event(Event::KeyDown {
                 key: descriptor(key),
@@ -680,6 +690,29 @@ mod tests {
             let key = Key { code, modifiers };
             assert_eq!(format!("{:?}", text_control(key)), expected, "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_click_on_the_letterboxed_tile_lands_at_the_same_place_in_the_prepared_frame() {
+        let full = Viewport::new(800.0, 400.0, 2.0).unwrap();
+        let tile = Viewport::new(200.0, 140.0, 2.0).unwrap();
+        let viewport = full.displayed_in(tile);
+        let at = Point { x: 50.0, y: 45.0 };
+        let mut effects = Vec::new();
+        translate(
+            ViewEvent::MouseDown {
+                at,
+                button: MouseButton::Right,
+                clicks: 1,
+            },
+            viewport,
+            &mut effects,
+        );
+        let [Effect::Event(PlayerEvent::MouseDown { x, y, .. })] = effects.as_slice() else {
+            panic!("expected a mouse press");
+        };
+        assert_eq!((*x, *y), (400.0, 200.0));
+        assert_eq!(viewport.view_point(*x, *y), at);
     }
 
     #[test]
