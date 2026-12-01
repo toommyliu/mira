@@ -331,7 +331,7 @@ async fn attempt_once(
         Ok(()) => Ok(()),
         Err(
             error @ (ConnectError::Refused {
-                refusal: Refusal::Full,
+                refusal: Refusal::Full | Refusal::Offline,
                 ..
             }
             | ConnectError::PlayerUnready),
@@ -856,29 +856,31 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_full_server_is_retried_after_logging_out() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(Settings {
-                    delay_seconds: 0,
-                    ..enabled()
-                });
-                running.world.connect();
-                after(1).await;
-                running
-                    .world
-                    .game
-                    .borrow_mut()
-                    .refusals
-                    .insert("Twilly".into(), vec![("full", "server is full")]);
-                running.world.lose_connection();
-                after(60).await;
-                let game = running.world.game.borrow();
-                assert_eq!(game.connects, ["Twilly", "Twilly"]);
-                assert!(game.logouts >= 1);
-                assert!(game.connected);
-            })
-            .await;
+    async fn a_full_or_offline_server_is_retried_with_a_fresh_list() {
+        for refusal in [("full", "server is full"), ("offline", "server is offline")] {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(Settings {
+                        delay_seconds: 0,
+                        ..enabled()
+                    });
+                    running.world.connect();
+                    after(1).await;
+                    running
+                        .world
+                        .game
+                        .borrow_mut()
+                        .refusals
+                        .insert("Twilly".into(), vec![refusal]);
+                    running.world.lose_connection();
+                    after(60).await;
+                    let game = running.world.game.borrow();
+                    assert_eq!(game.connects, ["Twilly", "Twilly"], "{refusal:?}");
+                    assert_eq!(game.logins.len(), 2, "{refusal:?}");
+                    assert!(game.connected, "{refusal:?}");
+                })
+                .await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
