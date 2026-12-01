@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    POLL, State, WarningLine, arrive, combat,
+    POLL, State, WarningLine, arrive, bank, combat,
     inventory::{self, ItemQuery, Row},
     players, poll, wait_for_action, wait_until_ready, world,
 };
@@ -21,7 +21,7 @@ const RESPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const OUTFIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CELL: &str = "Enter";
 const DEFAULT_PAD: &str = "Spawn";
-const OUTFIT_SLOTS: [&str; 8] = ["Weapon", "ar", "ba", "co", "he", "mi", "pe", "None"];
+const OUTFIT_SLOTS: [&str; 9] = ["Weapon", "ar", "ba", "co", "he", "mi", "pe", "am", "None"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -483,6 +483,7 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
 
 pub(crate) async fn equip_outfit(
     loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     name: &str,
     keep_colors: Option<bool>,
 ) -> Result<bool, CallError> {
@@ -497,6 +498,14 @@ pub(crate) async fn equip_outfit(
         .iter()
         .filter_map(|slot| outfit.positive(slot))
         .collect();
+    for id in &items {
+        let item = ItemQuery::ItemId { item_id: *id };
+        if inventory::item(loader, &item)?.is_none()
+            && !bank::withdraw(loader, &subscribe, &item).await?
+        {
+            return Ok(false);
+        }
+    }
     if !wait_for_action(loader, GameAction::EquipLoadout).await?
         || !bridge::outfits::equip(loader, name, keep_colors)?
     {
@@ -511,7 +520,10 @@ pub(crate) async fn equip_outfit(
         Ok(Some(()))
     })
     .await?;
-    Ok(equipped.is_some())
+    if equipped.is_none() {
+        return Ok(false);
+    }
+    wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
 }
 
 fn equipped(loader: &impl Loader, id: i32) -> Result<bool, CallError> {

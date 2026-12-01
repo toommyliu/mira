@@ -195,7 +195,7 @@ pub(super) async fn serve(
             json!(domain::player::rest(loader, until_full.unwrap_or(false)).await?)
         }
         Request::EquipOutfit { name, keep_colors } => {
-            json!(domain::player::equip_outfit(loader, &name, keep_colors).await?)
+            json!(domain::player::equip_outfit(loader, &subscribe, &name, keep_colors).await?)
         }
         Request::WearOutfit { name, keep_colors } => {
             json!(
@@ -630,41 +630,99 @@ mod tests {
 
     struct Wardrobe {
         equipped: Vec<f64>,
-        sent: Vec<Vec<Value>>,
+        sent: Vec<(&'static str, Vec<Value>)>,
         lands_after: u32,
         consumable_in: Option<u32>,
+        away: Vec<f64>,
+        bank: Vec<f64>,
+        withdrawn: Vec<f64>,
     }
 
-    fn dresser(outfit: Value, lands_after: u32) -> (FakeLoader, Rc<RefCell<Wardrobe>>) {
+    fn dresser(
+        outfit: Value,
+        lands_after: u32,
+        away: &[f64],
+        bank: &[f64],
+    ) -> (FakeLoader, Rc<RefCell<Wardrobe>>, Rc<Events>) {
+        let events = Rc::new(Events::default());
         let state = Rc::new(RefCell::new(Wardrobe {
             equipped: vec![50741.0],
             sent: Vec::new(),
             lands_after,
             consumable_in: None,
+            away: away.to_vec(),
+            bank: bank.to_vec(),
+            withdrawn: Vec::new(),
         }));
         let seen = state.clone();
+        let publisher = events.clone();
         let loader = FakeLoader::new(move |callback, args| {
             let mut wardrobe = seen.borrow_mut();
+            let id = |args: &[Value]| {
+                let Value::Object(selector) = &args[0] else {
+                    panic!("{callback} needs a selector: {args:?}");
+                };
+                let Some(Value::Number(id)) = selector.get("itemId") else {
+                    panic!("the selector names an item: {selector:?}");
+                };
+                *id
+            };
             Ok(match callback {
                 "auth.isLoggedIn"
                 | "world.isLoaded"
                 | "world.isActionAvailable"
-                | "player.isLoaded" => Value::Bool(true),
+                | "player.isLoaded"
+                | "bank.isLoaded" => Value::Bool(true),
                 "outfits.get" => outfit.clone(),
                 "outfits.equip" => {
-                    wardrobe.sent.push(args.to_vec());
+                    wardrobe.sent.push(("equip", args.to_vec()));
+                    Value::Bool(true)
+                }
+                "outfits.wear" => {
+                    wardrobe.sent.push(("wear", args.to_vec()));
+                    publisher.publish(&Event::ExtensionResponse {
+                        packet: json!({ "type": "json", "dataObj": {
+                            "cmd": "wearLoadout", "uid": 1, "success": true, "msg": ""
+                        }})
+                        .to_string()
+                        .into(),
+                    });
+                    Value::Bool(true)
+                }
+                "player.getUserId" => Value::Number(1.0),
+                "bank.getItem" => {
+                    let id = id(args);
+                    if wardrobe.bank.contains(&id) {
+                        object(&[
+                            ("itemId", Value::Number(id)),
+                            ("name", Value::String("Banked".into())),
+                        ])
+                    } else {
+                        Value::Null
+                    }
+                }
+                "bank.withdraw" => {
+                    let id = id(args);
+                    wardrobe.bank.retain(|banked| *banked != id);
+                    wardrobe.away.retain(|away| *away != id);
+                    wardrobe.withdrawn.push(id);
+                    publisher.publish(&Event::ExtensionResponse {
+                        packet: json!({ "type": "json", "dataObj": { "cmd": "bankToInv", "ItemID": id } })
+                            .to_string()
+                            .into(),
+                    });
                     Value::Bool(true)
                 }
                 "inventory.getItem" => {
-                    let Value::Object(selector) = &args[0] else {
-                        panic!("getItem needs a selector: {args:?}");
-                    };
-                    let Some(Value::Number(id)) = selector.get("itemId") else {
-                        panic!("the selector names an item: {selector:?}");
-                    };
+                    let id = &id(args);
+                    if wardrobe.away.contains(id) {
+                        return Ok(Value::Null);
+                    }
                     if !wardrobe.sent.is_empty() {
                         if wardrobe.lands_after == 0 && wardrobe.consumable_in.is_none() {
+                            let withdrawn = wardrobe.withdrawn.clone();
                             wardrobe.equipped.extend([7.0, 12.0]);
+                            wardrobe.equipped.extend(withdrawn);
                             wardrobe.consumable_in = Some(3);
                         }
                         wardrobe.lands_after = wardrobe.lands_after.saturating_sub(1);
@@ -688,7 +746,21 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         });
-        (loader, state)
+        (loader, state, events)
+    }
+
+    async fn dress(loader: &FakeLoader, events: &Events) -> Reply {
+        serve(
+            loader,
+            |wants| events.subscribe(wants),
+            Rooms::Public,
+            &Roster::default().seat().viewer(),
+            Request::EquipOutfit {
+                name: "Farming".into(),
+                keep_colors: Some(true),
+            },
+        )
+        .await
     }
 
     fn farming_outfit() -> Value {
@@ -703,24 +775,43 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn equipping_an_outfit_waits_until_its_items_are_equipped() {
-        let equip = || Request::EquipOutfit {
-            name: "Farming".into(),
-            keep_colors: Some(true),
-        };
-        let (loader, wardrobe) = dresser(farming_outfit(), 4);
-        assert_eq!(ask(&loader, equip()).await, Ok(json!(true)));
+    async fn equipping_an_outfit_equips_its_items_then_shows_its_look() {
+        let (loader, wardrobe, events) = dresser(farming_outfit(), 4, &[], &[]);
+        assert_eq!(dress(&loader, &events).await, Ok(json!(true)));
+        let farming = vec![Value::String("Farming".into()), Value::Bool(true)];
         assert_eq!(
             wardrobe.borrow().sent,
-            [vec![Value::String("Farming".into()), Value::Bool(true)]]
+            [("equip", farming.clone()), ("wear", farming)]
         );
         assert!(wardrobe.borrow().equipped.contains(&20.0));
 
-        let (loader, _) = dresser(farming_outfit(), u32::MAX);
-        assert_eq!(ask(&loader, equip()).await, Ok(json!(false)));
+        let (loader, _, events) = dresser(farming_outfit(), u32::MAX, &[], &[]);
+        assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
+        assert_eq!(loader.count("outfits.wear"), 0);
 
-        let (loader, wardrobe) = dresser(Value::Null, 0);
-        assert_eq!(ask(&loader, equip()).await, Ok(json!(false)));
+        let (loader, wardrobe, events) = dresser(Value::Null, 0, &[], &[]);
+        assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
+        assert!(wardrobe.borrow().sent.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn equipping_an_outfit_takes_its_items_out_of_the_bank() {
+        let necklace = || {
+            let Value::Object(mut outfit) = farming_outfit() else {
+                unreachable!();
+            };
+            outfit.insert("am".into(), Value::Number(30.0));
+            Value::Object(outfit)
+        };
+
+        let (loader, wardrobe, events) = dresser(necklace(), 4, &[30.0], &[30.0]);
+        assert_eq!(dress(&loader, &events).await, Ok(json!(true)));
+        assert_eq!(wardrobe.borrow().withdrawn, [30.0]);
+        assert!(wardrobe.borrow().equipped.contains(&30.0));
+        assert_eq!(loader.count("outfits.equip"), 1);
+
+        let (loader, wardrobe, events) = dresser(necklace(), 4, &[30.0], &[]);
+        assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
         assert!(wardrobe.borrow().sent.is_empty());
     }
 
