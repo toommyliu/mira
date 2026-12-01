@@ -249,8 +249,13 @@ export const Player = {
   },
   outfits: {
     getNames: () => player<readonly string[]>("outfits"),
+    /**
+     * Equips the set's items and shows its look, like pressing Equip Set and then Show Set. Set items
+     * in the bank move to the inventory first, and nothing is equipped if one can't.
+     */
     equip: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("equipOutfit", { name, ...options }),
+    /** Shows the set's look without equipping its items, like pressing Show Set. */
     wear: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("wearOutfit", { name, ...options }),
   },
@@ -490,7 +495,10 @@ export type TempItem = {
   readonly quantity: number;
   readonly maxStack: number;
 };
-export type EquipOptions = { readonly wear?: boolean };
+export type EquipOptions = {
+  /** Also presses the item's Show, replacing the look the player chose for that slot. Off by default. */
+  readonly wear?: boolean;
+};
 /**
  * `enhancement` is the first label the game shows, such as `"lucky"` or `"forge"`, and `special` the
  * second, such as `"spiral carve"`. Labels ignore case and accept common shortcuts like `"dtl"`.

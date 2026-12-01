@@ -38,5 +38,4 @@ export default function* () {
   const outfit = outfits[0];
   if (outfit === undefined) return;
   console.log(`equipped ${outfit}: ${yield* Player.outfits.equip(outfit, { keepColors: true })}`);
-  console.log(`wore ${outfit}: ${yield* Player.outfits.wear(outfit, { keepColors: true })}`);
 }
