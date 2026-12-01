@@ -4,9 +4,14 @@ package mira.ui {
 
   import mira.Main;
   import mira.game.GearBoosts;
+  import mira.util.SFSEvent;
 
   public class BankSearch {
     private static const FRAME:String = "LPFFrameBankAQ";
+    private static const FAVORITES:String = "liteAssets.draw.FavStore";
+    private static const REBUILDS:Array = ["refreshItems", "refreshBank", "refreshInventory"];
+    private static const ENHANCEMENTS:Object = {enhanceItemShop: true, enhanceItemLocal: true};
+    private static const LISTENER:Object = {notify: invalidate};
     private static const TAGGED:String = "_miraTagged";
     private static const SEPARATOR:String = "\x01";
     private static const FIRST_FORGE_PROC:int = 7;
@@ -36,11 +41,17 @@ package mira.ui {
     };
 
     private static var frameClass:Object;
+    private static var favorites:Object;
+    private static var shown:Object;
+    private static var layout:Object;
+    private static var sfc:Object;
+    private static var stale:Boolean;
 
     public static function setEnabled(enabled:Boolean):void {
       var main:Main = Main.getInstance();
       if (!enabled) {
         main.getStage().removeEventListener(Event.ENTER_FRAME, onFrame);
+        follow(null);
         restore();
         return;
       }
@@ -52,18 +63,106 @@ package mira.ui {
         return;
       }
 
+      favorites = domain.hasDefinition(FAVORITES) ? domain.getDefinition(FAVORITES) : null;
       main.getStage().addEventListener(Event.ENTER_FRAME, onFrame);
     }
 
     private static function onFrame(event:Event):void {
       try {
         var frame:Object = frameClass.active;
-        if (frame != null && tagAll()) {
+        if (frame !== shown) {
+          follow(frame);
+        }
+        if (!stale) {
+          return;
+        }
+
+        if (tagAll()) {
           frame.notify({eventType: "refreshInventory"});
         }
+        // The bank listens for ENTER_FRAME only while a rebuild that keys new rows is pending.
+        stale = frame.hasEventListener(Event.ENTER_FRAME);
       } catch (error:Error) {
         Main.getInstance().emitDebug("Bank search turned itself off: " + error.message);
         setEnabled(false);
+      }
+    }
+
+    private static function follow(frame:Object):void {
+      var type:String;
+      if (layout != null) {
+        for each (type in REBUILDS) {
+          var listeners:Array = layout.events[type];
+          var index:int = listeners == null ? -1 : listeners.indexOf(LISTENER);
+          if (index != -1) {
+            listeners.splice(index, 1);
+          }
+        }
+      }
+      if (favorites != null) {
+        favorites.removeListener(LISTENER.notify);
+      }
+      if (sfc != null) {
+        sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+      }
+
+      shown = frame;
+      stale = frame != null;
+      layout = frame == null ? null : frame.getLayout();
+      sfc = frame == null ? null : Main.Game.sfc;
+      if (frame == null) {
+        return;
+      }
+
+      for each (type in REBUILDS) {
+        if (layout.events[type] == null) {
+          layout.events[type] = [];
+        }
+        layout.events[type].push(LISTENER);
+      }
+      if (favorites != null) {
+        favorites.addListener(LISTENER.notify);
+      }
+      sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
+    }
+
+    private static function invalidate(event:Object = null):void {
+      stale = true;
+    }
+
+    private static function onPacket(packet:Object):void {
+      if (stale || packet.params.type != "json") {
+        return;
+      }
+      var body:Object = packet.params.dataObj;
+      if (body == null) {
+        return;
+      }
+      if (ENHANCEMENTS.hasOwnProperty(body.cmd)) {
+        stale = true;
+      } else if (body.cmd == "dropItem") {
+        var world:Object = Main.Game.world;
+        var inventory:Object = world == null ? null : world.invTree;
+        if (inventory == null) {
+          return;
+        }
+        for (var id:String in body.items) {
+          var update:Object = body.items[id];
+          var item:Object = inventory[id];
+          if (update == null || item == null || !item.hasOwnProperty(TAGGED)) {
+            continue;
+          }
+          var hasPattern:Boolean = update.hasOwnProperty("EnhPatternID");
+          var hasProc:Boolean = update.hasOwnProperty("ProcID");
+          if (hasPattern || hasProc) {
+            var pattern:* = hasPattern ? update.EnhPatternID : item.EnhPatternID;
+            var proc:* = hasProc ? update.ProcID : item.ProcID;
+            if (item[TAGGED] !== pattern + ":" + proc) {
+              stale = true;
+              return;
+            }
+          }
+        }
       }
     }
 
