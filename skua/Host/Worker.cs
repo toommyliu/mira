@@ -21,6 +21,7 @@ static partial class Worker
 
     public static int Run()
     {
+        RunContext.ContainFaults();
         var host = new Host();
         host.Send(new JsonObject { ["type"] = "ready", ["protocol"] = 1 });
         host.Listen();
