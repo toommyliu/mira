@@ -7,6 +7,7 @@ public sealed class Handlers : IScriptHandlers
     private const int Tick = 20;
     private readonly object gate = new();
     private readonly List<(Handler Handler, long Due)> handlers = [];
+    private TaskCompletionSource? firstHandler;
 
     public IEnumerable<IHandler> CurrentHandlers
     {
@@ -16,7 +17,12 @@ public sealed class Handlers : IScriptHandlers
     public IHandler RegisterHandler(int ticks, Func<IScriptInterface, bool> function, string name = null!)
     {
         var handler = new Handler(function, name ?? Guid.NewGuid().ToString(), ticks);
-        lock (gate) handlers.Add((handler, Environment.TickCount64 + ticks * Tick));
+        lock (gate)
+        {
+            handlers.Add((handler, Environment.TickCount64 + ticks * Tick));
+            firstHandler?.TrySetResult();
+            firstHandler = null;
+        }
         return handler;
     }
 
@@ -42,17 +48,38 @@ public sealed class Handlers : IScriptHandlers
 
     public void Run(IScriptInterface bot, CancellationToken stopping)
     {
-        while (!stopping.WaitHandle.WaitOne(Tick))
+        while (!stopping.IsCancellationRequested)
         {
-            List<Handler> due;
-            var now = Environment.TickCount64;
+            Task? registered;
             lock (gate)
             {
-                due = handlers.Where(entry => entry.Due <= now).Select(entry => entry.Handler).ToList();
-                for (int index = 0; index < handlers.Count; index++)
-                    if (handlers[index].Due <= now)
-                        handlers[index] = (handlers[index].Handler, now + handlers[index].Handler.Ticks * Tick);
+                registered = handlers.Count == 0
+                    ? (firstHandler ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : null;
             }
+            if (registered is not null)
+            {
+                try { registered.Wait(stopping); }
+                catch (OperationCanceledException) when (stopping.IsCancellationRequested) { return; }
+            }
+            if (stopping.WaitHandle.WaitOne(Tick))
+                return;
+
+            List<Handler>? due = null;
+            lock (gate)
+            {
+                var now = Environment.TickCount64;
+                for (int index = 0; index < handlers.Count; index++)
+                {
+                    var (handler, at) = handlers[index];
+                    if (at > now)
+                        continue;
+                    (due ??= []).Add(handler);
+                    handlers[index] = (handler, now + handler.Ticks * Tick);
+                }
+            }
+            if (due is null)
+                continue;
             foreach (var handler in due)
             {
                 try
