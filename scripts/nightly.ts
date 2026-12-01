@@ -102,7 +102,7 @@ async function prepare(slug: string, sha: string) {
     throw new Error(`Nightly checkout does not match ${sha}`);
   }
   const tested = testedCommit(sha);
-  const [ci]: { conclusion: string; status: string }[] = JSON.parse(
+  const [ci]: { databaseId: number; conclusion: string; status: string }[] = JSON.parse(
     run("gh", [
       "run",
       "list",
@@ -119,7 +119,7 @@ async function prepare(slug: string, sha: string) {
       "--limit",
       "1",
       "--json",
-      "conclusion,status",
+      "databaseId,conclusion,status",
     ]),
   );
   if (!ci) return { skip: `No push CI run for ${tested.slice(0, 8)}.` };
@@ -159,7 +159,7 @@ async function prepare(slug: string, sha: string) {
   );
   if (!changes.length) return { skip: "No changes to release." };
   const body = `Nightly build of ${branch} at ${sha.slice(0, 8)}.\n\n${changelog(changes)}`;
-  return { version, manifest, body };
+  return { version, manifest, body, licenseRun: tested === sha ? ci.databaseId : "" };
 }
 
 async function main() {
@@ -181,7 +181,7 @@ async function main() {
     return;
   }
   if (mode === "check") {
-    await appendFile(process.env["GITHUB_OUTPUT"]!, "ready=true\n");
+    await appendFile(process.env["GITHUB_OUTPUT"]!, `ready=true\nlicense_run=${plan.licenseRun}\n`);
     return;
   }
   const tag = `v${plan.version}`;

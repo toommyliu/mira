@@ -7,7 +7,11 @@ if [ "$(uname -sm)" != "Darwin arm64" ]; then
 fi
 scripts/build-app --release
 app=target/Mira.app
-node scripts/licenses.ts "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
+if [ -n "${MIRA_LICENSE_DIR:-}" ]; then
+    cp "$MIRA_LICENSE_DIR/THIRD_PARTY_LICENSES.md" "$MIRA_LICENSE_DIR/RUST_STANDARD_LIBRARY_LICENSES.html" "$app/Contents/Resources/"
+else
+    node scripts/licenses.ts "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
+fi
 version=$(plutil -extract MiraReleaseVersion raw -o - "$app/Contents/Info.plist")
 out="target/releases/$version"
 rm -rf "$out"

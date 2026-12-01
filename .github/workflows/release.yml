@@ -34,6 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       ready: ${{ steps.nightly.outputs.ready }}
+      license_run: ${{ steps.nightly.outputs.license_run }}
     steps:
       - name: Report unsuccessful push CI
         id: unsuccessful_ci
@@ -84,7 +85,20 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fetch --locked
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - name: Download license notices from CI
+        if: needs.plan.outputs.license_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.plan.outputs.license_run }}
+        run: |
+          dir="$RUNNER_TEMP/ci-notices"
+          if gh run download "$CI_RUN" --name license-notices --dir "$dir" &&
+             test -s "$dir/THIRD_PARTY_LICENSES.md" &&
+             test -s "$dir/RUST_STANDARD_LIBRARY_LICENSES.html"; then
+            echo "MIRA_LICENSE_DIR=$dir" >> "$GITHUB_ENV"
+          fi
+      - if: env.MIRA_LICENSE_DIR == ''
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-about@0.9.3
       - run: |

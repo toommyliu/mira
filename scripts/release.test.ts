@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { history, planNightly } from "./nightly.ts";
@@ -169,4 +173,82 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
     previous: "v0.2.9",
   });
   assert.throws(() => plan([], "042"));
+});
+
+test("nightlies reuse notices only from CI on the selected main commit", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-nightly-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "scripts"));
+  for (const script of ["nightly.ts", "release.ts"]) {
+    copyFileSync(new URL(script, import.meta.url), join(repo, "scripts", script));
+  }
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@example.org",
+        ...args,
+      ],
+      { cwd: repo, encoding: "utf8" },
+    ).trim();
+  git("init", "--quiet", "-b", "main");
+  git("remote", "add", "origin", ".");
+  writeFileSync(join(repo, "Cargo.toml"), manifest);
+  git("add", "Cargo.toml");
+  git("commit", "--quiet", "-m", "feat: add updates");
+  const green = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(repo, "gh"),
+    `#!/bin/sh
+case "$*" in
+  "run list "*"--commit $GREEN_SHA "*) echo '[{"databaseId":17,"conclusion":"success","status":"completed"}]' ;;
+  "run list "*) echo '[]' ;;
+  "api "*/releases?page=*) echo '[]' ;;
+  "api "*/actions/runs/*) echo '2026-11-28T00:00:00Z' ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const output = join(repo, "output");
+  const summary = join(repo, "summary");
+  function check(event: string, sha: string) {
+    writeFileSync(output, "");
+    writeFileSync(summary, "");
+    execFileSync(process.execPath, ["scripts/nightly.ts", "check"], {
+      cwd: repo,
+      env: {
+        ...process.env,
+        PATH: `${repo}:${process.env.PATH}`,
+        GREEN_SHA: green,
+        GITHUB_EVENT_NAME: event,
+        GITHUB_REPOSITORY: "owner/mira",
+        GITHUB_REF_NAME: "main",
+        GITHUB_SHA: git("rev-parse", "HEAD"),
+        NIGHTLY_SHA: sha,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_NUMBER: "42",
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+    return readFileSync(output, "utf8");
+  }
+
+  assert.equal(check("workflow_run", green), "ready=true\nlicense_run=17\n");
+  writeFileSync(join(repo, "Cargo.toml"), withVersion(manifest, "0.1.3"));
+  git("commit", "--quiet", "-am", "chore: release 0.1.3");
+  assert.equal(check("workflow_run", green), "ready=false\n");
+  assert.match(
+    readFileSync(summary, "utf8"),
+    new RegExp(`${green.slice(0, 8)}.*main no longer points to this commit`),
+  );
+  assert.equal(check("schedule", git("rev-parse", "HEAD")), "ready=true\nlicense_run=\n");
 });
