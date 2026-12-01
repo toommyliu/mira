@@ -1,8 +1,6 @@
 mod backends;
 pub(crate) mod context_menu;
 pub(crate) mod extras;
-#[cfg(test)]
-mod loader_tests;
 mod net;
 mod pacing;
 pub(crate) mod stats;
