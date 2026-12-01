@@ -134,7 +134,23 @@ package mira {
 			} else if (format == "json" && body != null && body.hasOwnProperty("cmd")) {
 				command = body.cmd;
 			}
+			if (command == "ct") {
+				this.dropUncastSpellEffects();
+			}
 			this.emitExtensionResponse([format, command is String ? command : null, JSON.stringify(params)]);
+		}
+
+		// Game.doAnim queues the attack's spell effect before AvatarMC.queueAnim, which returns early
+		// under bDisSelfMAnim. Only the skipped animation's frame script casts and drains the queue.
+		private function dropUncastSpellEffects():void {
+			if (!this.game.litePreference.data.bDisSelfMAnim) {
+				return;
+			}
+
+			var me:* = this.game.world ? this.game.world.myAvatar : null;
+			if (me && me.pMC) {
+				me.pMC.clearSpFXQueue();
+			}
 		}
 
 		private function onDebugMessage(packet:*):void {
