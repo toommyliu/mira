@@ -29,6 +29,7 @@ package mira.ui {
       for (var dimmed:* in timers) {
         drop(dimmed);
       }
+      forgetSlots();
     }
 
     private static function onFrame(event:Event):void {
@@ -38,6 +39,8 @@ package mira.ui {
       var bar:* = Main.resolvePath(game, BAR, true);
       if (bar != null && game.world != null) {
         skills(game, bar, now);
+      } else if (slotsOf != null) {
+        forgetSlots();
       }
       AuraIcons.step(game, now);
       for (var dimmed:* in timers) {
@@ -100,6 +103,12 @@ package mira.ui {
         }
       }
       return false;
+    }
+
+    private static function forgetSlots():void {
+      slotsOf = null;
+      slotsChildren = -1;
+      slots = [];
     }
 
     private static function drop(dimmed:*):void {
