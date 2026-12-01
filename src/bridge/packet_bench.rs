@@ -6,7 +6,7 @@ use crate::{
     domain::{
         CombatCooldown, counter_attack,
         drops::{DropItemPacket, GetDropPacket},
-        events::{Kind, Me},
+        events::{Kind, Me, own_state},
         inventory::AddItemsPacket,
         rotation,
         world::{self, EventPacket},
@@ -72,7 +72,9 @@ async fn packet_pipeline_benchmark() {
             .unwrap()
             .unwrap();
             events.publish(&event);
-            Kind::PlayerState.read(&cooldown.next().await.unwrap(), &Player, &mut read);
+            outputs += usize::from(
+                black_box(own_state(&cooldown.next().await.unwrap(), &Player)).is_some(),
+            );
             Kind::Message.read(&messages.next().await.unwrap(), &Player, &mut read);
             outputs += black_box(&read).len();
             read.clear();
@@ -82,7 +84,7 @@ async fn packet_pipeline_benchmark() {
             }
         }
         let elapsed = start.elapsed();
-        assert_eq!(outputs, packets / STREAM.len() * 22);
+        assert_eq!(outputs, packets / STREAM.len() * 14);
         if run > 0 {
             eprintln!(
                 "run {run} ({packets} packets): {:.1} ns/packet",

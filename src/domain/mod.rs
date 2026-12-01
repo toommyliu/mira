@@ -31,7 +31,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription,
 };
-use events::{GameEvent, Kind, Myself};
+use events::{Kind, Myself, own_state};
 
 const POLL: Duration = Duration::from_millis(100);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -121,20 +121,10 @@ impl CombatCooldown {
 
     pub(crate) async fn track(self, loader: impl Loader, events: Subscription) {
         loop {
-            let Ok(event) = events.next().await else {
-                continue;
-            };
-            let mut states = Vec::new();
-            Kind::PlayerState.read(&event, &Myself(&loader), &mut states);
-            for event in states {
-                if let GameEvent::PlayerState {
-                    is_self: true,
-                    state,
-                    ..
-                } = event
-                {
-                    self.observe(state);
-                }
+            if let Ok(event) = events.next().await
+                && let Some(state) = own_state(&event, &Myself(&loader))
+            {
+                self.observe(state);
             }
         }
     }
@@ -210,5 +200,139 @@ pub(crate) async fn poll<T>(
             return Ok(None);
         }
         sleep(every.min(deadline - now)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use serde_json::json;
+    use tokio::task::{LocalSet, spawn_local, yield_now};
+
+    use super::*;
+    use crate::bridge::{Events, Value};
+    use testing::FakeLoader;
+
+    fn server(packet: serde_json::Value) -> Event {
+        Event::ExtensionResponse {
+            packet: packet.to_string().into(),
+        }
+    }
+
+    fn fight(players: serde_json::Value) -> Event {
+        server(json!({ "type": "json", "dataObj": { "cmd": "ct", "p": players } }))
+    }
+
+    fn crowd(size: usize, you: &str, state: i32) -> Event {
+        let mut players = serde_json::Map::new();
+        for row in 1..size {
+            players.insert(format!("player{row}"), json!({ "intState": 2 }));
+        }
+        if size > 0 {
+            players.insert(you.into(), json!({ "intState": state }));
+        }
+        fight(players.into())
+    }
+
+    async fn settles_late(cooldown: &CombatCooldown) -> bool {
+        let start = Instant::now();
+        cooldown.settle().await;
+        start.elapsed() >= AFTER_COMBAT
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cooldown_follows_only_your_state_and_reads_your_name_once_per_update() {
+        LocalSet::new()
+            .run_until(async {
+                let username = Rc::new(RefCell::new("Hero"));
+                let loader = Rc::new(FakeLoader::new({
+                    let username = username.clone();
+                    move |callback, args| {
+                        assert_eq!(
+                            (callback, args),
+                            (
+                                "flash.getGameObjectS",
+                                &[Value::from("loginInfo.strUsername")][..]
+                            )
+                        );
+                        Ok(Value::String(
+                            serde_json::to_string(*username.borrow()).unwrap(),
+                        ))
+                    }
+                }));
+                let events = Events::default();
+                let cooldown = CombatCooldown::default();
+                let tracking = spawn_local(
+                    cooldown
+                        .clone()
+                        .track(loader.clone(), events.subscribe(CombatCooldown::wants)),
+                );
+                let send = async |event: &Event| {
+                    let before = loader.total_calls();
+                    events.publish(event);
+                    yield_now().await;
+                    loader.total_calls() - before
+                };
+
+                for size in [0, 1, 4, 8, 12] {
+                    assert_eq!(
+                        send(&crowd(size, "hero", 2)).await,
+                        usize::from(size > 0),
+                        "{size} players"
+                    );
+                }
+                assert_eq!(send(&crowd(1, "", 2)).await, 0);
+                assert_eq!(
+                    send(&server(json!({ "type": "json", "dataObj":
+                        { "cmd": "uotls", "unm": "", "o": { "intState": 2 } } }))).await,
+                    0
+                );
+                assert_eq!(
+                    send(&fight(json!({ "player1": { "intHP": 5 }, "hero": null }))).await,
+                    0
+                );
+                assert_eq!(send(&crowd(12, "HERO", 1)).await, 1);
+                assert!(settles_late(&cooldown).await);
+
+                assert_eq!(send(&crowd(12, "hero", 1)).await, 1);
+                assert!(!settles_late(&cooldown).await, "others' fights don't count");
+
+                let update = |state: i32| {
+                    server(json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "hero", "o": { "intState": state } } }))
+                };
+                let line = |changes: &str| {
+                    server(json!({ "type": "str", "dataObj": ["uotls", "-1", "Hero", changes] }))
+                };
+                assert_eq!(send(&update(2)).await, 1);
+                assert_eq!(send(&line("strFrame:r2,strPad:Left")).await, 0);
+                assert_eq!(send(&line("intState:1")).await, 1);
+                assert!(settles_late(&cooldown).await);
+
+                assert_eq!(
+                    send(&Event::Connection {
+                        status: "OnConnectionLost".into()
+                    })
+                    .await,
+                    0
+                );
+                *username.borrow_mut() = "Sidekick";
+                assert_eq!(send(&crowd(2, "sidekick", 1)).await, 1);
+                send(&crowd(2, "hero", 2)).await;
+                send(&crowd(2, "hero", 1)).await;
+                assert!(
+                    !settles_late(&cooldown).await,
+                    "the previous login's fights don't count"
+                );
+                send(&update(2)).await;
+                send(&crowd(1, "SIDEKICK", 2)).await;
+                send(&line("intState:0")).await;
+                assert!(!settles_late(&cooldown).await);
+                send(&crowd(1, "SIDEKICK", 0)).await;
+                assert!(settles_late(&cooldown).await);
+
+                tracking.abort();
+            })
+            .await;
     }
 }
