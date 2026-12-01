@@ -100,6 +100,7 @@ pub struct Client {
     sessions: Vec<Session>,
     active: usize,
     layout: Layout,
+    layout_change: Option<LayoutChange>,
     sidebar: Sidebar,
     numbered: usize,
     focus: FocusHandle,
@@ -223,6 +224,11 @@ fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) 
 pub(crate) enum Layout {
     Single,
     Grid,
+}
+
+enum LayoutChange {
+    Preparing { _frame: Task<()> },
+    Ready(Layout),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -490,6 +496,7 @@ impl Client {
                 sessions: Vec::new(),
                 active: 0,
                 layout: Layout::Single,
+                layout_change: None,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
@@ -548,6 +555,7 @@ impl Client {
                 sessions: Vec::new(),
                 active: 0,
                 layout: Layout::Single,
+                layout_change: None,
                 sidebar: Sidebar::Hidden,
                 numbered: 0,
                 focus: cx.focus_handle(),
@@ -589,15 +597,7 @@ impl Client {
             window,
             cx,
         )?;
-        let window_size = window.viewport_size();
-        let left = self.sidebar.width(cx.theme());
-        let player = Bounds::new(
-            point(left, cx.theme().layout.chrome),
-            gpui::size(
-                (window_size.width - left).max(px(1.0)),
-                (window_size.height - cx.theme().layout.chrome).max(px(1.0)),
-            ),
-        );
+        let player = self.single_area(window, cx);
         let inset = bar_inset(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
             view.bar_inset = inset;
@@ -1164,21 +1164,124 @@ impl Client {
         }
     }
 
+    fn single_area(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let window_size = window.viewport_size();
+        let left = self.sidebar.width(cx.theme());
+        Bounds::new(
+            point(left, cx.theme().layout.chrome),
+            gpui::size(
+                (window_size.width - left).max(px(1.0)),
+                (window_size.height - cx.theme().layout.chrome).max(px(1.0)),
+            ),
+        )
+    }
+
+    fn requested_layout(&self) -> Layout {
+        match self.layout_change {
+            Some(LayoutChange::Preparing { .. }) => Layout::Single,
+            Some(LayoutChange::Ready(layout)) => layout,
+            None => self.layout,
+        }
+    }
+
     pub(crate) fn set_layout(
         &mut self,
         layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.layout == layout {
+        if self.requested_layout() == layout {
             return;
         }
-        self.layout = layout;
+        self.layout_change = None;
+        if layout == self.layout {
+            self.show(window, cx);
+            return;
+        }
+        if let Some(frame) = self.expansion_frame(layout, window, cx) {
+            self.expand_after_frame(frame, window, cx);
+        } else {
+            self.queue_layout_frame(layout, window, cx);
+        }
+    }
+
+    fn expansion_frame(
+        &self,
+        layout: Layout,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<async_channel::Receiver<()>> {
+        if layout != Layout::Single {
+            return None;
+        }
+        let session = self.sessions.get(self.active)?;
+        let area = self.single_area(window, cx);
+        session.view.update(cx, |view, _| {
+            view.prepare_expansion(area, window.scale_factor())
+        })
+    }
+
+    fn queue_layout_frame(&mut self, layout: Layout, window: &Window, cx: &Context<Self>) {
+        self.layout_change = Some(LayoutChange::Ready(layout));
         super::native::present_next_frame_with_players(window);
-        self.show(window, cx);
+        let client = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = client.update(cx, |client, cx| {
+                let Some(LayoutChange::Ready(layout)) = client.layout_change else {
+                    return;
+                };
+                if !super::native::presents_with_players(window) {
+                    client.queue_layout_frame(layout, window, cx);
+                    return;
+                }
+                if let Some(frame) = client.expansion_frame(layout, window, cx) {
+                    client.expand_after_frame(frame, window, cx);
+                    return;
+                }
+                client.layout_change = None;
+                client.layout = layout;
+                client.show(window, cx);
+            });
+        });
+    }
+
+    fn expand_after_frame(
+        &mut self,
+        frame: async_channel::Receiver<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let presented = frame.recv().await.is_ok();
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |client, cx| {
+                    client.layout_change = None;
+                    if !presented {
+                        let retry = client.sessions.get(client.active).is_some_and(|session| {
+                            session.view.update(cx, |view, _| {
+                                let retry = view.expansion.is_none()
+                                    || view.minimal()
+                                    || view.error.is_some();
+                                view.end_expansion();
+                                retry
+                            })
+                        });
+                        if !retry {
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    client.queue_layout_frame(Layout::Single, window, cx);
+                })
+            });
+        });
+        self.layout_change = Some(LayoutChange::Preparing { _frame: task });
+        cx.notify();
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let requested = self.requested_layout();
+        self.layout_change = None;
         let tiled = self.layout == Layout::Grid;
         for (index, session) in self.sessions.iter().enumerate() {
             let active = index == self.active;
@@ -1191,6 +1294,9 @@ impl Client {
         }
         self.focus_active(window, cx);
         cx.notify();
+        if requested != self.layout {
+            self.set_layout(requested, window, cx);
+        }
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1504,12 +1610,12 @@ impl Client {
                         shortcut: keys_for(&SelectSession(index), cx),
                     })
                     .collect();
-                tab_items(&client, tabs, this.layout, cx)
+                tab_items(&client, tabs, this.requested_layout(), cx)
             })
     }
 
     fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.layout {
+        let next = match self.requested_layout() {
             Layout::Single => Layout::Grid,
             Layout::Grid => Layout::Single,
         };
@@ -1517,7 +1623,7 @@ impl Client {
     }
 
     fn grid_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (label, glyph) = match self.layout {
+        let (label, glyph) = match self.requested_layout() {
             Layout::Single => ("Grid view", Icon::LayoutGrid),
             Layout::Grid => ("Single view", Icon::Square),
         };
@@ -2807,6 +2913,147 @@ mod tests {
         ) {
             assert!(path.exists(), "{} was not written", path.display());
         }
+    }
+
+    #[gpui::test]
+    fn grid_switches_take_effect_together_on_the_presentation_frame(cx: &mut gpui::TestAppContext) {
+        let (client, cx) = client_window(cx);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.set_layout(Layout::Grid, window, cx);
+                assert!(client.layout == Layout::Single);
+                assert!(client.requested_layout() == Layout::Grid);
+                client.toggle_grid(window, cx);
+            });
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Single));
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+    }
+
+    #[gpui::test]
+    fn toggling_back_to_grid_cancels_a_pending_expansion(cx: &mut gpui::TestAppContext) {
+        let (client, cx) = client_window(cx);
+        let (presented, frame) = async_channel::bounded(1);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.set_layout(Layout::Grid, window, cx);
+            });
+            window.simulate_next_frame(cx);
+            client.update(cx, |client, cx| {
+                client.expand_after_frame(frame, window, cx);
+            });
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        let _ = presented.try_send(());
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(
+            client.read_with(cx, |client, _| client.layout == Layout::Grid
+                && client.requested_layout() == Layout::Grid)
+        );
+    }
+
+    #[gpui::test]
+    fn a_lost_frame_acknowledgment_keeps_the_grid_visible(cx: &mut gpui::TestAppContext) {
+        let (client, cx) = client_window(cx);
+        let (presented, frame) = async_channel::bounded(1);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| client.set_layout(Layout::Grid, window, cx));
+            window.simulate_next_frame(cx);
+            client.update(cx, |client, cx| {
+                client.expand_after_frame(frame, window, cx)
+            });
+        });
+        drop(presented);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+    }
+
+    #[test]
+    fn grid_stays_on_screen_until_the_enlarged_frame_is_presented() {
+        struct Tiles(Entity<Client>);
+
+        impl Render for Tiles {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.read(cx).layout == Layout::Grid;
+                let tile = |label, color| {
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .bg(gpui::rgb(color))
+                        .text_color(gpui::white())
+                        .child(label)
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .child(tile("A", 0x284563))
+                            .when(grid, |row| row.child(tile("B", 0x4b5662))),
+                    )
+                    .when(grid, |root| {
+                        root.child(
+                            h_flex()
+                                .flex_1()
+                                .child(tile("C", 0x58685b))
+                                .child(tile("D", 0x665646)),
+                        )
+                    })
+            }
+        }
+
+        let recording = mira_ui::record(
+            "grid-to-single",
+            size(px(320.), px(184.)),
+            Duration::from_millis(250),
+            |_, cx| {
+                cx.new(|cx| {
+                    let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
+                    client.update(cx, |this, _| this.layout = Layout::Grid);
+                    cx.observe(&client, |_, _, cx| cx.notify()).detach();
+                    Tiles(client)
+                })
+            },
+            |cx, owner| {
+                cx.update_window(owner, |root, window, cx| {
+                    let client = root.downcast::<Tiles>().unwrap().read(cx).0.clone();
+                    let (presented, frame) = async_channel::bounded(1);
+                    client.update(cx, |this, cx| this.expand_after_frame(frame, window, cx));
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                        presented.send(()).await.ok();
+                    })
+                    .detach();
+                })
+                .unwrap();
+            },
+        );
+        let changes: Vec<_> = recording.frames.iter().filter(|f| f.changed > 0).collect();
+        assert_eq!(
+            changes.len(),
+            1,
+            "the entire grid gives way to one sharp frame"
+        );
+        assert!(
+            recording.settled_at() >= Duration::from_millis(100),
+            "the tile expanded before the full-size frame arrived at 100 ms"
+        );
     }
 
     #[test]

@@ -47,10 +47,11 @@ use crate::{
 };
 use backends::{Navigator, Storage, Tasks, Ui, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
-pub(crate) use surface::Surface;
+pub(crate) use surface::{PlayerLayer, Surface};
 use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
+    Resize(Viewport, Option<async_channel::Sender<()>>),
     View(ViewEvent),
     MenuClosed(Option<MenuSelection>),
     ReleaseKeys,
@@ -191,8 +192,15 @@ impl Runtime {
 
     pub(crate) fn resize(&mut self, viewport: Viewport) {
         if self.viewport.replace(viewport) != Some(viewport) {
-            self.send(ViewEvent::Resized(viewport));
+            self.inbox.post(Msg::Resize(viewport, None));
         }
+    }
+
+    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> async_channel::Receiver<()> {
+        let (presented, frame) = async_channel::bounded(1);
+        self.viewport = Some(viewport);
+        self.inbox.post(Msg::Resize(viewport, Some(presented)));
+        frame
     }
 
     pub(crate) fn inbox(&self) -> Inbox {
@@ -245,9 +253,9 @@ fn run(
 ) -> anyhow::Result<()> {
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
-    let mut viewport = loop {
+    let (mut viewport, first_frame) = loop {
         match rx.recv()? {
-            Msg::View(ViewEvent::Resized(viewport)) => break viewport,
+            Msg::Resize(viewport, presented) => break (viewport, presented),
             Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
             Msg::View(ViewEvent::Throttle(throttle)) => {
                 pacing.set_throttle(throttle, Instant::now())
@@ -546,6 +554,8 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
+    let mut waiting_for_frame = first_frame;
+    pacing.resized = waiting_for_frame.is_some();
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -612,15 +622,26 @@ fn run(
                         command,
                     ),
                 ),
+                Some(Msg::Resize(next, presented)) => {
+                    let resized = !next.same_render_size(viewport);
+                    if resized {
+                        player
+                            .lock()
+                            .unwrap()
+                            .set_viewport_dimensions(next.dimensions());
+                    }
+                    if resized || presented.is_some() {
+                        waiting_for_frame = presented;
+                        pacing.resized = true;
+                    }
+                    viewport = next;
+                }
                 Some(Msg::Frame) => frame_shown_at = inbox.shown_at.lock().unwrap().take(),
                 Some(Msg::View(event))
                     if open_menu.is_some()
                         && !matches!(
                             event,
-                            ViewEvent::Resized(_)
-                                | ViewEvent::Focus(_)
-                                | ViewEvent::Visible(_)
-                                | ViewEvent::Throttle(_)
+                            ViewEvent::Focus(_) | ViewEvent::Visible(_) | ViewEvent::Throttle(_)
                         ) => {}
                 Some(Msg::View(event)) => {
                     view::translate(event, viewport, &mut effects);
@@ -631,7 +652,7 @@ fn run(
                                 if let Some(menu) = input.handle_event(&mut player, event) {
                                     let context_menu = ContextMenu {
                                         items: menu.items.clone(),
-                                        at: menu.position(viewport.scale()),
+                                        at: menu.position(viewport),
                                         smooth_motion: player.frame_interpolation(),
                                         stats: stats.enabled(),
                                     };
@@ -643,12 +664,6 @@ fn run(
                                 }
                             }
                             Effect::MouseInStage(inside) => player.set_mouse_in_stage(inside),
-                            Effect::Resize(next) if next != viewport => {
-                                player.set_viewport_dimensions(next.dimensions());
-                                viewport = next;
-                                pacing.resized = true;
-                            }
-                            Effect::Resize(_) => {}
                             Effect::Visible(visible) => pacing.visible = visible,
                             Effect::Throttle(throttle) => {
                                 pacing.set_throttle(throttle, Instant::now())
@@ -701,7 +716,16 @@ fn run(
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            player.render();
+            if let Some(ready) = waiting_for_frame.take().filter(|ready| !ready.is_closed()) {
+                if surface.commit_frame(|| player.render()) {
+                    let _ = ready.try_send(());
+                } else {
+                    waiting_for_frame = Some(ready);
+                    pacing.resized = true;
+                }
+            } else {
+                player.render();
+            }
         }
         stats.sample(&mut player, viewport.dimensions());
         wait = player.time_til_next_frame();
@@ -816,7 +840,7 @@ mod tests {
         let sent: Vec<_> = received
             .try_iter()
             .map(|message| match message {
-                Msg::View(ViewEvent::Resized(viewport)) => viewport,
+                Msg::Resize(viewport, None) => viewport,
                 _ => panic!("unexpected player message"),
             })
             .collect();

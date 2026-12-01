@@ -3,7 +3,10 @@ use ruffle_core::{
     events::{KeyDescriptor, MouseButton},
 };
 
-use super::{extras::Extra, view::Point};
+use super::{
+    extras::Extra,
+    view::{Point, Viewport},
+};
 use crate::bridge::Bridge;
 
 pub(crate) struct ContextMenu {
@@ -103,11 +106,8 @@ impl PlayerInput {
 }
 
 impl OpenMenu {
-    pub(super) fn position(&self, scale: f64) -> Point {
-        Point {
-            x: (self.x / scale) as f32,
-            y: (self.y / scale) as f32,
-        }
+    pub(super) fn position(&self, viewport: Viewport) -> Point {
+        viewport.view_point(self.x, self.y)
     }
 
     pub(super) fn close(self, player: &mut Player, selection: Option<MenuSelection>) {
@@ -195,7 +195,10 @@ mod tests {
         player.mutate_with_update_context(|context| bridge.call_method(context, "onLoaded", &[]));
         player.set_quality(StageQuality::High);
         let menu = right_click(&mut input, &mut player);
-        assert_eq!(menu.position(2.0), Point { x: 20.0, y: 30.0 });
+        assert_eq!(
+            menu.position(Viewport::new(500.0, 300.0, 2.0).unwrap()),
+            Point { x: 20.0, y: 30.0 }
+        );
         let low = menu
             .items
             .iter()
