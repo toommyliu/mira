@@ -20,20 +20,22 @@ sealed class Offline(Func<string, JsonObject, JsonNode?> answer) : IConnection
 
     public CancellationToken Stopping => CancellationToken.None;
 
-    public JsonNode? Call(JsonObject request, CancellationToken cancel)
+    public byte[]? Call(byte[] json, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
+        var request = JsonNode.Parse(json)!.AsObject();
         Calls.Enqueue(request);
         var key = request["function"] is { } function
             ? $"{function}:{request["args"]?.AsArray().FirstOrDefault()}"
             : $"{request["domain"]}.{request["op"]}";
-        return answer(key, request);
+        return Encode(answer(key, request));
     }
 
-    public JsonNode? Ask(JsonObject dialog, CancellationToken cancel)
+    public byte[]? Ask(byte[] json, CancellationToken cancel)
     {
+        var dialog = JsonNode.Parse(json)!.AsObject();
         Asks.Enqueue(dialog);
-        return Answer(dialog);
+        return Encode(Answer(dialog));
     }
 
     public ConcurrentQueue<(string Level, string Text)> Logs { get; } = new();
@@ -46,6 +48,8 @@ sealed class Offline(Func<string, JsonObject, JsonNode?> answer) : IConnection
         var game = new Game(this, run.Token);
         return new MiraBot(game, new Status("Test.cs", "Test.dll", run), new ScriptOptions([]), new Dialogs(game));
     }
+
+    private static byte[] Encode(JsonNode? answer) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(answer);
 
     public static MiraBot Bot(Dictionary<string, JsonNode?>? answers = null) => new Offline(answers).Bot();
 }

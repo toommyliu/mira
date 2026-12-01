@@ -1,8 +1,8 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.Json.Nodes;
+using System.Text.Json;
 using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
@@ -23,7 +23,11 @@ static partial class Worker
     {
         RunContext.ContainFaults();
         var host = new Host();
-        host.Send(new JsonObject { ["type"] = "ready", ["protocol"] = 1 });
+        host.Send(json =>
+        {
+            json.WriteString("type", "ready");
+            json.WriteNumber("protocol", 1);
+        });
         host.Listen();
         Environment.Exit(0);
         return 0;
@@ -32,19 +36,34 @@ static partial class Worker
     private sealed class Host
     {
         private static readonly TimeSpan Closing = TimeSpan.FromSeconds(5);
+        private const int BusyCollectionInterval = 8;
 
         private readonly object writing = new();
         private readonly ConcurrentDictionary<long, Session> runs = new();
         private long calls;
+        private int unloaded;
         private bool closed;
 
         public long NextCall() => Interlocked.Increment(ref calls);
 
-        public void Send(JsonObject frame)
+        public void CollectUnloaded()
         {
-            var body = Encoding.UTF8.GetBytes(frame.ToJsonString());
+            // A full collection frees unloaded code. Batch it while another script is running.
+            if (Interlocked.Increment(ref unloaded) % BusyCollectionInterval == 0 || runs.IsEmpty)
+                GC.Collect();
+        }
+
+        public void Send(Action<Utf8JsonWriter> write)
+        {
+            var body = new ArrayBufferWriter<byte>();
+            using (var json = new Utf8JsonWriter(body))
+            {
+                json.WriteStartObject();
+                write(json);
+                json.WriteEndObject();
+            }
             Span<byte> length = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(length, body.Length);
+            BinaryPrimitives.WriteInt32BigEndian(length, body.WrittenCount);
             lock (writing)
             {
                 if (closed)
@@ -52,7 +71,7 @@ static partial class Worker
                 try
                 {
                     Write(length);
-                    Write(body);
+                    Write(body.WrittenSpan);
                 }
                 catch (IOException)
                 {
@@ -63,10 +82,12 @@ static partial class Worker
 
         public void Listen()
         {
-            while (Read() is { } frame)
+            while (Read() is { } body)
             {
-                var run = frame["run"]?.GetValue<long>() ?? 0;
-                switch (frame["type"]?.GetValue<string>())
+                using var document = JsonDocument.Parse(body);
+                var frame = document.RootElement;
+                var run = frame.TryGetProperty("run", out var number) ? number.GetInt64() : 0;
+                switch (frame.TryGetProperty("type", out var type) ? type.GetString() : null)
                 {
                     case "start":
                         var started = new Session(this, Parse(frame));
@@ -89,23 +110,29 @@ static partial class Worker
         public void Ended(Session run, Outcome outcome)
         {
             runs.TryRemove(run.Id, out _);
-            Send(new JsonObject
+            Send(json =>
             {
-                ["type"] = "ended",
-                ["run"] = run.Id,
-                ["outcome"] = new JsonObject { ["kind"] = outcome.Kind, ["message"] = outcome.Message, ["stack"] = outcome.Stack },
+                json.WriteString("type", "ended");
+                json.WriteNumber("run", run.Id);
+                json.WriteStartObject("outcome");
+                json.WriteString("kind", outcome.Kind);
+                json.WriteString("message", outcome.Message);
+                json.WriteString("stack", outcome.Stack);
+                json.WriteEndObject();
             });
         }
 
-        private static Start Parse(JsonObject frame) => new(
-            frame["run"]!.GetValue<long>(),
-            frame["assembly"]!.GetValue<string>(),
-            frame["core"]?.GetValue<string>(),
-            frame["class"]!.GetValue<string>(),
-            frame["script"]!.GetValue<string>(),
-            frame["options"]?.AsObject() is { } options ? (JsonObject)options.DeepClone() : []);
+        private static Start Parse(JsonElement frame) => new(
+            frame.GetProperty("run").GetInt64(),
+            frame.GetProperty("assembly").GetString()!,
+            frame.TryGetProperty("core", out var core) ? core.GetString() : null,
+            frame.GetProperty("class").GetString()!,
+            frame.GetProperty("script").GetString()!,
+            frame.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Object
+                ? JsonMarshal.GetRawUtf8Value(options).ToArray()
+                : "{}"u8.ToArray());
 
-        private JsonObject? Read()
+        private byte[]? Read()
         {
             Span<byte> length = stackalloc byte[4];
             if (!Fill(length))
@@ -114,7 +141,7 @@ static partial class Worker
             if (size is < 0 or > MaxFrame)
                 throw new InvalidDataException($"A frame of {size} bytes is out of range.");
             var body = new byte[size];
-            return Fill(body) ? JsonNode.Parse(body)?.AsObject() : null;
+            return Fill(body) ? body : null;
         }
 
         private static void Write(ReadOnlySpan<byte> buffer)
@@ -179,26 +206,32 @@ static partial class Worker
                 call.Cancel();
             host.Ended(this, outcome);
             context.Unload();
+            host.CollectUnloaded();
         }
 
-        public JsonNode? Call(JsonObject request, CancellationToken cancel) => Wait("call", request, cancel);
+        public byte[]? Call(byte[] request, CancellationToken cancel) => Wait("call", request, cancel);
 
-        public JsonNode? Ask(JsonObject dialog, CancellationToken cancel) => Wait("ask", dialog, cancel);
+        public byte[]? Ask(byte[] dialog, CancellationToken cancel) => Wait("ask", dialog, cancel);
 
-        public void Log(string level, string text) =>
-            host.Send(new JsonObject { ["type"] = "log", ["run"] = Id, ["level"] = level, ["text"] = text });
-
-        public void Reply(JsonObject frame)
+        public void Log(string level, string text) => host.Send(json =>
         {
-            if (!pending.TryRemove(frame["id"]!.GetValue<long>(), out var call))
+            json.WriteString("type", "log");
+            json.WriteNumber("run", Id);
+            json.WriteString("level", level);
+            json.WriteString("text", text);
+        });
+
+        public void Reply(JsonElement frame)
+        {
+            if (!pending.TryRemove(frame.GetProperty("id").GetInt64(), out var call))
                 return;
-            if (frame["error"] is { } error)
-                call.Fail(error.GetValue<string>());
+            if (frame.TryGetProperty("error", out var error) && error.GetString() is { } message)
+                call.Fail(message);
             else
-                call.Answer(Detach(frame, "ok"));
+                call.Answer(frame.TryGetProperty("ok", out var ok) ? JsonMarshal.GetRawUtf8Value(ok).ToArray() : null);
         }
 
-        private JsonNode? Wait(string type, JsonObject request, CancellationToken cancel)
+        private byte[]? Wait(string type, byte[] request, CancellationToken cancel)
         {
             var id = host.NextCall();
             var call = new PendingCall();
@@ -208,7 +241,14 @@ static partial class Worker
                     throw new OperationCanceledException();
                 cancel.ThrowIfCancellationRequested();
                 pending[id] = call;
-                host.Send(new JsonObject { ["type"] = type, ["run"] = Id, ["id"] = id, ["request"] = request });
+                host.Send(json =>
+                {
+                    json.WriteString("type", type);
+                    json.WriteNumber("run", Id);
+                    json.WriteNumber("id", id);
+                    json.WritePropertyName("request");
+                    json.WriteRawValue(request, skipInputValidation: true);
+                });
             }
             try
             {
@@ -217,17 +257,15 @@ static partial class Worker
             catch (OperationCanceledException)
             {
                 if (pending.TryRemove(id, out _))
-                    host.Send(new JsonObject { ["type"] = "cancel", ["run"] = Id, ["id"] = id });
+                    host.Send(json =>
+                    {
+                        json.WriteString("type", "cancel");
+                        json.WriteNumber("run", Id);
+                        json.WriteNumber("id", id);
+                    });
                 throw;
             }
             return call.Result(cancel);
-        }
-
-        private static JsonNode? Detach(JsonObject frame, string name)
-        {
-            var node = frame[name];
-            frame.Remove(name);
-            return node;
         }
     }
 
@@ -235,11 +273,11 @@ static partial class Worker
     {
         private readonly ManualResetEventSlim settled = new(false, 0);
         private int state;
-        private JsonNode? answer;
+        private byte[]? answer;
         private string? error;
         private bool canceled;
 
-        public void Answer(JsonNode? value) => Settle(() => answer = value);
+        public void Answer(byte[]? value) => Settle(() => answer = value);
 
         public void Fail(string message) => Settle(() => error = message);
 
@@ -251,7 +289,7 @@ static partial class Worker
                 settled.Wait(cancel);
         }
 
-        public JsonNode? Result(CancellationToken cancel) =>
+        public byte[]? Result(CancellationToken cancel) =>
             canceled ? throw new OperationCanceledException(cancel)
             : error is not null ? throw new MiraException(error)
             : answer;

@@ -284,14 +284,14 @@ public class BotTests
 
     private sealed class Recorder : Mira.Skua.Protocol.IConnection
     {
-        public List<System.Text.Json.Nodes.JsonObject> Calls { get; } = [];
+        public List<byte[]> Calls { get; } = [];
         public CancellationToken Stopping => CancellationToken.None;
-        public System.Text.Json.Nodes.JsonNode? Call(System.Text.Json.Nodes.JsonObject request, CancellationToken cancel)
+        public byte[]? Call(byte[] request, CancellationToken cancel)
         {
             Calls.Add(request);
             return null;
         }
-        public System.Text.Json.Nodes.JsonNode? Ask(System.Text.Json.Nodes.JsonObject dialog, CancellationToken cancel) => null;
+        public byte[]? Ask(byte[] dialog, CancellationToken cancel) => null;
         public void Log(string level, string text) { }
     }
 }

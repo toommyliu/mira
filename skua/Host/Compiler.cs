@@ -187,11 +187,11 @@ static class Compiler
         catch (System.Text.Json.JsonException)
         {
         }
-        JsonObject options;
+        byte[] options;
         var context = new RunContext("describe", core?.Assembly);
         try
         {
-            options = context.Runner().Describe(new Start(0, entry.Assembly, core?.Assembly, entry.Class!, entry.Assembly, []));
+            options = context.Runner().Describe(new Start(0, entry.Assembly, core?.Assembly, entry.Class!, entry.Assembly, "{}"u8.ToArray()));
         }
         catch (Exception error)
         {
@@ -209,9 +209,9 @@ static class Compiler
             context.Unload();
         }
         var staging = described + ".tmp-" + Environment.ProcessId;
-        File.WriteAllText(staging, options.ToJsonString());
+        File.WriteAllBytes(staging, options);
         File.Move(staging, described, overwrite: true);
-        return options;
+        return JsonNode.Parse(options)!;
     }
 
     private static List<MetadataReference> References()
