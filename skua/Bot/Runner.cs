@@ -11,11 +11,11 @@ public sealed class Runner : IRunner
 {
     private static readonly TimeSpan Cleanup = TimeSpan.FromSeconds(5);
 
-    public JsonObject Describe(Start start)
+    public byte[] Describe(Start start)
     {
-        var options = new ScriptOptions(start.Options);
+        var options = Options(start);
         options.Initialize(Activator.CreateInstance(Load(start).Type)!);
-        return options.Describe();
+        return Json.Bytes(options.Describe());
     }
 
     public Outcome Run(Start start, IConnection connection)
@@ -23,7 +23,7 @@ public sealed class Runner : IRunner
         using var run = CancellationTokenSource.CreateLinkedTokenSource(connection.Stopping);
         var game = new Game(connection, run.Token);
         var dialogs = Dialogs.Current = new Dialogs(game);
-        var options = new ScriptOptions(start.Options);
+        var options = Options(start);
         var status = new Status(start.Script, start.Assembly, run) { Config = options };
         var bot = new MiraBot(game, status, options, dialogs);
         CommunityToolkit.Mvvm.DependencyInjection.Ioc.Default.ConfigureServices(bot.Services);
@@ -192,6 +192,8 @@ public sealed class Runner : IRunner
         var length = line.IndexOf(", (len: ", StringComparison.Ordinal);
         return length > -1 ? line[..length] : line;
     }
+
+    private static ScriptOptions Options(Start start) => new(JsonNode.Parse(start.Options)!.AsObject());
 
     private static (Type Type, MethodInfo Main) Load(Start start)
     {

@@ -1,23 +1,21 @@
-using System.Text.Json.Nodes;
-
 namespace Mira.Skua.Protocol;
 
 public interface IConnection
 {
     CancellationToken Stopping { get; }
-    JsonNode? Call(JsonObject request, CancellationToken cancel);
-    JsonNode? Ask(JsonObject dialog, CancellationToken cancel);
+    byte[]? Call(byte[] request, CancellationToken cancel);
+    byte[]? Ask(byte[] dialog, CancellationToken cancel);
     void Log(string level, string text);
 }
 
 public interface IRunner
 {
     Outcome Run(Start start, IConnection connection);
-    JsonObject Describe(Start start);
+    byte[] Describe(Start start);
     void Fault(Exception error);
 }
 
-public sealed record Start(long Run, string Assembly, string? Core, string Class, string Script, JsonObject Options);
+public sealed record Start(long Run, string Assembly, string? Core, string Class, string Script, byte[] Options);
 
 public sealed record Outcome(string Kind, string? Message = null, string? Stack = null)
 {

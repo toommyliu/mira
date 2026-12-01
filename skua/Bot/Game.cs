@@ -29,10 +29,10 @@ public sealed class Game
         var request = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields, Json.Options)!.AsObject();
         request["domain"] = domain;
         request["op"] = op;
-        return connection.Call(request, cancel);
+        return Json.Parse(connection.Call(Json.Bytes(request), cancel));
     }
 
-    public JsonNode? Ask(JsonObject dialog) => connection.Ask(dialog, Calls);
+    public JsonNode? Ask(JsonObject dialog) => Json.Parse(connection.Ask(Json.Bytes(dialog), Calls));
 
     public JsonNode? Loader(string callback, IEnumerable<object?> args) =>
         Request("skua", "call", new { function = callback, args = args.Select(Json.Node).ToArray() });
@@ -47,6 +47,10 @@ public static class Json
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
     public static JsonNode? Node(object? value) => value is null ? null : JsonSerializer.SerializeToNode(value, value.GetType(), Options);
+
+    internal static byte[] Bytes(JsonNode node) => JsonSerializer.SerializeToUtf8Bytes(node, Options);
+
+    internal static JsonNode? Parse(byte[]? json) => json is null ? null : JsonNode.Parse(json);
 
     public static string? Text(JsonNode? node) => node switch
     {

@@ -55,10 +55,10 @@ public sealed class MiraBot : IScriptInterface
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), new(() => Kill), Services.Logs);
         Skills = new ScriptSkill(AdvancedSkills.FromScripts(), new(() => Flash), new(() => Player), new(() => Self), new(() => Target),
             new(() => Combat), new(() => Options), new(() => Inventory), new(() => Wait));
-        Auto = Unsupported.Area<IScriptAuto>("Auto");
-        Stats = Unsupported.Area<IScriptBotStats>("Stats");
-        AuraMonitor = Unsupported.Area<IAuraMonitorService>("AuraMonitor");
-        GameProxy = Unsupported.Area<ICaptureProxy>("GameProxy");
+        Auto = new UnsupportedAuto();
+        Stats = new UnsupportedStats();
+        AuraMonitor = new UnsupportedAuraMonitor();
+        GameProxy = new UnsupportedGameProxy();
         IScriptInterface.Instance = this;
     }
 

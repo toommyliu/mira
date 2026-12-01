@@ -41,7 +41,7 @@ public class RunnerTests
             });
 
             var outcome = Run(
-                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Joiner.cs", []), game);
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Joiner.cs", "{}"u8.ToArray()), game);
 
             Assert.Equal("completed", outcome.Kind);
             Assert.Equal(["subscribed", "joined"], order);
@@ -95,7 +95,7 @@ public class RunnerTests
             var game = new Offline((key, request) => registry.Answer(key, request));
 
             var outcome = Run(
-                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Farmer.cs", []), game);
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Farmer.cs", "{}"u8.ToArray()), game);
 
             Assert.Equal("completed", outcome.Kind);
             Assert.Equal(["Player Pick"], registry.Drops.Select(drop => drop.ToJsonString().Trim('"')));
@@ -148,7 +148,7 @@ public class RunnerTests
             });
 
             var outcome = Run(
-                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Joiner.cs", []), game);
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Joiner.cs", "{}"u8.ToArray()), game);
 
             Assert.Equal("completed", outcome.Kind);
             Assert.Contains(game.Logs, log => log.Level == "warn" && log.Text.Contains("fell behind"));
@@ -191,7 +191,7 @@ public class RunnerTests
             var game = new Offline((key, request) => registry.Answer(key, request));
 
             var outcome = Run(
-                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Stopper.cs", []), game);
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Stopper.cs", "{}"u8.ToArray()), game);
             Thread.Sleep(600);
 
             Assert.Equal("stopped", outcome.Kind);
@@ -227,7 +227,7 @@ public class RunnerTests
             });
 
             var outcome = Run(
-                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Fighter.cs", []), game);
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Fighter.cs", "{}"u8.ToArray()), game);
 
             Assert.Equal("completed", outcome.Kind);
             Assert.Contains(game.Logs, log => log.Level == "warn" && log.Text.Contains("Error #1009"));
@@ -277,12 +277,12 @@ public class RunnerTests
             });
             Outcome? waited = null;
             var waiting = new Thread(() => waited = Run(
-                new Start(2, waiter["assembly"]!.ToString(), null, waiter["class"]!.ToString(), "Waiter.cs", []), waiterGame));
+                new Start(2, waiter["assembly"]!.ToString(), null, waiter["class"]!.ToString(), "Waiter.cs", "{}"u8.ToArray()), waiterGame));
             waiting.Start();
             Assert.True(joining.Wait(TimeSpan.FromSeconds(10)));
 
             var crashed = Run(
-                new Start(1, crasher["assembly"]!.ToString(), null, crasher["class"]!.ToString(), "Crasher.cs", []), new Offline());
+                new Start(1, crasher["assembly"]!.ToString(), null, crasher["class"]!.ToString(), "Crasher.cs", "{}"u8.ToArray()), new Offline());
             crasherEnded.Set();
             waiting.Join();
 
@@ -296,9 +296,109 @@ public class RunnerTests
         }
     }
 
-    private static Outcome Run(Start start, IConnection game)
+    [Fact]
+    public void A_finished_run_sends_script_values_as_System_Text_Json_writes_them_and_releases_its_scripts()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            var skills = Path.Combine(root.FullName, "AdvancedSkills.json");
+            File.WriteAllText(skills, """{"ArchMage":{"Base":{"skillUseMode":"WaitForCooldown","skills":[{"skillId":1}]}}}""");
+            File.WriteAllText(Path.Combine(scripts, "Prober.cs"), $$"""
+                using System.Net.Http.Json;
+                using System.Text.Json;
+                using Stj = System.Text.Json.Serialization;
+
+                public class Prober
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        bot.Map.Join("battleon");
+                        if (Mira.Skua.Bot.Json.Node(Mode.Second)?.ToString() != "1")
+                            throw new InvalidOperationException("The JSON helper changed the enum value.");
+                        using var content = JsonContent.Create(new { ItemId = 7 }, options: new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        bot.Log(content.ReadAsStringAsync().GetAwaiter().GetResult());
+                        IDictionary<string, object> expando = new ExpandoObject();
+                        expando["Zone"] = "Yulgar";
+                        bot.Flash.CallGameFunction("world.probe",
+                            new Drop { Id = 7, Name = "gem", Extra = new() { ["rare"] = true } },
+                            new List<Dictionary<DateTime, int[]>> { new() { [new DateTime(2026, 12, 1)] = [1, 2] } },
+                            expando,
+                            Mode.Second);
+                        if (new Mira.Skua.Bot.AdvancedSkills(@"{{skills}}").LoadedSkills.Count != 1)
+                            throw new InvalidOperationException("The class rotations didn't load.");
+                    }
+                }
+
+                public class Item
+                {
+                    [Stj.JsonPropertyOrder(-1)]
+                    public int Id { get; set; }
+                }
+
+                public class Drop : Item
+                {
+                    [Stj.JsonConverter(typeof(Shout))]
+                    public string Name { get; set; } = "";
+
+                    [Stj.JsonIgnore(Condition = Stj.JsonIgnoreCondition.WhenWritingNull)]
+                    public string? Note { get; set; }
+
+                    [Stj.JsonExtensionData]
+                    public Dictionary<string, object> Extra { get; set; } = [];
+                }
+
+                public class Shout : Stj.JsonConverter<string>
+                {
+                    public override string Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => reader.GetString()!;
+
+                    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+                        writer.WriteStringValue(value.ToUpperInvariant());
+                }
+
+                public enum Mode { First, Second }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Prober.cs");
+            var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Prober.cs", "{}"u8.ToArray());
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return null;
+            });
+
+            var first = Run(start, game, out var released);
+            for (var i = 0; released.IsAlive && i < 20; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            var second = Run(start with { Run = 2 }, game);
+
+            Assert.Equal(Outcome.Completed, first);
+            Assert.False(released.IsAlive);
+            Assert.Equal("completed", second.Kind);
+            Assert.Equal(2, game.Calls.Count(call => call["op"]?.ToString() == "joinMap"));
+            Assert.Equal(2, game.Logs.Count(log => log.Level == "info" && log.Text == """{"itemId":7}"""));
+            const string probe = """["world.probe",{"id":7,"name":"GEM","rare":true},[{"2026-12-01T00:00:00":[1,2]}],{"Zone":"Yulgar"},1]""";
+            Assert.Equal(
+                [probe, probe],
+                game.Calls.Where(call => call["function"]?.ToString() == "flash.callGameFunction").Select(call => call["args"]!.ToJsonString()));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static Outcome Run(Start start, IConnection game) => Run(start, game, out _);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Outcome Run(Start start, IConnection game, out WeakReference released)
     {
         var context = new RunContext($"test-run-{start.Run}", start.Core);
+        released = new WeakReference(context);
         try
         {
             return context.Runner().Run(start, game);
