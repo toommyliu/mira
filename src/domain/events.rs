@@ -388,13 +388,7 @@ impl Kind {
                 }
             }
             Kind::PlayerState => {
-                let mut players: Vec<_> = fight
-                    .players
-                    .iter()
-                    .filter_map(|(username, player)| {
-                        Some((username, State::from_game(player.as_ref()?.state?)?))
-                    })
-                    .collect();
+                let mut players: Vec<_> = player_states(fight).collect();
                 players.sort_by_key(|(username, _)| *username);
                 for (username, state) in players {
                     events.push(GameEvent::PlayerState {
@@ -422,6 +416,30 @@ impl Kind {
             _ => {}
         }
     }
+}
+
+pub(crate) fn own_state(event: &Event, me: &impl Me) -> Option<State> {
+    let Event::ExtensionResponse { packet } = event else {
+        return None;
+    };
+    if let Some(fight) = packet.read::<CtPacket>() {
+        let mut players = player_states(&fight)
+            .filter(|(username, _)| !username.is_empty())
+            .peekable();
+        players.peek()?;
+        let me = me.username()?;
+        return players
+            .find_map(|(username, state)| username.eq_ignore_ascii_case(&me).then_some(state));
+    }
+    let update = player_update(packet)?;
+    let state = update.state?;
+    (!update.username.is_empty() && is_me(me, &update.username)).then_some(state)
+}
+
+fn player_states(fight: &CtPacket) -> impl Iterator<Item = (&String, State)> {
+    fight.players.iter().filter_map(|(username, player)| {
+        Some((username, State::from_game(player.as_ref()?.state?)?))
+    })
 }
 
 fn player_update(packet: &Response) -> Option<PlayerUpdate> {
