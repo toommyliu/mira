@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Runtime.Loader;
 using Mira.Skua.Protocol;
 
@@ -10,6 +12,10 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
         ["Mira.Skua.Bot", "Skua.Core", "Skua.Core.Interfaces", "Skua.Core.Models", "Skua.Core.Utils", "Newtonsoft.Json", "CommunityToolkit.Mvvm"];
 
     public const string Core = "SkuaCore";
+
+    private IRunner? runner;
+
+    public static void ContainFaults() => ExceptionHandling.SetUnhandledExceptionHandler(Contain);
 
     protected override Assembly? Load(AssemblyName assembly)
     {
@@ -23,6 +29,21 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
         if (core is not null)
             LoadFromAssemblyPath(core);
         var bot = LoadFromAssemblyName(new AssemblyName("Mira.Skua.Bot"));
-        return (IRunner)Activator.CreateInstance(bot.GetType("Mira.Skua.Bot.Runner", throwOnError: true)!)!;
+        runner = (IRunner)Activator.CreateInstance(bot.GetType("Mira.Skua.Bot.Runner", throwOnError: true)!)!;
+        Unloading += _ => runner = null;
+        return runner;
+    }
+
+    private static bool Contain(Exception error)
+    {
+        var owner = new StackTrace(error).GetFrames()
+            .Select(frame => frame.GetMethod()?.Module.Assembly)
+            .Select(assembly => assembly is null ? null : GetLoadContext(assembly))
+            .OfType<RunContext>()
+            .FirstOrDefault();
+        if (owner is null)
+            return false;
+        owner.runner?.Fault(error);
+        return true;
     }
 }

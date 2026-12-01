@@ -64,7 +64,7 @@ public sealed class Runner : IRunner
             Interlocked.CompareExchange(ref failure, error, null);
         }
         var stopped = run.IsCancellationRequested && failure is null;
-        StopSkills(bot);
+        StopSkills(bot, game);
         run.Cancel();
         events?.Join(Cleanup);
         handlers.Join(Cleanup);
@@ -97,15 +97,29 @@ public sealed class Runner : IRunner
         return failure is not null ? Outcome.Failed(failure) : stopped ? Outcome.Stopped : Outcome.Completed;
     }
 
-    private static void StopSkills(MiraBot bot)
+    public void Fault(Exception error)
+    {
+        try
+        {
+            Faults.Report(error);
+        }
+        catch (AggregateException callbacks)
+        {
+            Faults.Failed("cancellation", callbacks);
+        }
+    }
+
+    private static void StopSkills(MiraBot bot, Game game)
     {
         bot.Skills.Resume();
         try
         {
             bot.Skills.Stop();
         }
-        catch (OperationCanceledException)
+        catch (Exception error)
         {
+            if (error is not OperationCanceledException)
+                game.Warn($"Mira couldn't stop this script's skills: {error.Message}");
         }
     }
 

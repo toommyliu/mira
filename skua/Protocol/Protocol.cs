@@ -14,6 +14,7 @@ public interface IRunner
 {
     Outcome Run(Start start, IConnection connection);
     JsonObject Describe(Start start);
+    void Fault(Exception error);
 }
 
 public sealed record Start(long Run, string Assembly, string? Core, string Class, string Script, JsonObject Options);

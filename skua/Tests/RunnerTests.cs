@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Mira.Skua.Bot;
 using Mira.Skua.Protocol;
@@ -7,6 +8,9 @@ namespace Mira.Skua.Tests;
 
 public class RunnerTests
 {
+    [ModuleInitializer]
+    internal static void ContainFaults() => RunContext.ContainFaults();
+
     [Fact]
     public void A_script_starts_after_its_game_events_are_subscribed()
     {
@@ -192,6 +196,99 @@ public class RunnerTests
 
             Assert.Equal("stopped", outcome.Kind);
             Assert.Equal("Hero", (string?)registry.Settings["customName"]);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_game_error_while_a_run_stops_its_skills_is_a_warning_not_a_crash()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Fighter.cs"),
+                """public class Fighter { public void ScriptMain(IScriptInterface bot) => bot.Skills.Start(); }""");
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Fighter.cs");
+            var game = new Offline((key, _) =>
+            {
+                switch (key)
+                {
+                    case "combat.cancelAutoAttack" or "combat.cancelTarget":
+                        throw new MiraException("TypeError: Error #1009: Cannot access a property or method of a null object reference.");
+                    case "feeds.next":
+                        Thread.Sleep(10);
+                        break;
+                }
+                return null;
+            });
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Fighter.cs", []), game);
+
+            Assert.Equal("completed", outcome.Kind);
+            Assert.Contains(game.Logs, log => log.Level == "warn" && log.Text.Contains("Error #1009"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_fault_on_a_thread_the_runner_does_not_guard_fails_only_its_own_run()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Crasher.cs"), """
+                public class Crasher
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        ThreadPool.QueueUserWorkItem(_ => throw new InvalidOperationException("The crasher broke."));
+                        bot.Sleep(5000);
+                    }
+                }
+                """);
+            File.WriteAllText(Path.Combine(scripts, "Waiter.cs"),
+                """public class Waiter { public void ScriptMain(IScriptInterface bot) => bot.Map.Join("battleon"); }""");
+            var crasher = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Crasher.cs");
+            var waiter = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Waiter.cs");
+            using var joining = new ManualResetEventSlim();
+            using var crasherEnded = new ManualResetEventSlim();
+            var waiterGame = new Offline((key, _) =>
+            {
+                switch (key)
+                {
+                    case "player.joinMap":
+                        joining.Set();
+                        Assert.True(crasherEnded.Wait(TimeSpan.FromSeconds(10)));
+                        break;
+                    case "feeds.next":
+                        Thread.Sleep(10);
+                        break;
+                }
+                return null;
+            });
+            Outcome? waited = null;
+            var waiting = new Thread(() => waited = Run(
+                new Start(2, waiter["assembly"]!.ToString(), null, waiter["class"]!.ToString(), "Waiter.cs", []), waiterGame));
+            waiting.Start();
+            Assert.True(joining.Wait(TimeSpan.FromSeconds(10)));
+
+            var crashed = Run(
+                new Start(1, crasher["assembly"]!.ToString(), null, crasher["class"]!.ToString(), "Crasher.cs", []), new Offline());
+            crasherEnded.Set();
+            waiting.Join();
+
+            Assert.Equal("failed", crashed.Kind);
+            Assert.Equal("The crasher broke.", crashed.Message);
+            Assert.Equal("completed", waited?.Kind);
         }
         finally
         {
