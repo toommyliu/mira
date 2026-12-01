@@ -101,6 +101,7 @@ pub struct Client {
     active: usize,
     layout: Layout,
     layout_change: Option<LayoutChange>,
+    present_players: bool,
     sidebar: Sidebar,
     numbered: usize,
     focus: FocusHandle,
@@ -497,6 +498,7 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
+                present_players: false,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
@@ -556,6 +558,7 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
+                present_players: false,
                 sidebar: Sidebar::Hidden,
                 numbered: 0,
                 focus: cx.focus_handle(),
@@ -1283,6 +1286,7 @@ impl Client {
         let requested = self.requested_layout();
         self.layout_change = None;
         let tiled = self.layout == Layout::Grid;
+        self.present_players = true;
         for (index, session) in self.sessions.iter().enumerate() {
             let active = index == self.active;
             session
@@ -1296,6 +1300,19 @@ impl Client {
         cx.notify();
         if requested != self.layout {
             self.set_layout(requested, window, cx);
+        }
+    }
+
+    // All player elements have measured their destination in this GPUI frame.
+    fn present_native_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.present_players) {
+            super::native::apply_layout(|| {
+                for session in &self.sessions {
+                    session
+                        .view
+                        .update(cx, |view, _| view.present_layout(window));
+                }
+            });
         }
     }
 
@@ -1987,6 +2004,13 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         div()
+            .when(self.present_players, |root| {
+                let client = cx.weak_entity();
+                root.on_children_prepainted(move |_, window, cx| {
+                    let _ =
+                        client.update(cx, |client, cx| client.present_native_layout(window, cx));
+                })
+            })
             .window_text(cx.theme())
             .id("client")
             .role(Role::Group)

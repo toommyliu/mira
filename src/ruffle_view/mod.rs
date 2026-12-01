@@ -146,6 +146,7 @@ pub struct RuffleView {
     stats: Option<crate::ruffle::stats::Report>,
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
+    layout_pending: bool,
     expansion: Option<(Viewport, async_channel::Receiver<()>)>,
     stage: Option<StageFit>,
     native: NativeView,
@@ -511,6 +512,7 @@ impl RuffleView {
                 stats: None,
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
+                layout_pending: false,
                 expansion: None,
                 stage: None,
                 native,
@@ -546,11 +548,21 @@ impl RuffleView {
 
     fn present(&mut self, tiled: bool, active: bool, window: &Window, cx: &mut Context<Self>) {
         self.end_expansion();
-        self.native.set_shown(tiled || active);
+        self.layout_pending = true;
         self.tiled = tiled;
         self.selected = active;
         self.throttle(window);
         cx.notify();
+    }
+
+    fn present_layout(&mut self, window: &Window) {
+        self.layout_pending = false;
+        let shown = self.selected || self.tiled;
+        if shown {
+            self.native
+                .set_frame(self.player_bounds, window.scale_factor());
+        }
+        self.native.set_shown(shown);
     }
 
     fn throttle(&self, window: &Window) {
@@ -606,7 +618,9 @@ impl RuffleView {
         let scale = window.scale_factor();
         let bounds = input::stage_bounds(area, self.stage, scale);
         self.player_bounds = bounds;
-        self.native.set_frame(bounds, scale);
+        if !self.layout_pending {
+            self.native.set_frame(bounds, scale);
+        }
         if let Some(viewport) = input::viewport(bounds, scale) {
             self.session.resize(
                 self.expansion
