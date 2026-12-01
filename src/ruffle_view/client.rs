@@ -16,10 +16,10 @@ use gpui::{
 };
 
 use super::{
-    Changed, Details, Glance, Identified, RuffleView, ScriptPhase, ScriptState, Summary, Target,
-    Updated,
+    Changed, Details, Glance, Identified, RuffleView, ScriptPhase, ScriptState, Summary,
+    TabRequest, Target, Updated,
     launches::{self, Launch, Launches, Pace},
-    script::{CloseTab, Finished},
+    script::Finished,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
@@ -147,7 +147,7 @@ struct Session {
     _moved: Subscription,
     _identified: Subscription,
     _finished: Subscription,
-    _close: Subscription,
+    _tab_requests: Subscription,
 }
 
 impl Session {
@@ -619,9 +619,12 @@ impl Client {
                     this.record_finished(account, entry.clone(), cx);
                 }
             }),
-            _close: cx.subscribe_in(&view, window, |this, view, _: &CloseTab, window, cx| {
+            _tab_requests: cx.subscribe_in(&view, window, |this, view, request, window, cx| {
                 if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
-                    this.close_session(index, window, cx);
+                    match request {
+                        TabRequest::Select => this.select(index, window, cx),
+                        TabRequest::Close => this.close_session(index, window, cx),
+                    }
                 }
             }),
         });
@@ -1522,12 +1525,7 @@ impl Client {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx)))
     }
 
-    fn tile(
-        &self,
-        theme: &Theme,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn tile(&self, theme: &Theme, index: usize) -> impl IntoElement + use<> {
         let (columns, rows) = grid_shape(self.sessions.len());
         let (row, column) = (index / columns, index % columns);
         div()
@@ -1543,14 +1541,6 @@ impl Client {
             .when(row > 0, |tile| tile.border_t_1())
             .when(row + 1 < rows, |tile| tile.border_b_1())
             .child(self.sessions[index].view.clone())
-            .when(index != self.active, |tile| {
-                tile.child(div().absolute().inset_0().bg(gpui::black().opacity(0.4)))
-            })
-            .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
-                if this.active != index {
-                    this.select(index, window, cx);
-                }
-            }))
     }
 
     fn grid(
@@ -1583,7 +1573,7 @@ impl Client {
                             .flex_basis(px(0.0))
                             .flex_grow(1.0);
                         if index < self.sessions.len() {
-                            cell.child(self.tile(&theme, index, cx))
+                            cell.child(self.tile(&theme, index))
                                 .when(index == self.active, |cell| cell.children(status.take()))
                         } else {
                             cell.bg(theme.background)

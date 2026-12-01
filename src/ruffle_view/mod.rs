@@ -129,6 +129,13 @@ const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
 const HIDDEN_TAB_FRAME: std::time::Duration = std::time::Duration::from_secs(5);
 
+enum TabRequest {
+    Select,
+    Close,
+}
+
+impl gpui::EventEmitter<TabRequest> for RuffleView {}
+
 pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
@@ -800,15 +807,14 @@ fn loading(theme: &Theme, loading: Loading) -> impl IntoElement {
         )
 }
 
-fn minimal_rendering(cx: &mut Context<RuffleView>) -> impl IntoElement {
-    let theme = cx.theme();
+fn minimal_rendering(
+    theme: &Theme,
+    resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
     let layout = theme.layout;
     let typography = theme.typography;
     div()
-        .id("minimal-rendering")
-        .absolute()
-        .inset_0()
-        .occlude()
+        .size_full()
         .flex()
         .flex_col()
         .items_center()
@@ -832,10 +838,29 @@ fn minimal_rendering(cx: &mut Context<RuffleView>) -> impl IntoElement {
             Button::new("resume-rendering", "Resume rendering")
                 .variant(Variant::Outline)
                 .mt(layout.space(2.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.change_game_settings(|settings| settings.rendering.resume(), cx)
-                })),
+                .on_click(resume),
         )
+}
+
+fn player_cover(
+    inactive_tile: bool,
+    minimal: Option<gpui::Div>,
+    select: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    div()
+        .id("player-cover")
+        .absolute()
+        .inset_0()
+        .map(|cover| match minimal {
+            Some(panel) => cover.occlude().child(panel),
+            None => cover.block_mouse_except_scroll(),
+        })
+        .when(inactive_tile, |cover| {
+            cover
+                .on_click(select.clone())
+                .on_aux_click(select)
+                .child(div().absolute().inset_0().bg(gpui::black().opacity(0.4)))
+        })
 }
 
 impl Render for RuffleView {
@@ -849,6 +874,7 @@ impl Render for RuffleView {
             }
         };
         let minimal = self.online() && self.automation.game_settings().rendering.minimal();
+        let inactive_tile = self.tiled && !self.selected;
         let player = div()
             .id("game")
             .role(Role::Application)
@@ -882,7 +908,6 @@ impl Render for RuffleView {
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
                 |view| view.child(loading(cx.theme(), self.loading)),
             )
-            .when(minimal, |view| view.child(minimal_rendering(cx)))
             .when_some(self.stats.filter(|_| !minimal), |view, stats| {
                 view.child(stats::overlay(
                     stats,
@@ -891,6 +916,24 @@ impl Render for RuffleView {
                     cx.entity(),
                     cx.theme(),
                 ))
+            })
+            .when(minimal || inactive_tile, |view| {
+                let minimal = minimal.then(|| {
+                    minimal_rendering(
+                        cx.theme(),
+                        cx.listener(|this, _, _, cx| {
+                            this.change_game_settings(|settings| settings.rendering.resume(), cx)
+                        }),
+                    )
+                });
+                let this = cx.weak_entity();
+                view.child(player_cover(inactive_tile, minimal, move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.mouse.reset_click_count();
+                        cx.emit(TabRequest::Select);
+                    })
+                    .ok();
+                }))
             });
         div()
             .flex()
@@ -921,4 +964,101 @@ fn capitalized(text: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{MouseButton, PlatformInput, point, size};
+
+    #[derive(Default)]
+    struct Grid {
+        active: usize,
+        resumed: bool,
+        presses: usize,
+        releases: usize,
+    }
+
+    impl Render for Grid {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            mira_ui::h_flex().size_full().children((0..2).map(|i| {
+                let minimal = i == 1 && !self.resumed;
+                let inactive = i != self.active;
+                let mut game = div()
+                    .size_full()
+                    .on_any_mouse_down(cx.listener(|grid, _, _, _| grid.presses += 1))
+                    .child(loading(cx.theme(), Loading::Percent(36)));
+                game.interactivity()
+                    .on_any_mouse_up(cx.listener(|grid, _, _, _| grid.releases += 1));
+                div()
+                    .id(("tile", i))
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .child(game)
+                    .when(minimal || inactive, |tile| {
+                        let panel = minimal.then(|| {
+                            minimal_rendering(
+                                cx.theme(),
+                                cx.listener(|grid, _, _, cx| {
+                                    grid.resumed = true;
+                                    cx.notify();
+                                }),
+                            )
+                        });
+                        let grid = cx.entity();
+                        tile.child(player_cover(inactive, panel, move |_, _, cx| {
+                            grid.update(cx, |grid, cx| {
+                                grid.active = i;
+                                cx.notify();
+                            });
+                        }))
+                    })
+            }))
+        }
+    }
+
+    #[test]
+    fn grid_clicks_focus_games_in_full_and_minimal_rendering() {
+        mira_ui::snapshot_with(
+            "grid-resume-rendering",
+            size(px(840.0), px(240.0)),
+            |_, cx| cx.new(|_| Grid::default()),
+            |cx, owner| {
+                let mut click = |x, y, button| {
+                    let position = point(px(x), px(y));
+                    for event in [
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                    ] {
+                        cx.update_window(owner, |_, window, cx| window.dispatch_event(event, cx))
+                            .unwrap();
+                        cx.run_until_parked();
+                    }
+                    cx.update_window(owner, |_, window, cx| {
+                        let grid = window.root::<Grid>().unwrap().unwrap();
+                        let grid = grid.read(cx);
+                        (grid.active, grid.resumed, grid.presses, grid.releases)
+                    })
+                    .unwrap()
+                };
+                assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, false, 0, 0));
+                assert_eq!(click(40.0, 24.0, MouseButton::Right), (0, false, 0, 0));
+                assert_eq!(click(40.0, 24.0, MouseButton::Left), (0, false, 1, 1));
+                assert_eq!(click(630.0, 155.0, MouseButton::Left), (0, true, 1, 1));
+                assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 1, 1));
+                assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 2, 2));
+            },
+        );
+    }
 }
