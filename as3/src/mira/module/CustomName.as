@@ -11,17 +11,23 @@ package mira.module {
 
     public static var instance:CustomName = new CustomName();
 
-    public var customName:* = null;
+    private var customName:* = null;
 
-    public var customGuild:* = null;
+    private var customGuild:* = null;
 
-    public function attach(game:*):void {
-      game.stage.addEventListener(Event.RENDER, onRender);
-      game.sfc.addEventListener(SFSEvent.onExtensionResponse, invalidate);
+    public function setName(name:String):void {
+      customName = name;
+      sync();
+    }
+
+    public function setGuild(name:String):void {
+      customGuild = name;
+      sync();
     }
 
     public function resetName():void {
       customName = null;
+      sync();
       var game:* = Main.Game;
       var avatar:* = shownAvatar(game);
       if (avatar == null) {
@@ -34,6 +40,7 @@ package mira.module {
 
     public function resetGuild():void {
       customGuild = null;
+      sync();
       var avatar:* = shownAvatar(Main.Game);
       if (avatar == null) {
         return;
@@ -65,6 +72,23 @@ package mira.module {
       }
     }
 
+    private function sync():void {
+      var active:Boolean = customName !== null || customGuild !== null;
+      if (active == enabled) {
+        return;
+      }
+
+      enabled = active;
+      var game:* = Main.Game;
+      if (active) {
+        game.stage.addEventListener(Event.RENDER, onRender);
+        game.sfc.addEventListener(SFSEvent.onExtensionResponse, invalidate);
+      } else {
+        game.stage.removeEventListener(Event.RENDER, onRender);
+        game.sfc.removeEventListener(SFSEvent.onExtensionResponse, invalidate);
+      }
+    }
+
     override public function onFrame(game:*):void {
       game.stage.invalidate();
     }
@@ -74,9 +98,7 @@ package mira.module {
     }
 
     private function onRender(event:Event):void {
-      if (enabled) {
-        onToggle(Main.Game);
-      }
+      onToggle(Main.Game);
     }
 
     private static function shownAvatar(game:*):* {

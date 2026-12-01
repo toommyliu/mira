@@ -58,12 +58,12 @@ package mira.game {
 
     [BridgeExport]
     public static function setCustomName(name:String):void {
-      CustomName.instance.customName = sanitizeText(name);
+      CustomName.instance.setName(sanitizeText(name));
     }
 
     [BridgeExport]
     public static function setCustomGuild(name:String):void {
-      CustomName.instance.customGuild = sanitizeText(name);
+      CustomName.instance.setGuild(sanitizeText(name));
     }
 
     [BridgeExport]
