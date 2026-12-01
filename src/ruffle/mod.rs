@@ -26,10 +26,7 @@ use crate::{
     army::Armies,
     automation::{
         anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
-        packets::{self as packet_capture, Captured},
-        quests, register_items,
-        settings::Automation,
-        sign_in, spammer,
+        packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
     },
     bridge::{Bridge, CallError, Event, Packets},
     domain::{
@@ -79,7 +76,6 @@ pub(crate) enum Output {
     SignIn(sign_in::Status),
     Stage(Option<view::StageFit>),
     Beep,
-    Packets(Vec<Captured>),
     Link(url::Url),
 }
 
@@ -142,6 +138,7 @@ impl Runtime {
         device: reqwest::header::HeaderValue,
         failures: async_channel::Sender<String>,
         outputs: async_channel::Sender<Output>,
+        captured: packet_capture::Outbox,
         stats: tokio::sync::watch::Sender<Option<stats::Report>>,
         automation: Automation,
         extras: tokio::sync::watch::Receiver<extras::Extras>,
@@ -168,6 +165,7 @@ impl Runtime {
                     rx,
                     outbox,
                     outputs,
+                    captured,
                     stats,
                     automation,
                     extras,
@@ -244,6 +242,7 @@ fn run(
     rx: mpsc::Receiver<Msg>,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
+    captured: packet_capture::Outbox,
     stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     automation: Automation,
     extras: tokio::sync::watch::Receiver<extras::Extras>,
@@ -511,14 +510,11 @@ fn run(
         ),
     );
     let capture_bridge = bridge.clone();
-    let captured = outputs.clone();
     let capture = packet_capture::capture(
         bridge.clone(),
         move || capture_bridge.subscribe(packet_capture::wants),
         automation.watch_capture(),
-        move |batch| {
-            let _ = captured.try_send(Output::Packets(batch));
-        },
+        captured,
     );
     let capture_ready = bridge.clone();
     spawn_local(&inbox, &tasks, async move {
