@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Mira.Skua.Protocol;
 using Skua.Core.Models.Items;
+using Skua.Core.Interfaces;
 
 namespace Mira.Skua.Tests;
 
@@ -280,6 +282,153 @@ public class BotTests
 
         Assert.ThrowsAny<OperationCanceledException>(() => mira.Request("player", "member"));
         Assert.Empty(game.Calls);
+    }
+
+    [Fact]
+    public void A_handler_thread_with_no_handlers_does_not_allocate_as_time_passes()
+    {
+        var handlers = new Mira.Skua.Bot.Handlers();
+        long bytes = 0;
+        var worker = new Thread(() =>
+        {
+            using (var warm = new CancellationTokenSource(50))
+                handlers.Run(null!, warm.Token);
+            using var stop = new CancellationTokenSource(500);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            handlers.Run(null!, stop.Token);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        })
+        { IsBackground = true };
+        worker.Start();
+        Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+        Assert.InRange(bytes, 0, 2048);
+    }
+
+    [Fact]
+    public void A_handler_registered_while_none_are_running_runs_after_its_ticks_and_stops_with_the_run()
+    {
+        var handlers = new Mira.Skua.Bot.Handlers();
+        using var stop = new CancellationTokenSource();
+        using var ran = new ManualResetEventSlim();
+        var thread = new Thread(() => handlers.Run(null!, stop.Token)) { IsBackground = true };
+        thread.Start();
+        try
+        {
+            Thread.Sleep(100);
+            long elapsed = 0;
+            var clock = Stopwatch.StartNew();
+            handlers.RegisterHandler(5, _ =>
+            {
+                elapsed = clock.ElapsedMilliseconds;
+                ran.Set();
+                return false;
+            });
+            Assert.True(ran.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            Assert.True(elapsed >= 95, $"ran after {elapsed} ms");
+        }
+        finally
+        {
+            stop.Cancel();
+            thread.Join(TimeSpan.FromSeconds(1));
+        }
+        Assert.False(thread.IsAlive);
+        Assert.Empty(handlers.CurrentHandlers);
+    }
+
+    [Fact]
+    public void Replacing_the_last_active_handler_preserves_the_tick_interval()
+    {
+        var handlers = new Mira.Skua.Bot.Handlers();
+        using var stop = new CancellationTokenSource();
+        using var first = new ManualResetEventSlim();
+        using var replacement = new ManualResetEventSlim();
+        long last = 0;
+        TimeSpan interval = default;
+        var active = handlers.RegisterHandler(0, _ =>
+        {
+            Volatile.Write(ref last, Stopwatch.GetTimestamp());
+            first.Set();
+            return true;
+        });
+        var worker = new Thread(() => handlers.Run(null!, stop.Token)) { IsBackground = true };
+        worker.Start();
+        try
+        {
+            Assert.True(first.Wait(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+            Assert.True(SpinWait.SpinUntil(() => (worker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, 3000));
+            handlers.Remove(active);
+            handlers.RegisterHandler(0, _ =>
+            {
+                interval = Stopwatch.GetElapsedTime(Volatile.Read(ref last));
+                replacement.Set();
+                return false;
+            });
+            Assert.True(replacement.Wait(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+            Assert.True(interval.TotalMilliseconds >= 15, $"handlers ran {interval.TotalMilliseconds} ms apart");
+        }
+        finally
+        {
+            stop.Cancel();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(1)));
+        }
+    }
+
+    [Fact]
+    public void Stopping_handlers_can_return_while_a_script_is_comparing_handlers()
+    {
+        var handlers = new Mira.Skua.Bot.Handlers();
+        using var stop = new CancellationTokenSource();
+        using var running = new ManualResetEventSlim();
+        using var comparing = new ManualResetEventSlim();
+        using var releaseComparison = new ManualResetEventSlim();
+        var heldUntilExit = false;
+        var removalStarted = false;
+        handlers.RegisterHandler(0, _ =>
+        {
+            running.Set();
+            stop.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+            return true;
+        });
+        var worker = new Thread(() => handlers.Run(null!, stop.Token)) { IsBackground = true };
+        worker.Start();
+        var removal = new Thread(() => handlers.Remove([new ComparingHandler(() =>
+        {
+            comparing.Set();
+            heldUntilExit = releaseComparison.Wait(TimeSpan.FromSeconds(3), CancellationToken.None);
+        })]))
+        { IsBackground = true };
+        try
+        {
+            Assert.True(running.Wait(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+            removal.Start();
+            removalStarted = true;
+            Assert.True(comparing.Wait(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+            stop.Cancel();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            releaseComparison.Set();
+            stop.Cancel();
+            var removalStopped = !removalStarted || removal.Join(TimeSpan.FromSeconds(3));
+            var workerStopped = worker.Join(TimeSpan.FromSeconds(1));
+            Assert.True(removalStopped);
+            Assert.True(workerStopped);
+        }
+        Assert.True(heldUntilExit);
+    }
+
+    private sealed class ComparingHandler(Action compare) : IHandler
+    {
+        public Func<IScriptInterface, bool> Function => _ => true;
+        public string Name => "other";
+        public int Ticks => 0;
+        public override int GetHashCode() => 0;
+        public override bool Equals(object? obj)
+        {
+            compare();
+            return ReferenceEquals(this, obj);
+        }
     }
 
     private sealed class Recorder : Mira.Skua.Protocol.IConnection
