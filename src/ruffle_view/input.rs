@@ -9,9 +9,14 @@ use ruffle_core::StageAlign;
 pub(super) struct Mouse {
     pressed: Vec<gpui::MouseButton>,
     swallowed: Vec<gpui::MouseButton>,
+    click_count: usize,
 }
 
 impl Mouse {
+    pub(super) fn reset_click_count(&mut self) {
+        self.click_count = 0;
+    }
+
     pub(super) fn down(
         &mut self,
         event: &gpui::MouseDownEvent,
@@ -20,10 +25,11 @@ impl Mouse {
         if !self.pressed.contains(&event.button) {
             self.pressed.push(event.button);
         }
+        self.click_count = event.click_count.min(self.click_count + 1);
         ViewEvent::MouseDown {
             at: point(event.position, origin),
             button: button(event.button),
-            clicks: event.click_count,
+            clicks: self.click_count,
         }
     }
 
@@ -365,6 +371,27 @@ mod tests {
                 )
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_focus_click_starts_a_new_game_click_sequence() {
+        let mut mouse = Mouse::default();
+        let origin = Default::default();
+        for (native_count, focused, expected) in
+            [(1, false, 1), (2, true, 1), (3, false, 2), (1, false, 1)]
+        {
+            if focused {
+                mouse.reset_click_count();
+            }
+            let event = gpui::MouseDownEvent {
+                click_count: native_count,
+                ..Default::default()
+            };
+            assert!(
+                matches!(mouse.down(&event, origin), ViewEvent::MouseDown { clicks, .. } if clicks == expected)
+            );
+            mouse.up(&Default::default(), origin, true);
+        }
     }
 
     #[test]

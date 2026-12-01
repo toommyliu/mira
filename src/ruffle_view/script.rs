@@ -22,10 +22,6 @@ use crate::{
     scripting::{Declared, Launch, Level, Limit, Limits, Outcome, Run, Supplied},
 };
 
-pub(super) struct CloseTab;
-
-impl EventEmitter<CloseTab> for RuffleView {}
-
 pub(super) struct Finished(pub(super) PathBuf);
 
 impl EventEmitter<Finished> for RuffleView {}
@@ -658,7 +654,7 @@ impl RuffleView {
             dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
         if close_tab {
-            cx.emit(CloseTab);
+            cx.emit(super::TabRequest::Close);
         } else {
             self.resume_script(cx);
             self.run_next(ran, cx);
