@@ -49,11 +49,7 @@ package mira.module {
 			registerModule(new DisableCollisions());
 			registerModule(new AnimationLimiter());
 			registerModule(new HideAds());
-
-			var customName:CustomName = CustomName.instance;
-			customName.enabled = true;
-			customName.attach(Main.Game);
-			registerModule(customName);
+			registerModule(CustomName.instance);
 		}
 	}
 }

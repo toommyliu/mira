@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Compile the offline AQW client used by the loader tests."""
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+root = Path(__file__).resolve().parent
+sdk = os.environ.get("AS3_SDK") or os.environ["FLEX_HOME"]
+# The loader resolves these menu classes by name during game startup.
+symbols = [
+    "QFrameMC", "LPFElementInvAQRow", "LPFElementListItemItem", "liteAssets.draw.dEntry",
+    "DFrame2MC", "MonsterMC", "LPFPanelBg", "LPFPanelBg2", "LPFPanelShopAQ",
+    "LPFPanelMergeShop", "LPFPanelListShopInvA",
+]
+with TemporaryDirectory() as sources:
+    for symbol in symbols:
+        package, _, name = symbol.rpartition(".")
+        source = Path(sources, *symbol.split(".")).with_suffix(".as")
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"package {package} {{ public class {name} {{}} }}\n")
+    subprocess.run([
+        Path(sdk, "bin", "mxmlc"), f"-source-path+={sources}", f"-includes={','.join(symbols)}",
+        "-default-frame-rate=24", "-default-size=958,550", "-target-player=32.0",
+        "-static-link-runtime-shared-libraries=true", "-optimize=true", "-debug=false",
+        f"-output={root / 'game.aq.com/game/gamefiles/game.swf'}", root / "Game.as",
+    ], check=True)
