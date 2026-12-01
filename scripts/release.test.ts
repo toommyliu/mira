@@ -149,11 +149,15 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
 
   assert.deepEqual(plan([stable]), { version, previous: "v0.2.9" });
   assert.deepEqual(plan([older, latest, stable]), { version, previous: latest.tag_name });
-  assert.equal(plan([release(latest.tag_name, 5), stable]), undefined);
+  assert.deepEqual(plan([release(latest.tag_name, 5), stable]), {
+    skip: "Nightly cooldown until 2026-11-28T08:30:00.000Z.",
+  });
 
   const cut = release("v0.2.9-nightly.20261127.40", 3);
   assert.deepEqual(plan([release("v0.2.9", 1), cut]), { version, previous: cut.tag_name });
-  assert.equal(plan([release("v0.2.9", 3), cut]), undefined);
+  assert.deepEqual(plan([release("v0.2.9", 3), cut]), {
+    skip: "Nightly cooldown until 2026-11-28T10:30:00.000Z.",
+  });
 
   const draft = release("v0.2.10-nightly.20261128.41", null);
   assert.deepEqual(plan([draft, stable], "43"), {

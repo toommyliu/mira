@@ -1,6 +1,10 @@
 name: Release
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: "8,38 * * * *"
   workflow_dispatch:
@@ -16,30 +20,46 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: release-${{ github.event_name }}
-  cancel-in-progress: false
+env:
+  NIGHTLY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   plan:
-    if: github.event_name == 'schedule'
+    if: |
+      github.event_name == 'schedule' || (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
     runs-on: ubuntu-24.04
     outputs:
       ready: ${{ steps.nightly.outputs.ready }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Report unsuccessful push CI
+        id: unsuccessful_ci
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: printf 'Skipped nightly for `%.8s`. Push CI concluded %s.\n' "$NIGHTLY_SHA" "$CONCLUSION" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.unsuccessful_ci.outcome == 'skipped'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - if: steps.unsuccessful_ci.outcome == 'skipped'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
       - id: nightly
+        if: steps.unsuccessful_ci.outcome == 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts check
 
   release:
     needs: plan
+    concurrency:
+      group: release-${{ github.event_name == 'workflow_run' && 'schedule' || github.event_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
@@ -54,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event_name == 'schedule' && github.sha || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || env.NIGHTLY_SHA }}
           fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -70,7 +90,7 @@ jobs:
       - run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - if: github.event_name == 'schedule'
+      - if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts publish
