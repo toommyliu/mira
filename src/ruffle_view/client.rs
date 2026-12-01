@@ -77,8 +77,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewSession, None),
         gpui::KeyBinding::new("cmd-w", CloseSession, None),
-        gpui::KeyBinding::new("cmd-}", NextSession, None),
-        gpui::KeyBinding::new("cmd-{", PreviousSession, None),
         gpui::KeyBinding::new("ctrl-tab", NextSession, None),
         gpui::KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
     ]);
