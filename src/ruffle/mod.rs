@@ -56,6 +56,7 @@ pub(crate) enum Msg {
     Poll(async_task::Runnable),
     Script(ToPlayer),
     Command(Command),
+    FullScreen(bool),
     SignIn {
         credentials: Credentials,
         server: Option<String>,
@@ -69,6 +70,7 @@ pub(crate) enum Output {
     AutoRelogin(auto_relogin::Report),
     FrameClock(bool),
     Cursor(MouseCursor),
+    FullScreen(bool),
     Loading(u8),
     Loaded,
     Location(Option<Location>),
@@ -217,6 +219,10 @@ impl Runtime {
         self.inbox.post(Msg::Command(command));
     }
 
+    pub(crate) fn set_full_screen(&self, full: bool) {
+        self.inbox.post(Msg::FullScreen(full));
+    }
+
     pub(crate) fn sign_in(&self, credentials: Credentials, server: Option<String>) {
         self.inbox.post(Msg::SignIn {
             credentials,
@@ -252,6 +258,7 @@ fn run(
 ) -> anyhow::Result<()> {
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
+    let mut full_screen = false;
     let (mut viewport, first_frame) = loop {
         match rx.recv()? {
             Msg::Resize(viewport, presented) => break (viewport, presented),
@@ -260,6 +267,7 @@ fn run(
                 pacing.set_throttle(throttle, Instant::now())
             }
             Msg::Stop => return Ok(()),
+            Msg::FullScreen(full) => full_screen = full,
             message @ Msg::SignIn { .. } => early.push(message),
             _ => {}
         }
@@ -288,11 +296,16 @@ fn run(
         ))
         .with_boxed_audio(Box::new(backends::audio::audio()))
         .with_external_interface(Box::new(bridge.clone()))
-        .with_ui(Ui::new(arboard::Clipboard::new()?, outputs.clone()))
+        .with_ui(Ui::new(
+            arboard::Clipboard::new()?,
+            outputs.clone(),
+            full_screen,
+        ))
         .with_storage(Box::new(Storage::new(storage)))
         .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
         .with_autoplay(true)
         .with_letterbox(Letterbox::On)
+        .with_fullscreen(full_screen)
         .with_movie(movie)
         .build();
     // Ruffle clears to white until it reads the movie's background tag; a preset color replaces that tag.
@@ -618,6 +631,7 @@ fn run(
                         command,
                     ),
                 ),
+                Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
                 Some(Msg::Resize(next, presented)) => {
                     let resized = !next.same_render_size(viewport);
                     if resized {

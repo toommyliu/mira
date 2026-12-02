@@ -171,7 +171,8 @@ pub struct RuffleView {
     account: Option<account::Link>,
     status: Option<crate::automation::sign_in::Status>,
     seat: crate::roster::Seat,
-    _subscriptions: [Subscription; 4],
+    full_screen: bool,
+    _subscriptions: [Subscription; 5],
 }
 
 impl RuffleView {
@@ -398,6 +399,19 @@ impl RuffleView {
                             }
                             continue;
                         }
+                        Output::FullScreen(full) => {
+                            if cx
+                                .update(|window, _| {
+                                    if window.is_fullscreen() != full {
+                                        window.toggle_fullscreen();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         Output::Stage(stage) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
@@ -460,6 +474,8 @@ impl RuffleView {
                 }
             })
             .detach();
+            let full_screen = window.is_fullscreen();
+            session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
             let subscriptions = [
                 cx.observe_global::<crate::combat_profiles::Store>(|this: &mut Self, cx| {
@@ -483,6 +499,13 @@ impl RuffleView {
                     this.session.send(ViewEvent::Focus(false));
                     this.session.release_keys();
                     this.modifiers = Default::default();
+                }),
+                cx.observe_window_bounds(window, |this: &mut Self, window, _| {
+                    let full = window.is_fullscreen();
+                    if this.full_screen != full {
+                        this.full_screen = full;
+                        this.session.set_full_screen(full);
+                    }
                 }),
                 cx.observe_window_activation(window, |this: &mut Self, window, _| {
                     this.session.send(ViewEvent::Focus(
@@ -529,6 +552,7 @@ impl RuffleView {
                 account: None,
                 status: None,
                 seat,
+                full_screen,
                 _subscriptions: subscriptions,
             }
         }))

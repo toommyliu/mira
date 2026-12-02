@@ -2,7 +2,8 @@ use ruffle_core::backend::ui::{
     DialogResultFuture, FileFilter, FontDefinition, FullscreenError, LanguageIdentifier,
     MouseCursor, MultiDialogResultFuture, NullUiBackend, UiBackend,
 };
-use ruffle_core::font::FontQuery;
+use ruffle_core::{Player, font::FontQuery};
+use std::any::Any;
 use url::Url;
 
 use crate::ruffle::Output;
@@ -10,16 +11,29 @@ use crate::ruffle::Output;
 pub(crate) struct Ui {
     clipboard: arboard::Clipboard,
     outputs: async_channel::Sender<Output>,
+    window_full_screen: bool,
     rest: NullUiBackend,
 }
 
 impl Ui {
-    pub(crate) fn new(clipboard: arboard::Clipboard, outputs: async_channel::Sender<Output>) -> Ui {
+    pub(crate) fn new(
+        clipboard: arboard::Clipboard,
+        outputs: async_channel::Sender<Output>,
+        window_full_screen: bool,
+    ) -> Ui {
         Ui {
             clipboard,
             outputs,
+            window_full_screen,
             rest: NullUiBackend::new(),
         }
+    }
+
+    pub(crate) fn follow_window(player: &mut Player, full: bool) {
+        if let Some(ui) = (player.ui_mut() as &mut dyn Any).downcast_mut::<Ui>() {
+            ui.window_full_screen = full;
+        }
+        player.set_fullscreen(full);
     }
 }
 
@@ -45,7 +59,10 @@ impl UiBackend for Ui {
     }
 
     fn set_fullscreen(&mut self, is_full: bool) -> Result<(), FullscreenError> {
-        self.rest.set_fullscreen(is_full)
+        if is_full != self.window_full_screen {
+            let _ = self.outputs.try_send(Output::FullScreen(is_full));
+        }
+        Ok(())
     }
 
     fn display_root_movie_download_failed_message(&self, invalid_swf: bool, fetch_error: String) {
@@ -106,5 +123,35 @@ impl UiBackend for Ui {
 
     fn close_file_dialog(&mut self) {
         self.rest.close_file_dialog();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_games_own_full_screen_changes_request_the_window() {
+        let (outputs, requests) = async_channel::unbounded();
+        let player = ruffle_core::PlayerBuilder::new()
+            .with_ui(Ui::new(arboard::Clipboard::new().unwrap(), outputs, false))
+            .build();
+        let mut player = player.lock().unwrap();
+        let mut sent = || match requests.try_recv() {
+            Ok(Output::FullScreen(full)) => Some(full),
+            Ok(_) => panic!("unexpected player output"),
+            Err(_) => None,
+        };
+        Ui::follow_window(&mut player, true);
+        assert_eq!(sent(), None);
+        Ui::follow_window(&mut player, false);
+        assert_eq!(sent(), None);
+        player.set_fullscreen(true);
+        assert_eq!(sent(), Some(true));
+        Ui::follow_window(&mut player, true);
+        assert_eq!(sent(), None);
+        player.set_fullscreen(false);
+        assert_eq!(sent(), Some(false));
+        assert!(!player.is_fullscreen());
     }
 }
