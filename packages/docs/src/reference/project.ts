@@ -6,6 +6,7 @@ import { Application, Converter, type JSONOutput, normalizePath } from "typedoc"
 import ts from "typescript";
 
 import { modules } from "../../../mira/src/modules.ts";
+import { source } from "../version.ts";
 import { type Module, type Reference, reference } from "./model.ts";
 
 type Entry = { readonly specifier: string; readonly path: string };
@@ -50,8 +51,8 @@ export async function convert(
   return app.serializer.projectToObject(project, normalizePath(process.cwd()));
 }
 
-const runtime = join(process.cwd(), "..", "mira");
-const scriptPackages = join(process.cwd(), "..", "..", "script-packages");
+const runtime = join(source, "packages", "mira");
+const scriptPackages = join(source, "script-packages");
 
 type Source = Module & Entry;
 
@@ -100,7 +101,10 @@ async function build(): Promise<Reference> {
     })),
     ...(await vendored()),
   ];
-  const project = await convert(sources, join(process.cwd(), "reference.tsconfig.json"));
+  const project = await convert(
+    sources,
+    join(source, "packages", "docs", "reference.tsconfig.json"),
+  );
   return reference(project, sources);
 }
 

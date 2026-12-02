@@ -1,5 +1,7 @@
 import { type JSONOutput as J, ReflectionKind } from "typedoc";
 
+import { url } from "../version.ts";
+
 export type TypeNode = J.SomeType;
 export type Comment = J.Comment;
 
@@ -355,7 +357,7 @@ export function reference(project: J.ProjectReflection, modules: readonly Module
           .filter((type) => owned.get(type.id) === namespace.name)
           .map((type) => type.declaration),
       });
-      links.set(namespace.id, `/reference/${slug}/`);
+      links.set(namespace.id, url(`/reference/${slug}/`));
     }
 
     const pageOf = (child: J.DeclarationReflection) => {
@@ -382,5 +384,5 @@ export function reference(project: J.ProjectReflection, modules: readonly Module
 }
 
 function href(slug: string, anchor: string): string {
-  return `/reference/${slug === "" ? "" : `${slug}/`}#${anchor}`;
+  return url(`/reference/${slug === "" ? "" : `${slug}/`}#${anchor}`);
 }

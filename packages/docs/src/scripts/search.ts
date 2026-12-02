@@ -135,7 +135,9 @@ function select(index: number) {
 async function search() {
   if (!input) return;
   const query = input.value.trim().toLowerCase();
-  entries ??= fetch("/search.json").then((response): Promise<Entry[]> => response.json());
+  entries ??= fetch(`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}search.json`).then(
+    (response): Promise<Entry[]> => response.json(),
+  );
   const all = await entries;
   if (input.value.trim().toLowerCase() !== query) return;
   const pool = filter === "" ? all : all.filter((entry) => entry.group === filter);

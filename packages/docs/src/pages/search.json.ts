@@ -4,6 +4,7 @@ import { getCollection, render } from "astro:content";
 import { commentText } from "../reference/comment.ts";
 import { load } from "../reference/project.ts";
 import { plainText } from "../routes.ts";
+import { url } from "../version.ts";
 
 export type Group = "namespace" | "function" | "type" | "doc";
 
@@ -20,7 +21,7 @@ export type Entry = {
 export const GET: APIRoute = async () => {
   const entries: Entry[] = [];
   for (const doc of await getCollection("docs")) {
-    const href = `/${doc.id}/`;
+    const href = url(`/${doc.id}/`);
     entries.push({
       title: doc.data.title,
       kind: "page",
@@ -45,7 +46,7 @@ export const GET: APIRoute = async () => {
   }
   const { pages } = await load();
   for (const page of pages) {
-    const href = page.slug === "" ? "/reference/" : `/reference/${page.slug}/`;
+    const href = url(page.slug === "" ? "/reference/" : `/reference/${page.slug}/`);
     const owner = page.binding?.name;
     entries.push({
       title: page.title,

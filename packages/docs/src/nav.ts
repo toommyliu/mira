@@ -1,4 +1,5 @@
 import { type Route, routes } from "./routes.ts";
+import { unversioned, url } from "./version.ts";
 
 export type NavItem = Pick<Route, "title" | "href" | "kind">;
 export type NavGroup = {
@@ -38,8 +39,9 @@ const AREAS = {
 } as const satisfies Record<Area, readonly Route["section"][]>;
 
 export function area(path: string): Area | null {
-  if (path.startsWith("/docs/")) return "docs";
-  if (path.startsWith("/reference/")) return "reference";
+  const page = unversioned(path);
+  if (page.startsWith("/docs/")) return "docs";
+  if (page.startsWith("/reference/")) return "reference";
   return null;
 }
 
@@ -47,7 +49,7 @@ export async function home(area: Area): Promise<string> {
   const [first] = await navigation(area);
   const [item] = first?.items ?? [];
   if (item === undefined) throw new Error(`the ${area} area has no pages`);
-  return item.kind === "group" ? (item.items[0]?.href ?? "/") : item.href;
+  return item.kind === "group" ? (item.items[0]?.href ?? url("/")) : item.href;
 }
 
 export async function navigation(area: Area): Promise<readonly NavSection[]> {

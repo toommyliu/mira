@@ -1,10 +1,11 @@
 import type { APIRoute } from "astro";
 
 import { routes } from "../routes.ts";
+import { url } from "../version.ts";
 
 export const GET: APIRoute = async ({ site }) => {
   if (site === undefined) throw new Error("astro.config.ts needs a site to write absolute links");
-  const urls = ["/", ...(await routes()).map((route) => route.href)].map(
+  const urls = [url("/"), ...(await routes()).map((route) => route.href)].map(
     (href) => `  <url><loc>${new URL(href, site).href}</loc></url>`,
   );
   return new Response(
