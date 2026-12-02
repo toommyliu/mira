@@ -15,10 +15,21 @@ export const accepted: readonly EnhancementSelector[] = [
 export const calls = [
   Shops.enhanceItem("Blade", { enhancement: "lucky" }),
   Inventory.equipByEnhancement({ enhancement: "forge", slot: "cape" }),
+  Inventory.equipByEnhancement({ enhancement: "dauntless" }),
+  Inventory.equipByEnhancement({ enhancement: "lucky", slot: "class" }),
+  Inventory.equipByEnhancement({ enhancement: "grimskull", special: "hearty", slot: "helm" }),
   // @ts-expect-error a misspelled enhancement
   Shops.enhanceItem("Blade", { enhancement: "lucy" }),
   // @ts-expect-error an alias instead of the name
   Inventory.equipByEnhancement({ enhancement: "dtl" }),
+  // @ts-expect-error a weapon special in the helm slot
+  Inventory.equipByEnhancement({ enhancement: "dauntless", slot: "helm" }),
+  // @ts-expect-error a cape name in the weapon slot
+  Inventory.equipByEnhancement({ enhancement: "vainglory", slot: "weapon" }),
+  // @ts-expect-error class slots take only basic enhancements
+  Inventory.equipByEnhancement({ enhancement: "lucky", special: "spiral carve", slot: "class" }),
+  // @ts-expect-error a bare forge needs a slot
+  Inventory.equipByEnhancement({ enhancement: "forge" }),
 ];
 
 // @ts-expect-error spellbreaker has no Awe specials
