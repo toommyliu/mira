@@ -1,4 +1,4 @@
-import { Inventory, Shops, type EnhancementSelector } from "../src/mira.ts";
+import { Inventory, Shops, type EnhancementSelector, type EnhancementSlot } from "../src/mira.ts";
 
 export const accepted: readonly EnhancementSelector[] = [
   { enhancement: "lucky" },
@@ -30,6 +30,24 @@ export const calls = [
   Inventory.equipByEnhancement({ enhancement: "lucky", special: "spiral carve", slot: "class" }),
   // @ts-expect-error a bare forge needs a slot
   Inventory.equipByEnhancement({ enhancement: "forge" }),
+];
+
+export const variables = (
+  slot: EnhancementSlot,
+  options: { readonly slot?: EnhancementSlot },
+  forgeSlot: "weapon" | "helm" | "cape",
+  plain: "lucky" | "vim" | "dauntless",
+  helm: "forge" | "vim",
+  special: "vim" | "dauntless",
+) => [
+  Inventory.equipByEnhancement({ enhancement: "lucky", slot }),
+  Inventory.equipByEnhancement({ enhancement: "lucky", ...options }),
+  Inventory.equipByEnhancement({ enhancement: "forge", slot: forgeSlot }),
+  Inventory.equipByEnhancement({ enhancement: plain }),
+  Inventory.equipByEnhancement({ enhancement: helm, slot: "helm" }),
+  Inventory.equipByEnhancement({ enhancement: "forge", special }),
+  Shops.enhanceItem("Blade", { enhancement: plain }),
+  Shops.enhanceItem("Blade", { enhancement: "forge", special }),
 ];
 
 // @ts-expect-error spellbreaker has no Awe specials
