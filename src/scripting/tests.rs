@@ -18,6 +18,7 @@ use super::{
     drops::Request as D,
     environment::{BoostRequest as BR, DropRequest as DR, QuestRequest as QR},
     feeds::{FeedId, Request as F},
+    flash::Request as FL,
     house::Request as H,
     http::{Method as HM, Request as HR},
     inventory::{Request as I, TempRequest as T},
@@ -2604,6 +2605,75 @@ export default function* () {
             W::Reload,
         ]
         .map(Request::World)
+    );
+}
+
+#[test]
+fn flash_requests_reach_the_player_typed() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Flash } from "mira";
+
+export default function* () {
+  const hp = yield* Flash.get<number>("world.myAvatar.dataLeaf.intHP");
+  console.log(`hp ${hp}`);
+  yield* Flash.getStatic("loginInfo.strUsername");
+  yield* Flash.isNull("world.myAvatar.pMC");
+  yield* Flash.set("world.questTree", {});
+  yield* Flash.call("world.moveToCell", "Enter", "Spawn");
+  yield* Flash.call("world.rest");
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Flash(FL::Get { .. }) => json!(2500),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["hp 2500"]);
+    let requests: Vec<Request> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            FL::Get {
+                path: "world.myAvatar.dataLeaf.intHP".into()
+            },
+            FL::GetStatic {
+                path: "loginInfo.strUsername".into()
+            },
+            FL::IsNull {
+                path: "world.myAvatar.pMC".into()
+            },
+            FL::Set {
+                path: "world.questTree".into(),
+                value: json!({})
+            },
+            FL::Call {
+                path: "world.moveToCell".into(),
+                args: vec![json!("Enter"), json!("Spawn")]
+            },
+            FL::Call {
+                path: "world.rest".into(),
+                args: vec![]
+            },
+        ]
+        .map(Request::Flash)
     );
 }
 

@@ -9,6 +9,7 @@ mod drops;
 mod environment;
 mod events;
 mod feeds;
+mod flash;
 mod house;
 mod http;
 mod inputs;

@@ -86,6 +86,9 @@ const feeds = <A>(op: string, args: object = {}): Effect.Effect<A> =>
 const session = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "session", op, ...args });
 
+const flash = <A>(op: string, args: object): Effect.Effect<A> =>
+  call<A>({ domain: "flash", op, ...args });
+
 const millis = (duration: Duration | undefined): number | undefined =>
   duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
 
@@ -1530,6 +1533,44 @@ export const Session = {
     handler: Handler<SessionStatus | null>,
   ): Effect.Effect<void, never, Scope.Scope> =>
     Effect.suspend(() => listen(watchSession(username).next, handler)),
+};
+
+/**
+ * Reads and changes game state the rest of the API doesn't cover. Paths are dot-separated and start
+ * at the game object, so `world.monsters.0` is the first monster. Values cross as JSON, so read the
+ * fields you need: a value that holds a display object, like `world.myAvatar` with its `pMC`, or
+ * that refers back to itself fails the script.
+ *
+ * A path that breaks before its last part, or game code that throws, also fails the script. Check
+ * a path with `isNull` first when it might not exist.
+ *
+ * @example
+ * ```ts
+ * import { Flash } from "mira";
+ *
+ * export default function* () {
+ *   const map = yield* Flash.get<string>("world.strMapName");
+ *   if (!(yield* Flash.isNull("world.myAvatar.pMC"))) {
+ *     yield* Flash.call("world.moveToCell", "Enter", "Spawn");
+ *   }
+ * }
+ * ```
+ */
+export const Flash = {
+  /**
+   * Null when the value is null, or when a dynamic object or Array lacks the last part. Reading
+   * past the end of a Vector or a member a class doesn't declare fails.
+   */
+  get: <A = Json>(path: string) => flash<A | null>("get", { path }),
+  /** Like `get`, but starts at the game's class, for its static members. */
+  getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
+  /** True when `path`, or any part of it, is null or missing. Never fails. */
+  isNull: (path: string) => flash<boolean>("isNull", { path }),
+  /** Objects and arrays reach the game as AS3 objects and arrays. */
+  set: (path: string, value: Json) => flash<void>("set", { path, value }),
+  /** Calls the function at `path` with the object before it as `this`. */
+  call: <A = Json>(path: string, ...args: readonly Json[]) =>
+    flash<A | null>("call", { path, args }),
 };
 
 export type Json =
