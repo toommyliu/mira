@@ -75,6 +75,12 @@ pub(crate) enum CallError {
         callback: &'static str,
         message: String,
     },
+    #[error("Flash.{method}({path:?}) failed: {message}")]
+    Flash {
+        method: &'static str,
+        path: String,
+        message: String,
+    },
     #[error("{0} was called while the player was running")]
     Reentrant(&'static str),
     #[error("the player has stopped")]

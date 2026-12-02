@@ -1,0 +1,165 @@
+use serde::Deserialize;
+use serde_json::Value as Json;
+
+use super::calls::Reply;
+use crate::bridge::{self, CallError, Loader};
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Request {
+    Get { path: String },
+    GetStatic { path: String },
+    IsNull { path: String },
+    Set { path: String, value: Json },
+    Call { path: String, args: Vec<Json> },
+}
+
+pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
+    let (method, path, reply) = match request {
+        Request::Get { path } => {
+            let reply = bridge::flash::get_game_object(loader, &path).and_then(parse);
+            ("get", path, reply)
+        }
+        Request::GetStatic { path } => {
+            let reply = bridge::flash::get_game_object_s(loader, &path).and_then(parse);
+            ("getStatic", path, reply)
+        }
+        Request::IsNull { path } => {
+            let reply = bridge::flash::is_null(loader, &path).map(Json::Bool);
+            ("isNull", path, reply)
+        }
+        Request::Set { path, value } => {
+            let reply = bridge::flash::set_game_object(loader, &path, bridge::from_json(value))
+                .map(|()| Json::Null);
+            ("set", path, reply)
+        }
+        Request::Call { path, args } => {
+            let args = args.into_iter().map(bridge::from_json).collect();
+            let reply = bridge::flash::call_game_function(loader, &path, args).and_then(parse);
+            ("call", path, reply)
+        }
+    };
+    reply.map_err(|error| match error {
+        CallError::Threw { message, .. } => CallError::Flash {
+            method,
+            path,
+            message,
+        },
+        other => other,
+    })
+}
+
+fn parse(json: Option<String>) -> Result<Json, CallError> {
+    json.map_or(Ok(Json::Null), |json| {
+        serde_json::from_str(&json).map_err(|error| CallError::Threw {
+            callback: "flash",
+            message: format!("sent {json:?}, which isn't JSON ({error})"),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::{bridge::Value, domain::testing::FakeLoader};
+
+    #[test]
+    fn each_request_calls_its_export_and_replies_with_parsed_json() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = calls.clone();
+        let loader = FakeLoader::new(move |callback, args| {
+            seen.borrow_mut().push((callback, args.to_vec()));
+            Ok(match callback {
+                "flash.getGameObject" => Value::String(r#"{"intHP":2500,"auras":[]}"#.into()),
+                "flash.getGameObjectS" => Value::String(r#""1.2.3""#.into()),
+                "flash.isNull" => Value::Bool(true),
+                _ => Value::Undefined,
+            })
+        });
+        let path = || "world.myAvatar".to_owned();
+        let replies: Vec<_> = [
+            Request::Get { path: path() },
+            Request::GetStatic { path: path() },
+            Request::IsNull { path: path() },
+            Request::Set {
+                path: path(),
+                value: json!({ "a": [1] }),
+            },
+            Request::Call {
+                path: path(),
+                args: vec![json!("Enter"), json!(2)],
+            },
+        ]
+        .into_iter()
+        .map(|request| serve(&loader, request))
+        .collect();
+        assert_eq!(
+            replies,
+            [
+                Ok(json!({ "intHP": 2500, "auras": [] })),
+                Ok(json!("1.2.3")),
+                Ok(json!(true)),
+                Ok(json!(null)),
+                Ok(json!(null)),
+            ]
+        );
+        let path = || Value::String(path());
+        assert_eq!(
+            calls.take(),
+            [
+                ("flash.getGameObject", vec![path()]),
+                ("flash.getGameObjectS", vec![path()]),
+                ("flash.isNull", vec![path()]),
+                (
+                    "flash.setGameObject",
+                    vec![path(), bridge::from_json(json!({ "a": [1] }))]
+                ),
+                (
+                    "flash.callGameFunction",
+                    vec![path(), "Enter".into(), Value::Number(2.0)]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn game_errors_name_the_method_and_path() {
+        let loader = FakeLoader::new(|callback, _| {
+            Err(CallError::Threw {
+                callback,
+                message: "TypeError: Error #1006: moveTo is not a function.".into(),
+            })
+        });
+        let failure = serve(
+            &loader,
+            Request::Call {
+                path: "world.moveTo".into(),
+                args: vec![],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            failure.to_string(),
+            r#"Flash.call("world.moveTo") failed: TypeError: Error #1006: moveTo is not a function."#
+        );
+        let stopped = FakeLoader::new(|_, _| Err(CallError::Stopped));
+        assert_eq!(
+            serve(
+                &stopped,
+                Request::IsNull {
+                    path: "world".into()
+                }
+            ),
+            Err(CallError::Stopped)
+        );
+    }
+}

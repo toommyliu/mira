@@ -274,7 +274,7 @@ package mira {
 			var funcName:String = parts.pop();
 			var obj:* = _getObjectA(_instance.game, parts);
 			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply(null, args));
+			return JSON.stringify(func.apply(obj, args));
 		}
 
 		[BridgeExport]
@@ -283,7 +283,7 @@ package mira {
 			var funcName:String = parts.pop();
 			var obj:* = _getObjectA(_instance.game, parts);
 			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply());
+			return JSON.stringify(func.apply(obj));
 		}
 
 		[BridgeExport]
