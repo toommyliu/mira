@@ -72,8 +72,9 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
   assert.equal(parseChanges("5566778899\x1fchore: release the old updater\x1f\x1e").length, 1);
   assert.equal(
-    releaseBody("- **Updates in the sidebar.** Click to download.\n", changes),
+    releaseBody("### New\n- **Updates in the sidebar.** Click to download.\n", changes),
     [
+      "### New",
       "- **Updates in the sidebar.** Click to download.",
       "",
       "<details>",
@@ -88,37 +89,26 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
 });
 
-test("the body counts the fixes the highlights leave out", () => {
-  const fixes = (subjects: readonly string[]) =>
-    subjects.map((subject, index) => ({ sha: `${index}`.padStart(8, "0"), subject, body: "" }));
-  const note = "- **Sidebar updates.** Click to download.\n";
-  const changes = fixes([
-    "fix: one",
-    "fix(ui): two",
-    "perf: three",
-    "fix!: four",
-    "feat: five",
-    "docs: six",
-  ]);
-  assert.match(
-    releaseBody(note, changes),
-    /^- \*\*Sidebar.*\n\nPlus 3 more fixes and improvements\.\n\n<details>/,
+test("notes are short bullets under New, then Bugfixes and improvements", () => {
+  const fixes = "### Bugfixes and improvements\n- Fixes a crash.";
+  const notes = `### New\n- **Sidebar updates.** Click to download.\n- Scripts can follow tabs.\n${fixes}`;
+  assert.equal(
+    checkNotes(`\n${notes.replace("\n###", "\n\n\n###")}\n`),
+    notes.replace("\n### Bugfixes", "\n\n### Bugfixes"),
   );
-  assert.match(releaseBody(note, changes.slice(0, 2)), /\n\nPlus 1 more fix or improvement\.\n\n/);
-  assert.doesNotMatch(releaseBody(note, changes.slice(4)), /Plus/);
-});
-
-test("notes are a few short highlights and leave the changelog to the script", () => {
-  const note = "- **Sidebar updates.** Click to download.";
+  assert.equal(checkNotes(fixes), fixes);
   assert.throws(() => checkNotes(""));
-  assert.throws(() => checkNotes("Updates in the sidebar."));
   assert.throws(() => checkNotes("- Fixes a crash."));
-  assert.throws(() => checkNotes(`${note}\n<details>`));
-  assert.throws(() => checkNotes(Array(6).fill(note).join("\n")));
-  const lead = "- **Sidebar updates.** ";
-  assert.throws(() => checkNotes(lead + "a".repeat(120 - lead.length)));
-  assert.equal(checkNotes(lead + "a".repeat(119 - lead.length)).length, 119);
-  assert.equal(checkNotes(`${note}\n\n${note}\n`), `${note}\n${note}`);
+  assert.throws(() => checkNotes("### New"));
+  assert.throws(() => checkNotes(`### New\n${fixes}`));
+  assert.throws(() => checkNotes(`${fixes}\n### New\n- A feature.`));
+  assert.throws(() => checkNotes("### Bug fixes\n- Fixes a crash."));
+  assert.throws(() => checkNotes("### New\nUpdates in the sidebar."));
+  assert.throws(() => checkNotes("### New\n- **Sidebar updates** Click to download."));
+  assert.throws(() => checkNotes("### New\n- Fixes a crash"));
+  assert.throws(() => checkNotes("### New\n- **Sidebar updates.** Click to download"));
+  assert.throws(() => checkNotes(`### New\n- ${"a".repeat(117)}.`));
+  assert.equal(checkNotes(`### New\n- ${"a".repeat(116)}.`).split("\n")[1]?.length, 119);
 });
 
 test("a publish bumps a newer version, resumes its own release commit, and refuses the rest", () => {

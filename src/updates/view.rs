@@ -101,10 +101,16 @@ pub(crate) fn footer(cx: &App) -> impl IntoElement {
         .child(div().flex_none().child(action))
 }
 
+#[derive(Debug, PartialEq)]
+enum Note {
+    Heading(String),
+    Item(Option<String>, String),
+}
+
 #[derive(Debug, Default, PartialEq)]
 struct Notes {
     summary: Vec<String>,
-    items: Vec<(Option<String>, String)>,
+    items: Vec<Note>,
     after: Vec<String>,
 }
 
@@ -116,6 +122,12 @@ fn parse_notes(text: &str) -> Notes {
         .take_while(|line| !line.starts_with("<details"))
         .filter(|line| !line.is_empty())
     {
+        if let Some(heading) = line.strip_prefix('#') {
+            notes.items.push(Note::Heading(
+                heading.trim_start_matches('#').trim().to_owned(),
+            ));
+            continue;
+        }
         let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) else {
             match notes.items.is_empty() {
                 true => notes.summary.push(line.to_owned()),
@@ -128,8 +140,8 @@ fn parse_notes(text: &str) -> Notes {
                 .strip_prefix("**")
                 .and_then(|rest| rest.split_once("**"))
             {
-                Some((lead, text)) => (Some(lead.to_owned()), text.trim().to_owned()),
-                None => (None, item.to_owned()),
+                Some((lead, text)) => Note::Item(Some(lead.to_owned()), text.trim().to_owned()),
+                None => Note::Item(None, item.to_owned()),
             },
         );
     }
@@ -142,8 +154,9 @@ fn with_notes(card: HoverCard, text: &str) -> HoverCard {
         true => card,
         false => card.body(notes.summary.join(" ")),
     };
-    let card = notes.items.into_iter().fold(card, |card, (lead, text)| {
-        card.note(lead.map(Into::into), text)
+    let card = notes.items.into_iter().fold(card, |card, note| match note {
+        Note::Heading(text) => card.heading(text),
+        Note::Item(lead, text) => card.note(lead.map(Into::into), text),
     });
     match notes.after.is_empty() {
         true => card,
@@ -349,26 +362,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notes_stop_at_the_full_changelog() {
+    fn notes_keep_their_sections_and_stop_at_the_full_changelog() {
         let mut text = String::from(
-            "Faster updates.\n\n- **Sidebar.** Click to download.\n- Fixes a crash.\n",
+            "Faster updates.\n\n### New\n- **Sidebar.** Click to download.\n\n## Bugfixes and improvements\n- Fixes a crash.\n",
         );
         for index in 0..10 {
             text.push_str(&format!("- Extra {index}\n"));
         }
-        text.push_str("\nPlus 3 more fixes and improvements.\n");
+        text.push_str("\nThanks for testing.\n");
         text.push_str("\n<details>\n<summary>Full changelog</summary>\n\n- feat: everything (abc)\n</details>\n");
         let notes = parse_notes(&text);
         assert_eq!(notes.summary, ["Faster updates."]);
         assert_eq!(
-            notes.items[..2],
+            notes.items[..4],
             [
-                (Some("Sidebar.".to_owned()), "Click to download.".to_owned()),
-                (None, "Fixes a crash.".to_owned()),
+                Note::Heading("New".to_owned()),
+                Note::Item(Some("Sidebar.".to_owned()), "Click to download.".to_owned()),
+                Note::Heading("Bugfixes and improvements".to_owned()),
+                Note::Item(None, "Fixes a crash.".to_owned()),
             ]
         );
-        assert_eq!(notes.items.len(), 12);
-        assert_eq!(notes.after, ["Plus 3 more fixes and improvements."]);
-        assert!(notes.items.iter().all(|(_, text)| !text.contains("feat:")));
+        assert_eq!(notes.items.len(), 14);
+        assert_eq!(notes.after, ["Thanks for testing."]);
+        assert!(
+            notes
+                .items
+                .iter()
+                .all(|note| !matches!(note, Note::Item(_, text) if text.contains("feat:")))
+        );
     }
 }

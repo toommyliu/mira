@@ -2013,3 +2013,102 @@ fn list_keeps_its_inset_when_the_keyboard_reaches_the_last_row() {
         );
     }
 }
+
+fn release_card(features: usize, fixes: usize) -> mira_ui::primitives::HoverCard {
+    use mira_ui::primitives::{Align, HoverCard, Placement, Side};
+
+    let sentence = |kind: &str, index: usize| match index % 3 {
+        0 => format!("{kind} {} in one line.", index + 1),
+        1 => format!(
+            "{kind} {} in a longer sentence that wraps onto a second line.",
+            index + 1
+        ),
+        _ => format!("{kind} {}.", index + 1),
+    };
+    let card = HoverCard::new("update", "Update available. Click to download.")
+        .placement(Placement::new(Side::Bottom, Align::Start))
+        .row("Version", "1.4.0 → 1.5.0", Tone::Neutral)
+        .heading("New")
+        .note(
+            Some("Feature with setup.".into()),
+            "Open it from Windows → Panel → + to try it.",
+        );
+    let card = (1..features).fold(card, |card, index| {
+        card.note(None, sentence("Feature", index))
+    });
+    let card = (0..fixes).fold(card.heading("Bugfixes and improvements"), |card, index| {
+        card.note(None, sentence("Fix", index))
+    });
+    card.link("Release notes", "https://example.com")
+}
+
+#[test]
+fn a_hover_card_groups_its_notes_under_headings_and_scrolls_a_long_list() {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let open = |cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle| {
+        for x in [30.0, 31.0, 30.0] {
+            move_pointer(cx, owner, x, 30.0);
+            cx.advance_clock(Duration::from_secs(1));
+        }
+    };
+    let scene = |features: usize, fixes: usize| {
+        move |window: &mut Window, cx: &mut gpui::App| {
+            Scene::open(
+                move |_, cx| {
+                    div()
+                        .size(px(28.0))
+                        .flex()
+                        .child(
+                            release_card(features, fixes)
+                                .child(div().size_full().bg(cx.theme().muted)),
+                        )
+                        .into_any_element()
+                },
+                window,
+                cx,
+            )
+        }
+    };
+    let size = size(px(360.0), px(460.0));
+    mira_ui::snapshot_with("hover-card-notes-headings", size, scene(2, 2), open);
+    mira_ui::snapshot_with("hover-card-notes-long", size, scene(8, 24), open);
+    mira_ui::snapshot_with(
+        "hover-card-notes-long-scrolled",
+        size,
+        scene(8, 24),
+        move |cx, owner| {
+            open(cx, owner);
+            move_pointer(cx, owner, 150.0, 300.0);
+            let top = cx.capture_screenshot(owner).unwrap();
+            cx.update_window(owner, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(150.0), px(300.0)),
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(-10_000.0))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.refresh();
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let scrolled = cx.capture_screenshot(owner).unwrap();
+            let rows = |image: &image::RgbaImage, from: u32, to: u32| {
+                (from * 2..to * 2)
+                    .flat_map(|y| (0..image.width()).map(move |x| *image.get_pixel(x, y)))
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                rows(&scrolled, 50, 80) == rows(&top, 50, 80),
+                "the card stays open while the wheel turns over it"
+            );
+            assert!(
+                rows(&scrolled, 200, 320) != rows(&top, 200, 320),
+                "the wheel scrolls a long list of notes"
+            );
+        },
+    );
+}
