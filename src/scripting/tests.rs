@@ -1793,18 +1793,24 @@ export default function* () {
 }
 
 #[test]
-fn a_failed_loader_call_skips_catch_runs_every_finally_and_ends_the_script() {
+fn catch_sees_failed_calls_and_callbacks_and_an_uncaught_failure_runs_every_finally() {
     let folder = Folder::new(&[(
         "main.ts",
-        r#"import { Player } from "mira";
+        r#"import { Player, Wait } from "mira";
 
 export default function* () {
-  console.log(String(yield* Player.jumpToCell("r2")));
+  try {
+    yield* Wait.until(function* () {
+      throw new Error("the condition threw");
+    });
+  } catch (error) {
+    console.log(`caught ${(error as Error).message}`);
+  }
   try {
     try {
       yield* Player.getHp();
-    } catch {
-      console.log("caught");
+    } catch (error) {
+      console.log(`caught ${(error as Error).message}`);
     } finally {
       console.log("finally");
       yield* Player.getMp();
@@ -1822,21 +1828,31 @@ export default function* () {
         "main.ts",
         Limits::default(),
         player.answering(|request, _| {
-            Some(match request {
-                Request::Player(P::JumpToCell { .. }) => Ok(json!(false)),
-                _ => Err(CallError::Threw {
-                    callback: "player.getHp",
-                    message: "boom".into(),
-                }),
-            })
+            let callback = match request {
+                Request::Player(P::Hp) => "player.getHp",
+                Request::Player(P::Mp) => "player.getMp",
+                _ => return None,
+            };
+            Some(Err(CallError::Threw {
+                callback,
+                message: "boom".into(),
+            }))
         }),
     )
     .finish();
-    assert_eq!(finished.logs, ["false", "finally", "outer finally"]);
+    assert_eq!(
+        finished.logs,
+        [
+            "caught the condition threw",
+            "caught player.getHp threw: boom",
+            "finally",
+            "outer finally"
+        ]
+    );
     let (message, stack) = failure(&finished.outcome);
-    assert_eq!(message, "player.getHp threw: boom");
+    assert_eq!(message, "player.getMp threw: boom");
     let main = fs::canonicalize(folder.0.join("main.ts")).unwrap();
-    assert_eq!(stack, format!("    at default ({}:7:21)", main.display()));
+    assert_eq!(stack, format!("    at default ({}:18:21)", main.display()));
 }
 
 #[test]

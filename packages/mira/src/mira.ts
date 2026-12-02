@@ -1538,11 +1538,11 @@ export const Session = {
 /**
  * Reads and changes game state the rest of the API doesn't cover. Paths are dot-separated and start
  * at the game object, so `world.monsters.0` is the first monster. Values cross as JSON, so read the
- * fields you need: a value that holds a display object, like `world.myAvatar` with its `pMC`, or
- * that refers back to itself fails the script.
+ * fields you need: reading a value that holds a display object, like `world.myAvatar` with its
+ * `pMC`, or that refers back to itself throws.
  *
- * A path that breaks before its last part, or game code that throws, also fails the script. Check
- * a path with `isNull` first when it might not exist.
+ * A path that breaks before its last part also throws, and so does game code that throws. Check a
+ * path with `isNull` first when it might not exist.
  *
  * @example
  * ```ts
@@ -1559,12 +1559,12 @@ export const Session = {
 export const Flash = {
   /**
    * Null when the value is null, or when a dynamic object or Array lacks the last part. Reading
-   * past the end of a Vector or a member a class doesn't declare fails.
+   * past the end of a Vector or a member a class doesn't declare throws.
    */
   get: <A = Json>(path: string) => flash<A | null>("get", { path }),
   /** Like `get`, but starts at the game's class, for its static members. */
   getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
-  /** True when `path`, or any part of it, is null or missing. Never fails. */
+  /** True when `path`, or any part of it, is null or missing. */
   isNull: (path: string) => flash<boolean>("isNull", { path }),
   /** Objects and arrays reach the game as AS3 objects and arrays. */
   set: (path: string, value: Json) => flash<void>("set", { path, value }),
