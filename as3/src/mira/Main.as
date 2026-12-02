@@ -16,6 +16,7 @@ package mira {
 	import mira.module.Modules;
 	import mira.ui.ChatRecall;
 	import mira.ui.CopyMenu;
+	import mira.ui.QuestTrackerWheel;
 	import mira.util.SFSEvent;
 
 	[BridgeNamespace("flash")]
@@ -103,6 +104,7 @@ package mira {
 			Modules.init();
 			this.stg.addEventListener(Event.ENTER_FRAME, Modules.handleFrame);
 			CopyMenu.init(this.gameDomain);
+			QuestTrackerWheel.init(this.stg);
 
 			this.emitLoaded();
 		}
