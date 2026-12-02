@@ -168,7 +168,6 @@ enum Family {
 
 struct WeaponSpecial {
     name: &'static str,
-    names: &'static [&'static str],
     proc_id: i32,
     family: Family,
 }
@@ -176,84 +175,66 @@ struct WeaponSpecial {
 const WEAPON_SPECIALS: &[WeaponSpecial] = &[
     WeaponSpecial {
         name: "Spiral Carve",
-        names: &["spiral carve", "scarve", "spiral"],
         proc_id: 2,
         family: Family::Awe,
     },
     WeaponSpecial {
         name: "Awe Blast",
-        names: &["awe blast", "ablast", "aweblast", "blast"],
         proc_id: 3,
         family: Family::Awe,
     },
     WeaponSpecial {
         name: "Health Vamp",
-        names: &["health vamp", "healthvamp", "hvamp", "hp vamp"],
         proc_id: 4,
         family: Family::Awe,
     },
     WeaponSpecial {
         name: "Mana Vamp",
-        names: &["mana vamp", "manavamp", "mvamp", "mp vamp"],
         proc_id: 5,
         family: Family::Awe,
     },
     WeaponSpecial {
         name: "Powerword DIE",
-        names: &["powerword die", "powerword", "pwd", "pw die"],
         proc_id: 6,
         family: Family::Awe,
     },
     WeaponSpecial {
         name: "Lacerate",
-        names: &["lacerate", "lac"],
         proc_id: 7,
         family: Family::Forge { pattern_id: FORGE },
     },
     WeaponSpecial {
         name: "Smite",
-        names: &["smite"],
         proc_id: 8,
         family: Family::Forge { pattern_id: FORGE },
     },
     WeaponSpecial {
         name: "Valiance",
-        names: &["valiance", "val", "vali"],
         proc_id: 9,
         family: Family::Forge { pattern_id: FORGE },
     },
     WeaponSpecial {
         name: "Arcana's Concerto",
-        names: &[
-            "arcana's concerto",
-            "arcanas",
-            "arcana concerto",
-            "concerto",
-        ],
         proc_id: 10,
         family: Family::Forge { pattern_id: FORGE },
     },
     WeaponSpecial {
         name: "Acheron",
-        names: &["acheron", "ach"],
         proc_id: 11,
         family: Family::Forge { pattern_id: DEPTHS },
     },
     WeaponSpecial {
         name: "Elysium",
-        names: &["elysium", "ely"],
         proc_id: 12,
         family: Family::Forge { pattern_id: WIZARD },
     },
     WeaponSpecial {
         name: "Praxis",
-        names: &["praxis", "prax"],
         proc_id: 13,
         family: Family::Forge { pattern_id: FORGE },
     },
     WeaponSpecial {
         name: "Dauntless",
-        names: &["dauntless", "dtl"],
         proc_id: 14,
         family: Family::Forge {
             pattern_id: FIGHTER,
@@ -261,7 +242,6 @@ const WEAPON_SPECIALS: &[WeaponSpecial] = &[
     },
     WeaponSpecial {
         name: "Ravenous",
-        names: &["ravenous", "rav"],
         proc_id: 15,
         family: Family::Forge { pattern_id: FORGE },
     },
@@ -269,13 +249,13 @@ const WEAPON_SPECIALS: &[WeaponSpecial] = &[
 
 const FORGE_WEAPON_PATTERNS: &[(&str, i32)] = &[("forge", FORGE), ("depths", DEPTHS)];
 
-const CAPES: &[(&[&str], i32)] = &[
-    (&["forge"], FORGE),
-    (&["absolution", "abso"], 11),
-    (&["avarice", "ava"], 12),
-    (&["vainglory"], 24),
-    (&["penitence", "peni"], 29),
-    (&["lament", "lam"], 30),
+const CAPES: &[(&str, i32)] = &[
+    ("forge", FORGE),
+    ("absolution", 11),
+    ("avarice", 12),
+    ("vainglory", 24),
+    ("penitence", 29),
+    ("lament", 30),
 ];
 
 struct Helm {
@@ -337,7 +317,7 @@ pub(super) fn special_name(proc_id: i32) -> Option<&'static str> {
 fn weapon_special(label: &str) -> Option<&'static WeaponSpecial> {
     WEAPON_SPECIALS
         .iter()
-        .find(|special| special.names.contains(&label))
+        .find(|special| special.name.eq_ignore_ascii_case(label))
 }
 
 fn forge_weapon_pattern(label: &str) -> Option<i32> {
@@ -350,7 +330,7 @@ fn forge_weapon_pattern(label: &str) -> Option<i32> {
 fn cape_pattern(label: &str) -> Option<i32> {
     CAPES
         .iter()
-        .find(|(names, _)| names.contains(&label))
+        .find(|(name, _)| *name == label)
         .map(|(_, pattern_id)| *pattern_id)
 }
 
@@ -493,9 +473,9 @@ mod tests {
         for (enhancement, special, expected) in [
             ("wizard", Some("elysium"), Some((6, 12, 2142, forge))),
             ("forge", Some("elysium"), Some((6, 12, 2142, forge))),
-            ("ely", None, Some((6, 12, 2142, forge))),
+            ("elysium", None, Some((6, 12, 2142, forge))),
             ("fighter", Some("dauntless"), Some((2, 14, 2142, forge))),
-            ("forge", Some("DTL"), Some((2, 14, 2142, forge))),
+            ("forge", Some("Dauntless"), Some((2, 14, 2142, forge))),
             ("acheron", None, Some((23, 11, 2142, forge))),
             ("depths", Some("acheron"), Some((23, 11, 2142, forge))),
             (
@@ -505,7 +485,7 @@ mod tests {
             ),
             ("forge", None, Some((10, 0, 2142, forge))),
             ("lucky", Some("spiral carve"), Some((9, 2, 639, museum))),
-            ("healer", Some("pwd"), Some((7, 6, 638, museum))),
+            ("healer", Some("powerword die"), Some((7, 6, 638, museum))),
             ("lucky", Some("dauntless"), None),
             ("spellbreaker", Some("awe blast"), None),
             ("forge", Some("spiral carve"), None),
@@ -538,7 +518,7 @@ mod tests {
             (Slot::Helm, "forge", None, Some((10, 0, 2164, forge))),
             (Slot::Helm, "vim", Some("clairvoyance"), None),
             (Slot::Cape, "vainglory", None, Some((24, 0, 2143, forge))),
-            (Slot::Cape, "abso", None, Some((11, 0, 2143, forge))),
+            (Slot::Cape, "absolution", None, Some((11, 0, 2143, forge))),
             (
                 Slot::Cape,
                 "forge",

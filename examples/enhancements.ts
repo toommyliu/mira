@@ -15,100 +15,100 @@ const SLOTS: Readonly<Record<string, EnhancementSlot>> = {
   ba: "cape",
 };
 
+const ALL_SLOTS = ["weapon", "class", "helm", "cape"] as const;
+
 const BASICS = [
-  ["Fighter", 2, true],
-  ["Thief", 3, true],
-  ["Hybrid", 5, true],
-  ["Wizard", 6, true],
-  ["Healer", 7, true],
-  ["Spellbreaker", 8, false],
-  ["Lucky", 9, true],
+  ["fighter", 2, true],
+  ["thief", 3, true],
+  ["hybrid", 5, true],
+  ["wizard", 6, true],
+  ["healer", 7, true],
+  ["spellbreaker", 8, false],
+  ["lucky", 9, true],
 ] as const;
 
 const AWE_TRAITS = [
-  ["Spiral Carve", 2],
-  ["Awe Blast", 3],
-  ["Health Vamp", 4],
-  ["Mana Vamp", 5],
-  ["Powerword DIE", 6],
+  ["spiral carve", 2],
+  ["awe blast", 3],
+  ["health vamp", 4],
+  ["mana vamp", 5],
+  ["powerword die", 6],
 ] as const;
 
-const FORGE_WEAPONS = [
-  ["Forge", "Lacerate", 10, 7],
-  ["Forge", "Smite", 10, 8],
-  ["Forge", "Valiance", 10, 9],
-  ["Forge", "Arcana's Concerto", 10, 10],
-  ["Depths", "Acheron", 23, 11],
-  ["Wizard", "Elysium", 6, 12],
-  ["Forge", "Praxis", 10, 13],
-  ["Fighter", "Dauntless", 2, 14],
-  ["Forge", "Ravenous", 10, 15],
-] as const;
+const FORGE_WEAPONS: readonly (readonly [EnhancementSelector, number, number])[] = [
+  [{ enhancement: "forge" }, 10, 0],
+  [{ enhancement: "forge", special: "lacerate" }, 10, 7],
+  [{ enhancement: "forge", special: "smite" }, 10, 8],
+  [{ enhancement: "forge", special: "valiance" }, 10, 9],
+  [{ enhancement: "forge", special: "arcana's concerto" }, 10, 10],
+  [{ enhancement: "depths", special: "acheron" }, 23, 11],
+  [{ enhancement: "wizard", special: "elysium" }, 6, 12],
+  [{ enhancement: "forge", special: "praxis" }, 10, 13],
+  [{ enhancement: "fighter", special: "dauntless" }, 2, 14],
+  [{ enhancement: "forge", special: "ravenous" }, 10, 15],
+];
 
-const FORGE_HELMS = [
-  ["Vim", "Ether", 25],
-  ["Examen", "Ether", 26],
-  ["Pneuma", "Clairvoyance", 27],
-  ["Anima", "Clairvoyance", 28],
-  ["Grimskull", "Hearty", 32],
-] as const;
+const FORGE_HELMS: readonly (readonly [EnhancementSelector, number])[] = [
+  [{ enhancement: "forge" }, 10],
+  [{ enhancement: "vim", special: "ether" }, 25],
+  [{ enhancement: "examen", special: "ether" }, 26],
+  [{ enhancement: "pneuma", special: "clairvoyance" }, 27],
+  [{ enhancement: "anima", special: "clairvoyance" }, 28],
+  [{ enhancement: "grimskull", special: "hearty" }, 32],
+];
 
-const FORGE_CAPES = [
-  ["Absolution", 11],
-  ["Avarice", 12],
-  ["Vainglory", 24],
-  ["Penitence", 29],
-  ["Lament", 30],
-] as const;
+const FORGE_CAPES: readonly (readonly [EnhancementSelector, number])[] = [
+  [{ enhancement: "forge" }, 10],
+  [{ enhancement: "forge", special: "absolution" }, 11],
+  [{ enhancement: "forge", special: "avarice" }, 12],
+  [{ enhancement: "forge", special: "vainglory" }, 24],
+  [{ enhancement: "forge", special: "penitence" }, 29],
+  [{ enhancement: "forge", special: "lament" }, 30],
+];
 
 const UNSOLD = [
   ["Adventurer", 1],
   ["Armsman", 4],
 ] as const;
 
-const known = (
+const describe = (selector: EnhancementSelector) =>
+  selector.special === undefined
+    ? `{ enhancement: "${selector.enhancement}" }`
+    : `{ enhancement: "${selector.enhancement}", special: "${selector.special}" }`;
+
+const sold = (
   slot: EnhancementSlot,
-  name: string,
-  special: string | null,
+  selector: EnhancementSelector,
   patternId: number,
   procId = 0,
-): Known => ({
-  slot,
-  label: special === null ? name : `${name}, ${special}`,
-  selector:
-    special === null
-      ? { enhancement: name.toLowerCase() }
-      : { enhancement: name.toLowerCase(), special: special.toLowerCase() },
-  patternId,
-  procId,
-});
+): Known => ({ slot, label: describe(selector), selector, patternId, procId });
 
 const KNOWN: readonly Known[] = [
-  ...(["weapon", "class", "helm", "cape"] as const).flatMap((slot) =>
-    BASICS.map(([name, patternId]) => known(slot, name, null, patternId)),
+  ...ALL_SLOTS.flatMap((slot) =>
+    BASICS.map(([enhancement, patternId]) => sold(slot, { enhancement }, patternId)),
   ),
-  ...BASICS.filter(([, , awe]) => awe).flatMap(([name, patternId]) =>
-    AWE_TRAITS.map(([trait, procId]) => known("weapon", name, trait, patternId, procId)),
+  ...BASICS.flatMap((basic) =>
+    basic[2]
+      ? AWE_TRAITS.map(([special, procId]) =>
+          sold("weapon", { enhancement: basic[0], special }, basic[1], procId),
+        )
+      : [],
   ),
-  known("weapon", "Forge", null, 10),
-  ...FORGE_WEAPONS.map(([name, special, patternId, procId]) =>
-    known("weapon", name, special, patternId, procId),
+  ...FORGE_WEAPONS.map(([selector, patternId, procId]) =>
+    sold("weapon", selector, patternId, procId),
   ),
-  known("helm", "Forge", null, 10),
-  ...FORGE_HELMS.map(([name, special, patternId]) => known("helm", name, special, patternId)),
-  known("cape", "Forge", null, 10),
-  ...FORGE_CAPES.map(([special, patternId]) => known("cape", "Forge", special, patternId)),
-  ...(["weapon", "class", "helm", "cape"] as const).flatMap((slot) =>
-    UNSOLD.map(([label, patternId]) => ({ slot, label, selector: null, patternId, procId: 0 })),
+  ...FORGE_HELMS.map(([selector, patternId]) => sold("helm", selector, patternId)),
+  ...FORGE_CAPES.map(([selector, patternId]) => sold("cape", selector, patternId)),
+  ...ALL_SLOTS.flatMap((slot) =>
+    UNSOLD.map(([name, patternId]) => ({
+      slot,
+      label: `${name} (no shop sells it)`,
+      selector: null,
+      patternId,
+      procId: 0,
+    })),
   ),
 ];
-
-const describe = (selector: EnhancementSelector | null) =>
-  selector === null
-    ? "(no shop sells it)"
-    : selector.special === undefined
-      ? `{ enhancement: "${selector.enhancement}" }`
-      : `{ enhancement: "${selector.enhancement}", special: "${selector.special}" }`;
 
 export default function* () {
   if (!(yield* Player.isReady())) {
@@ -136,7 +136,7 @@ export default function* () {
     else matches.set(match, [...(matches.get(match) ?? []), item]);
   }
 
-  for (const slot of ["weapon", "class", "helm", "cape"] as const) {
+  for (const slot of ALL_SLOTS) {
     console.log(`== ${slot} ==`);
     const missing: string[] = [];
     for (const entry of KNOWN.filter((entry) => entry.slot === slot)) {
@@ -153,7 +153,7 @@ export default function* () {
             `${item.name} (lvl ${item.enhancement?.level ?? 0})${index === 0 && entry.selector !== null ? " *" : ""}`,
         )
         .join(", ");
-      console.log(`${entry.label} ${describe(entry.selector)}: ${list}`);
+      console.log(`${entry.label}: ${list}`);
     }
     if (missing.length > 0) console.log(`missing: ${missing.join(", ")}`);
   }
