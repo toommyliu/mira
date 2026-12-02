@@ -1,7 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Option from "effect/Option";
 import { SingleShotGen } from "effect/Utils";
 
 export type Yielded = Effect.Effect<unknown, unknown>;
@@ -15,9 +14,6 @@ Object.defineProperty(SingleShotGen.prototype, "throw", {
     throw error;
   },
 });
-
-const catchable = (cause: Cause.Cause<unknown>): Option.Option<unknown> =>
-  Cause.hasInterrupts(cause) || Cause.hasDies(cause) ? Option.none() : Cause.findErrorOption(cause);
 
 const run = <A>(
   generator: Driven<A>,
@@ -34,10 +30,9 @@ const run = <A>(
       }
     },
     onFailure: (cause: Cause.Cause<unknown>): Effect.Effect<A, unknown> => {
-      const error = catchable(cause);
-      if (Option.isNone(error)) return Effect.failCause(cause);
+      if (Cause.hasInterrupts(cause)) return Effect.failCause(cause);
       try {
-        return settle(generator.throw(error.value));
+        return settle(generator.throw(Cause.squash(cause)));
       } catch (thrown) {
         return Effect.fail(thrown);
       }

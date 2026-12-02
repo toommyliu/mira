@@ -24,7 +24,7 @@ Undo the ones the next script shouldn't inherit in a `finally` block.
 
 ## Clean up on stop
 
-When you stop a script, Mira aborts [`Script.signal`](/reference/script/#signal), then runs `finally` blocks and Effect finalizers. Cleanup can still make calls and wait. Mira ends the run if cleanup takes more than 5 seconds.
+When you stop a script, Mira aborts [`Script.signal`](/reference/script/#signal), then runs `finally` blocks and Effect finalizers. `catch` blocks catch errors from calls and your own code, but not a stop or [`Script.exit`](/reference/script/#exit). Cleanup can still make calls and wait. Mira ends the run if cleanup takes more than 5 seconds.
 
 If the script is in the middle of running code when you stop it, Mira ends it right away and skips cleanup.
 
