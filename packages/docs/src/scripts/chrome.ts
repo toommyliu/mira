@@ -80,9 +80,10 @@ document.addEventListener("click", (event) => {
       : null;
   if (link === null || event.metaKey || event.ctrlKey || event.shiftKey) return;
   event.preventDefault();
+  const samePlace = `${link.href}${location.hash}`;
   void fetch(link.href, { method: "HEAD" })
-    .then((response) => (response.ok ? link.href : (link.dataset.versionHome ?? "/")))
-    .catch(() => link.href)
+    .then((response) => (response.ok ? samePlace : (link.dataset.versionHome ?? "/")))
+    .catch(() => samePlace)
     .then((href) => location.assign(href));
 });
 
