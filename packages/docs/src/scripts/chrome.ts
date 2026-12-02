@@ -73,6 +73,19 @@ document.addEventListener("click", (event) => {
   }
 });
 
+document.addEventListener("click", (event) => {
+  const link =
+    event.target instanceof Element
+      ? event.target.closest<HTMLAnchorElement>("a[data-version-home]")
+      : null;
+  if (link === null || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  void fetch(link.href, { method: "HEAD" })
+    .then((response) => (response.ok ? link.href : (link.dataset.versionHome ?? "/")))
+    .catch(() => link.href)
+    .then((href) => location.assign(href));
+});
+
 document.addEventListener(
   "beforetoggle",
   (event) => {

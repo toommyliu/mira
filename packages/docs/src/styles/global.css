@@ -191,6 +191,31 @@ a {
   color: var(--foreground);
 }
 
+.version-button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.version-button:hover {
+  background: var(--ghost-hover);
+  color: var(--foreground);
+}
+
+.version-button svg {
+  width: 14px;
+  height: 14px;
+}
+
 .theme-button span {
   display: none;
 }
@@ -1540,6 +1565,7 @@ kbd {
   color: inherit;
   font: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: default;
 }
 

@@ -2,10 +2,11 @@ import type { APIRoute, GetStaticPaths } from "astro";
 
 import { markdownOf } from "../mirror.ts";
 import { type Route, routes } from "../routes.ts";
+import { unversioned } from "../version.ts";
 
 export const getStaticPaths = (async () =>
   (await routes()).map((route) => ({
-    params: { path: route.markdown.slice(1, -".md".length) },
+    params: { path: unversioned(route.markdown).slice(1, -".md".length) },
     props: { route },
   }))) satisfies GetStaticPaths;
 

@@ -9,6 +9,7 @@ import {
   typeTokens,
   valueTokens,
 } from "./reference/tokens.ts";
+import { url } from "./version.ts";
 
 const text = (tokens: readonly Token[]) => tokens.map((token) => token.text).join("");
 const fence = (code: string) => `\`\`\`ts\n${code}\n\`\`\``;
@@ -79,7 +80,7 @@ function reference(page: Page, links: ReadonlyMap<number, string>, site: URL): s
         ];
   const namespaces = page.namespaces.map(
     (namespace) =>
-      `- [${namespace.title}](${new URL(`/reference/${namespace.slug}.md`, site).href})`,
+      `- [${namespace.title}](${new URL(url(`/reference/${namespace.slug}.md`), site).href})`,
   );
   const allCalls = page.members.every((entry) => entry.body.kind === "call");
   return [
@@ -104,7 +105,8 @@ function reference(page: Page, links: ReadonlyMap<number, string>, site: URL): s
 
 export async function markdownOf(route: Route, site: URL): Promise<string> {
   if (route.content.kind === "doc") {
-    return `# ${route.title}\n\n${route.content.entry.body ?? ""}`.trim();
+    const body = (route.content.entry.body ?? "").replaceAll("](/", `](${url("/")}`);
+    return `# ${route.title}\n\n${body}`.trim();
   }
   const { links } = await load();
   const absolute = new Map([...links].map(([id, href]) => [id, new URL(href, site).href]));

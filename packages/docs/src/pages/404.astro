@@ -1,6 +1,7 @@
 ---
 import Layout from "../layouts/Layout.astro";
 import { home } from "../nav.ts";
+import { url } from "../version.ts";
 
 const docsHome = await home("docs");
 ---
@@ -10,7 +11,7 @@ const docsHome = await home("docs");
   <p>There's no page at this address.</p>
   <ul class="not-found">
     <li><a href={docsHome}>Docs</a></li>
-    <li><a href="/reference/">API reference</a></li>
+    <li><a href={url("/reference/")}>API reference</a></li>
     <li><button type="button" class="text-button" data-open-search>Search the docs</button></li>
   </ul>
 </Layout>

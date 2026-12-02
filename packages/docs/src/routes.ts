@@ -3,6 +3,7 @@ import { type CollectionEntry, getCollection } from "astro:content";
 import { commentText } from "./reference/comment.ts";
 import type { Page } from "./reference/model.ts";
 import { load } from "./reference/project.ts";
+import { url } from "./version.ts";
 
 export type Route = {
   readonly section: "App" | "Scripting" | "API" | "Packages";
@@ -62,7 +63,7 @@ export async function routes(): Promise<readonly Route[]> {
   const { pages } = await load();
   return [
     ...docs.map((entry): Route => {
-      const href = `/${entry.id}/`;
+      const href = url(`/${entry.id}/`);
       const folder = entry.id.split("/").slice(2, -1).at(-1);
       return {
         section: entry.id.startsWith("docs/scripting/") ? "Scripting" : "App",
@@ -77,7 +78,7 @@ export async function routes(): Promise<readonly Route[]> {
       };
     }),
     ...pages.map((page): Route => {
-      const href = page.slug === "" ? "/reference/" : `/reference/${page.slug}/`;
+      const href = url(page.slug === "" ? "/reference/" : `/reference/${page.slug}/`);
       return {
         section: page.origin === "vendored" ? "Packages" : "API",
         group: null,

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
+    "dev": "node build-versions.ts dev",
+    "build": "node build-versions.ts",
     "preview": "astro preview",
     "test": "node --test test/*.test.ts",
     "typecheck": "astro sync && tsc --noEmit",

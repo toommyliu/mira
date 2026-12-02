@@ -1,8 +1,10 @@
 import { createSatteriMarkdownProcessor, satteriHighlightPlugin } from "@astrojs/markdown-satteri";
 import { codeToTokens, isSupportedLanguage } from "@pierre/highlights";
 import { codeActions as actions, svgAttributes } from "./icons.ts";
+import { url } from "./version.ts";
 
 type Highlight = Parameters<typeof satteriHighlightPlugin>[0];
+type HastPlugin = ReturnType<typeof satteriHighlightPlugin>;
 type Content = Extract<Awaited<ReturnType<Highlight>>, { type: "element" }>["children"][number];
 
 const palette = { name: "mira", appearance: "light", style: {}, cssVariables: true } as const;
@@ -84,6 +86,18 @@ export const highlight: Highlight = async (code, lang) => ({
 });
 
 export const highlightPlugin = satteriHighlightPlugin(highlight, []);
+
+export const versionedLinksPlugin: HastPlugin = {
+  name: "versioned-links",
+  element: {
+    filter: ["a"],
+    visit(node, ctx) {
+      const href = node.properties?.["href"];
+      if (typeof href === "string" && href.startsWith("/"))
+        ctx.setProperty(node, "href", url(href));
+    },
+  },
+};
 
 export const features = { smartPunctuation: false };
 

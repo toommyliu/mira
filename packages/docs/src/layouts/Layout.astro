@@ -12,6 +12,7 @@ import { area, home, navigation } from "../nav.ts";
 import { repositoryUrl } from "../repository.ts";
 import { routes } from "../routes.ts";
 import page from "../scripts/page.js?raw";
+import { base, unversioned, url, versions } from "../version.ts";
 
 export type Heading = { readonly depth: number; readonly slug: string; readonly text: string };
 
@@ -35,7 +36,9 @@ const {
   bare = false,
 } = Astro.props;
 const site = Astro.site;
-const pageTitle = current === "/" ? title : `${title} · Mira`;
+const pageTitle = current === base ? title : `${title} · Mira`;
+const version = versions.find((candidate) => candidate.base === base);
+const samePage = unversioned(route?.href ?? base).slice(1);
 const contents = headings.filter((heading) => heading.depth === 2 || heading.depth === 3);
 ---
 
@@ -47,7 +50,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
     <title>{pageTitle}</title>
     <meta name="description" content={description} />
     {route !== undefined && <link rel="alternate" type="text/markdown" href={route.markdown} />}
-    <link rel="sitemap" href="/sitemap.xml" />
+    <link rel="sitemap" href={url("/sitemap.xml")} />
     {
       site !== undefined && route !== undefined && (
         <link rel="canonical" href={new URL(route.href, site).href} />
@@ -57,7 +60,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
     <meta property="og:site_name" content="Mira" />
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
-    {site !== undefined && <meta property="og:image" content={new URL("/og.png", site).href} />}
+    {site !== undefined && <meta property="og:image" content={new URL(url("/og.png"), site).href} />}
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Mira, an automation client for AdventureQuest Worlds on Apple silicon Macs" />
@@ -93,17 +96,47 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
           </button>
         )
       }
-      <a class="brand" href="/">
+      <a class="brand" href={url("/")}>
         <img src={icon.src} alt="" width="20" height="20" />
         <span>Mira</span>
       </a>
       <nav class="site" aria-label="Site">
         <a href={docsHome} aria-current={currentArea === "docs" ? "true" : undefined}>Docs</a>
-        <a href="/reference/" aria-current={currentArea === "reference" ? "true" : undefined}>
+        <a href={url("/reference/")} aria-current={currentArea === "reference" ? "true" : undefined}>
           Reference
         </a>
       </nav>
       <div class="bar-end">
+        {
+          version !== undefined && (
+            <>
+              <button
+                class="version-button"
+                type="button"
+                popovertarget="version-menu"
+                aria-haspopup="menu"
+                aria-label={`Docs version: ${version.label}`}
+              >
+                <span>{version.label}</span>
+                <Fragment set:html={ChevronDown} />
+              </button>
+              <div id="version-menu" class="menu" popover role="menu" aria-label="Docs version">
+                {versions.map((choice) => (
+                  <a
+                    role="menuitemradio"
+                    aria-checked={String(choice === version)}
+                    href={`${choice.base}${samePage}`}
+                    data-version-home={choice.base}
+                    data-astro-reload
+                  >
+                    <span>{choice.label}</span>
+                    <span class="menu-check"><Fragment set:html={Check} /></span>
+                  </a>
+                ))}
+              </div>
+            </>
+          )
+        }
         <button class="search-button" type="button" data-open-search aria-label="Search" aria-keyshortcuts="Meta+K Control+K /">
           <Fragment set:html={Search} />
           <span class="search-label">Search</span>
