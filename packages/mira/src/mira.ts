@@ -499,12 +499,53 @@ export type EquipOptions = {
   /** Also presses the item's Show, replacing the look the player chose for that slot. Off by default. */
   readonly wear?: boolean;
 };
+export type BasicEnhancement =
+  | "fighter"
+  | "thief"
+  | "hybrid"
+  | "wizard"
+  | "healer"
+  | "spellbreaker"
+  | "lucky";
+export type AweSpecial =
+  | "spiral carve"
+  | "awe blast"
+  | "health vamp"
+  | "mana vamp"
+  | "powerword die";
+export type ForgeWeaponSpecial =
+  | "lacerate"
+  | "smite"
+  | "valiance"
+  | "arcana's concerto"
+  | "acheron"
+  | "elysium"
+  | "praxis"
+  | "dauntless"
+  | "ravenous";
+export type ForgeHelm = "vim" | "examen" | "pneuma" | "anima" | "hearty";
+export type ForgeCape = "absolution" | "avarice" | "vainglory" | "penitence" | "lament";
 /**
  * `enhancement` is the first label the game shows, such as `"lucky"` or `"forge"`, and `special` the
- * second, such as `"spiral carve"`. Labels ignore case and accept common shortcuts like `"dtl"`.
- * A trait unique to one enhancement, like `"dauntless"` or `"vim"`, works on its own.
+ * second, such as `"spiral carve"`. A trait unique to one enhancement, like `"dauntless"` or `"vim"`,
+ * works on its own.
  */
-export type EnhancementSelector = { readonly enhancement: string; readonly special?: string };
+export type EnhancementSelector =
+  | {
+      readonly enhancement: BasicEnhancement | "forge" | ForgeWeaponSpecial | ForgeHelm | ForgeCape;
+      readonly special?: never;
+    }
+  | {
+      readonly enhancement: Exclude<BasicEnhancement, "spellbreaker">;
+      readonly special: AweSpecial;
+    }
+  | { readonly enhancement: "forge"; readonly special: ForgeWeaponSpecial | ForgeHelm | ForgeCape }
+  | { readonly enhancement: "fighter"; readonly special: "dauntless" }
+  | { readonly enhancement: "wizard"; readonly special: "elysium" }
+  | { readonly enhancement: "depths"; readonly special: "acheron" }
+  | { readonly enhancement: "vim" | "examen"; readonly special: "ether" }
+  | { readonly enhancement: "pneuma" | "anima"; readonly special: "clairvoyance" }
+  | { readonly enhancement: "grimskull"; readonly special: "hearty" };
 export type EnhancementSlot = "weapon" | "class" | "helm" | "cape";
 export type EquipEnhancementSelector = EnhancementSelector & { readonly slot?: EnhancementSlot };
 

@@ -25,51 +25,42 @@ A selector has an `enhancement` name and an optional `special` name. For example
 
 ## Supported enhancements
 
-Names ignore case and extra spaces. A curly apostrophe matches a straight one.
+`EnhancementSelector` lists every name and every valid pairing, so the editor suggests them and a misspelled name or a special the enhancement can't take is a type error.
 
 ### Basic enhancements
 
-`fighter`, `thief`, `hybrid`, `wizard`, `healer`, `spellbreaker`, and `lucky` work in every slot. They have no aliases.
+`fighter`, `thief`, `hybrid`, `wizard`, `healer`, `spellbreaker`, and `lucky` work in every slot.
 
 ### Weapon specials
 
 Pass a Forge special as the `enhancement`, or as the `special` with `enhancement: "forge"`. An Awe special needs a basic enhancement other than `spellbreaker`, such as `{ enhancement: "lucky", special: "spiral carve" }`.
 
-| Name                | Type  | Aliases                                  |
-| ------------------- | ----- | ---------------------------------------- |
-| `spiral carve`      | Awe   | `scarve`, `spiral`                       |
-| `awe blast`         | Awe   | `ablast`, `aweblast`, `blast`            |
-| `health vamp`       | Awe   | `healthvamp`, `hvamp`, `hp vamp`         |
-| `mana vamp`         | Awe   | `manavamp`, `mvamp`, `mp vamp`           |
-| `powerword die`     | Awe   | `powerword`, `pwd`, `pw die`             |
-| `lacerate`          | Forge | `lac`                                    |
-| `smite`             | Forge |                                          |
-| `valiance`          | Forge | `val`, `vali`                            |
-| `arcana's concerto` | Forge | `arcanas`, `arcana concerto`, `concerto` |
-| `acheron`           | Forge | `ach`                                    |
-| `elysium`           | Forge | `ely`                                    |
-| `praxis`            | Forge | `prax`                                   |
-| `dauntless`         | Forge | `dtl`                                    |
-| `ravenous`          | Forge | `rav`                                    |
+| Name                | Type  |
+| ------------------- | ----- |
+| `spiral carve`      | Awe   |
+| `awe blast`         | Awe   |
+| `health vamp`       | Awe   |
+| `mana vamp`         | Awe   |
+| `powerword die`     | Awe   |
+| `lacerate`          | Forge |
+| `smite`             | Forge |
+| `valiance`          | Forge |
+| `arcana's concerto` | Forge |
+| `acheron`           | Forge |
+| `elysium`           | Forge |
+| `praxis`            | Forge |
+| `dauntless`         | Forge |
+| `ravenous`          | Forge |
 
 Three Forge specials also work with the enhancement that the inventory shows for them: `elysium` with `wizard`, `dauntless` with `fighter`, and `acheron` with `depths`. A bare `forge` selects the Forge enhancement without a special.
 
 ### Capes
 
-Pass a cape name as the `enhancement`, or as the `special` with `enhancement: "forge"`.
-
-| Name         | Aliases |
-| ------------ | ------- |
-| `forge`      |         |
-| `absolution` | `abso`  |
-| `avarice`    | `ava`   |
-| `vainglory`  |         |
-| `penitence`  | `peni`  |
-| `lament`     | `lam`   |
+Pass `forge`, `absolution`, `avarice`, `vainglory`, `penitence`, or `lament` as the `enhancement`. Every name except `forge` also works as the `special` with `enhancement: "forge"`.
 
 ### Helms
 
-Pass a helm name as the `enhancement`, or as the `special` with `enhancement: "forge"`. You can also pass the name and special that the inventory shows. Helm names have no aliases.
+Pass a helm name as the `enhancement`. Every name except `forge` also works as the `special` with `enhancement: "forge"`. You can also pass the name and special that the inventory shows.
 
 | Name     | Inventory name and special |
 | -------- | -------------------------- |
