@@ -23,27 +23,49 @@ fn writing() -> MutexGuard<'static, ()> {
 
 pub(crate) fn install_types(dir: &Path) -> io::Result<()> {
     let _writing = writing();
-    let partial = dir.with_extension("partial");
-    let replaced = dir.with_extension("old");
-    remove(&partial)?;
-    remove(&replaced)?;
-    if fs::read_to_string(dir.join(STAMP)).is_ok_and(|stamp| stamp == VERSION) {
+    let stamp = dir.join(STAMP);
+    if fs::read_to_string(&stamp).is_ok_and(|stamp| stamp == VERSION) {
         return Ok(());
     }
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => remove_unlisted(dir, dir)?,
+        Ok(_) => fs::remove_file(dir)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     for (path, text) in FILES {
-        let path = partial.join(path);
+        let path = dir.join(path);
+        if fs::read(&path).is_ok_and(|current| current == text.as_bytes()) {
+            continue;
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(path, text)?;
     }
-    fs::write(partial.join(STAMP), VERSION)?;
-    match fs::rename(dir, &replaced) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    fs::write(stamp, VERSION)
+}
+
+fn remove_unlisted(root: &Path, dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            remove_unlisted(root, &path)?;
+            if fs::read_dir(&path)?.next().is_none() {
+                fs::remove_dir(&path)?;
+            }
+        } else if !kind.is_file()
+            || !FILES.iter().any(|(listed, _)| {
+                path.strip_prefix(root)
+                    .is_ok_and(|path| path == Path::new(listed))
+            })
+        {
+            fs::remove_file(&path)?;
+        }
     }
-    fs::rename(&partial, dir)?;
-    remove(&replaced)
+    Ok(())
 }
 
 pub(crate) fn link_packages(types: &Path, packages: &Path) {
@@ -111,16 +133,12 @@ fn link(folder: &Path, types: &Path) -> io::Result<()> {
     writeln!(file, "{}", serde_json::to_string_pretty(&config)?)
 }
 
-fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{
+        os::unix::fs::{MetadataExt, symlink},
+        path::PathBuf,
+    };
 
     use super::*;
 
@@ -137,28 +155,54 @@ mod tests {
     fn install_writes_once_and_replaces_stale_types() {
         let root = scratch();
         let types = root.join("types");
-        fs::create_dir_all(root.join("types.partial/leftover")).unwrap();
-        fs::create_dir_all(root.join("types.old/leftover")).unwrap();
 
         install_types(&types).unwrap();
         assert_eq!(fs::read_to_string(types.join(STAMP)).unwrap(), VERSION);
         for (path, text) in FILES {
             assert_eq!(fs::read_to_string(types.join(path)).unwrap(), *text);
         }
-        assert!(!root.join("types.partial").exists());
-        assert!(!root.join("types.old").exists());
 
         let config = types.join("tsconfig.json");
         fs::write(&config, "edited").unwrap();
         install_types(&types).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), "edited");
 
+        let declarations = types.join("node_modules/mira/mira.d.ts");
+        let inode = |path: &Path| fs::metadata(path).unwrap().ino();
+        let watched = (inode(&types), inode(&declarations));
         fs::write(types.join(STAMP), "stale").unwrap();
+        fs::write(&declarations, "stale").unwrap();
         fs::write(types.join("unknown.d.ts"), "").unwrap();
         install_types(&types).unwrap();
         assert_ne!(fs::read_to_string(&config).unwrap(), "edited");
+        assert_ne!(fs::read_to_string(&declarations).unwrap(), "stale");
         assert_eq!(fs::read_to_string(types.join(STAMP)).unwrap(), VERSION);
         assert!(!types.join("unknown.d.ts").exists());
+        assert_eq!((inode(&types), inode(&declarations)), watched);
+
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.d.ts"), "keep").unwrap();
+        fs::remove_file(&declarations).unwrap();
+        symlink(outside.join("keep.d.ts"), &declarations).unwrap();
+        fs::write(types.join(STAMP), "stale").unwrap();
+        install_types(&types).unwrap();
+        assert!(fs::symlink_metadata(&declarations).unwrap().is_file());
+        fs::remove_dir_all(&types).unwrap();
+        symlink(&outside, &types).unwrap();
+        install_types(&types).unwrap();
+        assert!(fs::symlink_metadata(&types).unwrap().is_dir());
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.d.ts")).unwrap(),
+            "keep"
+        );
+
+        let package = types.join("node_modules/mira");
+        fs::remove_dir_all(&package).unwrap();
+        fs::write(&package, "").unwrap();
+        fs::write(types.join(STAMP), "stale").unwrap();
+        install_types(&types).unwrap();
+        assert!(declarations.is_file());
 
         fs::remove_dir_all(root).unwrap();
     }
