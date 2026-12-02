@@ -82,7 +82,7 @@ export function remoteFor(remotes: string, repository: Repository): string {
   throw new Error(`No git remote points at ${wanted}`);
 }
 
-const highlights = 5;
+const sections = ["New", "Bugfixes and improvements"];
 const longest = 120;
 
 export function checkNotes(notes: string): string {
@@ -91,29 +91,38 @@ export function checkNotes(notes: string): string {
     .map((line) => line.trim())
     .filter((line) => line !== "");
   if (lines.length === 0) throw new Error("The notes file is empty");
-  if (lines.length > highlights) throw new Error(`Pick at most ${highlights} highlights`);
+  const order = sections.map((section) => `"### ${section}"`).join(" then ");
+  const out: string[] = [];
+  let section = -1;
+  let items = 0;
   for (const line of lines) {
-    if (!/^- \*\*[^*]+\.\*\* \S/.test(line)) {
-      throw new Error(`Each note is "- **Lead.** One sentence.": ${line}`);
+    const heading = /^### (.+)$/.exec(line);
+    if (heading) {
+      const next = sections.indexOf(heading[1] ?? "");
+      if (next <= section) throw new Error(`Sections are ${order}, each at most once: ${line}`);
+      if (section >= 0 && items === 0) throw new Error(`### ${sections[section]} is empty`);
+      if (out.length > 0) out.push("");
+      out.push(line);
+      section = next;
+      items = 0;
+      continue;
+    }
+    if (section < 0) throw new Error(`Start with a section heading, ${order}: ${line}`);
+    const bullet = line.startsWith("- **") ? /^- \*\*[^*]+\.\*\* \S.*\.$/ : /^- \S.*\.$/;
+    if (!bullet.test(line)) {
+      throw new Error(`Each note is "- One sentence." or "- **Lead.** One sentence.": ${line}`);
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
+    out.push(line);
+    items++;
   }
-  return lines.join("\n");
+  if (items === 0) throw new Error(`### ${sections[section]} is empty`);
+  return out.join("\n");
 }
 
 export function releaseBody(notes: string, changes: readonly Change[]): string {
-  const highlights = checkNotes(notes);
-  const fixes = changes.filter((change) => /^(fix|perf)(\(.+\))?!?: /.test(change.subject));
-  const more = fixes.length - highlights.split("\n").length;
-  return [
-    highlights,
-    "",
-    ...(more > 0
-      ? [`Plus ${more} more ${more === 1 ? "fix or improvement" : "fixes and improvements"}.`, ""]
-      : []),
-    changelog(changes),
-  ].join("\n");
+  return [checkNotes(notes), "", changelog(changes)].join("\n");
 }
 
 export function changelog(changes: readonly Change[]): string {

@@ -29,11 +29,16 @@ enum Link {
     Action(Action),
 }
 
+enum Note {
+    Heading(SharedString),
+    Item(Option<SharedString>, SharedString),
+}
+
 pub(super) struct Card {
     title: SharedString,
     rows: Vec<(SharedString, Value)>,
     body: Option<SharedString>,
-    notes: Vec<(Option<SharedString>, SharedString)>,
+    notes: Vec<Note>,
     after: Option<SharedString>,
     link: Option<(SharedString, Link)>,
     scroll: ScrollHandle,
@@ -106,7 +111,12 @@ impl HoverCard {
     }
 
     pub fn note(mut self, lead: Option<SharedString>, text: impl Into<SharedString>) -> Self {
-        self.card.notes.push((lead, text.into()));
+        self.card.notes.push(Note::Item(lead, text.into()));
+        self
+    }
+
+    pub fn heading(mut self, text: impl Into<SharedString>) -> Self {
+        self.card.notes.push(Note::Heading(text.into()));
         self
     }
 
@@ -299,7 +309,17 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
                                     card.body
                                         .map(|body| div().mt(layout.space(0.5)).child(body)),
                                 )
-                                .children(card.notes.into_iter().map(|(lead, text)| {
+                                .children(card.notes.into_iter().map(|note| {
+                                    let (lead, text) = match note {
+                                        Note::Heading(text) => {
+                                            return div()
+                                                .mt(layout.space(1.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .child(text);
+                                        }
+                                        Note::Item(lead, text) => (lead, text),
+                                    };
                                     let (line, bold) = match lead {
                                         Some(lead) => (format!("{lead} {text}"), lead.len()),
                                         None => (text.to_string(), 0),
