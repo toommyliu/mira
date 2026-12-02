@@ -1,6 +1,10 @@
 name: Release
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: "8,38 * * * *"
   workflow_dispatch:
@@ -16,30 +20,47 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: release-${{ github.event_name }}
-  cancel-in-progress: false
+env:
+  NIGHTLY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   plan:
-    if: github.event_name == 'schedule'
+    if: |
+      github.event_name == 'schedule' || (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
     runs-on: ubuntu-24.04
     outputs:
       ready: ${{ steps.nightly.outputs.ready }}
+      license_run: ${{ steps.nightly.outputs.license_run }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Report unsuccessful push CI
+        id: unsuccessful_ci
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: printf 'Skipped nightly for `%.8s`. Push CI concluded %s.\n' "$NIGHTLY_SHA" "$CONCLUSION" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.unsuccessful_ci.outcome == 'skipped'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - if: steps.unsuccessful_ci.outcome == 'skipped'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
       - id: nightly
+        if: steps.unsuccessful_ci.outcome == 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts check
 
   release:
     needs: plan
+    concurrency:
+      group: release-${{ github.event_name == 'workflow_run' && 'schedule' || github.event_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
@@ -54,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event_name == 'schedule' && github.sha || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || env.NIGHTLY_SHA }}
           fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -64,13 +85,26 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fetch --locked
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - name: Download license notices from CI
+        if: needs.plan.outputs.license_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.plan.outputs.license_run }}
+        run: |
+          dir="$RUNNER_TEMP/ci-notices"
+          if gh run download "$CI_RUN" --name license-notices --dir "$dir" &&
+             test -s "$dir/THIRD_PARTY_LICENSES.md" &&
+             test -s "$dir/RUST_STANDARD_LIBRARY_LICENSES.html"; then
+            echo "MIRA_LICENSE_DIR=$dir" >> "$GITHUB_ENV"
+          fi
+      - if: env.MIRA_LICENSE_DIR == ''
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-about@0.9.3
       - run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - if: github.event_name == 'schedule'
+      - if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts publish
