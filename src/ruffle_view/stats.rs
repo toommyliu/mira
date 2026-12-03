@@ -1,8 +1,9 @@
 use gpui::{
-    Anchor, App, Bounds, DispatchPhase, Entity, Hitbox, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    PathBuilder, Pixels, Point, Size, StatefulInteractiveElement as _, Styled as _, Window,
-    anchored, canvas, div, fill, point, px, size,
+    Anchor, App, Bounds, DispatchPhase, Div, Entity, Hitbox, HitboxBehavior,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, Size, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, div, fill, point, px,
+    size,
 };
 use mira_ui::Theme;
 
@@ -11,6 +12,10 @@ use crate::ruffle::stats::{GRAPH_SAMPLES, Report, Timing};
 const GRAPH_WIDTH: f32 = 208.0;
 const GRAPH_HEIGHT: f32 = 40.0;
 const MARGIN: Pixels = px(8.0);
+const FULL_AREA: Size<Pixels> = Size {
+    width: px(640.0),
+    height: px(360.0),
+};
 
 #[derive(Default)]
 pub(super) struct Placement {
@@ -25,13 +30,6 @@ pub(super) fn overlay(
     this: Entity<super::RuffleView>,
     theme: &Theme,
 ) -> impl IntoElement + use<> {
-    let typography = theme.typography;
-    let fps = report.game_fps.map_or_else(
-        || format!("FPS:        - / {:.0}", report.target_fps),
-        |fps| format!("FPS:    {fps:>5.1} / {:.0}", report.target_fps),
-    );
-    let logic = format!("CPU tick: {}", timing(report.logic));
-    let render = format!("CPU draw: {}", timing(report.render));
     let (anchor, position) = placement.position.map_or_else(
         || {
             (
@@ -41,6 +39,58 @@ pub(super) fn overlay(
         },
         |position| (Anchor::TopLeft, position),
     );
+    let panel = panel(report, area.size, theme).child(
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
+            move |_, hitbox, window, cx| paint_drag(this.clone(), hitbox, window, cx),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    );
+    anchored()
+        .anchor(anchor)
+        .position(position)
+        .snap_to_window_with_margin(gpui::Edges {
+            top: area.top() + MARGIN,
+            ..gpui::Edges::all(MARGIN)
+        })
+        .child(panel)
+}
+
+fn panel(report: Report, area: Size<Pixels>, theme: &Theme) -> Stateful<Div> {
+    let typography = theme.typography;
+    let face = div()
+        .id("player-stats")
+        .role(gpui::Role::Group)
+        .relative()
+        .occlude()
+        .cursor_move()
+        .bg(theme.popover)
+        .text_color(theme.foreground)
+        .text_size(typography.mono)
+        .line_height(typography.secondary_line)
+        .font_family(theme.mono_family.clone())
+        .font_features(mira_ui::theme::tabular());
+    if area.width < FULL_AREA.width || area.height < FULL_AREA.height {
+        let fps = report.game_fps.map_or_else(
+            || format!("   - / {:.0} FPS", report.target_fps),
+            |fps| format!("{fps:>4.1} / {:.0} FPS", report.target_fps),
+        );
+        return face
+            .aria_label(format!("Player statistics. {fps}."))
+            .aria_description("Movie FPS and target FPS. Drag to move.")
+            .px(theme.space(1.5))
+            .py(theme.space(0.5))
+            .child(fps);
+    }
+    let fps = report.game_fps.map_or_else(
+        || format!("FPS:        - / {:.0}", report.target_fps),
+        |fps| format!("FPS:    {fps:>5.1} / {:.0}", report.target_fps),
+    );
+    let logic = format!("CPU tick: {}", timing(report.logic));
+    let render = format!("CPU draw: {}", timing(report.render));
     let scale_ms = report
         .frames()
         .map(|frame| frame.logic_ms.max(frame.render_ms))
@@ -50,21 +100,11 @@ pub(super) fn overlay(
         gpui::Hsla::from(gpui::rgb(0x737373)),
     );
     let (column_line, row_line, axis) = (theme.ring, theme.border, theme.muted_foreground);
-    let panel = div()
-        .id("player-stats")
-        .role(gpui::Role::Group)
+    face
         .aria_label(format!("Player statistics. {fps}. {logic}. {render}."))
         .aria_description("Movie FPS and target FPS. CPU elapsed times are average, minimum, and maximum milliseconds per render. GPU execution is excluded. Drag to move.")
-        .relative()
-        .occlude()
-        .cursor_move()
         .p(theme.space(2.0))
         .w(px(GRAPH_WIDTH + 16.0))
-        .bg(theme.popover)
-        .text_color(theme.foreground)
-        .text_size(typography.mono)
-        .line_height(typography.secondary_line)
-        .font_family(theme.mono_family.clone()).font_features(mira_ui::theme::tabular())
         .flex()
         .flex_col()
         .child(div().flex().justify_between().child("Metal").child(format!("[{}×{}]", report.width, report.height)))
@@ -111,18 +151,6 @@ pub(super) fn overlay(
                 ).size_full())
                 .child(div().absolute().top_0().left_1().text_size(px(9.0)).text_color(theme.muted_foreground).child(format!("{scale_ms:.0} ms"))),
         )
-        .child(canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
-            move |_, hitbox, window, cx| paint_drag(this.clone(), hitbox, window, cx),
-        ).absolute().top_0().left_0().size_full());
-    anchored()
-        .anchor(anchor)
-        .position(position)
-        .snap_to_window_with_margin(gpui::Edges {
-            top: area.top() + MARGIN,
-            ..gpui::Edges::all(MARGIN)
-        })
-        .child(panel)
 }
 
 fn timing(timing: Option<Timing>) -> String {
@@ -202,6 +230,37 @@ fn clamp_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{AppContext as _, Context, Render};
+    use mira_ui::ActiveTheme as _;
+
+    struct Tile(Report);
+
+    impl Render for Tile {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .bg(gpui::black())
+                .flex()
+                .justify_end()
+                .p(MARGIN)
+                .child(div().child(panel(self.0, window.viewport_size(), cx.theme())))
+        }
+    }
+
+    fn snapshot_tile(name: &str, area: Size<Pixels>) {
+        let report = Report::sample();
+        mira_ui::snapshot(name, area, move |_, cx| cx.new(|_| Tile(report)));
+    }
+
+    #[test]
+    fn snapshot_stats_in_a_large_player() {
+        snapshot_tile("player-stats", size(px(960.0), px(550.0)));
+    }
+
+    #[test]
+    fn snapshot_stats_in_a_grid_tile() {
+        snapshot_tile("player-stats-grid-tile", size(px(460.0), px(264.0)));
+    }
 
     #[test]
     fn dragging_keeps_the_panel_inside_the_player() {
