@@ -61,7 +61,7 @@ struct Feed {
 
 pub(super) fn handle(request: Request, cx: &mut App) {
     match request {
-        Request::Paired => super::saved_devices(None, cx),
+        Request::Paired => super::changed(cx),
         Request::Attach(reply) => {
             let attached = with_watching(cx, |watching, cx| {
                 watching.viewers += 1;
