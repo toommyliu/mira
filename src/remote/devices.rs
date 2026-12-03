@@ -145,6 +145,15 @@ impl Devices {
         grant
     }
 
+    pub(crate) fn awaits(&self, grant: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .grant
+            .as_ref()
+            .is_some_and(|pending| pending.digest == digest(grant))
+    }
+
     pub(crate) fn cancel_grant(&self) {
         self.state.lock().unwrap().grant = None;
     }
@@ -225,15 +234,24 @@ impl Devices {
         self.forget(|_| true);
     }
 
-    fn forget(&self, revoked: impl Fn(&Device) -> bool) {
+    pub(crate) fn revoke_origins_except(&self, kept: &[&str]) -> bool {
+        self.forget(|device| !kept.contains(&device.origin.as_str()))
+    }
+
+    fn forget(&self, revoked: impl Fn(&Device) -> bool) -> bool {
         let mut state = self.state.lock().unwrap();
         let State {
             devices, written, ..
         } = &mut *state;
+        let before = devices.len();
         devices.retain(|kept| !revoked(kept));
         written.retain(|(id, _)| devices.iter().any(|kept| kept.id == *id));
+        let removed = devices.len() != before;
         drop(state);
-        self.revoked.send_modify(|count| *count += 1);
+        if removed {
+            self.revoked.send_modify(|count| *count += 1);
+        }
+        removed
     }
 
     pub(crate) fn revocations(&self) -> watch::Receiver<u64> {

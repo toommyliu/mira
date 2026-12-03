@@ -18,6 +18,7 @@ struct Harness {
     port: u16,
     devices: Arc<Devices>,
     snapshots: watch::Sender<Bytes>,
+    serve: watch::Sender<Option<Serve>>,
     _server: Handle,
 }
 
@@ -65,6 +66,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
     let port = listener.local_addr().unwrap().port();
     let (requests, received) = async_channel::unbounded();
     let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let serve = watch::Sender::new(None);
     thread::spawn(move || {
         while let Ok(request) = received.recv_blocking() {
             gpui(request, &shared);
@@ -76,6 +78,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
             devices: devices.clone(),
             requests,
             snapshots: snapshots.subscribe(),
+            serve: serve.subscribe(),
             instance: "abc".into(),
         },
     )
@@ -84,6 +87,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
         port,
         devices,
         snapshots,
+        serve,
         _server: server,
     }
 }
@@ -145,17 +149,25 @@ fn get(port: u16, path: &str, headers: &[(&str, &str)]) -> Reply {
 }
 
 fn pair(harness: &Harness) -> String {
-    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    pair_on(harness, HOST, LOOPBACK)
+}
+
+fn pair_on(harness: &Harness, host: &str, origin: &str) -> String {
+    let grant = harness.devices.grant(origin, Role::View, now());
     let reply = send(
         harness.port,
         "POST",
         "/api/v1/pair",
-        &[("Origin", LOOPBACK), ("Content-Type", "application/json")],
+        &[
+            ("Host", host),
+            ("Origin", origin),
+            ("Content-Type", "application/json"),
+        ],
         &format!(r#"{{"grant":"{grant}"}}"#),
     );
     assert_eq!(reply.status, 200);
     let paired: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-    paired["token"].as_str().unwrap().to_owned()
+    format!("Bearer {}", paired["token"].as_str().unwrap())
 }
 
 #[test]
@@ -176,6 +188,62 @@ fn requests_for_another_host_or_through_funnel_are_refused() {
         403
     );
     assert_eq!(get(harness.port, "/api/v1/health", &[]).status, 200);
+}
+
+#[test]
+fn the_tailscale_address_answers_only_health_until_verified_and_keeps_its_own_devices() {
+    let harness = harness();
+    let host = "studio.example.ts.net:8443";
+    let origin = "https://studio.example.ts.net:8443";
+    let at = |path: &str, host: &str, bearer: &str| {
+        get(
+            harness.port,
+            path,
+            &[("Host", host), ("Authorization", bearer)],
+        )
+        .status
+    };
+    assert_eq!(at("/api/v1/health", host, ""), 421);
+
+    harness.serve.send_replace(Some(Serve {
+        host: host.into(),
+        origin: origin.into(),
+        verified: false,
+    }));
+    let health = get(harness.port, "/api/v1/health", &[("Host", host)]);
+    assert_eq!(health.status, 200);
+    let health: serde_json::Value = serde_json::from_slice(&health.body).unwrap();
+    assert_eq!(health["instance"], "abc");
+    assert_eq!(at("/", host, ""), 421);
+    let local = pair(&harness);
+    assert_eq!(at("/api/v1/tabs", host, &local), 421);
+
+    harness
+        .serve
+        .send_modify(|serve| serve.as_mut().unwrap().verified = true);
+    let remote = pair_on(&harness, host, origin);
+    assert_eq!(at("/api/v1/tabs", host, &remote), 200);
+    assert_eq!(at("/api/v1/tabs", HOST, &remote), 401);
+    assert_eq!(at("/api/v1/tabs", HOST, &local), 200);
+    assert_eq!(at("/api/v1/tabs", host, &local), 401);
+    assert_eq!(at("/", host, ""), 200);
+
+    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    let crossed = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[
+            ("Host", host),
+            ("Origin", origin),
+            ("Content-Type", "application/json"),
+        ],
+        &format!(r#"{{"grant":"{grant}"}}"#),
+    );
+    assert_eq!(crossed.status, 403);
+
+    harness.serve.send_replace(None);
+    assert_eq!(at("/api/v1/tabs", host, &remote), 421);
 }
 
 #[test]
@@ -341,7 +409,7 @@ impl Stream {
 #[test]
 fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked() {
     let harness = harness();
-    let bearer = format!("Bearer {}", pair(&harness));
+    let bearer = pair(&harness);
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
     stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
@@ -377,7 +445,7 @@ fn a_device_revoked_while_its_stream_attaches_receives_nothing() {
         }
         answer(request);
     });
-    let bearer = format!("Bearer {}", pair(&harness));
+    let bearer = pair(&harness);
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
     assert!(stream.next_chunk().is_none());
@@ -414,7 +482,7 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
         }
         request => answer(request),
     });
-    let bearer = format!("Bearer {}", pair(&harness));
+    let bearer = pair(&harness);
     let (status, mut stream) = Stream::open_path(harness.port, "/api/v1/events?log=abc-1", &bearer);
     assert_eq!(status, 200);
     while stream.next_chunk().is_some() {}
@@ -449,7 +517,7 @@ async fn a_socket_write_that_makes_no_progress_fails() {
 #[test]
 fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
     let harness = harness();
-    let bearer = format!("Bearer {}", pair(&harness));
+    let bearer = pair(&harness);
     let idle: Vec<_> = (0..16)
         .map(|_| {
             let mut stream = connect(harness.port);
@@ -465,7 +533,7 @@ fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
 #[test]
 fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
     let harness = harness();
-    let bearer = format!("Bearer {}", pair(&harness));
+    let bearer = pair(&harness);
     let open: Vec<_> = (0..MAX_STREAMS)
         .map(|_| {
             let (status, stream) = Stream::open(harness.port, &bearer);

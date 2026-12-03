@@ -7,19 +7,19 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Global, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
-    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TitlebarOptions, Window, WindowAppearance, WindowBounds,
-    WindowHandle, WindowOptions, actions, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, size,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu,
+    MenuItem, ParentElement as _, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, ColorToken, FOCUS_SCOPE, Theme,
     components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal},
     h_flex,
     primitives::{
-        Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, Radio, RadioGroup,
+        Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio, RadioGroup,
         Scrollbar, Select, Switch, Tab, Tabs,
         button::{Size, Variant as ButtonVariant},
         text_field::Find,
@@ -311,7 +311,7 @@ impl Settings {
             ..
         } = Settings::default();
         match pane {
-            Pane::General => {}
+            Pane::General | Pane::Remote => {}
             Pane::Appearance => {
                 self.appearance = appearance;
                 self.pointer_cursors = pointer_cursors;
@@ -804,17 +804,28 @@ enum Pane {
     General,
     Appearance,
     Shortcuts,
+    Remote,
 }
 
 impl Pane {
-    const ALL: [Pane; 3] = [Pane::General, Pane::Appearance, Pane::Shortcuts];
+    const ALL: [Pane; 4] = [
+        Pane::General,
+        Pane::Appearance,
+        Pane::Shortcuts,
+        Pane::Remote,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Pane::General => "General",
             Pane::Appearance => "Appearance",
             Pane::Shortcuts => "Shortcuts",
+            Pane::Remote => "Remote access",
         }
+    }
+
+    fn resets(self) -> bool {
+        matches!(self, Pane::Appearance | Pane::Shortcuts)
     }
 
     fn changed(self, settings: &Settings) -> bool {
@@ -825,7 +836,7 @@ impl Pane {
 
     fn reset_description(self) -> &'static str {
         match self {
-            Pane::General => "",
+            Pane::General | Pane::Remote => "",
             Pane::Appearance => {
                 "Mode, colors, fonts, font sizes, font smoothing and pointer cursors go back to their defaults."
             }
@@ -834,15 +845,19 @@ impl Pane {
     }
 }
 
-fn remote_access_section(on: bool, cx: &App) -> Section {
+fn remote_access_section(
+    on: bool,
+    pair: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Section {
     let status = remote::status(cx);
     let description: SharedString = match &status {
         remote::Status::Loading => "Checking paired devices…".into(),
         remote::Status::Off => "See your tabs and script logs in a browser.".into(),
-        remote::Status::On => format!("Open {} in a paired browser.", remote::LOOPBACK).into(),
+        remote::Status::On => format!("Open {} on this Mac.", remote::LOOPBACK).into(),
         remote::Status::Failed(problem) => problem.clone(),
     };
-    let section = Section::titled("Remote access").row(Row {
+    let section = Section::default().row(Row {
         label: "Web dashboard".into(),
         description: Some(description),
         control: Switch::new("remote-access", "Web dashboard", on)
@@ -850,10 +865,48 @@ fn remote_access_section(on: bool, cx: &App) -> Section {
             .on_toggle(|on, _, cx| set_remote_access(on, cx))
             .into_any_element(),
     });
-    if status != remote::Status::On {
+    let Some(reach) = remote::reach(cx).filter(|_| status == remote::Status::On) else {
         return section;
-    }
+    };
     let theme = cx.theme();
+    let (reached, https) = match &reach {
+        remote::Reach::Checking => ("Checking…".into(), false),
+        remote::Reach::Connected(origin) => (
+            format!("Open {origin} on your other devices.").into(),
+            false,
+        ),
+        remote::Reach::Failed { problem, https } => (problem.clone(), *https),
+    };
+    let section = section.row(Row {
+        label: "Tailscale".into(),
+        description: Some(reached),
+        control: h_flex()
+            .gap(theme.space(1.0))
+            .when(https, |row| {
+                row.child(
+                    Button::new("tailscale-admin", "Open admin console")
+                        .size(Size::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(|_, _, cx| cx.open_url(TAILSCALE_DNS)),
+                )
+            })
+            .child(
+                Button::new("tailscale-check", "Check again")
+                    .size(Size::Small)
+                    .disabled(reach == remote::Reach::Checking)
+                    .on_click(|_, _, cx| remote::check_tailscale(cx)),
+            )
+            .into_any_element(),
+    });
+    if let remote::Reach::Connected(_) = reach {
+        return section.row(Row::new(
+            "Pair a device",
+            Some("Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes."),
+            Button::new("pair-device", "Pair…")
+                .size(Size::Small)
+                .on_click(pair),
+        ));
+    }
     section.row(Row::new(
         "Pair a browser",
         Some("A link that pairs one browser on this Mac. It works once, for 5 minutes."),
@@ -863,8 +916,8 @@ fn remote_access_section(on: bool, cx: &App) -> Section {
                 Button::new("copy-pair-link", "Copy link")
                     .size(Size::Small)
                     .on_click(|_, _, cx| {
-                        if let Some(link) = remote::pair_link(remote::Role::View, cx) {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                        if let Some(invite) = remote::invite(remote::Role::View, cx) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(invite.link.into()));
                         }
                     }),
             )
@@ -872,13 +925,15 @@ fn remote_access_section(on: bool, cx: &App) -> Section {
                 Button::new("open-pair-link", "Open")
                     .size(Size::Small)
                     .on_click(|_, _, cx| {
-                        if let Some(link) = remote::pair_link(remote::Role::View, cx) {
-                            cx.open_url(&link);
+                        if let Some(invite) = remote::invite(remote::Role::View, cx) {
+                            cx.open_url(&invite.link);
                         }
                     }),
             ),
     ))
 }
+
+const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
 
 fn paired_devices_section(cx: &App) -> Option<Section> {
     let devices = remote::paired(cx);
@@ -899,7 +954,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     }
     if let Some(problem) = unsaved {
         section = section.row(Row {
-            label: "Couldn't save devices".into(),
+            label: "Couldn’t save devices".into(),
             description: Some(
                 format!("Revoked devices stay signed out until Mira quits. {problem}").into(),
             ),
@@ -916,7 +971,18 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
         let id = device.id.clone();
         section = section.row(Row {
             label: device.label.into(),
-            description: Some(format!("{role} · {}", used(now, device.last_used)).into()),
+            description: Some(
+                format!(
+                    "{role} · {} · {}",
+                    if device.origin == remote::LOOPBACK {
+                        "This Mac"
+                    } else {
+                        "Tailscale"
+                    },
+                    used(now, device.last_used)
+                )
+                .into(),
+            ),
             control: Button::new(("revoke-device", index), "Revoke")
                 .size(Size::Small)
                 .on_click(move |_, _, cx| remote::revoke(Some(id.clone()), cx))
@@ -1017,7 +1083,14 @@ struct SettingsWindow {
     fonts: Rc<[SharedString]>,
     github_token: Entity<Input>,
     resetting: Option<Pane>,
+    pairing: Option<Pairing>,
     _subscriptions: [Subscription; 4],
+}
+
+struct Pairing {
+    invite: remote::Invite,
+    code: Option<QrCode>,
+    closed: bool,
 }
 
 impl SettingsWindow {
@@ -1081,6 +1154,7 @@ impl SettingsWindow {
             pane: Pane::General,
             advanced: false,
             resetting: None,
+            pairing: None,
             search,
             text_size,
             mono_size,
@@ -1114,6 +1188,14 @@ impl SettingsWindow {
             Pane::General => self.general(cx),
             Pane::Appearance => self.appearance(advanced, cx),
             Pane::Shortcuts => self.shortcuts(cx),
+            Pane::Remote => {
+                let pair = cx.listener(|this, _, _, cx| this.pair(cx));
+                let on = cx.global::<Store>().settings.remote_access;
+                [remote_access_section(on, pair, cx)]
+                    .into_iter()
+                    .chain(paired_devices_section(cx))
+                    .collect()
+            }
         }
     }
 
@@ -1135,7 +1217,7 @@ impl SettingsWindow {
             .iter()
             .position(|&mode| mode == settings.quit_shortcut);
         let channel = settings.update_channel.unwrap_or_else(Channel::running);
-        [
+        vec![
             Section::default().row(Row::new(
                 "Open at launch",
                 None,
@@ -1205,11 +1287,6 @@ impl SettingsWindow {
                         change(cx, |settings| settings.player.null_renderer = on);
                     }),
                 )),
-            remote_access_section(settings.remote_access, cx),
-        ]
-        .into_iter()
-        .chain(paired_devices_section(cx))
-        .chain([
             Section::titled("Updates")
                 .row(Row::new(
                     "Check automatically",
@@ -1256,8 +1333,7 @@ impl SettingsWindow {
                 Some("For private script packages and higher GitHub rate limits."),
                 div().w(px(200.0)).child(self.github_token.clone()),
             )),
-        ])
-        .collect()
+        ]
     }
 
     fn appearance(&self, advanced: bool, cx: &mut Context<Self>) -> Vec<Section> {
@@ -1547,6 +1623,71 @@ impl SettingsWindow {
         })
     }
 
+    fn pair(&mut self, cx: &mut Context<Self>) {
+        self.pairing = remote::invite(remote::Role::View, cx).map(|invite| Pairing {
+            code: QrCode::new("Pairing link", &invite.link),
+            invite,
+            closed: false,
+        });
+        cx.notify();
+    }
+
+    fn close_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(pairing) = &mut self.pairing {
+            pairing.closed = true;
+            cx.notify();
+        }
+    }
+
+    fn pair_dialog(&self, cx: &mut Context<Self>) -> Dialog {
+        let open = self
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| !pairing.closed && remote::waiting(&pairing.invite, cx));
+        let link = self
+            .pairing
+            .as_ref()
+            .map(|pairing| pairing.invite.link.clone())
+            .unwrap_or_default();
+        let closing = cx.weak_entity();
+        let opening = link.clone();
+        let theme = cx.theme();
+        Dialog::new("pair-device", open, "Pair a device")
+            .description(
+                "Scan the code with your phone’s camera, or copy the link. It pairs one device and expires in 5 minutes.",
+            )
+            .body(
+                v_flex()
+                    .items_center()
+                    .gap(theme.space(3.0))
+                    .children(self.pairing.as_ref().and_then(|pairing| pairing.code.clone()))
+                    .child(
+                        div()
+                            .w_full()
+                            .font_family(theme.mono_family.clone())
+                            .text_size(theme.typography.mono)
+                            .text_color(theme.muted_foreground)
+                            .child(link.clone()),
+                    ),
+            )
+            .action(
+                Button::new("copy-pairing-link", "Copy link").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+                }),
+            )
+            .action(
+                Button::new("open-pairing-link", "Open on this Mac").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.open_url(&opening);
+                        this.close_pairing(cx);
+                    },
+                )),
+            )
+            .on_close(move |_, cx| {
+                let _ = closing.update(cx, |this, cx| this.close_pairing(cx));
+            })
+    }
+
     fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| {
             if !search.text().is_empty() {
@@ -1599,6 +1740,7 @@ impl Render for SettingsWindow {
         });
         let changed = self.pane.changed(&cx.global::<Store>().settings);
         let reset_dialog = self.reset_dialog(cx);
+        let pair_dialog = self.pair_dialog(cx);
         let confirm_reset = cx.listener(|this, _, _, cx| {
             this.resetting = Some(this.pane);
             cx.notify();
@@ -1626,7 +1768,7 @@ impl Render for SettingsWindow {
                     .text_heading(theme.typography)
                     .child(title),
             )
-            .when(query.is_empty() && self.pane != Pane::General, |header| {
+            .when(query.is_empty() && self.pane.resets(), |header| {
                 header.child(
                     Button::new("reset-page", "Reset to defaults…")
                         .variant(ButtonVariant::Ghost)
@@ -1648,6 +1790,7 @@ impl Render for SettingsWindow {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
             .child(reset_dialog)
+            .child(pair_dialog)
             .child(
                 window_bar(window, cx)
                     .child(bar_title("Settings", cx))
@@ -2221,39 +2364,76 @@ mod tests {
 
     #[test]
     fn snapshot_settings_remote_access() {
-        for (name, on, paired, unsaved) in [
+        let tailscale = "https://studio.example.ts.net:8443";
+        let connected = || Some(remote::Reach::Connected(tailscale.into()));
+        let devices = [
+            ("Safari on iPhone", tailscale, 0),
+            ("Chrome on Mac", remote::LOOPBACK, 3),
+        ];
+        let no_https = remote::Reach::Failed {
+            problem: "Turn on MagicDNS and HTTPS certificates for your tailnet.".into(),
+            https: true,
+        };
+        for (name, reach, paired, unsaved, pairing) in [
             (
                 "settings-remote-access-off",
-                false,
+                None,
                 &[][..],
                 Some("Permission denied (os error 13)"),
+                false,
             ),
             (
                 "settings-remote-access",
-                true,
-                &[("Safari on Mac", 0), ("Chrome on Mac", 3)][..],
+                connected(),
+                &devices[..],
                 None,
+                false,
+            ),
+            (
+                "settings-remote-access-no-https",
+                Some(no_https),
+                &[][..],
+                None,
+                false,
+            ),
+            (
+                "settings-pair-device",
+                connected(),
+                &devices[..],
+                None,
+                true,
             ),
         ] {
             let dir = crate::storyboard::scratch(name);
-            mira_ui::snapshot(name, size(px(SETTINGS_WIDTH), px(1100.0)), move |_, cx| {
-                cx.set_global(Store {
-                    path: PathBuf::new(),
-                    settings: Settings {
-                        remote_access: on,
-                        ..Settings::default()
-                    },
-                    on_change: |_| {},
-                });
-                packages::init(
-                    dir.join("packages"),
-                    dir.join("skua"),
-                    dir.join("token"),
-                    cx,
-                );
-                remote::fake(&dir, paired, on, unsaved, cx);
-                cx.new(SettingsWindow::new)
-            });
+            mira_ui::snapshot(
+                name,
+                size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
+                move |_, cx| {
+                    cx.set_global(Store {
+                        path: PathBuf::new(),
+                        settings: Settings {
+                            remote_access: reach.is_some(),
+                            ..Settings::default()
+                        },
+                        on_change: |_| {},
+                    });
+                    packages::init(
+                        dir.join("packages"),
+                        dir.join("skua"),
+                        dir.join("token"),
+                        cx,
+                    );
+                    remote::fake(&dir, paired, reach.clone(), unsaved, cx);
+                    let window = cx.new(SettingsWindow::new);
+                    window.update(cx, |window, cx| {
+                        window.show(Pane::Remote, cx);
+                        if pairing {
+                            window.pair(cx);
+                        }
+                    });
+                    window
+                },
+            );
         }
     }
 
