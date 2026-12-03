@@ -6,7 +6,11 @@ use serde::{
 use tokio::sync::oneshot;
 
 use super::{catalog, devices::DeviceId, now, tabs};
-use crate::ruffle_view::{self, RuffleView};
+use crate::{
+    ruffle_view::{self, InputsRead, RuffleView},
+    script_inputs,
+    scripting::{Declared, Supplied},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,6 +75,7 @@ pub(super) enum Refusal {
     NotNow,
     Stale,
     Script,
+    Broken,
     Inputs,
 }
 
@@ -140,9 +145,7 @@ fn start(command: Command, script: &str, reply: Reply, cx: &mut App) {
                 if !unchanged {
                     return Err(Refusal::Script);
                 }
-                if ruffle_view::needs_inputs(&read, &entry, cx) {
-                    return Err(Refusal::Inputs);
-                }
+                preflight(&read, &script_inputs::saved(&entry, cx))?;
                 view.update(cx, |view, cx| view.load_script(entry, true, cx));
                 Ok(())
             });
@@ -150,4 +153,63 @@ fn start(command: Command, script: &str, reply: Reply, cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn preflight(read: &InputsRead, saved: &Supplied) -> Result<(), Refusal> {
+    match read {
+        Err(_) | Ok(Declared { inputs: Err(_), .. }) => Err(Refusal::Broken),
+        Ok(_) if ruffle_view::needs_inputs(read, saved) => Err(Refusal::Inputs),
+        Ok(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::scripting;
+
+    #[test]
+    fn a_script_that_would_fail_to_start_is_refused_before_the_run_changes() {
+        let read = |source: &str| -> InputsRead {
+            scripting::extract("hunt.ts", Path::new("hunt.ts"), source)
+                .map_err(|error| ("This script has an error", error.into_message()))
+        };
+        let saved = |kills: Option<u64>| {
+            let values = kills
+                .map(|kills| json!({ "kills": kills }))
+                .unwrap_or(json!({}));
+            Supplied::Values(values.as_object().unwrap().clone())
+        };
+        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+
+        assert_eq!(
+            preflight(
+                &Err(("This script can't be read", String::new())),
+                &saved(None)
+            ),
+            Err(Refusal::Broken)
+        );
+        assert_eq!(
+            preflight(&read("Army.\nexport default function* () {}"), &saved(None)),
+            Err(Refusal::Broken)
+        );
+        assert_eq!(
+            preflight(&read("export const inputs = { kills: {} };"), &saved(None)),
+            Err(Refusal::Broken)
+        );
+        assert_eq!(preflight(&read(kills), &saved(None)), Err(Refusal::Inputs));
+        assert_eq!(
+            preflight(&read(kills), &Supplied::StoreUnreadable),
+            Err(Refusal::Inputs)
+        );
+        assert_eq!(preflight(&read(kills), &saved(Some(5))), Ok(()));
+        assert_eq!(
+            preflight(&read("export default function* () {}"), &saved(None)),
+            Ok(())
+        );
+    }
 }

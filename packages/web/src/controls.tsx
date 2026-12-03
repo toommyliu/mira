@@ -44,6 +44,8 @@ function report(sent: Sent, action: Action): string | null {
       return "The tab changed before Mira got that. Check it and try again.";
     case "script":
       return "That script changed since this list loaded. Choose it again.";
+    case "broken":
+      return "That script has an error, so it can't start. Open it in Mira's Scripts window to see it.";
     case "inputs":
       return "That script needs inputs. Set them in Mira's Scripts window first.";
     case "failed":
@@ -187,7 +189,7 @@ function Picker(props: {
   const choose = async (id: string) => {
     setProblem("");
     const sent = await props.send(props.action, seen, id);
-    if (sent === "inputs" || sent === "failed") {
+    if (sent === "broken" || sent === "inputs" || sent === "failed") {
       setProblem(report(sent, props.action) ?? "");
       return;
     }

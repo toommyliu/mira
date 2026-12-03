@@ -242,6 +242,11 @@ impl Devices {
         self.forget(|kept| kept.id == *device);
     }
 
+    pub(crate) fn revoke_token(&self, token: &str, origin: &str) {
+        let wanted = digest(token);
+        self.forget(|device| device.digest == wanted && device.origin == origin);
+    }
+
     pub(crate) fn revoke_all(&self) {
         self.forget(|_| true);
     }

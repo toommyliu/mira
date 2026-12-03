@@ -372,6 +372,7 @@ async fn pair(
         return status(StatusCode::FORBIDDEN);
     }
     let label = devices::label(text(headers, header::USER_AGENT).unwrap_or_default());
+    let previous = bearer(headers).map(str::to_owned);
     let pairing = match read_json::<Pairing>(request).await {
         Ok(pairing) => pairing,
         Err(refused) => return status(refused),
@@ -390,6 +391,9 @@ async fn pair(
             );
         }
     };
+    if let Some(previous) = previous {
+        devices.revoke_token(&previous, origin);
+    }
     let saved = {
         let devices = devices.clone();
         tokio::task::spawn_blocking(move || devices.persist()).await
@@ -516,15 +520,18 @@ async fn command(
         Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
         Some(Err(Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
         Some(Err(Refusal::Script)) => unprocessable("script"),
+        Some(Err(Refusal::Broken)) => unprocessable("broken"),
         Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    text(headers, header::AUTHORIZATION)?.strip_prefix("Bearer ")
+}
+
 fn sign_in(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, StatusCode> {
-    let token = text(headers, header::AUTHORIZATION)
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let (signed, stale) = state
         .shared
         .devices
