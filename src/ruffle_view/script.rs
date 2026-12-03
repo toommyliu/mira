@@ -156,6 +156,16 @@ impl Script {
         }
     }
 
+    fn starting(&self) -> bool {
+        matches!(self.checking, Some((Purpose::Start, _)))
+    }
+
+    fn decline_start(&mut self, entry: &Path) {
+        if self.entry().is_some_and(|loaded| loaded == entry) && !self.starting() {
+            self.drop_ready_run();
+        }
+    }
+
     fn pending_run(&self, entry: &Path) -> Option<u64> {
         let loaded = self.loaded.as_ref()?;
         (matches!(loaded.phase, Phase::Ready) && loaded.launch.entry == entry)
@@ -401,7 +411,7 @@ impl RuffleView {
     }
 
     pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) {
+        if self.script.asking_inputs(cx) || self.script.starting() {
             return;
         }
         if let Some(entry) = self.script.upcoming().cloned() {
@@ -464,8 +474,9 @@ impl RuffleView {
                 }
             }
             InputsEvent::Closed { declined } => {
-                if *declined && this.script.entry() == Some(view.read(cx).script()) {
-                    this.script.drop_ready_run();
+                if *declined {
+                    let entry = view.read(cx).script().clone();
+                    this.script.decline_start(&entry);
                 }
                 this.changed(cx);
             }
@@ -1077,12 +1088,24 @@ mod tests {
             .load(farm(), true, Some(LogCursor::default()))
             .unwrap();
         dismissed.take_next();
-        dismissed.drop_ready_run();
+        dismissed.checking = Some((Purpose::Start, Task::ready(())));
+        dismissed.decline_start(Path::new("farm.ts"));
+        settle(&mut dismissed);
+        assert_eq!(
+            dismissed.run(run).unwrap().ended,
+            None,
+            "an older dialog closing doesn't drop a start still being checked"
+        );
+        dismissed.checking = None;
+        dismissed.decline_start(Path::new("hunt.ts"));
+        settle(&mut dismissed);
+        assert_eq!(dismissed.run(run).unwrap().ended, None);
+        dismissed.decline_start(Path::new("farm.ts"));
         settle(&mut dismissed);
         assert_eq!(
             dismissed.run(run).unwrap().ended,
             stopped,
-            "closing the inputs dialog instead of starting stops the run"
+            "declining the inputs that run asked for stops it"
         );
     }
 
