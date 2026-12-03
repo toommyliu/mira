@@ -520,6 +520,18 @@ pub(crate) fn fake(
 }
 
 #[cfg(test)]
+pub(crate) fn watch(folder: &std::path::Path, cx: &mut App) {
+    fake(folder, &[], Some(Reach::Checking), None, cx);
+    let (reply, _) = oneshot::channel();
+    tabs::handle(Request::Attach(reply), cx);
+}
+
+#[cfg(test)]
+pub(crate) fn published(cx: &App) -> serde_json::Value {
+    serde_json::from_slice(&tabs::published(cx)).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
 

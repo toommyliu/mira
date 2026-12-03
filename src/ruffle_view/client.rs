@@ -784,7 +784,7 @@ impl Client {
         match self.session_of(&id, cx) {
             Some(index) if !self.needs_login(&id, cx) => {
                 if self.launches.remove(&id) {
-                    cx.notify();
+                    launches_changed(cx);
                 }
                 let values = match script_inputs::values(&script, cx) {
                     Ok(values) => values,
@@ -850,7 +850,7 @@ impl Client {
     fn wait_to_launch(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
         self.unopened.remove(&launch.account);
         self.launches.add(launch);
-        cx.notify();
+        launches_changed(cx);
         if self.pacing {
             return;
         }
@@ -868,7 +868,7 @@ impl Client {
     fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
         if let Some(launch) = self.launches.take_due(Instant::now(), launches::jitter()) {
             self.open_waiting(launch, window, cx);
-            cx.notify();
+            launches_changed(cx);
         }
         let wait = self.launches.wait(Instant::now());
         self.pacing = wait.is_some();
@@ -957,7 +957,7 @@ impl Client {
 
     pub(crate) fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
         if self.launches.remove(account) {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(index) = self.session_of(account, cx) {
             self.sessions[index]
@@ -1004,7 +1004,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if self.launches.remove(account) {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(index) = self.session_of(account, cx) {
             self.close_session(index, window, cx);
@@ -1222,7 +1222,7 @@ impl Client {
         if let Some(account) = &account
             && self.launches.remove(account)
         {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(account) = account
             && let Some(mut last) = session.view.read(cx).script.state(cx)
@@ -2195,6 +2195,11 @@ impl Drop for Client {
 impl gpui::EventEmitter<Updated> for Client {}
 
 pub(crate) struct SessionsChanged;
+
+fn launches_changed(cx: &mut Context<Client>) {
+    cx.emit(SessionsChanged);
+    cx.notify();
+}
 
 impl gpui::EventEmitter<SessionsChanged> for Client {}
 

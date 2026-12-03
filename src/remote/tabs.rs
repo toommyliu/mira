@@ -137,6 +137,11 @@ pub(super) fn handle(request: Request, cx: &mut App) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn published(cx: &App) -> Bytes {
+    cx.global::<Watching>().snapshots.borrow().clone()
+}
+
 fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) -> Option<R> {
     cx.has_global::<Watching>()
         .then(|| cx.update_global::<Watching, _>(f))
