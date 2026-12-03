@@ -38,6 +38,7 @@ use super::{
     assets::{self, Accepted},
     commands::{Action, Command, Order, Refusal},
     devices::{self, Devices, Refused, Role, Signed, now},
+    setups,
 };
 use crate::{
     ruffle_view::{LogCursor, LogLine, LogPage},
@@ -213,6 +214,12 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
         },
         (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
             command(&state, request, &origin, accepted).await
+        }
+        (&Method::POST, "/api/v1/setups/start") => {
+            setup(&state, request, &origin, accepted, true).await
+        }
+        (&Method::POST, "/api/v1/setups/stop") => {
+            setup(&state, request, &origin, accepted, false).await
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -480,17 +487,10 @@ async fn command(
     let Some((tab, action)) = target else {
         return status(StatusCode::NOT_FOUND);
     };
-    let headers = request.headers();
-    if text(headers, header::ORIGIN) != Some(origin) {
-        return status(StatusCode::FORBIDDEN);
-    }
-    let signed = match sign_in(state, headers, origin) {
+    let signed = match control(state, request.headers(), origin) {
         Ok(signed) => signed,
         Err(refused) => return status(refused),
     };
-    if signed.role != Role::Control {
-        return status(StatusCode::FORBIDDEN);
-    }
     let expected = match read_json::<Expected>(request).await {
         Ok(expected) => expected,
         Err(refused) => return status(refused),
@@ -526,6 +526,78 @@ async fn command(
         Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+#[derive(Deserialize)]
+struct SetupOrder {
+    setup: String,
+    mode: Option<setups::Mode>,
+    conflicts: Option<setups::Conflicts>,
+}
+
+#[derive(Serialize)]
+struct Conflicting<'a> {
+    error: &'static str,
+    names: &'a [String],
+}
+
+async fn setup(
+    state: &State,
+    request: HttpRequest<Incoming>,
+    origin: &str,
+    accepted: Accepted,
+    start: bool,
+) -> Response<Body> {
+    let signed = match control(state, request.headers(), origin) {
+        Ok(signed) => signed,
+        Err(refused) => return status(refused),
+    };
+    let wanted = match read_json::<SetupOrder>(request).await {
+        Ok(wanted) => wanted,
+        Err(refused) => return status(refused),
+    };
+    let order = match (start, wanted.mode, wanted.conflicts) {
+        (true, Some(mode), conflicts) => setups::Order::Start { mode, conflicts },
+        (false, None, None) => setups::Order::Stop,
+        _ => return status(StatusCode::BAD_REQUEST),
+    };
+    let command = setups::Command {
+        device: signed.device,
+        setup: wanted.setup,
+        order,
+    };
+    let problem = |code, error| json(code, &Problem { error }, accepted);
+    match ask(state, |reply| Request::Setup { command, reply }).await {
+        Some(Ok(())) => status(StatusCode::ACCEPTED),
+        Some(Err(setups::Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
+        Some(Err(setups::Refusal::Gone)) => status(StatusCode::NOT_FOUND),
+        Some(Err(setups::Refusal::NoScript)) => problem(StatusCode::CONFLICT, "script"),
+        Some(Err(setups::Refusal::Conflicts(names))) => json(
+            StatusCode::CONFLICT,
+            &Conflicting {
+                error: "conflicts",
+                names: &names,
+            },
+            accepted,
+        ),
+        Some(Err(setups::Refusal::Inputs)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs"),
+        Some(Err(setups::Refusal::Window)) => problem(StatusCode::INTERNAL_SERVER_ERROR, "window"),
+        Some(Err(setups::Refusal::Unreadable)) => {
+            problem(StatusCode::INTERNAL_SERVER_ERROR, "accounts")
+        }
+        None => status(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn control(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, StatusCode> {
+    if text(headers, header::ORIGIN) != Some(origin) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let signed = sign_in(state, headers, origin)?;
+    if signed.role != Role::Control {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(signed)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {

@@ -60,10 +60,21 @@ export const Row = Schema.Struct({
 });
 export type Row = typeof Row.Type;
 
+export const Setup = Schema.Struct({
+  name: Schema.String,
+  script: Text,
+  members: Schema.Int,
+  running: Schema.Int,
+  done: Schema.Int,
+  started: Schema.optionalKey(Schema.Int),
+});
+export type Setup = typeof Setup.Type;
+
 export const Snapshot = Schema.Struct({
   api: Schema.Literal(1),
   revision: Schema.Int,
   tabs: Schema.Array(Row),
+  setups: Schema.optionalKey(Schema.Array(Setup)),
 });
 export type Snapshot = typeof Snapshot.Type;
 
@@ -104,6 +115,11 @@ export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent
 const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeCatalog = Schema.decodeUnknownExit(Catalog);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
+const SetupProblem = Schema.Union([
+  Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
+  Schema.Struct({ error: Schema.Literals(["script", "inputs", "window", "accounts"]) }),
+]);
+const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);
 const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
 
 const SESSION = "mira.session";
@@ -211,4 +227,50 @@ export async function scripts(token: string): Promise<Listed> {
   return catalog._tag === "Success"
     ? { kind: "listed", scripts: catalog.value.scripts }
     : { kind: "failed" };
+}
+
+export type StartMode = "continue" | "fresh";
+
+export type SetupOrder =
+  | { action: "start"; mode: StartMode; conflicts?: "replace" | "skip" }
+  | { action: "stop" };
+
+export type SetupSent =
+  | { kind: "sent" | "signedOut" | "viewOnly" | "gone" | "failed" }
+  | { kind: "script" | "inputs" | "window" | "accounts" }
+  | { kind: "conflicts"; names: readonly string[] };
+
+export async function setupCommand(
+  token: string,
+  setup: string,
+  order: SetupOrder,
+): Promise<SetupSent> {
+  const { action, ...rest } = order;
+  const response = await fetch(`/api/v1/setups/${action}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ setup, ...rest }),
+  }).catch(() => null);
+  switch (response?.status) {
+    case 202:
+      return { kind: "sent" };
+    case 401:
+      return { kind: "signedOut" };
+    case 403:
+      return { kind: "viewOnly" };
+    case 404:
+      return { kind: "gone" };
+    case 409:
+    case 422:
+    case 500: {
+      const problem = decodeSetupProblem(await response?.json().catch(() => null));
+      if (problem._tag === "Failure") return { kind: "failed" };
+      const value = problem.value;
+      return value.error === "conflicts"
+        ? { kind: "conflicts", names: value.names }
+        : { kind: value.error };
+    }
+    default:
+      return { kind: "failed" };
+  }
 }

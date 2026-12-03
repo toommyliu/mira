@@ -1,11 +1,12 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{
-    App, BorrowAppContext as _, Entity, EntityId, Global, SharedString, Subscription, Task,
-    WeakEntity,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Global, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -14,10 +15,15 @@ use tokio::sync::watch;
 use super::{
     API, Remote, Request,
     commands::{self, Action},
+    setups,
 };
-use crate::ruffle_view::{
-    self, Changed, Client, Login, RuffleView, ScriptLog, ScriptNames, ScriptPhase, SessionsChanged,
-    Summary, Tab, Updated,
+use crate::{
+    accounts::{AccountId, Accounts},
+    ruffle_view::{
+        self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
+        SessionsChanged, Summary, Tab, Updated,
+    },
+    setups::Setup,
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
@@ -45,12 +51,16 @@ impl Watching {
 }
 
 struct Projector {
-    rows: Option<Vec<Row>>,
+    last: Option<(Vec<Row>, Vec<setups::Row>)>,
     clock: Clock,
+    setups: Vec<Setup>,
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 2]>,
+    manager: Option<(EntityId, Subscription)>,
     flush: Option<Task<()>>,
+    _saved: Task<()>,
     _new_clients: Subscription,
+    _new_managers: Subscription,
     _names: Subscription,
 }
 
@@ -117,6 +127,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
         }
         Request::Command { command, reply } => commands::handle(command, reply, cx),
         Request::Scripts(reply) => super::catalog::list(reply, cx),
+        Request::Setup { command, reply } => setups::handle(command, reply, cx),
     }
 }
 
@@ -160,55 +171,119 @@ fn flush(cx: &mut App) {
     };
     let tabs = ruffle_view::tabs(cx);
     let clients = ruffle_view::clients(cx);
+    let mut running = HashMap::new();
     let rows: Vec<Row> = tabs
         .iter()
         .map(|tab| {
             let view = tab.view.read(cx);
+            let summary = view.summary(cx);
+            if let (Some(account), Some(script)) = (view.account_id(), &summary.script)
+                && script.running()
+            {
+                running.insert(account, script.entry.clone());
+            }
             row(
                 format!("{instance}-{}", view.tab_id().number()),
                 (tab.setup.clone(), tab.title.clone()),
-                view.summary(cx),
+                summary,
                 view.queued(),
                 (view.control_revision(), commands::actions(view)),
                 &clock,
             )
         })
         .collect();
+    if let Some(saved) = ruffle_view::saved_setups(cx)
+        && cx
+            .try_global::<Watching>()
+            .and_then(|watching| watching.projector.as_ref())
+            .is_some_and(|projector| projector.setups != saved)
+    {
+        let saved = saved.to_vec();
+        with_watching(cx, |watching, _| {
+            if let Some(projector) = &mut watching.projector {
+                projector.setups = saved;
+            }
+        });
+    }
+    let setups = cx
+        .try_global::<Watching>()
+        .and_then(|watching| watching.projector.as_ref())
+        .map(|projector| setup_rows(&projector.setups, &running, &clock, cx))
+        .unwrap_or_default();
     with_watching(cx, |watching, cx| {
         let Some(projector) = watching.projector.as_mut() else {
             return;
         };
         projector.flush = None;
         projector.follow(&clients, &tabs, cx);
-        if projector.rows.as_ref() == Some(&rows) {
+        let last = (rows, setups);
+        if projector.last.as_ref() == Some(&last) {
             return;
         }
         watching.revision += 1;
         let json = serde_json::to_vec(&Body {
             api: API,
             revision: watching.revision,
-            tabs: &rows,
+            tabs: &last.0,
+            setups: &last.1,
         })
         .expect("rows serialize");
-        projector.rows = Some(rows);
+        projector.last = Some(last);
         watching.snapshots.send_replace(Bytes::from(json));
     });
 }
 
+fn setup_rows(
+    setups: &[Setup],
+    running: &HashMap<AccountId, PathBuf>,
+    clock: &Clock,
+    cx: &App,
+) -> Vec<setups::Row> {
+    setups::rows(setups, running, |at| clock.unix_ms(at), cx)
+}
+
 impl Projector {
     fn new(cx: &mut App) -> Self {
+        let path = cx
+            .try_global::<Remote>()
+            .map(|remote| remote.accounts.clone());
+        let read = cx.background_spawn(async move { Accounts::open(path?).ok() });
         Self {
-            rows: None,
+            last: None,
             clock: Clock::now(),
+            setups: Vec::new(),
             clients: HashMap::new(),
             views: HashMap::new(),
+            manager: None,
             flush: None,
+            _saved: cx.spawn(async move |cx| {
+                let Some(accounts) = read.await else {
+                    return;
+                };
+                cx.update(|cx| {
+                    with_watching(cx, |watching, _| {
+                        if let Some(projector) = &mut watching.projector {
+                            projector.setups = accounts.setups().to_vec();
+                        }
+                    });
+                    mark(cx);
+                });
+            }),
             _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
+            _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
             _names: cx.observe_global::<ScriptNames>(mark),
         }
     }
 
     fn follow(&mut self, clients: &[Entity<Client>], tabs: &[Tab], cx: &mut App) {
+        match ruffle_view::open_manager_entity(cx) {
+            Some(manager)
+                if self.manager.as_ref().map(|(id, _)| *id) == Some(manager.entity_id()) => {}
+            Some(manager) => {
+                self.manager = Some((manager.entity_id(), cx.observe(&manager, |_, cx| mark(cx))));
+            }
+            None => self.manager = None,
+        }
         self.clients
             .retain(|id, _| clients.iter().any(|client| client.entity_id() == *id));
         for client in clients {
@@ -255,6 +330,8 @@ struct Body<'a> {
     api: u32,
     revision: u64,
     tabs: &'a [Row],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    setups: &'a [setups::Row],
 }
 
 #[derive(Clone, Copy)]

@@ -451,7 +451,7 @@ impl RuffleView {
         self.account.as_ref().map(|link| link.name.as_str())
     }
 
-    pub(super) fn account_id(&self) -> Option<AccountId> {
+    pub(crate) fn account_id(&self) -> Option<AccountId> {
         self.account.as_ref().map(Link::id)
     }
 

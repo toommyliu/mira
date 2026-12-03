@@ -35,7 +35,7 @@ impl Runs {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Start {
+pub(crate) enum Start {
     Continue,
     Fresh,
 }
