@@ -24,7 +24,6 @@ import {
   type Row,
   type Session,
   type Snapshot,
-  forgetSession,
   pair,
   savedSession,
 } from "./api.ts";
@@ -57,7 +56,6 @@ export function App() {
   };
   const signedOut = (token: string) => {
     if (token !== session()?.token || adopt()) return;
-    forgetSession(token);
     setSession(null);
     setNotice("This browser was signed out.");
   };

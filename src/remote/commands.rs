@@ -103,7 +103,7 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
         }
         Order::Run(script) | Order::Replace(script) => {
             let script = script.clone();
-            start(command, &script, reply, cx);
+            start(command, script, reply, cx);
         }
     }
 }
@@ -123,8 +123,8 @@ fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
     Ok(view)
 }
 
-fn start(command: Command, script: &str, reply: Reply, cx: &mut App) {
-    let Some((entry, identity)) = catalog::find(script, cx) else {
+fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
+    let Some((entry, identity)) = catalog::find(&script, cx) else {
         let _ = reply.send(Err(Refusal::Script));
         return;
     };
@@ -141,8 +141,9 @@ fn start(command: Command, script: &str, reply: Reply, cx: &mut App) {
             if reply.is_closed() {
                 return;
             }
+            let listed = catalog::find(&script, cx) == Some((entry.clone(), identity));
             let started = check(&command, cx).and_then(|view| {
-                if !unchanged {
+                if !unchanged || !listed {
                     return Err(Refusal::Script);
                 }
                 preflight(&read, &script_inputs::saved(&entry, cx))?;

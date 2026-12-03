@@ -104,31 +104,18 @@ export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent
 const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeCatalog = Schema.decodeUnknownExit(Catalog);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
-const decodeRole = Schema.decodeUnknownExit(Role);
+const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
 
-const TOKEN = "mira.token";
-const ROLE = "mira.role";
+const SESSION = "mira.session";
 
-export type Session = { token: string; role: Role };
+export type Session = typeof Paired.Type;
 
 export function savedSession(): Session | null {
   try {
-    const token = localStorage.getItem(TOKEN);
-    if (token === null) return null;
-    const role = decodeRole(localStorage.getItem(ROLE));
-    return { token, role: role._tag === "Success" ? role.value : "view" };
+    const saved = decodeSession(localStorage.getItem(SESSION));
+    return saved._tag === "Success" ? saved.value : null;
   } catch {
     return null;
-  }
-}
-
-export function forgetSession(token: string): void {
-  try {
-    if (localStorage.getItem(TOKEN) !== token) return;
-    localStorage.removeItem(TOKEN);
-    localStorage.removeItem(ROLE);
-  } catch {
-    return;
   }
 }
 
@@ -155,8 +142,7 @@ export async function pair(grant: string): Promise<PairResult> {
   const paired = decodePaired(await response.json().catch(() => null));
   if (paired._tag === "Failure") return { kind: "failed" };
   try {
-    localStorage.setItem(TOKEN, paired.value.token);
-    localStorage.setItem(ROLE, paired.value.role);
+    localStorage.setItem(SESSION, JSON.stringify(paired.value));
   } catch {
     return { kind: "failed" };
   }
