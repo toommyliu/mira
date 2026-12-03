@@ -8,7 +8,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, PointerCursor as _, Theme,
-    components::{LOG_KEY_CONTEXT, LogLine, jump_to_latest},
+    components::{LOG_KEY_CONTEXT, LogDrag, LogLine, jump_to_latest},
     nav::{self, Axis, Step},
     primitives::{ContextMenu, MenuItem, Scrollbar, text_field},
 };
@@ -51,6 +51,7 @@ impl Pick {
 #[derive(IntoElement)]
 pub(super) struct PacketLines {
     state: Rc<LinesState>,
+    drag: Rc<LogDrag>,
     count: usize,
     dropped: u64,
     selected: Range<usize>,
@@ -58,7 +59,7 @@ pub(super) struct PacketLines {
     single: Option<usize>,
     row: Rows,
     menu: Menu,
-    on_select: Option<PickHandler>,
+    on_select: PickHandler,
     on_copy: Option<CopyHandler>,
     on_activate: Option<Handler>,
 }
@@ -66,12 +67,15 @@ pub(super) struct PacketLines {
 impl PacketLines {
     pub(super) fn new(
         state: Rc<LinesState>,
+        drag: Rc<LogDrag>,
         count: usize,
         row: impl Fn(usize, &mut App) -> Row + 'static,
         menu: impl Fn(usize, &mut App) -> Vec<MenuItem> + 'static,
+        on_select: impl Fn(Pick, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             state,
+            drag,
             count,
             dropped: 0,
             selected: 0..0,
@@ -79,7 +83,7 @@ impl PacketLines {
             single: None,
             row: Rc::new(row),
             menu: Rc::new(menu),
-            on_select: None,
+            on_select: Rc::new(on_select),
             on_copy: None,
             on_activate: None,
         }
@@ -102,11 +106,6 @@ impl PacketLines {
         self
     }
 
-    pub(super) fn on_select(mut self, f: impl Fn(Pick, &mut Window, &mut App) + 'static) -> Self {
-        self.on_select = Some(Rc::new(f));
-        self
-    }
-
     pub(super) fn on_copy(mut self, f: impl Fn(&mut App) + 'static) -> Self {
         self.on_copy = Some(Rc::new(f));
         self
@@ -125,6 +124,7 @@ impl PacketLines {
 struct Shown {
     dropped: u64,
     left_at: Option<u64>,
+    held_tail_offset: Option<Pixels>,
 }
 
 #[derive(Default)]
@@ -132,6 +132,7 @@ pub(super) struct LinesState {
     scroll: UniformListScrollHandle,
     shown: Cell<Shown>,
     reveal: Cell<Option<u64>>,
+    replay_on_click: Cell<Option<u64>>,
 }
 
 impl RenderOnce for PacketLines {
@@ -140,15 +141,14 @@ impl RenderOnce for PacketLines {
         let before = self.state.shown.get();
         let base = scroll.0.borrow().base_handle.clone();
         let offset = base.offset();
-        let following = -offset.y >= base.max_offset().y - FOLLOW_SLACK;
+        let held = self.drag.active();
+        let slack = if held { Pixels::ZERO } else { FOLLOW_SLACK };
+        let following =
+            before.held_tail_offset == Some(offset.y) || -offset.y >= base.max_offset().y - slack;
         let total = self.dropped + self.count as u64;
         let left_at =
             (!following).then(|| before.left_at.filter(|at| *at <= total).unwrap_or(total));
-        self.state.shown.set(Shown {
-            dropped: self.dropped,
-            left_at,
-        });
-        if following && self.count > 0 {
+        if following && self.count > 0 && !held {
             scroll.scroll_to_bottom();
         } else if self.dropped > before.dropped {
             let dropped = (self.dropped - before.dropped) as f32;
@@ -157,6 +157,11 @@ impl RenderOnce for PacketLines {
                 (offset.y + LogLine::height() * dropped).min(px(0.0)),
             ));
         }
+        self.state.shown.set(Shown {
+            dropped: self.dropped,
+            left_at,
+            held_tail_offset: (held && following).then(|| base.offset().y),
+        });
         if let Some(index) = self
             .state
             .reveal
@@ -169,6 +174,10 @@ impl RenderOnce for PacketLines {
         let focus = nav::focus_handle(key("focus"), window, cx);
         let ring = nav::keyboard_focused(&focus, window, cx);
         let theme = cx.theme().clone();
+        let tracker = self.drag.uniform(base.clone(), self.count, self.head, {
+            let picks = self.on_select.clone();
+            move |index, window, cx| picks(Pick::Extend(index), window, cx)
+        });
         let bar = Scrollbar::new(key("scrollbar"), base);
         let keys = keys(
             self.count,
@@ -180,7 +189,8 @@ impl RenderOnce for PacketLines {
             self.state.clone(),
         );
         let PacketLines {
-            state: _,
+            state,
+            drag,
             count,
             dropped,
             selected,
@@ -193,7 +203,14 @@ impl RenderOnce for PacketLines {
             on_activate,
         } = self;
         let select_all = on_select.clone();
-        let row_focus = focus.clone();
+        let pick_row: PickHandler = Rc::new({
+            let select = on_select.clone();
+            let focus = focus.clone();
+            move |pick, window, cx| {
+                window.focus(&focus, cx);
+                select(pick, window, cx);
+            }
+        });
         let jump = left_at.map(|at| jump(&theme, total - at, scroll.clone()));
         let rows = uniform_list(key("rows"), count, move |range, _, cx| {
             let selected = selected.clone();
@@ -202,10 +219,14 @@ impl RenderOnce for PacketLines {
                 .map(|index| {
                     let entry = row(index, cx);
                     let current = selected.contains(&index);
-                    let kept = current;
-                    let focus = row_focus.clone();
                     let picks = on_select.clone();
-                    let on_select = on_select.clone();
+                    let press = pick_row.clone();
+                    let keyboard = pick_row.clone();
+                    let start = drag.clone();
+                    let clicked = drag.clone();
+                    let pressed = state.clone();
+                    let released = state.clone();
+                    let line_id = dropped + index as u64;
                     let on_activate = on_activate.clone();
                     let label = entry.line.text.clone();
                     let line = entry
@@ -222,31 +243,36 @@ impl RenderOnce for PacketLines {
                         .pointer_cursor(&theme)
                         .when(entry.actions, |line| {
                             line.on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                                if let Some(pick) = &picks
-                                    && !kept
-                                {
-                                    pick(Pick::Row(index), window, cx);
+                                if !current {
+                                    picks(Pick::Row(index), window, cx);
                                 }
                             })
                         })
+                        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                            pressed
+                                .replay_on_click
+                                .set((single == Some(index)).then_some(line_id));
+                            start.begin(index, event.position.y);
+                            press(Pick::to(index, event.modifiers.shift), window, cx);
+                        })
                         .on_click(move |event, window, cx| {
-                            window.focus(&focus, cx);
-                            let extend = event.modifiers().shift;
-                            if event.click_count() >= 2
-                                && !extend
+                            if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                keyboard(Pick::to(index, event.modifiers().shift), window, cx);
+                            } else if event.click_count() >= 2
+                                && !event.modifiers().shift
                                 && single == Some(index)
+                                && released.replay_on_click.get() == Some(line_id)
+                                && !clicked.crossed_row()
                                 && let Some(on_activate) = &on_activate
                             {
                                 on_activate(index, window, cx);
-                            } else if let Some(on_select) = &on_select {
-                                on_select(Pick::to(index, extend), window, cx);
                             }
                         });
                     if !entry.actions {
                         return div().child(line).into_any_element();
                     }
                     let menu = menu.clone();
-                    ContextMenu::new(key((dropped + index as u64).to_string()), "Packet actions")
+                    ContextMenu::new(key(line_id.to_string()), "Packet actions")
                         .items(move |_, cx| menu(index, cx))
                         .child(line)
                         .into_any_element()
@@ -263,9 +289,7 @@ impl RenderOnce for PacketLines {
             .track_focus(&focus.tab_stop(true))
             .on_key_down(keys)
             .on_action(move |_: &text_field::SelectAll, window, cx| {
-                if let Some(pick) = &select_all {
-                    pick(Pick::All, window, cx);
-                }
+                select_all(Pick::All, window, cx);
             })
             .on_action(move |_: &text_field::Copy, _, cx| {
                 if let Some(copy) = &on_copy {
@@ -281,6 +305,7 @@ impl RenderOnce for PacketLines {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(lines)
             .child(bar)
+            .child(tracker)
             .children(jump)
             .when(ring, |log| {
                 log.child(
@@ -312,7 +337,7 @@ fn keys(
     dropped: u64,
     head: Option<usize>,
     single: Option<usize>,
-    on_select: Option<PickHandler>,
+    on_select: PickHandler,
     on_activate: Option<Handler>,
     state: Rc<LinesState>,
 ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
@@ -324,9 +349,6 @@ fn keys(
             }
             return;
         }
-        let Some(on_select) = &on_select else {
-            return;
-        };
         let Some((step, extend)) = Step::extending(event, Axis::Vertical) else {
             return;
         };
@@ -365,13 +387,14 @@ mod tests {
     struct Lines(Rc<RefCell<Feed>>, Rc<LinesState>);
 
     impl Render for Lines {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let feed = self.0.borrow();
             let lines = feed.lines.clone();
             div().w(px(300.0)).h(px(120.0)).when(feed.open, |view| {
                 view.child(
                     PacketLines::new(
                         self.1.clone(),
+                        LogDrag::for_log(ID, window, cx),
                         lines.len(),
                         move |index, _| Row {
                             line: LogLine {
@@ -383,22 +406,22 @@ mod tests {
                             actions: false,
                         },
                         |_, _| Vec::new(),
+                        {
+                            let feed = Rc::clone(&self.0);
+                            move |pick, window, _| {
+                                if let Pick::Row(index) | Pick::Extend(index) = pick {
+                                    feed.borrow_mut().selected = Some(index);
+                                }
+                                window.refresh();
+                            }
+                        },
                     )
                     .dropped(feed.dropped)
                     .selected(
                         feed.selected.map_or(0..0, |index| index..index + 1),
                         feed.selected,
                         feed.selected,
-                    )
-                    .on_select({
-                        let feed = Rc::clone(&self.0);
-                        move |pick, window, _| {
-                            if let Pick::Row(index) | Pick::Extend(index) = pick {
-                                feed.borrow_mut().selected = Some(index);
-                            }
-                            window.refresh();
-                        }
-                    }),
+                    ),
                 )
             })
         }
@@ -425,16 +448,20 @@ mod tests {
             cx.debug_bounds(Box::leak(format!("line-{index}").into_boxed_str()))
         };
         cx.run_until_parked();
-        assert!(shown(cx, 39).is_some());
-
+        let last = shown(cx, 39).expect("the log follows the latest packet");
+        cx.simulate_mouse_down(last.center(), MouseButton::Left, gpui::Modifiers::none());
         log(&|feed| feed.lines.push("line 40".into()), cx);
-        assert!(shown(cx, 40).is_some());
+        assert_eq!(shown(cx, 39), Some(last), "the row moved under the pointer");
+        cx.simulate_mouse_up(last.center(), MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(shown(cx, 40), Some(last), "a click interrupted tail-follow");
 
+        cx.simulate_mouse_down(last.center(), MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_event(ScrollEvent {
             position: point(px(100.0), px(60.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(200.0))),
             ..Default::default()
         });
+        cx.simulate_mouse_up(last.center(), MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked();
         let top = (0..=40).find(|&index| shown(cx, index).is_some()).unwrap();
         let place = shown(cx, top + 2);
@@ -474,5 +501,32 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(feed.borrow().selected, Some(0));
         assert!(cx.debug_bounds("line-0").is_some());
+    }
+
+    #[gpui::test]
+    fn a_selection_drag_can_scroll_back_from_the_packet_log_tail(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+
+        cx.update(mira_ui::init);
+        let feed = Rc::new(RefCell::new(Feed {
+            open: true,
+            dropped: 0,
+            lines: (0..40).map(|line| format!("line {line}")).collect(),
+            selected: None,
+        }));
+        let (_, cx) = cx.add_window_view(|_, _| Lines(feed.clone(), Rc::default()));
+        let last = cx.debug_bounds("line-39").unwrap().center();
+        let above = point(last.x, px(-2.0));
+        cx.simulate_mouse_down(last, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+        let edge = feed.borrow().selected.unwrap();
+        for _ in 0..16 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+        assert!(feed.borrow().selected.unwrap() < edge);
     }
 }

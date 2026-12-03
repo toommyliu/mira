@@ -2,6 +2,7 @@ mod chips;
 mod disclosure;
 mod empty;
 mod group;
+mod log_drag;
 mod log_view;
 mod shortcut_field;
 mod shortcut_hint;
@@ -11,6 +12,7 @@ pub use chips::Chips;
 pub use disclosure::Disclosure;
 pub use empty::Empty;
 pub use group::{FieldRow, Group};
+pub use log_drag::LogDrag;
 pub(crate) use log_view::bind_keys as log_view_keys;
 pub use log_view::{
     KEY_CONTEXT as LOG_KEY_CONTEXT, LogBody, LogLevel, LogLine, LogRow, LogState, LogView,

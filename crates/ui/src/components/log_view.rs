@@ -7,6 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use super::LogDrag;
 use crate::{
     ActiveTheme as _, Theme, Tone, h_flex,
     nav::{self, Axis, Step},
@@ -226,14 +227,15 @@ impl LogState {
             _ => ix,
         };
         inner.selection = Some(Selection { anchor, head: ix });
-        let viewport = inner.list.viewport_bounds();
-        let shown = inner
-            .list
-            .bounds_for_item(ix)
-            .is_some_and(|row| row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
-        if reveal && !shown {
-            inner.list.pause_following_tail();
-            inner.list.scroll_to_reveal_item(ix);
+        if reveal {
+            let viewport = inner.list.viewport_bounds();
+            let shown = inner.list.bounds_for_item(ix).is_some_and(|row| {
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom()
+            });
+            if !shown {
+                inner.list.pause_following_tail();
+                inner.list.scroll_to_reveal_item(ix);
+            }
         }
     }
 
@@ -428,6 +430,14 @@ impl RenderOnce for LogView {
         let focus = nav::focus_handle((self.id.clone(), "focus"), window, cx);
         let list_state = self.state.list();
         let count = list_state.item_count();
+        let drag = LogDrag::for_log(self.id.clone(), window, cx);
+        let tracker = drag.wrapped(list_state.clone(), self.state.head(), {
+            let state = self.state.clone();
+            move |ix, window, _| {
+                state.select(ix, true, false);
+                window.refresh();
+            }
+        });
 
         let rows = {
             let state = self.state.clone();
@@ -439,14 +449,17 @@ impl RenderOnce for LogView {
                 let pick = state.clone();
                 let keep = state.clone();
                 let focus = focus.clone();
+                let drag = drag.clone();
                 line(&theme, row(ix, cx), selected, ix == 0)
                     .id(ix)
+                    .debug_selector(move || format!("line-{ix}"))
                     .role(Role::ListBoxOption)
                     .aria_selected(selected)
                     .aria_position_in_set(ix + 1)
                     .aria_size_of_set(count)
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         window.focus(&focus, cx);
+                        drag.begin(ix, event.position.y);
                         pick.select(ix, event.modifiers.shift, false);
                         window.refresh();
                     })
@@ -537,6 +550,7 @@ impl RenderOnce for LogView {
             .children(sticky)
             .child(Scrollbar::list((self.id.clone(), "scrollbar"), list_state))
             .children(jump)
+            .child(tracker)
             .child(settled);
         ContextMenu::new((self.id, "menu"), "Log actions")
             .fill()
