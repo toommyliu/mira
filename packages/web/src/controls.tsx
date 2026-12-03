@@ -57,14 +57,15 @@ type Send = (action: Action, revision: number, script?: string) => Promise<Sent>
 
 const NOTE_MS = 8000;
 
-export function Controls(props: { row: Row; token: string; onSignedOut: () => void }) {
+export function Controls(props: { row: Row; token: string; onSignedOut: (token: string) => void }) {
   const [note, setNote] = createSignal<{ text: string; tab: string } | null>(null);
   let fade: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(fade));
   const has = (action: Action) => props.row.actions?.includes(action) === true;
   const send: Send = async (action, revision, script) => {
-    const sent = await command(props.token, props.row.id, action, revision, script);
-    if (sent === "signedOut") props.onSignedOut();
+    const token = props.token;
+    const sent = await command(token, props.row.id, action, revision, script);
+    if (sent === "signedOut") props.onSignedOut(token);
     return sent;
   };
   const done = (sent: Sent, action: Action) => {
@@ -174,7 +175,7 @@ function Picker(props: {
   token: string;
   send: Send;
   onDone: (sent: Sent, action: Action) => void;
-  onSignedOut: () => void;
+  onSignedOut: (token: string) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [catalog, setCatalog] = createSignal<Catalog>({ kind: "loading" });
@@ -182,8 +183,9 @@ function Picker(props: {
   let seen = props.row.revision;
   const load = async () => {
     setCatalog({ kind: "loading" });
-    const listed = await scripts(props.token);
-    if (listed.kind === "signedOut") return props.onSignedOut();
+    const token = props.token;
+    const listed = await scripts(token);
+    if (listed.kind === "signedOut") return props.onSignedOut(token);
     setCatalog(listed);
   };
   const choose = async (id: string) => {

@@ -242,11 +242,6 @@ impl Devices {
         self.forget(|kept| kept.id == *device);
     }
 
-    pub(crate) fn revoke_token(&self, token: &str, origin: &str) {
-        let wanted = digest(token);
-        self.forget(|device| device.digest == wanted && device.origin == origin);
-    }
-
     pub(crate) fn revoke_all(&self) {
         self.forget(|_| true);
     }
@@ -276,6 +271,15 @@ impl Devices {
     }
 
     pub(crate) fn persist(&self) -> io::Result<()> {
+        self.persist_without(|_| false)
+    }
+
+    pub(crate) fn persist_replacing(&self, token: &str, origin: &str) -> io::Result<()> {
+        let wanted = digest(token);
+        self.persist_without(|device| device.digest == wanted && device.origin == origin)
+    }
+
+    fn persist_without(&self, replaced: impl Fn(&Device) -> bool) -> io::Result<()> {
         let _writing = self.write.lock().unwrap();
         let bytes = {
             let mut state = self.state.lock().unwrap();
@@ -289,7 +293,11 @@ impl Devices {
                 }
             }
             let mut bytes = serde_json::to_vec_pretty(&Saved {
-                devices: devices.clone(),
+                devices: devices
+                    .iter()
+                    .filter(|device| !replaced(device))
+                    .cloned()
+                    .collect(),
             })
             .map_err(io::Error::other)?;
             bytes.push(b'\n');
@@ -299,6 +307,7 @@ impl Devices {
         if let Some(folder) = self.path.parent() {
             File::open(folder)?.sync_all()?;
         }
+        self.forget(&replaced);
         Ok(())
     }
 }

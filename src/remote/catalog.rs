@@ -25,7 +25,9 @@ pub(super) struct Identity {
 }
 
 pub(super) fn identity(path: &Path) -> Option<Identity> {
-    let metadata = fs::metadata(path).ok()?;
+    let metadata = fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)?;
     Some(Identity {
         device: metadata.dev(),
         inode: metadata.ino(),
@@ -179,6 +181,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+        std::os::unix::fs::symlink(root.join("outside.ts"), added.join("linked.ts")).unwrap();
         let key = RandomState::new();
         let scan = || scan(&key, &built_in, std::slice::from_ref(&added), &packages);
         let listed = |listing: &Listing| -> Vec<Value> {

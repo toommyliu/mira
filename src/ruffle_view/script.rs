@@ -34,7 +34,7 @@ pub(super) struct Script {
     restart: Option<Restart>,
     next: Option<Next>,
     inputs: Option<Inputs>,
-    checking: Option<Task<()>>,
+    checking: Option<(Purpose, Task<()>)>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
 }
@@ -105,7 +105,9 @@ impl Script {
                 ..
             })
         );
-        (self.stoppable() && !stopping) || self.next.as_ref().is_some_and(|next| next.start)
+        (self.stoppable() && !stopping)
+            || self.next.as_ref().is_some_and(|next| next.start)
+            || matches!(self.checking, Some((Purpose::Start, _)))
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -358,7 +360,7 @@ impl RuffleView {
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
         let issued = self.script.next_read();
         let read = inputs_form::read(entry.clone(), cx);
-        self.script.checking = Some(cx.spawn(async move |this, cx| {
+        let checking = cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.script.checking = None;
@@ -378,7 +380,8 @@ impl RuffleView {
                     _ => {}
                 }
             });
-        }));
+        });
+        self.script.checking = Some((purpose, checking));
     }
 
     fn ask_inputs(&mut self, entry: PathBuf, read: Read, purpose: Purpose, cx: &mut Context<Self>) {
@@ -913,6 +916,17 @@ mod tests {
         );
         stopped.hold_next();
         assert!(!stopped.can_stop());
+
+        let mut reading = Script::default();
+        reading.load(farm(), true);
+        assert!(reading.take_next());
+        reading.checking = Some((Purpose::Start, Task::ready(())));
+        assert!(
+            reading.can_stop(),
+            "a start still reading its inputs can be stopped"
+        );
+        reading.checking = Some((Purpose::Fill, Task::ready(())));
+        assert!(!reading.can_stop());
         assert!(
             !stopped.take_next(),
             "Stop during the handoff keeps the file idle"
