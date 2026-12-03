@@ -4,7 +4,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, StyledExt as _, Tone, h_flex,
+    ActiveTheme as _, StyledExt as _, Tone, h_flex, motion,
     primitives::{
         Align, Button, Dialog, HoverCard, Icon, Placement, Side,
         button::{Size, Variant},
@@ -13,7 +13,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::Updates;
+use super::{Offered, Updates};
 
 const VERSION: &str = concat!("Mira ", env!("CARGO_PKG_VERSION"));
 
@@ -277,14 +277,30 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
         Updates::Ready { .. } => Restart::new("bar-restart", button).into_any_element(),
         _ => button.into_any_element(),
     };
-    Some(
+    Some(Arriving(
         div()
             .debug_selector(|| "bar-update".into())
             .relative()
             .flex_none()
             .child(card.child(button))
             .children(dot),
-    )
+    ))
+}
+
+pub(crate) fn arrival(window: &mut Window, cx: &App) -> f32 {
+    match cx.try_global::<Offered>() {
+        Some(&Offered(Some(since))) => motion::settling(since, window, cx),
+        _ => 1.0,
+    }
+}
+
+#[derive(IntoElement)]
+struct Arriving(Div);
+
+impl RenderOnce for Arriving {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        motion::from_below(self.0, arrival(window, cx))
+    }
 }
 
 #[derive(IntoElement)]

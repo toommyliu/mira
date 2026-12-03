@@ -75,6 +75,13 @@ pub fn from_above<E: Styled>(element: E, progress: f32) -> E {
         .opacity(progress)
 }
 
+pub fn from_below<E: Styled>(element: E, progress: f32) -> E {
+    element
+        .relative()
+        .top(px((1.0 - progress) * SETTLE_DISTANCE))
+        .opacity(progress)
+}
+
 pub fn fade<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     element: E,
