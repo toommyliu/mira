@@ -21,6 +21,7 @@ use ruffle_core::{
     FloatDuration, Player, PlayerBuilder, StageScaleMode, backend::ui::MouseCursor,
     config::Letterbox, tag_utils::SwfMovie,
 };
+use ruffle_render::backend::RenderBackend;
 
 use crate::{
     army::Armies,
@@ -42,7 +43,7 @@ use crate::{
     roster::Viewer,
     scripting::{self, Calls, ToPlayer},
 };
-use backends::{Navigator, Storage, Tasks, Ui, spawn, spawn_local};
+use backends::{Headless, Navigator, Storage, Tasks, Ui, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
 pub(crate) use surface::{PlayerLayer, Surface};
 use view::{Effect, ViewEvent, Viewport};
@@ -286,8 +287,13 @@ fn run(
         None,
     )?;
     let bridge = Bridge::default();
+    let renderer: Box<dyn RenderBackend> = if preferences.null_renderer {
+        Box::new(Headless::new(viewport.dimensions()))
+    } else {
+        surface.renderer(viewport)?
+    };
     let player = PlayerBuilder::new()
-        .with_boxed_renderer(surface.renderer(viewport)?)
+        .with_boxed_renderer(renderer)
         .with_navigator(Navigator::new(
             net,
             inbox.clone(),
@@ -491,6 +497,7 @@ fn run(
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_presentation(),
+            preferences.null_renderer,
             {
                 let automation = automation.clone();
                 let minimal = minimal.clone();
@@ -687,7 +694,7 @@ fn run(
                         let mut player = player.lock().unwrap();
                         menu.close(&mut player, selection);
                         if matches!(selection, Some(MenuSelection::Stats)) {
-                            stats.configure(&mut player, !stats.enabled(), minimal.get());
+                            stats.configure(&mut player, !stats.enabled(), pacing.minimal);
                         }
                     }
                 }
@@ -703,7 +710,7 @@ fn run(
         }
         let now = Instant::now();
         let mut player = player.lock().unwrap();
-        pacing.minimal = minimal.get();
+        pacing.minimal = preferences.null_renderer || minimal.get();
         stats.configure(&mut player, stats.enabled(), pacing.minimal);
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));

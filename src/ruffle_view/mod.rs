@@ -63,6 +63,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, Theme,
+    components::Empty,
     primitives::{Button, Spinner, button::Variant, text_field},
 };
 use native::NativeView;
@@ -140,6 +141,7 @@ pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
     error: Option<String>,
+    null_renderer: bool,
     loading: Loading,
     tiled: bool,
     selected: bool,
@@ -195,9 +197,10 @@ impl RuffleView {
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
+        let preferences = crate::settings::player(cx);
         let session = Runtime::spawn(
             native.surface(),
-            crate::settings::player(cx),
+            preferences,
             storage,
             device,
             failed,
@@ -521,6 +524,7 @@ impl RuffleView {
                 session,
                 span,
                 error: None,
+                null_renderer: preferences.null_renderer,
                 loading: Loading::Started,
                 tiled: false,
                 selected: false,
@@ -610,7 +614,7 @@ impl RuffleView {
             .is_some_and(|(ready, _)| *ready == target)
             || (target == tile && self.expansion.is_none())
             || self.error.is_some()
-            || self.minimal()
+            || !self.drawn()
             || !matches!(self.loading, Loading::Done)
         {
             return None;
@@ -628,6 +632,10 @@ impl RuffleView {
 
     fn minimal(&self) -> bool {
         self.online() && self.automation.game_settings().rendering.minimal()
+    }
+
+    fn drawn(&self) -> bool {
+        !self.null_renderer && !self.minimal()
     }
 
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
@@ -918,16 +926,32 @@ fn minimal_rendering(
         )
 }
 
+fn null_renderer(theme: &Theme) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.background)
+        .child(
+            Empty::new(
+                "Headless",
+                "Nothing is drawn. Turn off Headless tabs and reopen this tab to see it.",
+            )
+            .compact(),
+        )
+}
+
 fn player_cover(
     inactive_tile: bool,
-    minimal: Option<gpui::Div>,
+    panel: Option<gpui::Div>,
     select: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     div()
         .id("player-cover")
         .absolute()
         .inset_0()
-        .map(|cover| match minimal {
+        .map(|cover| match panel {
             Some(panel) => cover.occlude().child(panel),
             None => cover.block_mouse_except_scroll(),
         })
@@ -949,8 +973,8 @@ impl Render for RuffleView {
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
-        let minimal = self.minimal();
-        if minimal || self.error.is_some() {
+        let drawn = self.drawn();
+        if !drawn || self.error.is_some() {
             self.end_expansion();
         }
         let inactive_tile = self.tiled && !self.selected;
@@ -987,7 +1011,7 @@ impl Render for RuffleView {
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
                 |view| view.child(loading(cx.theme(), self.loading)),
             )
-            .when_some(self.stats.filter(|_| !minimal), |view, stats| {
+            .when_some(self.stats.filter(|_| drawn), |view, stats| {
                 view.child(stats::overlay(
                     stats,
                     &self.stats_placement,
@@ -996,17 +1020,25 @@ impl Render for RuffleView {
                     cx.theme(),
                 ))
             })
-            .when(minimal || inactive_tile, |view| {
-                let minimal = minimal.then(|| {
-                    minimal_rendering(
-                        cx.theme(),
-                        cx.listener(|this, _, _, cx| {
-                            this.change_game_settings(|settings| settings.rendering.resume(), cx)
-                        }),
-                    )
-                });
+            .when(!drawn || inactive_tile, |view| {
+                let panel = if self.null_renderer {
+                    (matches!(self.loading, Loading::Done) && self.error.is_none())
+                        .then(|| null_renderer(cx.theme()))
+                } else {
+                    (!drawn).then(|| {
+                        minimal_rendering(
+                            cx.theme(),
+                            cx.listener(|this, _, _, cx| {
+                                this.change_game_settings(
+                                    |settings| settings.rendering.resume(),
+                                    cx,
+                                )
+                            }),
+                        )
+                    })
+                };
                 let this = cx.weak_entity();
-                view.child(player_cover(inactive_tile, minimal, move |_, _, cx| {
+                view.child(player_cover(inactive_tile, panel, move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.mouse.reset_click_count();
                         cx.emit(TabRequest::Select);
@@ -1095,6 +1127,25 @@ mod tests {
                     })
             }))
         }
+    }
+
+    struct HeadlessCover;
+
+    impl Render for HeadlessCover {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(player_cover(
+                false,
+                Some(null_renderer(cx.theme())),
+                |_, _, _| {},
+            ))
+        }
+    }
+
+    #[test]
+    fn snapshot_headless_tab() {
+        mira_ui::snapshot("headless-tab", size(px(420.0), px(240.0)), |_, cx| {
+            cx.new(|_| HeadlessCover)
+        });
     }
 
     #[test]

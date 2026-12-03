@@ -1263,7 +1263,7 @@ impl Client {
                         let retry = client.sessions.get(client.active).is_some_and(|session| {
                             session.view.update(cx, |view, _| {
                                 let retry = view.expansion.is_none()
-                                    || view.minimal()
+                                    || !view.drawn()
                                     || view.error.is_some();
                                 view.end_expansion();
                                 retry
