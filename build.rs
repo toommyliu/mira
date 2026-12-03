@@ -14,6 +14,7 @@ fn main() {
         "packages/web/src",
         "packages/web/package.json",
         "packages/web/vite.config.ts",
+        "packages/docs/src/styles/theme.css",
         "pnpm-lock.yaml",
     ] {
         println!("cargo::rerun-if-changed={}", manifest.join(input).display());
