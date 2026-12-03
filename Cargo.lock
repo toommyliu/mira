@@ -287,7 +287,7 @@ dependencies = [
 [[package]]
 name = "asc"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "anyhow",
 ]
@@ -723,7 +723,7 @@ dependencies = [
 [[package]]
 name = "build_playerglobal"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "asc",
  "clap",
@@ -732,7 +732,7 @@ dependencies = [
  "quote",
  "rascal",
  "regex",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "walkdir",
 ]
 
@@ -2113,7 +2113,7 @@ dependencies = [
 [[package]]
 name = "flv-rs"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "bitflags 2.13.2",
  "thiserror 2.0.18",
@@ -2515,7 +2515,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.18",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3152,7 +3152,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3968,7 +3968,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -4058,7 +4058,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -4083,7 +4083,7 @@ dependencies = [
 [[package]]
 name = "naga-agal"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "bitflags 2.13.2",
  "naga 30.0.1",
@@ -4094,7 +4094,7 @@ dependencies = [
 [[package]]
 name = "naga-pixelbender"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "anyhow",
  "naga 30.0.1",
@@ -5482,7 +5482,7 @@ dependencies = [
 [[package]]
 name = "pixel_bender"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "byteorder",
  "num-derive",
@@ -6334,7 +6334,7 @@ dependencies = [
 [[package]]
 name = "ruffle_common"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "fnv",
  "gc-arena",
@@ -6343,7 +6343,8 @@ dependencies = [
  "regress",
  "ruffle_macros",
  "ruffle_wstr",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "sha2",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "thiserror 2.0.18",
  "tracing",
  "url",
@@ -6352,7 +6353,7 @@ dependencies = [
 [[package]]
 name = "ruffle_core"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "async-channel",
  "bitflags 2.13.2",
@@ -6400,7 +6401,7 @@ dependencies = [
  "serde_json",
  "slotmap",
  "smallvec",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "symphonia",
  "thiserror 2.0.18",
  "tracing",
@@ -6415,7 +6416,7 @@ dependencies = [
 [[package]]
 name = "ruffle_frontend_utils"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "async-channel",
  "bytemuck",
@@ -6435,7 +6436,7 @@ dependencies = [
 [[package]]
 name = "ruffle_macros"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6445,7 +6446,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "byteorder",
  "enum-map",
@@ -6465,7 +6466,7 @@ dependencies = [
  "png 0.18.1",
  "ruffle_wstr",
  "smallvec",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "thiserror 2.0.18",
  "tracing",
  "wgpu 30.0.1",
@@ -6474,7 +6475,7 @@ dependencies = [
 [[package]]
 name = "ruffle_render_wgpu"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "bytemuck",
  "enum-map",
@@ -6489,7 +6490,7 @@ dependencies = [
  "naga-pixelbender",
  "ruffle_render",
  "smallvec",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "tracing",
  "web-sys",
  "wgpu 30.0.1",
@@ -6499,18 +6500,18 @@ dependencies = [
 [[package]]
 name = "ruffle_video"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "ruffle_render",
  "slotmap",
- "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a)",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3)",
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "ruffle_wstr"
 version = "0.6.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 
 [[package]]
 name = "rustc-demangle"
@@ -6912,6 +6913,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -7225,7 +7236,7 @@ dependencies = [
 [[package]]
 name = "swf"
 version = "0.3.0"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "bitflags 2.13.2",
  "bitstream-io",
@@ -8430,7 +8441,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.1"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -8582,7 +8593,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -8696,7 +8707,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "30.0.1"
-source = "git+https://github.com/toommyliu/ruffle?rev=6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a#6eabf0f102bbed3e1fa5da52ec4f2bbcd64a3e8a"
+source = "git+https://github.com/toommyliu/ruffle?rev=d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3#d9a44bfbe2d3d2c234ebe68ed88c4aabb69e28b3"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
