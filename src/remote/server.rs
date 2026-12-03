@@ -4,6 +4,8 @@ use std::{
     io::{self, Write as _},
     mem,
     net::TcpListener as StdListener,
+    os::unix::net::UnixListener as StdUnixListener,
+    path::PathBuf,
     pin::Pin,
     sync::{
         Arc,
@@ -27,7 +29,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpListener,
+    net::{TcpListener, TcpStream, UnixListener, UnixStream},
     sync::{Semaphore, oneshot, watch},
     task::AbortHandle,
     time::{self, Instant, Sleep},
@@ -36,7 +38,7 @@ use tokio::{
 use super::{
     LOOPBACK, Request,
     assets::{self, Accepted},
-    commands::{Action, Command, Order, Refusal},
+    commands::{Action, Command, Order, Principal, Refusal, Source},
     devices::{self, Devices, Refused, Role, Signed, now},
     setups,
 };
@@ -57,6 +59,7 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 const BODY_DEADLINE: Duration = Duration::from_millis(300);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
+const LOCAL_DEADLINE: Duration = Duration::from_secs(60);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const GZIP_AT: usize = 512;
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -85,8 +88,19 @@ struct State {
 }
 
 pub(super) struct Handle {
+    runtime: tokio::runtime::Handle,
+    state: Arc<State>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+pub(super) enum Listener {
+    Web(StdListener),
+    Local(StdUnixListener),
+}
+
+pub(super) struct Acceptor {
+    _closed: watch::Sender<()>,
 }
 
 impl Drop for Handle {
@@ -98,69 +112,139 @@ impl Drop for Handle {
     }
 }
 
-pub(super) fn spawn(listener: StdListener, shared: Shared) -> io::Result<Handle> {
+pub(super) fn spawn(shared: Shared) -> io::Result<Handle> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (stop, stopped) = oneshot::channel();
+    let (stop, stopped) = oneshot::channel::<()>();
     let state = Arc::new(State {
         shared,
         streams: AtomicUsize::new(0),
         asks: Semaphore::new(MAX_ASKS),
     });
+    let handle = runtime.handle().clone();
     let thread = thread::Builder::new()
         .name("mira-remote".into())
         .spawn(move || {
-            runtime.block_on(serve(listener, state, stopped));
+            let _ = runtime.block_on(stopped);
             runtime.shutdown_background();
         })?;
     Ok(Handle {
+        runtime: handle,
+        state,
         stop: Some(stop),
         thread: Some(thread),
     })
 }
 
-async fn serve(listener: StdListener, state: Arc<State>, mut stopped: oneshot::Receiver<()>) {
-    let listener = match TcpListener::from_std(listener) {
+impl Handle {
+    pub(super) fn listen(&self, listener: Listener) -> Acceptor {
+        let (closed, watched) = watch::channel(());
+        self.runtime
+            .spawn(accept(listener, self.state.clone(), watched));
+        Acceptor { _closed: closed }
+    }
+}
+
+async fn accept(listener: Listener, state: Arc<State>, mut closed: watch::Receiver<()>) {
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let accepted = match listener {
+        Listener::Web(listener) => TcpListener::from_std(listener).map(Accepting::Web),
+        Listener::Local(listener) => UnixListener::from_std(listener).map(Accepting::Local),
+    };
+    let listener = match accepted {
         Ok(listener) => listener,
         Err(error) => {
-            tracing::error!(%error, "couldn't use the remote access listener");
+            tracing::error!(%error, "couldn't use a remote access listener");
             return;
         }
     };
-    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let stream = tokio::select! {
-            _ = &mut stopped => return,
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    tracing::warn!(%error, "couldn't accept a remote access connection");
-                    time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            },
+        let accepted = tokio::select! {
+            _ = closed.changed() => return,
+            accepted = listener.accept() => accepted,
+        };
+        let stream = match accepted {
+            Ok(stream) => stream,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't accept a remote access connection");
+                time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
-        let state = state.clone();
+        let (state, mut closed) = (state.clone(), closed.clone());
         tokio::spawn(async move {
-            let service = service_fn(move |request| {
-                let state = state.clone();
-                async move { Ok::<_, Infallible>(route(state, request).await) }
-            });
-            let served = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_DEADLINE)
-                .serve_connection(TokioIo::new(Stalls::new(stream)), service)
-                .await;
-            if let Err(error) = served {
-                tracing::debug!(%error, "a remote access connection ended");
+            tokio::select! {
+                () = stream.serve(state) => {}
+                _ = closed.changed() => {}
             }
             drop(permit);
         });
     }
+}
+
+enum Accepting {
+    Web(TcpListener),
+    Local(UnixListener),
+}
+
+impl Accepting {
+    async fn accept(&self) -> io::Result<Stream> {
+        match self {
+            Accepting::Web(listener) => Ok(Stream::Web(listener.accept().await?.0)),
+            Accepting::Local(listener) => {
+                let (stream, _) = listener.accept().await?;
+                let uid = stream.peer_cred()?.uid();
+                if !super::socket::mine(uid) {
+                    tracing::warn!(uid, "refused a command line connection from another user");
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(Stream::Local(stream))
+            }
+        }
+    }
+}
+
+enum Stream {
+    Web(TcpStream),
+    Local(UnixStream),
+}
+
+impl Stream {
+    async fn serve(self, state: Arc<State>) {
+        let served = match self {
+            Stream::Web(stream) => connection(stream, state, false).await,
+            Stream::Local(stream) => connection(stream, state, true).await,
+        };
+        if let Err(error) = served {
+            tracing::debug!(%error, "a remote access connection ended");
+        }
+    }
+}
+
+async fn connection(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    state: Arc<State>,
+    local: bool,
+) -> hyper::Result<()> {
+    let service = service_fn(move |request| {
+        let state = state.clone();
+        async move {
+            Ok::<_, Infallible>(if local {
+                local::route(state, request).await
+            } else {
+                route(state, request).await
+            })
+        }
+    });
+    http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_DEADLINE)
+        .serve_connection(TokioIo::new(Stalls::new(stream)), service)
+        .await
 }
 
 async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Body> {
@@ -213,13 +297,13 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             Err(refused) => status(refused),
         },
         (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
-            command(&state, request, &origin, accepted).await
+            command(&state, request, Auth::Web(&origin), accepted).await
         }
         (&Method::POST, "/api/v1/setups/start") => {
-            setup(&state, request, &origin, accepted, true).await
+            setup(&state, request, Auth::Web(&origin), accepted, true).await
         }
         (&Method::POST, "/api/v1/setups/stop") => {
-            setup(&state, request, &origin, accepted, false).await
+            setup(&state, request, Auth::Web(&origin), accepted, false).await
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -463,6 +547,34 @@ async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Resul
 struct Expected {
     revision: u64,
     script: Option<String>,
+    path: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct Started {
+    run: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Auth<'a> {
+    Web(&'a str),
+    Local,
+}
+
+impl Auth<'_> {
+    fn principal(self, state: &State, headers: &HeaderMap) -> Result<Principal, StatusCode> {
+        match self {
+            Auth::Web(origin) => Ok(Principal::Device(control(state, headers, origin)?.device)),
+            Auth::Local => Ok(Principal::Local),
+        }
+    }
+
+    fn deadline(self) -> Duration {
+        match self {
+            Auth::Web(_) => ASK_DEADLINE,
+            Auth::Local => LOCAL_DEADLINE,
+        }
+    }
 }
 
 async fn scripts(state: &State, accepted: Accepted) -> Response<Body> {
@@ -475,7 +587,7 @@ async fn scripts(state: &State, accepted: Accepted) -> Response<Body> {
 async fn command(
     state: &State,
     request: HttpRequest<Incoming>,
-    origin: &str,
+    auth: Auth<'_>,
     accepted: Accepted,
 ) -> Response<Body> {
     let target = request
@@ -487,23 +599,29 @@ async fn command(
     let Some((tab, action)) = target else {
         return status(StatusCode::NOT_FOUND);
     };
-    let signed = match control(state, request.headers(), origin) {
-        Ok(signed) => signed,
+    let principal = match auth.principal(state, request.headers()) {
+        Ok(principal) => principal,
         Err(refused) => return status(refused),
     };
     let expected = match read_json::<Expected>(request).await {
         Ok(expected) => expected,
         Err(refused) => return status(refused),
     };
-    let order = match (action, expected.script) {
-        (Action::Run, Some(script)) => Order::Run(script),
-        (Action::Replace, Some(script)) => Order::Replace(script),
+    let source = match (expected.script, expected.path, auth) {
+        (Some(script), None, _) => Some(Source::Listed(script)),
+        (None, Some(path), Auth::Local) => Some(Source::File(path)),
+        (None, None, _) => None,
+        _ => return status(StatusCode::BAD_REQUEST),
+    };
+    let order = match (action, source) {
+        (Action::Run, Some(source)) => Order::Run(source),
+        (Action::Replace, Some(source)) => Order::Replace(source),
         (Action::Stop, None) => Order::Stop,
         (Action::Login, None) => Order::Login,
         _ => return status(StatusCode::BAD_REQUEST),
     };
     let command = Command {
-        device: signed.device,
+        principal,
         tab,
         revision: expected.revision,
         order,
@@ -515,8 +633,14 @@ async fn command(
             accepted,
         )
     };
-    match ask(state, |reply| Request::Command { command, reply }).await {
-        Some(Ok(())) => status(StatusCode::ACCEPTED),
+    match ask_within(state, auth.deadline(), |reply| Request::Command {
+        command,
+        reply,
+    })
+    .await
+    {
+        Some(Ok(Some(run))) => json(StatusCode::ACCEPTED, &Started { run }, accepted),
+        Some(Ok(None)) => status(StatusCode::ACCEPTED),
         Some(Err(Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
         Some(Err(Refusal::Gone)) => status(StatusCode::NOT_FOUND),
         Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
@@ -524,6 +648,7 @@ async fn command(
         Some(Err(Refusal::Script)) => unprocessable("script"),
         Some(Err(Refusal::Broken)) => unprocessable("broken"),
         Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
+        Some(Err(Refusal::Skua)) => unprocessable("skua"),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -544,12 +669,12 @@ struct Conflicting<'a> {
 async fn setup(
     state: &State,
     request: HttpRequest<Incoming>,
-    origin: &str,
+    auth: Auth<'_>,
     accepted: Accepted,
     start: bool,
 ) -> Response<Body> {
-    let signed = match control(state, request.headers(), origin) {
-        Ok(signed) => signed,
+    let principal = match auth.principal(state, request.headers()) {
+        Ok(principal) => principal,
         Err(refused) => return status(refused),
     };
     let wanted = match read_json::<SetupOrder>(request).await {
@@ -562,7 +687,7 @@ async fn setup(
         _ => return status(StatusCode::BAD_REQUEST),
     };
     let command = setups::Command {
-        device: signed.device,
+        principal,
         setup: wanted.setup,
         order,
     };
@@ -646,13 +771,21 @@ impl Drop for Unfollow {
 }
 
 async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
+    ask_within(state, ASK_DEADLINE, request).await
+}
+
+async fn ask_within<T>(
+    state: &State,
+    deadline: Duration,
+    request: impl FnOnce(oneshot::Sender<T>) -> Request,
+) -> Option<T> {
     let _permit = time::timeout(ASK_DEADLINE, state.asks.acquire())
         .await
         .ok()?
         .ok()?;
     let (reply, replied) = oneshot::channel();
     state.shared.requests.try_send(request(reply)).ok()?;
-    time::timeout(ASK_DEADLINE, replied).await.ok()?.ok()
+    time::timeout(deadline, replied).await.ok()?.ok()
 }
 
 async fn attach(state: &State) -> Option<Attached> {
@@ -826,6 +959,13 @@ impl Writer {
         frame.extend_from_slice(b"\ndata: ");
         frame.extend_from_slice(data);
         frame.extend_from_slice(b"\n\n");
+        self.send(frame).await
+    }
+
+    async fn line(&mut self, data: &[u8]) -> Option<()> {
+        let mut frame = Vec::with_capacity(data.len() + 1);
+        frame.extend_from_slice(data);
+        frame.push(b'\n');
         self.send(frame).await
     }
 
@@ -1008,5 +1148,6 @@ fn is_one(value: &u32) -> bool {
     *value == 1
 }
 
+mod local;
 #[cfg(test)]
 mod tests;

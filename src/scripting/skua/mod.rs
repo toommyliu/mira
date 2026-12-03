@@ -53,6 +53,18 @@ pub(crate) fn init(setup: Setup) {
     let _ = SETUP.set(setup);
 }
 
+pub(crate) fn ready() -> Result<(), String> {
+    let setup = setup()?;
+    if !setup.runner.is_file() {
+        return Err(NO_RUNNER.into());
+    }
+    dotnet().ok_or(NO_DOTNET)?;
+    if !setup.home.join(crate::packages::SKUA_FOLDER).is_dir() {
+        return Err("Skua isn’t set up. Install it from Windows → Scripts → Packages → +.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn is_entry(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "cs")
 }

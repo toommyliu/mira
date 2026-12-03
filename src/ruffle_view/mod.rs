@@ -20,6 +20,7 @@ mod packets;
 mod profile_form;
 mod profiles;
 mod queue;
+mod run_history;
 mod script;
 mod script_dialog;
 mod script_form;
@@ -95,6 +96,7 @@ pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
+pub(crate) use run_history::{RunEnd, RunRecord};
 pub(crate) use script::needs_inputs;
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use script_names::{Names as ScriptNames, name as script_name};

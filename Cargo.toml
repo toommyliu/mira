@@ -38,7 +38,7 @@ flate2 = "1"
 getrandom = "0.2"
 hex = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
 libc = "0.2"

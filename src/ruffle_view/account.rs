@@ -227,7 +227,7 @@ impl RuffleView {
             return;
         }
         if let Some(launch) = self.queue.start_next(Instant::now()) {
-            self.begin_script(launch, !continuing, cx);
+            self.begin_script(launch, !continuing, None, cx);
         }
     }
 
@@ -239,6 +239,7 @@ impl RuffleView {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.settle_runs(cx);
         self.control_revision += 1;
         self.publish_status(cx);
         cx.emit(Changed);

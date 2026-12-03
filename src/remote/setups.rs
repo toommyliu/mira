@@ -2,7 +2,7 @@ use gpui::{App, AppContext as _, SharedString};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{Remote, devices::DeviceId, now};
+use super::{Remote, commands::Principal};
 use crate::{
     accounts::Accounts,
     ruffle_view::{self, SetupStart, Unstartable},
@@ -32,7 +32,7 @@ pub(super) enum Order {
 }
 
 pub(super) struct Command {
-    pub(super) device: DeviceId,
+    pub(super) principal: Principal,
     pub(super) setup: String,
     pub(super) order: Order,
 }
@@ -75,7 +75,7 @@ fn commit(
     accounts: Result<Accounts, String>,
     cx: &mut App,
 ) -> Result<(), Refusal> {
-    if !super::devices(cx).is_some_and(|devices| devices.holds(&command.device, now())) {
+    if !command.principal.holds(cx) {
         return Err(Refusal::Revoked);
     }
     let accounts = accounts.map_err(|error| {

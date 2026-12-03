@@ -19,8 +19,8 @@ use super::{
 use crate::{
     accounts::Accounts,
     ruffle_view::{
-        self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
-        SessionsChanged, SetupRuns, Summary, Tab, Updated,
+        self, Changed, Client, LogCursor, LogPage, Login, Manager, RuffleView, RunEnd, ScriptLog,
+        ScriptNames, ScriptPhase, SessionsChanged, SetupRuns, Summary, Tab, Updated,
     },
     setups::Setup,
 };
@@ -63,6 +63,11 @@ struct Projector {
     _new_managers: Subscription,
     _runs: Subscription,
     _names: Subscription,
+}
+
+pub(super) struct RunPage {
+    pub(super) page: LogPage,
+    pub(super) ended: Option<(LogCursor, RunEnd)>,
 }
 
 struct Feed {
@@ -132,7 +137,28 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             let _ = reply.send(page);
         }
         Request::Command { command, reply } => commands::handle(command, reply, cx),
+        Request::Run {
+            tab,
+            run,
+            after,
+            reply,
+        } => {
+            let read = find(tab, cx).and_then(|view| {
+                let view = view.read(cx);
+                let record = view.run_record(run)?;
+                let page = view
+                    .script_log()
+                    .read(cx)
+                    .page(Some(after.unwrap_or(record.from)));
+                Some(RunPage {
+                    page,
+                    ended: record.ended.clone(),
+                })
+            });
+            let _ = reply.send(read);
+        }
         Request::Scripts(reply) => super::catalog::list(reply, cx),
+        Request::LocalScripts(reply) => super::catalog::list_local(reply, cx),
         Request::Setup { command, reply } => setups::handle(command, reply, cx),
     }
 }

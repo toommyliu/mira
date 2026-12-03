@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use gpui::{App, AppContext as _, Task};
+use gpui::{App, AppContext as _, SharedString, Task};
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -56,6 +56,17 @@ pub(super) struct Listing {
     pub(super) json: Bytes,
     roots: Roots,
     scripts: HashMap<String, (PathBuf, Identity)>,
+    local: Vec<Local>,
+}
+
+#[derive(Serialize)]
+struct Local {
+    name: SharedString,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<SharedString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<SharedString>,
+    path: PathBuf,
 }
 
 #[cfg(test)]
@@ -65,6 +76,7 @@ impl Listing {
             json: Bytes::from_static(json.as_bytes()),
             roots: Roots::default(),
             scripts: HashMap::new(),
+            local: Vec::new(),
         }
     }
 }
@@ -81,8 +93,8 @@ fn with_catalog<R>(cx: &mut App, f: impl FnOnce(&mut Catalog) -> R) -> Option<R>
     if !cx.has_global::<Remote>() {
         return None;
     }
-    let running = cx.global_mut::<Remote>().running.as_mut()?;
-    Some(f(&mut running.catalog))
+    let server = cx.global_mut::<Remote>().server.as_mut()?;
+    Some(f(&mut server.catalog))
 }
 
 pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
@@ -110,6 +122,49 @@ pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
         });
     });
     with_catalog(cx, |catalog| catalog.scan = Some(task));
+}
+
+pub(super) fn list_local(reply: oneshot::Sender<Bytes>, cx: &mut App) {
+    let skua = crate::packages::packages(cx).read(cx).skua_scripts();
+    let (listed, got) = oneshot::channel();
+    list(listed, cx);
+    cx.spawn(async move |cx| {
+        let Ok(listing) = got.await else {
+            return;
+        };
+        let json = cx
+            .background_spawn(async move { local_json(&listing, &skua) })
+            .await;
+        let _ = reply.send(json);
+    })
+    .detach();
+}
+
+fn local_json(listing: &Listing, skua: &Path) -> Bytes {
+    let skua_scripts: Vec<Local> = crate::scripting::skua_ready()
+        .ok()
+        .and_then(|()| crate::packages::skua_listed(skua).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|listed| Local {
+            name: listed.name.into(),
+            folder: listed
+                .path
+                .split_last()
+                .map(|(folder, _)| SharedString::from(folder.as_str().to_owned()))
+                .filter(|folder| !folder.is_empty()),
+            source: Some(crate::packages::SKUA_NAME.into()),
+            path: skua.join(listed.path.as_str()),
+        })
+        .collect();
+    #[derive(Serialize)]
+    struct Body<'a> {
+        scripts: Vec<&'a Local>,
+    }
+    let body = Body {
+        scripts: listing.local.iter().chain(&skua_scripts).collect(),
+    };
+    Bytes::from(serde_json::to_vec(&body).expect("the catalog serializes"))
 }
 
 pub(super) fn find(id: &str, cx: &mut App) -> Option<(PathBuf, Identity)> {
@@ -170,6 +225,15 @@ fn scan(key: &RandomState, roots: Roots) -> Listing {
             .collect(),
     })
     .expect("the catalog serializes");
+    let local = listed
+        .iter()
+        .map(|(_, _, listed)| Local {
+            name: listed.name.clone(),
+            folder: listed.folder.clone(),
+            source: listed.source.clone(),
+            path: listed.path.clone(),
+        })
+        .collect();
     Listing {
         json: Bytes::from(json),
         roots,
@@ -177,6 +241,7 @@ fn scan(key: &RandomState, roots: Roots) -> Listing {
             .into_iter()
             .map(|(id, identity, listed)| (id, (listed.path, identity)))
             .collect(),
+        local,
     }
 }
 

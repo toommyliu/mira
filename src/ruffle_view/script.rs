@@ -10,6 +10,7 @@ use super::{
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
     queue::{self, Queue},
+    run_history::{RunEnd, RunHistory},
     script_dialog::ScriptDialogs,
     script_log::Event,
     script_names,
@@ -37,6 +38,7 @@ pub(super) struct Script {
     checking: Option<(Purpose, Task<()>)>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
+    history: RunHistory,
 }
 
 struct Inputs {
@@ -47,6 +49,7 @@ struct Inputs {
 struct Next {
     launch: Launch,
     start: bool,
+    run: Option<u64>,
 }
 
 struct Restart {
@@ -59,6 +62,7 @@ struct Loaded {
     character: Option<AccountId>,
     phase: Phase,
     since: Instant,
+    run: Option<u64>,
 }
 
 struct Dialogs {
@@ -130,14 +134,40 @@ impl Script {
         }
     }
 
-    fn load(&mut self, launch: Launch, start: bool) {
-        self.next = Some(Next { launch, start });
+    fn load(&mut self, launch: Launch, start: bool, run: Option<u64>) {
+        self.next = Some(Next { launch, start, run });
     }
 
     fn hold_next(&mut self) {
         if let Some(next) = &mut self.next {
             next.start = false;
+            next.run = None;
         }
+        if let Some(loaded) = &mut self.loaded
+            && matches!(loaded.phase, Phase::Ready)
+        {
+            loaded.run = None;
+        }
+    }
+
+    fn pending_run(&self, entry: &Path) -> Option<u64> {
+        let loaded = self.loaded.as_ref()?;
+        (matches!(loaded.phase, Phase::Ready) && loaded.launch.entry == entry)
+            .then_some(loaded.run)
+            .flatten()
+    }
+
+    fn live_runs(&self) -> [Option<u64>; 2] {
+        let loaded = self
+            .loaded
+            .as_ref()
+            .filter(|loaded| !matches!(loaded.phase, Phase::Finished(_)))
+            .and_then(|loaded| loaded.run);
+        [self.next.as_ref().and_then(|next| next.run), loaded]
+    }
+
+    pub(super) fn run(&self, run: u64) -> Option<&super::RunRecord> {
+        self.history.get(run)
     }
 
     fn end(&mut self, outcome: Outcome, interrupted: bool) {
@@ -155,7 +185,7 @@ impl Script {
         if self.stoppable() {
             return false;
         }
-        let Some(Next { launch, start }) = self.next.take() else {
+        let Some(Next { launch, start, run }) = self.next.take() else {
             return false;
         };
         self.loaded = Some(Loaded {
@@ -163,6 +193,7 @@ impl Script {
             character: None,
             phase: Phase::Ready,
             since: Instant::now(),
+            run,
         });
         start
     }
@@ -325,6 +356,27 @@ pub(crate) fn needs_inputs(read: &Read, saved: &Supplied) -> bool {
 
 impl RuffleView {
     pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+        self.load_entry(entry, start, None, cx);
+    }
+
+    pub(crate) fn run_record(&self, run: u64) -> Option<&super::RunRecord> {
+        self.script.run(run)
+    }
+
+    pub(crate) fn start_run(&mut self, entry: PathBuf, cx: &mut Context<Self>) -> u64 {
+        let from = self.script_log.read(cx).end();
+        let run = self.script.history.open(from);
+        self.load_entry(entry, true, Some(run), cx);
+        run
+    }
+
+    fn load_entry(
+        &mut self,
+        entry: PathBuf,
+        start: bool,
+        run: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let inputs = script_inputs::saved(&entry, cx);
         self.stop_script(cx);
         self.script.load(
@@ -333,6 +385,7 @@ impl RuffleView {
                 inputs,
             },
             start,
+            run,
         );
         if self.script.take_next() {
             self.request_start(cx);
@@ -442,10 +495,17 @@ impl RuffleView {
     }
 
     pub(super) fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        self.begin_script(launch, true, cx);
+        let run = self.script.pending_run(&launch.entry);
+        self.begin_script(launch, true, run, cx);
     }
 
-    pub(super) fn begin_script(&mut self, launch: Launch, fresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn begin_script(
+        &mut self,
+        launch: Launch,
+        fresh: bool,
+        run: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if self.script.running() {
             return;
         }
@@ -460,7 +520,7 @@ impl RuffleView {
         self.log_run(&launch.entry, Event::Started { place }, cx);
         let character = self.character().map(AccountId::of);
         if !fresh || !self.automation.scripts().safe_start_stop {
-            return self.run_script(launch, character, cx);
+            return self.run_script(launch, character, run, cx);
         }
         let ready = launch.clone();
         let moving = self.retreat(cx, move |this, cx| {
@@ -469,13 +529,14 @@ impl RuffleView {
                 .loaded
                 .as_mut()
                 .and_then(|loaded| loaded.character.take());
-            this.run_script(ready, character, cx)
+            this.run_script(ready, character, run, cx)
         });
         self.script.loaded = Some(Loaded {
             launch,
             character,
             phase: Phase::Preparing { _moving: moving },
             since: Instant::now(),
+            run,
         });
         self.changed(cx);
     }
@@ -511,7 +572,13 @@ impl RuffleView {
             .update(cx, |log, cx| log.run(script, event, cx));
     }
 
-    fn run_script(&mut self, launch: Launch, character: Option<AccountId>, cx: &mut Context<Self>) {
+    fn run_script(
+        &mut self,
+        launch: Launch,
+        character: Option<AccountId>,
+        run: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         script_names::refresh(&launch.entry, cx);
         let inbox = self.session.inbox();
         let path = launch.entry.clone();
@@ -586,6 +653,7 @@ impl RuffleView {
                     character,
                     phase: Phase::Finished(outcome.clone()),
                     since: Instant::now(),
+                    run,
                 });
                 self.script_ended(outcome, cx);
                 return;
@@ -596,6 +664,7 @@ impl RuffleView {
             character,
             phase,
             since: Instant::now(),
+            run,
         });
         self.changed(cx);
     }
@@ -654,6 +723,10 @@ impl RuffleView {
                 }
             };
             self.log_run(&loaded.launch.entry, event, cx);
+            if let Some(run) = loaded.run.filter(|_| !interrupted) {
+                let to = self.script_log.read(cx).end();
+                self.script.history.close(run, to, RunEnd::of(&outcome));
+            }
         }
         if let Some(mut restart) = restart {
             restart.queued = self.queue.running().is_some();
@@ -691,6 +764,17 @@ impl RuffleView {
             }
         }
         self.changed(cx);
+    }
+
+    pub(super) fn settle_runs(&mut self, cx: &mut Context<Self>) {
+        if !self.script.history.any_open() {
+            return;
+        }
+        let to = self.script_log.read(cx).end();
+        let live = self.script.live_runs();
+        if self.script.history.stop_all_but(live, to) {
+            self.script_log.update(cx, |_, cx| cx.notify());
+        }
     }
 
     pub(super) fn script_status(&self, cx: &App) -> Option<String> {
@@ -821,6 +905,7 @@ impl RuffleView {
             return;
         };
         let launch = loaded.launch.clone();
+        let run = loaded.run;
         loaded.phase = Phase::Finished(Outcome::Stopped);
         loaded.since = Instant::now();
         if self.linked_account() != Some(restart.account) {
@@ -833,7 +918,7 @@ impl RuffleView {
             self.queue.requeue();
             self.run_queued(cx);
         } else {
-            self.start_script(launch, cx);
+            self.begin_script(launch, true, run, cx);
         }
         self.changed(cx);
     }
@@ -842,7 +927,7 @@ impl RuffleView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scripting::Supplied;
+    use crate::{ruffle_view::LogCursor, scripting::Supplied};
 
     fn preparing(character: Option<&str>) -> Script {
         Script {
@@ -856,6 +941,7 @@ mod tests {
                     _moving: Task::ready(()),
                 },
                 since: Instant::now(),
+                run: None,
             }),
             ..Script::default()
         }
@@ -888,14 +974,14 @@ mod tests {
         };
 
         let mut idle = Script::default();
-        idle.load(farm(), false);
+        idle.load(farm(), false, None);
         assert!(!idle.take_next(), "loading alone doesn't start the file");
         assert_eq!(idle.entry(), Some(&PathBuf::from("farm.ts")));
         assert!(!idle.stoppable());
         assert_eq!(idle.failure(), None);
 
         let mut running = preparing(None);
-        running.load(farm(), true);
+        running.load(farm(), true, None);
         assert!(!running.take_next());
         assert_eq!(running.entry(), Some(&PathBuf::from("hunt.ts")));
         assert!(running.stoppable());
@@ -908,7 +994,7 @@ mod tests {
         assert!(!running.take_next());
 
         let mut stopped = preparing(None);
-        stopped.load(farm(), true);
+        stopped.load(farm(), true, None);
         stopped.end(Outcome::Stopped, false);
         assert!(
             stopped.can_stop(),
@@ -918,7 +1004,7 @@ mod tests {
         assert!(!stopped.can_stop());
 
         let mut reading = Script::default();
-        reading.load(farm(), true);
+        reading.load(farm(), true, None);
         assert!(reading.take_next());
         reading.checking = Some((Purpose::Start, Task::ready(())));
         assert!(
@@ -932,6 +1018,49 @@ mod tests {
             "Stop during the handoff keeps the file idle"
         );
         assert_eq!(stopped.entry(), Some(&PathBuf::from("farm.ts")));
+    }
+
+    #[test]
+    fn a_run_stopped_before_it_starts_ends_as_stopped_and_a_started_one_stays_open() {
+        let farm = || Launch {
+            entry: PathBuf::from("farm.ts"),
+            inputs: Supplied::Values(Default::default()),
+        };
+        let end = |script: &mut Script| {
+            let live = script.live_runs();
+            script.history.stop_all_but(live, LogCursor::default());
+        };
+
+        let mut waiting = preparing(None);
+        let run = waiting.history.open(LogCursor::default());
+        waiting.load(farm(), true, Some(run));
+        end(&mut waiting);
+        assert_eq!(
+            waiting.run(run).unwrap().ended,
+            None,
+            "it waits to replace hunt.ts"
+        );
+        waiting.hold_next();
+        end(&mut waiting);
+        assert_eq!(
+            waiting.run(run).unwrap().ended,
+            Some((LogCursor::default(), RunEnd::Stopped))
+        );
+
+        let mut started = Script::default();
+        let run = started.history.open(LogCursor::default());
+        started.load(farm(), true, Some(run));
+        assert!(started.take_next());
+        assert_eq!(started.pending_run(Path::new("farm.ts")), Some(run));
+        assert_eq!(started.pending_run(Path::new("hunt.ts")), None);
+        end(&mut started);
+        assert_eq!(started.run(run).unwrap().ended, None);
+        started.loaded.as_mut().unwrap().phase = Phase::Finished(Outcome::Completed);
+        end(&mut started);
+        assert!(
+            started.run(run).unwrap().ended.is_some(),
+            "a run that ended without closing its record still ends"
+        );
     }
 
     #[test]
@@ -949,7 +1078,7 @@ mod tests {
 
         let mut script = Script::default();
         assert!(!script.has_inputs(), "nothing is loaded");
-        script.load(launch("farm.ts"), false);
+        script.load(launch("farm.ts"), false, None);
         script.take_next();
         assert!(script.has_inputs(), "the file hasn't been read yet");
         let issued = script.next_read();
@@ -972,7 +1101,7 @@ mod tests {
         script.read(Path::new("farm.ts"), &declares(Ok(None)), stale);
         assert!(script.has_inputs(), "an older read doesn't win");
 
-        script.load(launch("hunt.ts"), false);
+        script.load(launch("hunt.ts"), false, None);
         assert!(script.has_inputs());
         let issued = script.next_read();
         script.read(Path::new("hunt.ts"), &declares(Err("bad".into())), issued);
@@ -1006,6 +1135,7 @@ mod tests {
                     inputs: script_inputs::saved(&hunt, cx),
                 },
                 false,
+                None,
             );
             script.take_next();
 
@@ -1028,6 +1158,7 @@ mod tests {
                     stack: None,
                 }),
                 since: Instant::now(),
+                run: None,
             });
             assert_eq!(
                 script.rerun().map(|launch| launch.inputs),
