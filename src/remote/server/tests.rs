@@ -33,12 +33,33 @@ fn scratch() -> PathBuf {
 }
 
 fn harness() -> Harness {
-    harness_with(|_| {})
+    harness_with(|request, _| answer(request))
 }
 
-fn harness_with(on_attach: impl Fn(&Devices) + Send + 'static) -> Harness {
+fn answer(request: Request) {
+    match request {
+        Request::Attach(reply) => {
+            let _ = reply.send(());
+        }
+        Request::Follow { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Request::Read { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
+    }
+}
+
+fn revoke_everyone(devices: &Devices) {
+    for device in devices.list(now()) {
+        devices.revoke(&device.id);
+    }
+}
+
+fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Harness {
     let devices = Arc::new(Devices::load(scratch().join("remote-devices.json"), now()).unwrap());
-    let gpui = devices.clone();
+    let shared = devices.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -46,19 +67,7 @@ fn harness_with(on_attach: impl Fn(&Devices) + Send + 'static) -> Harness {
     let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
     thread::spawn(move || {
         while let Ok(request) = received.recv_blocking() {
-            match request {
-                Request::Attach(reply) => {
-                    on_attach(&gpui);
-                    let _ = reply.send(());
-                }
-                Request::Follow { reply, .. } => {
-                    let _ = reply.send(None);
-                }
-                Request::Read { reply, .. } => {
-                    let _ = reply.send(None);
-                }
-                Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
-            }
+            gpui(request, &shared);
         }
     });
     let server = spawn(
@@ -269,10 +278,14 @@ struct Stream {
 
 impl Stream {
     fn open(port: u16, bearer: &str) -> (u16, Self) {
+        Self::open_path(port, "/api/v1/events", bearer)
+    }
+
+    fn open_path(port: u16, path: &str, bearer: &str) -> (u16, Self) {
         let mut stream = connect(port);
         write!(
             stream,
-            "GET /api/v1/events HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {bearer}\r\nAccept-Encoding: gzip\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {bearer}\r\nAccept-Encoding: gzip\r\n\r\n"
         )
         .unwrap();
         let mut reader = BufReader::new(stream);
@@ -358,16 +371,55 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
 
 #[test]
 fn a_device_revoked_while_its_stream_attaches_receives_nothing() {
-    let harness = harness_with(|devices| {
-        for device in devices.list(now()) {
-            devices.revoke(&device.id);
+    let harness = harness_with(|request, devices| {
+        if matches!(request, Request::Attach(_)) {
+            revoke_everyone(devices);
         }
+        answer(request);
     });
     let bearer = format!("Bearer {}", pair(&harness));
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
     assert!(stream.next_chunk().is_none());
     assert_eq!(stream.text(), "");
+}
+
+#[test]
+fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
+    let mut ticks = Vec::new();
+    let harness = harness_with(move |request, devices| match request {
+        Request::Follow { reply, .. } => {
+            let tick = watch::Sender::new(());
+            let _ = reply.send(Some(tick.subscribe()));
+            ticks.push(tick);
+        }
+        Request::Read { reply, .. } => {
+            revoke_everyone(devices);
+            let _ = reply.send(Some(LogPage {
+                reset: Some(0),
+                gap: false,
+                repeat: None,
+                lines: vec![LogLine {
+                    id: 1,
+                    at: 0,
+                    level: Level::Info,
+                    text: "after the revoke".into(),
+                    detail: None,
+                    run: false,
+                    repeats: 1,
+                }],
+                more: false,
+                cursor: LogCursor::default(),
+            }));
+        }
+        request => answer(request),
+    });
+    let bearer = format!("Bearer {}", pair(&harness));
+    let (status, mut stream) = Stream::open_path(harness.port, "/api/v1/events?log=abc-1", &bearer);
+    assert_eq!(status, 200);
+    while stream.next_chunk().is_some() {}
+    assert!(stream.text().starts_with("event: tabs\n"));
+    assert!(!stream.text().contains("after the revoke"));
 }
 
 #[test]
