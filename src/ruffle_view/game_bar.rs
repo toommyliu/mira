@@ -227,7 +227,7 @@ impl Setting {
     }
 
     fn editable(self, automation: &Automation) -> bool {
-        self != Setting::FrameRate || !automation.game_settings().rendering.minimal()
+        self != Setting::FrameRate || !automation.frame_rate_held()
     }
 
     fn enabled(self, automation: &Automation, live: bool) -> bool {

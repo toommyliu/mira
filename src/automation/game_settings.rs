@@ -119,6 +119,7 @@ pub(crate) struct Presentation {
     pub(crate) online: bool,
     pub(crate) unfocused_tab: bool,
     pub(crate) occluded_window: bool,
+    pub(crate) headless: bool,
 }
 
 impl Presentation {
@@ -214,7 +215,7 @@ pub(crate) async fn run(
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         let display = *presentation.borrow_and_update();
-        let minimal = display.online && desired.rendering.minimal();
+        let minimal = display.online && (display.headless || desired.rendering.minimal());
         if frame_rate_requests.has_changed().unwrap_or(false) {
             request = *frame_rate_requests.borrow_and_update();
         }
@@ -903,6 +904,28 @@ mod tests {
                     ticks(1).await;
                     assert_eq!(automation.frame_rate(), Some(saved));
                 }
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_headless_tab_holds_two_fps_once_the_world_is_ready() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, automation) = frame_rates(|| true);
+                automation.set_headless(true);
+                automation.set_online(false);
+                automation.observe_frame_rate(24.0);
+                ticks(1).await;
+                assert!(drain(&sent).is_empty(), "headless throttled sign-in");
+                automation.set_online(true);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(2.0)]);
+                automation.observe_frame_rate(2.0);
+                assert_eq!(automation.set_frame_rate(30), Some(2));
+                ticks(1).await;
+                assert!(drain(&sent).is_empty(), "a headless tab took a new rate");
+                assert_eq!(automation.frame_rate(), Some(2));
             })
             .await;
     }
