@@ -239,6 +239,7 @@ impl RuffleView {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.control_revision += 1;
         self.publish_status(cx);
         cx.emit(Changed);
         cx.notify();
@@ -416,6 +417,14 @@ impl RuffleView {
 
     pub(crate) fn tab_id(&self) -> crate::roster::TabId {
         self.seat.tab()
+    }
+
+    pub(crate) fn control_revision(&self) -> u64 {
+        self.control_revision
+    }
+
+    pub(crate) fn can_stop(&self) -> bool {
+        self.script.can_stop()
     }
 
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {

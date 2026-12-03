@@ -1,4 +1,5 @@
 mod assets;
+mod commands;
 mod devices;
 mod server;
 mod tabs;
@@ -44,6 +45,10 @@ enum Request {
         tab: u64,
         after: Option<LogCursor>,
         reply: oneshot::Sender<Option<LogPage>>,
+    },
+    Command {
+        command: commands::Command,
+        reply: oneshot::Sender<Result<(), commands::Refusal>>,
     },
 }
 

@@ -97,6 +97,17 @@ impl Script {
             )
     }
 
+    pub(super) fn can_stop(&self) -> bool {
+        self.stoppable()
+            && !matches!(
+                self.loaded,
+                Some(Loaded {
+                    phase: Phase::Running { stopping: true, .. },
+                    ..
+                })
+            )
+    }
+
     pub(super) fn failed(&self) -> bool {
         matches!(
             self.loaded,
@@ -693,7 +704,7 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn stop_script(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
         self.script.checking = None;
         self.script.hold_next();
         self.queue.pause();

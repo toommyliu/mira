@@ -24,7 +24,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
@@ -36,6 +36,7 @@ use tokio::{
 use super::{
     LOOPBACK, Request,
     assets::{self, Accepted},
+    commands::{Action, Command, Refusal},
     devices::{self, Devices, Refused, Role, Signed, now},
 };
 use crate::{
@@ -205,6 +206,9 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             }
             Err(refused) => status(refused),
         },
+        (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
+            command(&state, request, &origin).await
+        }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
         _ => status(StatusCode::METHOD_NOT_ALLOWED),
@@ -219,6 +223,10 @@ fn log_tab(query: &str, state: &State) -> Option<u64> {
     let id = query
         .split('&')
         .find_map(|pair| pair.strip_prefix("log="))?;
+    tab_number(id, state)
+}
+
+fn tab_number(id: &str, state: &State) -> Option<u64> {
     let (instance, tab) = id.split_once('-')?;
     (instance == &*state.shared.instance)
         .then(|| tab.parse().ok())
@@ -358,23 +366,10 @@ async fn pair(
     if text(headers, header::ORIGIN) != Some(origin) {
         return status(StatusCode::FORBIDDEN);
     }
-    if !text(headers, header::CONTENT_TYPE).is_some_and(|kind| kind.starts_with("application/json"))
-    {
-        return status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    }
     let label = devices::label(text(headers, header::USER_AGENT).unwrap_or_default());
-    let collected = time::timeout(
-        BODY_DEADLINE,
-        Limited::new(request.into_body(), MAX_BODY).collect(),
-    )
-    .await;
-    let body = match collected {
-        Ok(Ok(body)) => body,
-        Ok(Err(_)) => return status(StatusCode::PAYLOAD_TOO_LARGE),
-        Err(_) => return status(StatusCode::REQUEST_TIMEOUT),
-    };
-    let Ok(pairing) = serde_json::from_slice::<Pairing>(&body.to_bytes()) else {
-        return status(StatusCode::BAD_REQUEST);
+    let pairing = match read_json::<Pairing>(request).await {
+        Ok(pairing) => pairing,
+        Err(refused) => return status(refused),
     };
     let devices = state.shared.devices.clone();
     let (device, token) = match devices.redeem(&pairing.grant, origin, label, now()) {
@@ -424,6 +419,71 @@ async fn pair(
                 accepted,
             )
         }
+    }
+}
+
+async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Result<T, StatusCode> {
+    if !text(request.headers(), header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.starts_with("application/json"))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let collected = time::timeout(
+        BODY_DEADLINE,
+        Limited::new(request.into_body(), MAX_BODY).collect(),
+    )
+    .await;
+    let body = match collected {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => return Err(StatusCode::REQUEST_TIMEOUT),
+    };
+    serde_json::from_slice(&body.to_bytes()).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+#[derive(Deserialize)]
+struct Expected {
+    revision: u64,
+}
+
+async fn command(state: &State, request: HttpRequest<Incoming>, origin: &str) -> Response<Body> {
+    let target = request
+        .uri()
+        .path()
+        .strip_prefix("/api/v1/tabs/")
+        .and_then(|rest| rest.split_once('/'))
+        .and_then(|(id, action)| Some((tab_number(id, state)?, Action::parse(action)?)));
+    let Some((tab, action)) = target else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    let headers = request.headers();
+    if text(headers, header::ORIGIN) != Some(origin) {
+        return status(StatusCode::FORBIDDEN);
+    }
+    let signed = match sign_in(state, headers, origin) {
+        Ok(signed) => signed,
+        Err(refused) => return status(refused),
+    };
+    if signed.role != Role::Control {
+        return status(StatusCode::FORBIDDEN);
+    }
+    let expected = match read_json::<Expected>(request).await {
+        Ok(expected) => expected,
+        Err(refused) => return status(refused),
+    };
+    let command = Command {
+        device: signed.device,
+        tab,
+        revision: expected.revision,
+        action,
+    };
+    match ask(state, |reply| Request::Command { command, reply }).await {
+        Some(Ok(())) => status(StatusCode::ACCEPTED),
+        Some(Err(Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
+        Some(Err(Refusal::Gone)) => status(StatusCode::NOT_FOUND),
+        Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
+        Some(Err(Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
+        None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

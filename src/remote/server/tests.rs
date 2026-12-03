@@ -48,6 +48,9 @@ fn answer(request: Request) {
         Request::Read { reply, .. } => {
             let _ = reply.send(None);
         }
+        Request::Command { reply, .. } => {
+            let _ = reply.send(Err(Refusal::Gone));
+        }
         Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
     }
 }
@@ -149,11 +152,11 @@ fn get(port: u16, path: &str, headers: &[(&str, &str)]) -> Reply {
 }
 
 fn pair(harness: &Harness) -> String {
-    pair_on(harness, HOST, LOOPBACK)
+    pair_on(harness, HOST, LOOPBACK, Role::View)
 }
 
-fn pair_on(harness: &Harness, host: &str, origin: &str) -> String {
-    let grant = harness.devices.grant(origin, Role::View, now());
+fn pair_on(harness: &Harness, host: &str, origin: &str, role: Role) -> String {
+    let grant = harness.devices.grant(origin, role, now());
     let reply = send(
         harness.port,
         "POST",
@@ -221,7 +224,7 @@ fn the_tailscale_address_answers_only_health_until_verified_and_keeps_its_own_de
     harness
         .serve
         .send_modify(|serve| serve.as_mut().unwrap().verified = true);
-    let remote = pair_on(&harness, host, origin);
+    let remote = pair_on(&harness, host, origin, Role::View);
     assert_eq!(at("/api/v1/tabs", host, &remote), 200);
     assert_eq!(at("/api/v1/tabs", HOST, &remote), 401);
     assert_eq!(at("/api/v1/tabs", HOST, &local), 200);
@@ -337,6 +340,65 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let mut decoded = GzDecoder::new(Vec::new());
     decoded.write_all(&gzipped.body).unwrap();
     assert_eq!(decoded.finish().unwrap(), large.as_bytes());
+}
+
+#[test]
+fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
+    let mut revision = 5;
+    let harness = harness_with(move |request, _| match request {
+        Request::Command { command, reply } => {
+            let _ = reply.send(match command.tab {
+                1 if command.revision == revision => {
+                    revision += 1;
+                    Ok(())
+                }
+                1 => Err(Refusal::Stale),
+                _ => Err(Refusal::Gone),
+            });
+        }
+        request => answer(request),
+    });
+    let viewer = pair(&harness);
+    let controller = pair_on(&harness, HOST, LOOPBACK, Role::Control);
+    let post = |path: &str, bearer: &str, origin: &str, body: &str| {
+        send(
+            harness.port,
+            "POST",
+            path,
+            &[
+                ("Authorization", bearer),
+                ("Origin", origin),
+                ("Content-Type", "application/json"),
+            ],
+            body,
+        )
+        .status
+    };
+    let stop = "/api/v1/tabs/abc-1/stop";
+    let seen = r#"{"revision":5}"#;
+    assert_eq!(post(stop, &viewer, LOOPBACK, seen), 403);
+    assert_eq!(post(stop, &controller, "https://evil.test", seen), 403);
+    assert_eq!(post(stop, "Bearer forged", LOOPBACK, seen), 401);
+    assert_eq!(
+        post("/api/v1/tabs/abc-1/explode", &controller, LOOPBACK, seen),
+        404
+    );
+    assert_eq!(
+        post("/api/v1/tabs/xyz-1/stop", &controller, LOOPBACK, seen),
+        404
+    );
+    assert_eq!(post(stop, &controller, LOOPBACK, "{}"), 400);
+    assert_eq!(post(stop, &controller, LOOPBACK, seen), 202);
+    assert_eq!(post(stop, &controller, LOOPBACK, seen), 412);
+    assert_eq!(
+        post(
+            "/api/v1/tabs/abc-2/stop",
+            &controller,
+            LOOPBACK,
+            r#"{"revision":6}"#
+        ),
+        404
+    );
 }
 
 struct Stream {

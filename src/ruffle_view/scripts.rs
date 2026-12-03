@@ -1046,8 +1046,7 @@ impl ScriptsWindow {
             text: script.status(cx)?.into(),
             activity,
             failure,
-            stop: (script.stoppable() && state.phase != ScriptPhase::Stopping)
-                .then_some(state.name),
+            stop: script.can_stop().then_some(state.name),
         })
     }
 
