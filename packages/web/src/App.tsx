@@ -66,10 +66,15 @@ export function App() {
         )}
       </Match>
       <Match when={session()}>
-        {(session) => (
+        {(current) => (
           <Dashboard
-            session={session()}
+            session={current()}
             onSignedOut={() => {
+              const saved = savedSession();
+              if (saved !== null && saved.token !== current().token) {
+                setSession(saved);
+                return;
+              }
               forgetSession();
               setSession(null);
               setNotice("This browser was signed out.");
@@ -298,7 +303,7 @@ function Dashboard(props: { session: Session; onSignedOut: () => void }) {
                 closed={logClosed()}
                 onBack={back}
                 controls={
-                  props.session.role === "control" ? (
+                  props.session.role === "control" && !outdated() ? (
                     <Loading fallback={null}>
                       <Controls
                         row={row()}

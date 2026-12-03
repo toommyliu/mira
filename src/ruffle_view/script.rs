@@ -98,14 +98,14 @@ impl Script {
     }
 
     pub(super) fn can_stop(&self) -> bool {
-        self.stoppable()
-            && !matches!(
-                self.loaded,
-                Some(Loaded {
-                    phase: Phase::Running { stopping: true, .. },
-                    ..
-                })
-            )
+        let stopping = matches!(
+            self.loaded,
+            Some(Loaded {
+                phase: Phase::Running { stopping: true, .. },
+                ..
+            })
+        );
+        (self.stoppable() && !stopping) || self.next.as_ref().is_some_and(|next| next.start)
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -317,8 +317,8 @@ pub(super) fn failure(outcome: &Outcome) -> Option<String> {
     }
 }
 
-pub(crate) fn needs_inputs(read: &Read, entry: &Path, cx: &App) -> bool {
-    preflight(read, &script_inputs::saved(entry, cx)) == Preflight::Ask
+pub(crate) fn needs_inputs(read: &Read, saved: &Supplied) -> bool {
+    preflight(read, saved) == Preflight::Ask
 }
 
 impl RuffleView {
@@ -906,8 +906,13 @@ mod tests {
 
         let mut stopped = preparing(None);
         stopped.load(farm(), true);
-        stopped.hold_next();
         stopped.end(Outcome::Stopped, false);
+        assert!(
+            stopped.can_stop(),
+            "the file waiting to replace the run can be stopped"
+        );
+        stopped.hold_next();
+        assert!(!stopped.can_stop());
         assert!(
             !stopped.take_next(),
             "Stop during the handoff keeps the file idle"

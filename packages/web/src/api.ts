@@ -97,7 +97,7 @@ export type Script = typeof Script.Type;
 
 const Catalog = Schema.Struct({ scripts: Schema.Array(Script) });
 const Paired = Schema.Struct({ token: Schema.String, role: Role });
-const Problem = Schema.Struct({ error: Schema.Literals(["script", "inputs"]) });
+const Problem = Schema.Struct({ error: Schema.Literals(["script", "broken", "inputs"]) });
 
 export const decodeSnapshot = Schema.decodeUnknownExit(Schema.fromJsonString(Snapshot));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
@@ -138,9 +138,13 @@ export type PairResult =
   | { kind: "failed" };
 
 export async function pair(grant: string): Promise<PairResult> {
+  const previous = savedSession();
   const response = await fetch("/api/v1/pair", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(previous === null ? {} : { Authorization: `Bearer ${previous.token}` }),
+    },
     body: JSON.stringify({ grant }),
   }).catch(() => null);
   if (response === null) return { kind: "failed" };
@@ -166,6 +170,7 @@ export type Sent =
   | "notNow"
   | "stale"
   | "script"
+  | "broken"
   | "inputs"
   | "failed";
 

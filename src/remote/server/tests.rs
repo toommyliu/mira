@@ -341,6 +341,22 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let mut decoded = GzDecoder::new(Vec::new());
     decoded.write_all(&gzipped.body).unwrap();
     assert_eq!(decoded.finish().unwrap(), large.as_bytes());
+
+    let again = harness.devices.grant(LOOPBACK, Role::Control, now());
+    let repaired = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", LOOPBACK), json, ("Authorization", &bearer)],
+        &format!(r#"{{"grant":"{again}"}}"#),
+    );
+    assert_eq!(repaired.status, 200);
+    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    assert_eq!(
+        tabs.status, 401,
+        "pairing again retires the browser's old token"
+    );
+    assert_eq!(harness.devices.list(now()).len(), 1);
 }
 
 #[test]

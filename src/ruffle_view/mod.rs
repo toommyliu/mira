@@ -84,7 +84,7 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::read as read_inputs;
+pub(crate) use inputs_form::{Read as InputsRead, read as read_inputs};
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
 pub(crate) use manager::{OpenManager, open as open_manager};
 pub(crate) use packets::{OpenPackets, open as open_packets};
