@@ -69,6 +69,7 @@ pub(crate) struct Remote {
     instance: Arc<str>,
     running: Option<Running>,
     failure: Option<SharedString>,
+    saves: u64,
     unsaved: Option<SharedString>,
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn init(data: PathBuf, cx: &mut App) {
         instance: hex::encode(random).into(),
         running: None,
         failure: None,
+        saves: 0,
         unsaved: None,
     });
     let opened = cx.background_spawn(async move { open(&data) });
@@ -252,19 +254,24 @@ pub(crate) fn save_devices(cx: &mut App) {
 }
 
 fn save(devices: Arc<Devices>, cx: &mut App) {
+    let remote = cx.global_mut::<Remote>();
+    remote.saves += 1;
+    let save = remote.saves;
     let saved = cx.background_spawn(async move { devices.persist() });
     cx.spawn(async move |cx| {
-        let unsaved = saved.await.err().map(|error| {
-            tracing::error!(%error, "couldn't save the paired devices");
-            SharedString::from(error.to_string())
+        let saved = saved.await;
+        cx.update(|cx| {
+            let remote = cx.global_mut::<Remote>();
+            if remote.saves != save {
+                return;
+            }
+            remote.unsaved = saved.err().map(|error| {
+                tracing::error!(%error, "couldn't save the paired devices");
+                error.to_string().into()
+            });
         });
-        cx.update(|cx| saved_devices(unsaved, cx));
     })
     .detach();
-}
-
-fn saved_devices(unsaved: Option<SharedString>, cx: &mut App) {
-    cx.global_mut::<Remote>().unsaved = unsaved;
 }
 
 #[cfg(test)]
@@ -312,6 +319,7 @@ pub(crate) fn fake(
         instance: "test".into(),
         running,
         failure: None,
+        saves: 0,
         unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
 }
@@ -348,6 +356,9 @@ mod tests {
         assert!(cx.update(|cx| paired(cx).is_empty()));
         assert!(cx.update(|cx| unsaved(cx)).is_some());
         assert_eq!(saved(), 1);
+
+        cx.update(|cx| tabs::handle(Request::Paired, cx));
+        assert!(cx.update(|cx| unsaved(cx)).is_some());
 
         cx.update(save_devices);
         cx.run_until_parked();
