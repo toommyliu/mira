@@ -43,6 +43,12 @@ export const Row = Schema.Struct({
       since: Schema.optionalKey(Schema.Int),
     }),
   ),
+  queue: Schema.optionalKey(
+    Schema.Struct({
+      waiting: Schema.Int,
+      paused: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 export type Row = typeof Row.Type;
 

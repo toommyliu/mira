@@ -24,7 +24,7 @@ import {
   pair,
   savedToken,
 } from "./api.ts";
-import { character, clock, login, place, script, tone } from "./format.ts";
+import { character, clock, login, place, queue, script, tone } from "./format.ts";
 import { follow } from "./stream.ts";
 
 const KEEP_LINES = 500;
@@ -248,7 +248,7 @@ function Dashboard(props: { token: string; onSignedOut: () => void }) {
                         <span class="tab-text">
                           <span class="tab-title">{tab().title}</span>
                           <span class="tab-meta">
-                            {[tab().setup, login(tab()), script(tab(), now())]
+                            {[tab().setup, login(tab()), script(tab(), now()), queue(tab())]
                               .filter((part) => part !== undefined && part !== null)
                               .join(" · ")}
                           </span>
@@ -265,9 +265,19 @@ function Dashboard(props: { token: string; onSignedOut: () => void }) {
           <Show
             when={row()}
             fallback={
-              <p class="empty">
-                {selected() === null ? "Choose a tab to see its script log." : "This tab closed."}
-              </p>
+              <Show
+                when={selected() !== null}
+                fallback={<p class="empty">Choose a tab to see its script log.</p>}
+              >
+                <article class="tab-detail">
+                  <header class="detail-head">
+                    <Button class="back" onClick={back} aria-label="Back to tabs">
+                      ‹ Tabs
+                    </Button>
+                  </header>
+                  <p class="empty">This tab closed.</p>
+                </article>
+              </Show>
             }
           >
             {(row) => (
@@ -303,6 +313,7 @@ function Detail(props: {
       ["Map", place(props.row)],
       ["Character", character(props.row)],
       ["Script", script(props.row, props.now)],
+      ["Queue", queue(props.row)],
     ].filter((fact): fact is [string, string] => fact[1] !== null);
   return (
     <article class="tab-detail">

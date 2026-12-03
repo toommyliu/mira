@@ -4,7 +4,8 @@ use std::{
 };
 
 use gpui::{
-    App, BorrowAppContext as _, Entity, EntityId, SharedString, Subscription, Task, WeakEntity,
+    App, BorrowAppContext as _, Entity, EntityId, Global, SharedString, Subscription, Task,
+    WeakEntity,
 };
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -18,11 +19,26 @@ use crate::ruffle_view::{
 
 const FLUSH: Duration = Duration::from_millis(100);
 
-#[derive(Default)]
 pub(super) struct Watching {
+    snapshots: watch::Sender<Bytes>,
+    revision: u64,
     viewers: usize,
     projector: Option<Projector>,
     feeds: HashMap<u64, Feed>,
+}
+
+impl Global for Watching {}
+
+impl Watching {
+    pub(super) fn new(snapshots: watch::Sender<Bytes>) -> Self {
+        Self {
+            snapshots,
+            revision: 0,
+            viewers: 0,
+            projector: None,
+            feeds: HashMap::new(),
+        }
+    }
 }
 
 struct Projector {
@@ -45,7 +61,7 @@ struct Feed {
 
 pub(super) fn handle(request: Request, cx: &mut App) {
     match request {
-        Request::Paired => super::changed(cx),
+        Request::Paired => super::saved_devices(None, cx),
         Request::Attach(reply) => {
             let attached = with_watching(cx, |watching, cx| {
                 watching.viewers += 1;
@@ -100,10 +116,8 @@ pub(super) fn handle(request: Request, cx: &mut App) {
 }
 
 fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) -> Option<R> {
-    cx.update_global::<Remote, _>(|remote, cx| {
-        let running = remote.running.as_mut()?;
-        Some(f(&mut running.watching, cx))
-    })
+    cx.has_global::<Watching>()
+        .then(|| cx.update_global::<Watching, _>(f))
 }
 
 fn find(tab: u64, cx: &App) -> Option<Entity<RuffleView>> {
@@ -127,32 +141,35 @@ fn mark(cx: &mut App) {
 }
 
 fn flush(cx: &mut App) {
-    let tabs = ruffle_view::tabs(cx);
-    let clients = ruffle_view::clients(cx);
-    let rows: Option<Vec<Row>> = cx.try_global::<Remote>().and_then(|remote| {
-        let projector = remote.running.as_ref()?.watching.projector.as_ref()?;
-        Some(
-            tabs.iter()
-                .map(|tab| {
-                    let view = tab.view.read(cx);
-                    row(
-                        format!("{}-{}", remote.instance, view.tab_id().number()),
-                        (tab.setup.clone(), tab.title.clone()),
-                        view.summary(cx),
-                        &projector.clock,
-                    )
-                })
-                .collect(),
-        )
-    });
-    let Some(rows) = rows else {
+    let Some(instance) = cx
+        .try_global::<Remote>()
+        .map(|remote| remote.instance.clone())
+    else {
         return;
     };
-    cx.update_global::<Remote, _>(|remote, cx| {
-        let Some(running) = remote.running.as_mut() else {
-            return;
-        };
-        let Some(projector) = running.watching.projector.as_mut() else {
+    let Some(clock) = cx
+        .try_global::<Watching>()
+        .and_then(|watching| Some(watching.projector.as_ref()?.clock))
+    else {
+        return;
+    };
+    let tabs = ruffle_view::tabs(cx);
+    let clients = ruffle_view::clients(cx);
+    let rows: Vec<Row> = tabs
+        .iter()
+        .map(|tab| {
+            let view = tab.view.read(cx);
+            row(
+                format!("{instance}-{}", view.tab_id().number()),
+                (tab.setup.clone(), tab.title.clone()),
+                view.summary(cx),
+                view.queued(),
+                &clock,
+            )
+        })
+        .collect();
+    with_watching(cx, |watching, cx| {
+        let Some(projector) = watching.projector.as_mut() else {
             return;
         };
         projector.flush = None;
@@ -160,15 +177,15 @@ fn flush(cx: &mut App) {
         if projector.rows.as_ref() == Some(&rows) {
             return;
         }
-        remote.revision += 1;
+        watching.revision += 1;
         let json = serde_json::to_vec(&Body {
             api: API,
-            revision: remote.revision,
+            revision: watching.revision,
             tabs: &rows,
         })
         .expect("rows serialize");
         projector.rows = Some(rows);
-        running.snapshots.send_replace(Bytes::from(json));
+        watching.snapshots.send_replace(Bytes::from(json));
     });
 }
 
@@ -234,6 +251,7 @@ struct Body<'a> {
     tabs: &'a [Row],
 }
 
+#[derive(Clone, Copy)]
 struct Clock {
     instant: Instant,
     unix_ms: u64,
@@ -283,6 +301,15 @@ struct Row {
     level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     script: Option<Script>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<Queue>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+struct Queue {
+    waiting: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -297,6 +324,7 @@ fn row(
     id: String,
     (setup, title): (Option<SharedString>, SharedString),
     summary: Summary,
+    (waiting, playing): (usize, bool),
     clock: &Clock,
 ) -> Row {
     let (login, percent, attempt) = match summary.login {
@@ -339,6 +367,10 @@ fn row(
             },
             since: script.since.map(|since| clock.unix_ms(since)),
         }),
+        queue: (waiting > 0).then_some(Queue {
+            waiting,
+            paused: !playing,
+        }),
     }
 }
 
@@ -374,6 +406,7 @@ mod tests {
             "abc-3".into(),
             (Some("Farm".into()), "Main".into()),
             online,
+            (2, true),
             &clock,
         ))
         .unwrap();
@@ -390,6 +423,7 @@ mod tests {
                 "class": "ArchPaladin",
                 "level": 100,
                 "script": {"name": "Hunt", "phase": "running", "since": clock.unix_ms + 90_000},
+                "queue": {"waiting": 2},
             })
         );
 
@@ -404,9 +438,14 @@ mod tests {
                 since: None,
             }),
         };
-        let encoded =
-            serde_json::to_value(row("abc-4".into(), (None, "Alt".into()), failed, &clock))
-                .unwrap();
+        let encoded = serde_json::to_value(row(
+            "abc-4".into(),
+            (None, "Alt".into()),
+            failed,
+            (1, false),
+            &clock,
+        ))
+        .unwrap();
         assert_eq!(
             encoded,
             json!({
@@ -414,6 +453,7 @@ mod tests {
                 "title": "Alt",
                 "login": "failed",
                 "script": {"name": "Hunt", "phase": "failed"},
+                "queue": {"waiting": 1, "paused": true},
             })
         );
 
@@ -427,6 +467,7 @@ mod tests {
             "abc-5".into(),
             (None, "New tab".into()),
             loading,
+            (0, false),
             &clock,
         ))
         .unwrap();
