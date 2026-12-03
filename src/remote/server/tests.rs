@@ -1,0 +1,382 @@
+use std::{
+    io::{BufRead as _, BufReader, Read as _},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+use flate2::write::GzDecoder;
+
+use super::*;
+use crate::remote::devices::Role;
+
+const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
+
+struct Harness {
+    port: u16,
+    devices: Arc<Devices>,
+    snapshots: watch::Sender<Bytes>,
+    _server: Handle,
+}
+
+fn scratch() -> PathBuf {
+    let mut random = [0; 8];
+    getrandom::getrandom(&mut random).unwrap();
+    let folder = std::env::temp_dir().join(format!(
+        "mira-remote-server-{:x}",
+        u64::from_ne_bytes(random)
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn harness() -> Harness {
+    let devices = Arc::new(Devices::load(scratch().join("remote-devices.json"), now()).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (requests, received) = async_channel::unbounded();
+    let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    thread::spawn(move || {
+        while let Ok(request) = received.recv_blocking() {
+            match request {
+                Request::Attach(reply) => {
+                    let _ = reply.send(());
+                }
+                Request::Follow { reply, .. } => {
+                    let _ = reply.send(None);
+                }
+                Request::Read { reply, .. } => {
+                    let _ = reply.send(None);
+                }
+                Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
+            }
+        }
+    });
+    let server = spawn(
+        listener,
+        Shared {
+            devices: devices.clone(),
+            requests,
+            snapshots: snapshots.subscribe(),
+            instance: "abc".into(),
+        },
+    )
+    .unwrap();
+    Harness {
+        port,
+        devices,
+        snapshots,
+        _server: server,
+    }
+}
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+}
+
+fn connect(port: u16) -> TcpStream {
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let mut stream = connect(port);
+    let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        request.push_str(&format!("Host: {HOST}\r\n"));
+    }
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Reply {
+        status,
+        head,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+fn get(port: u16, path: &str, headers: &[(&str, &str)]) -> Reply {
+    send(port, "GET", path, headers, "")
+}
+
+fn pair(harness: &Harness) -> String {
+    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    let reply = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", LOOPBACK), ("Content-Type", "application/json")],
+        &format!(r#"{{"grant":"{grant}"}}"#),
+    );
+    assert_eq!(reply.status, 200);
+    let paired: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    paired["token"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn requests_for_another_host_or_through_funnel_are_refused() {
+    let harness = harness();
+    assert_eq!(get(harness.port, "/", &[("Host", "evil.test")]).status, 421);
+    assert_eq!(
+        get(harness.port, "/", &[("Host", "localhost:47613")]).status,
+        421
+    );
+    assert_eq!(
+        get(
+            harness.port,
+            "/api/v1/health",
+            &[("Tailscale-Funnel-Request", "?1")]
+        )
+        .status,
+        403
+    );
+    assert_eq!(get(harness.port, "/api/v1/health", &[]).status, 200);
+}
+
+#[test]
+fn the_shell_loads_without_a_token_and_the_api_does_not() {
+    let harness = harness();
+    let shell = get(harness.port, "/pair", &[("Accept-Encoding", "gzip, br")]);
+    assert_eq!(shell.status, 200);
+    assert_eq!(
+        shell.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(shell.header("content-encoding"), Some("br"));
+    assert!(
+        shell
+            .header("content-security-policy")
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let etag = shell.header("etag").unwrap().to_owned();
+    assert_eq!(
+        get(harness.port, "/", &[("If-None-Match", &etag)]).status,
+        304
+    );
+
+    assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 401);
+    assert_eq!(
+        get(
+            harness.port,
+            "/api/v1/tabs",
+            &[("Authorization", "Bearer not-a-token")]
+        )
+        .status,
+        401
+    );
+    assert_eq!(get(harness.port, "/api/v1/nothing", &[]).status, 404);
+}
+
+#[test]
+fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
+    let harness = harness();
+    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    let body = format!(r#"{{"grant":"{grant}"}}"#);
+    let json = ("Content-Type", "application/json");
+    let elsewhere = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", "https://evil.test"), json],
+        &body,
+    );
+    assert_eq!(elsewhere.status, 403);
+    let paired = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", LOOPBACK), json],
+        &body,
+    );
+    assert_eq!(paired.status, 200);
+    let replayed = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", LOOPBACK), json],
+        &body,
+    );
+    assert_eq!(replayed.status, 403);
+
+    let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
+    let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    assert_eq!(tabs.status, 200);
+    assert_eq!(tabs.header("cache-control"), Some("no-store"));
+    assert_eq!(tabs.body, SNAPSHOT.as_bytes());
+
+    let large = format!(
+        r#"{{"api":1,"revision":2,"tabs":[{}]}}"#,
+        vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
+    );
+    harness
+        .snapshots
+        .send_replace(Bytes::from(large.clone().into_bytes()));
+    let gzipped = get(
+        harness.port,
+        "/api/v1/tabs",
+        &[("Authorization", &bearer), ("Accept-Encoding", "gzip")],
+    );
+    assert_eq!(gzipped.header("content-encoding"), Some("gzip"));
+    assert!(gzipped.body.len() * 4 < large.len());
+    let mut decoded = GzDecoder::new(Vec::new());
+    decoded.write_all(&gzipped.body).unwrap();
+    assert_eq!(decoded.finish().unwrap(), large.as_bytes());
+}
+
+struct Stream {
+    reader: BufReader<TcpStream>,
+    decoder: GzDecoder<Vec<u8>>,
+    chunks: Vec<usize>,
+}
+
+impl Stream {
+    fn open(port: u16, bearer: &str) -> (u16, Self) {
+        let mut stream = connect(port);
+        write!(
+            stream,
+            "GET /api/v1/events HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {bearer}\r\nAccept-Encoding: gzip\r\n\r\n"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let status = line.split(' ').nth(1).unwrap().parse().unwrap();
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+        }
+        (
+            status,
+            Self {
+                reader,
+                decoder: GzDecoder::new(Vec::new()),
+                chunks: Vec::new(),
+            },
+        )
+    }
+
+    fn next_chunk(&mut self) -> Option<()> {
+        let mut size = String::new();
+        if self.reader.read_line(&mut size).ok()? == 0 {
+            return None;
+        }
+        let size = usize::from_str_radix(size.trim(), 16).ok()?;
+        if size == 0 {
+            return None;
+        }
+        let mut chunk = vec![0; size + 2];
+        self.reader.read_exact(&mut chunk).ok()?;
+        self.chunks.push(size);
+        self.decoder.write_all(&chunk[..size]).ok()?;
+        self.decoder.flush().ok()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.decoder.get_ref().clone()).unwrap()
+    }
+
+    fn until(&mut self, wanted: &str) {
+        while !self.text().contains(wanted) {
+            self.next_chunk()
+                .unwrap_or_else(|| panic!("the stream ended before {wanted:?}"));
+        }
+    }
+}
+
+#[test]
+fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked() {
+    let harness = harness();
+    let bearer = format!("Bearer {}", pair(&harness));
+    let (status, mut stream) = Stream::open(harness.port, &bearer);
+    assert_eq!(status, 200);
+    stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
+
+    let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
+    let first = format!(r#"{{"api":1,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    harness
+        .snapshots
+        .send_replace(Bytes::from(first.clone().into_bytes()));
+    stream.until(&first);
+    let second = first.replace(r#""revision":2"#, r#""revision":3"#);
+    harness
+        .snapshots
+        .send_replace(Bytes::from(second.clone().into_bytes()));
+    stream.until(&second);
+    let repeated = *stream.chunks.last().unwrap();
+    assert!(
+        repeated < 64,
+        "a repeated snapshot took {repeated} bytes for {} bytes of JSON",
+        second.len()
+    );
+
+    let device = harness.devices.list(now()).remove(0).id;
+    harness.devices.revoke(&device);
+    assert!(stream.next_chunk().is_none());
+}
+
+#[test]
+fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
+    let harness = harness();
+    let bearer = format!("Bearer {}", pair(&harness));
+    let idle: Vec<_> = (0..16)
+        .map(|_| {
+            let mut stream = connect(harness.port);
+            stream.write_all(b"GET / HTTP/1.1\r\nHost: ").unwrap();
+            stream
+        })
+        .collect();
+    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    assert_eq!(tabs.status, 200);
+    drop(idle);
+}
+
+#[test]
+fn a_device_can_hold_only_so_many_event_streams() {
+    let harness = harness();
+    let bearer = format!("Bearer {}", pair(&harness));
+    let open: Vec<_> = (0..MAX_STREAMS)
+        .map(|_| {
+            let (status, stream) = Stream::open(harness.port, &bearer);
+            assert_eq!(status, 200);
+            stream
+        })
+        .collect();
+    let (status, _) = Stream::open(harness.port, &bearer);
+    assert_eq!(status, 503);
+    drop(open);
+}

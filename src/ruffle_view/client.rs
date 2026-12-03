@@ -338,6 +338,39 @@ pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
     live(cx).map(|(_, client)| client).collect()
 }
 
+pub(crate) struct Tab {
+    pub(crate) setup: Option<SharedString>,
+    pub(crate) title: SharedString,
+    pub(crate) view: Entity<RuffleView>,
+}
+
+pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
+    let mut windows: Vec<_> = live(cx).collect();
+    windows.sort_by_key(|(game, _)| match &game.home {
+        Home::Shared => None,
+        Home::Setup(name) => Some(name.clone()),
+    });
+    windows
+        .into_iter()
+        .flat_map(|(game, client)| {
+            let setup = match &game.home {
+                Home::Shared => None,
+                Home::Setup(name) => Some(SharedString::from(name.clone())),
+            };
+            client
+                .read(cx)
+                .sessions
+                .iter()
+                .map(move |session| Tab {
+                    setup: setup.clone(),
+                    title: session.title(cx),
+                    view: session.view.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub(crate) fn open_tabs(cx: &App) -> usize {
     live(cx)
         .map(|(_, client)| client.read(cx).sessions.len())
@@ -401,7 +434,8 @@ pub(crate) fn rename_setup(old: &str, name: &str, cx: &mut App) {
         return;
     };
     window.home = Home::Setup(name.to_owned());
-    let (handle, title) = (window.handle, window.home.title());
+    let (handle, title, client) = (window.handle, window.home.title(), window.client.clone());
+    client.update(cx, |_, cx| cx.emit(SessionsChanged)).ok();
     handle
         .update(cx, |_, window, _| window.set_window_title(&title))
         .ok();
@@ -632,6 +666,7 @@ impl Client {
             }),
         });
         self.active = self.sessions.len() - 1;
+        cx.emit(SessionsChanged);
         self.show(window, cx);
         Ok(view)
     }
@@ -1122,6 +1157,7 @@ impl Client {
             return;
         }
         let session = self.sessions.remove(index);
+        cx.emit(SessionsChanged);
         if let Some(closing) = self
             .closing
             .as_mut()
@@ -1337,6 +1373,7 @@ impl Client {
         let active = self.sessions[self.active].number;
         let session = self.sessions.remove(from);
         self.sessions.insert(to, session);
+        cx.emit(SessionsChanged);
         self.active = self
             .sessions
             .iter()
@@ -2110,6 +2147,10 @@ impl Drop for Client {
 }
 
 impl gpui::EventEmitter<Updated> for Client {}
+
+pub(crate) struct SessionsChanged;
+
+impl gpui::EventEmitter<SessionsChanged> for Client {}
 
 impl Focusable for Client {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

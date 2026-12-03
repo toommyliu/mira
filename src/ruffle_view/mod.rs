@@ -72,10 +72,12 @@ use ruffle_core::backend::ui::MouseCursor;
 pub(crate) use account::{
     Changed, Details, Glance, Identified, Login, ScriptPhase, ScriptState, Summary, Updated,
 };
+#[cfg(test)]
+pub(crate) use account::{Character, Place};
 pub(crate) use client::{
-    Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys,
-    current as current_client, drag_area, init as init_client, open_launch_window, open_tabs,
-    refocus_root_when_lost, window_bar,
+    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
+    bind_keys, clients, current as current_client, drag_area, init as init_client,
+    open_launch_window, open_tabs, refocus_root_when_lost, tabs, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{
@@ -88,6 +90,8 @@ pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
+pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
+pub(crate) use script_names::Names as ScriptNames;
 #[cfg(any(test, feature = "storyboard"))]
 pub(crate) use scripts::board as scripts_board;
 pub(crate) use scripts::{LoadScript, OpenScripts};

@@ -1,0 +1,438 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use gpui::{
+    App, BorrowAppContext as _, Entity, EntityId, SharedString, Subscription, Task, WeakEntity,
+};
+use hyper::body::Bytes;
+use serde::Serialize;
+use tokio::sync::watch;
+
+use super::{API, Remote, Request};
+use crate::ruffle_view::{
+    self, Changed, Client, Login, RuffleView, ScriptLog, ScriptNames, ScriptPhase, SessionsChanged,
+    Summary, Tab, Updated,
+};
+
+const FLUSH: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(super) struct Watching {
+    viewers: usize,
+    projector: Option<Projector>,
+    feeds: HashMap<u64, Feed>,
+}
+
+struct Projector {
+    rows: Option<Vec<Row>>,
+    clock: Clock,
+    clients: HashMap<EntityId, [Subscription; 2]>,
+    views: HashMap<EntityId, [Subscription; 2]>,
+    flush: Option<Task<()>>,
+    _new_clients: Subscription,
+    _names: Subscription,
+}
+
+struct Feed {
+    followers: usize,
+    log: WeakEntity<ScriptLog>,
+    tick: watch::Sender<()>,
+    _changes: Subscription,
+    _released: Subscription,
+}
+
+pub(super) fn handle(request: Request, cx: &mut App) {
+    match request {
+        Request::Paired => super::changed(cx),
+        Request::Attach(reply) => {
+            let attached = with_watching(cx, |watching, cx| {
+                watching.viewers += 1;
+                if watching.projector.is_none() {
+                    watching.projector = Some(Projector::new(cx));
+                }
+            });
+            if attached.is_some() {
+                flush(cx);
+                let _ = reply.send(());
+            }
+        }
+        Request::Detach => {
+            with_watching(cx, |watching, _| {
+                watching.viewers = watching.viewers.saturating_sub(1);
+                if watching.viewers == 0 {
+                    watching.projector = None;
+                }
+            });
+        }
+        Request::Follow { tab, reply } => {
+            let view = find(tab, cx);
+            let tick = with_watching(cx, |watching, cx| {
+                let view = view?;
+                let feed = watching.feeds.entry(tab).or_insert_with(|| {
+                    let log = view.read(cx).script_log().clone();
+                    Feed::new(tab, &log, cx)
+                });
+                feed.followers += 1;
+                Some(feed.tick.subscribe())
+            });
+            let _ = reply.send(tick.flatten());
+        }
+        Request::Unfollow { tab } => {
+            with_watching(cx, |watching, _| {
+                if let Some(feed) = watching.feeds.get_mut(&tab) {
+                    feed.followers = feed.followers.saturating_sub(1);
+                    if feed.followers == 0 {
+                        watching.feeds.remove(&tab);
+                    }
+                }
+            });
+        }
+        Request::Read { tab, after, reply } => {
+            let log = with_watching(cx, |watching, _| {
+                watching.feeds.get(&tab).and_then(|feed| feed.log.upgrade())
+            });
+            let page = log.flatten().map(|log| log.read(cx).page(after));
+            let _ = reply.send(page);
+        }
+    }
+}
+
+fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) -> Option<R> {
+    cx.update_global::<Remote, _>(|remote, cx| {
+        let running = remote.running.as_mut()?;
+        Some(f(&mut running.watching, cx))
+    })
+}
+
+fn find(tab: u64, cx: &App) -> Option<Entity<RuffleView>> {
+    ruffle_view::tabs(cx)
+        .into_iter()
+        .map(|found| found.view)
+        .find(|view| view.read(cx).tab_id().number() == tab)
+}
+
+fn mark(cx: &mut App) {
+    with_watching(cx, |watching, cx| {
+        let projector = watching.projector.as_mut()?;
+        if projector.flush.is_none() {
+            projector.flush = Some(cx.spawn(async |cx| {
+                cx.background_executor().timer(FLUSH).await;
+                cx.update(flush);
+            }));
+        }
+        Some(())
+    });
+}
+
+fn flush(cx: &mut App) {
+    let tabs = ruffle_view::tabs(cx);
+    let clients = ruffle_view::clients(cx);
+    let rows: Option<Vec<Row>> = cx.try_global::<Remote>().and_then(|remote| {
+        let projector = remote.running.as_ref()?.watching.projector.as_ref()?;
+        Some(
+            tabs.iter()
+                .map(|tab| {
+                    let view = tab.view.read(cx);
+                    row(
+                        format!("{}-{}", remote.instance, view.tab_id().number()),
+                        (tab.setup.clone(), tab.title.clone()),
+                        view.summary(cx),
+                        &projector.clock,
+                    )
+                })
+                .collect(),
+        )
+    });
+    let Some(rows) = rows else {
+        return;
+    };
+    cx.update_global::<Remote, _>(|remote, cx| {
+        let Some(running) = remote.running.as_mut() else {
+            return;
+        };
+        let Some(projector) = running.watching.projector.as_mut() else {
+            return;
+        };
+        projector.flush = None;
+        projector.follow(&clients, &tabs, cx);
+        if projector.rows.as_ref() == Some(&rows) {
+            return;
+        }
+        remote.revision += 1;
+        let json = serde_json::to_vec(&Body {
+            api: API,
+            revision: remote.revision,
+            tabs: &rows,
+        })
+        .expect("rows serialize");
+        projector.rows = Some(rows);
+        running.snapshots.send_replace(Bytes::from(json));
+    });
+}
+
+impl Projector {
+    fn new(cx: &mut App) -> Self {
+        Self {
+            rows: None,
+            clock: Clock::now(),
+            clients: HashMap::new(),
+            views: HashMap::new(),
+            flush: None,
+            _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
+            _names: cx.observe_global::<ScriptNames>(mark),
+        }
+    }
+
+    fn follow(&mut self, clients: &[Entity<Client>], tabs: &[Tab], cx: &mut App) {
+        self.clients
+            .retain(|id, _| clients.iter().any(|client| client.entity_id() == *id));
+        for client in clients {
+            self.clients.entry(client.entity_id()).or_insert_with(|| {
+                [
+                    cx.subscribe(client, |_, _: &SessionsChanged, cx| mark(cx)),
+                    cx.observe_release(client, |_, cx| mark(cx)),
+                ]
+            });
+        }
+        self.views
+            .retain(|id, _| tabs.iter().any(|tab| tab.view.entity_id() == *id));
+        for tab in tabs {
+            self.views.entry(tab.view.entity_id()).or_insert_with(|| {
+                [
+                    cx.subscribe(&tab.view, |_, _: &Changed, cx| mark(cx)),
+                    cx.subscribe(&tab.view, |_, _: &Updated, cx| mark(cx)),
+                ]
+            });
+        }
+    }
+}
+
+impl Feed {
+    fn new(tab: u64, log: &Entity<ScriptLog>, cx: &mut App) -> Self {
+        let tick = watch::Sender::new(());
+        let notify = tick.clone();
+        Self {
+            followers: 0,
+            log: log.downgrade(),
+            tick,
+            _changes: cx.observe(log, move |_, _| {
+                notify.send_replace(());
+            }),
+            _released: cx.observe_release(log, move |_, cx| {
+                with_watching(cx, |watching, _| watching.feeds.remove(&tab));
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Body<'a> {
+    api: u32,
+    revision: u64,
+    tabs: &'a [Row],
+}
+
+struct Clock {
+    instant: Instant,
+    unix_ms: u64,
+}
+
+impl Clock {
+    fn now() -> Self {
+        Self {
+            instant: Instant::now(),
+            unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64),
+        }
+    }
+
+    fn unix_ms(&self, at: Instant) -> u64 {
+        match at.checked_duration_since(self.instant) {
+            Some(after) => self.unix_ms + after.as_millis() as u64,
+            None => self
+                .unix_ms
+                .saturating_sub(self.instant.duration_since(at).as_millis() as u64),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup: Option<SharedString>,
+    title: SharedString,
+    login: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<[u32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<SharedString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area: Option<SharedString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell: Option<SharedString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class: Option<SharedString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<Script>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Script {
+    name: SharedString,
+    phase: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+}
+
+fn row(
+    id: String,
+    (setup, title): (Option<SharedString>, SharedString),
+    summary: Summary,
+    clock: &Clock,
+) -> Row {
+    let (login, percent, attempt) = match summary.login {
+        Login::Loading(percent) => ("loading", percent, None),
+        Login::LoggingIn { attempt, of } => ("loggingIn", None, Some([attempt, of])),
+        Login::Retrying { attempt, of } => ("retrying", None, Some([attempt, of])),
+        Login::ChooseServer => ("chooseServer", None, None),
+        Login::Online => ("online", None, None),
+        Login::Reconnecting => ("reconnecting", None, None),
+        Login::Disconnected => ("disconnected", None, None),
+        Login::Failed(_) => ("failed", None, None),
+        Login::Broken(_) => ("broken", None, None),
+    };
+    let place = summary.place;
+    let character = summary.character;
+    Row {
+        id,
+        setup,
+        title,
+        login,
+        percent,
+        attempt,
+        server: place.as_ref().and_then(|place| place.server.clone()),
+        area: place.as_ref().and_then(|place| place.area.clone()),
+        cell: place.and_then(|place| place.cell),
+        class: character
+            .as_ref()
+            .and_then(|character| character.class.clone()),
+        level: character.and_then(|character| character.level),
+        script: summary.script.map(|script| Script {
+            name: script.name,
+            phase: match script.phase {
+                ScriptPhase::Queued => "queued",
+                ScriptPhase::Running => "running",
+                ScriptPhase::NeedsInput => "needsInput",
+                ScriptPhase::Stopping => "stopping",
+                ScriptPhase::Finished => "finished",
+                ScriptPhase::Stopped => "stopped",
+                ScriptPhase::Failed(_) => "failed",
+            },
+            since: script.since.map(|since| clock.unix_ms(since)),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ruffle_view::{Character, Place, ScriptState};
+
+    #[test]
+    fn a_row_sends_only_what_the_tab_has_and_never_error_text() {
+        let clock = Clock::now();
+        let online = Summary {
+            login: Login::Online,
+            place: Some(Place {
+                server: Some("Artix".into()),
+                area: Some("battleon-2".into()),
+                cell: Some("Enter".into()),
+            }),
+            character: Some(Character {
+                level: Some(100),
+                class: Some("ArchPaladin".into()),
+            }),
+            script: Some(ScriptState {
+                entry: "/Users/me/Mira/scripts/hunt.ts".into(),
+                name: "Hunt".into(),
+                phase: ScriptPhase::Running,
+                since: Some(clock.instant + Duration::from_secs(90)),
+            }),
+        };
+        let encoded = serde_json::to_value(row(
+            "abc-3".into(),
+            (Some("Farm".into()), "Main".into()),
+            online,
+            &clock,
+        ))
+        .unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "id": "abc-3",
+                "setup": "Farm",
+                "title": "Main",
+                "login": "online",
+                "server": "Artix",
+                "area": "battleon-2",
+                "cell": "Enter",
+                "class": "ArchPaladin",
+                "level": 100,
+                "script": {"name": "Hunt", "phase": "running", "since": clock.unix_ms + 90_000},
+            })
+        );
+
+        let failed = Summary {
+            login: Login::Failed("Wrong password for alt@example.com".into()),
+            place: None,
+            character: None,
+            script: Some(ScriptState {
+                entry: "/Users/me/Mira/scripts/hunt.ts".into(),
+                name: "Hunt".into(),
+                phase: ScriptPhase::Failed("TypeError at /Users/me/hunt.ts:3".into()),
+                since: None,
+            }),
+        };
+        let encoded =
+            serde_json::to_value(row("abc-4".into(), (None, "Alt".into()), failed, &clock))
+                .unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "id": "abc-4",
+                "title": "Alt",
+                "login": "failed",
+                "script": {"name": "Hunt", "phase": "failed"},
+            })
+        );
+
+        let loading = Summary {
+            login: Login::LoggingIn { attempt: 2, of: 3 },
+            place: None,
+            character: None,
+            script: None,
+        };
+        let encoded = serde_json::to_value(row(
+            "abc-5".into(),
+            (None, "New tab".into()),
+            loading,
+            &clock,
+        ))
+        .unwrap();
+        assert_eq!(
+            encoded,
+            json!({"id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3]})
+        );
+    }
+}

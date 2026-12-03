@@ -33,7 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod previews;
 
 use crate::{
-    data_file, packages,
+    data_file, packages, remote,
     ruffle::extras::Extras,
     ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
@@ -259,6 +259,7 @@ struct Settings {
     start_replacements: bool,
     collapsed_sources: CollapsedSources,
     player: Player,
+    remote_access: bool,
     extras: Extras,
     #[serde(with = "shortcuts")]
     shortcuts: Overrides,
@@ -466,6 +467,15 @@ pub(crate) fn player(cx: &App) -> Player {
 
 pub(crate) fn change_player(cx: &mut App, edit: impl FnOnce(&mut Player)) {
     persist(cx, |settings| edit(&mut settings.player));
+}
+
+pub(crate) fn remote_access(cx: &App) -> bool {
+    cx.global::<Store>().settings.remote_access
+}
+
+fn set_remote_access(on: bool, cx: &mut App) {
+    change(cx, |settings| settings.remote_access = on);
+    crate::remote::sync(cx);
 }
 
 pub(crate) fn extras(cx: &App) -> Extras {
@@ -823,6 +833,91 @@ impl Pane {
     }
 }
 
+fn remote_access_section(on: bool, cx: &App) -> Section {
+    let status = remote::status(cx);
+    let description: SharedString = match &status {
+        remote::Status::Loading => "Checking paired devices…".into(),
+        remote::Status::Off => "See your tabs and script logs in a browser.".into(),
+        remote::Status::On => format!("Open {} in a paired browser.", remote::LOOPBACK).into(),
+        remote::Status::Failed(problem) => problem.clone(),
+    };
+    let section = Section::titled("Remote access").row(Row {
+        label: "Web dashboard".into(),
+        description: Some(description),
+        control: Switch::new("remote-access", "Web dashboard", on)
+            .hide_label()
+            .on_toggle(|on, _, cx| set_remote_access(on, cx))
+            .into_any_element(),
+    });
+    if status != remote::Status::On {
+        return section;
+    }
+    let theme = cx.theme();
+    section.row(Row::new(
+        "Pair a browser",
+        Some("A link that pairs one browser on this Mac. It works once, for 5 minutes."),
+        h_flex()
+            .gap(theme.space(1.0))
+            .child(
+                Button::new("copy-pair-link", "Copy link")
+                    .size(Size::Small)
+                    .on_click(|_, _, cx| {
+                        if let Some(link) = remote::pair_link(remote::Role::View, cx) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                        }
+                    }),
+            )
+            .child(
+                Button::new("open-pair-link", "Open")
+                    .size(Size::Small)
+                    .on_click(|_, _, cx| {
+                        if let Some(link) = remote::pair_link(remote::Role::View, cx) {
+                            cx.open_url(&link);
+                        }
+                    }),
+            ),
+    ))
+}
+
+fn paired_devices_section(cx: &App) -> Option<Section> {
+    let devices = remote::paired(cx);
+    if devices.is_empty() {
+        return None;
+    }
+    let now = remote::now();
+    let mut section = Section::titled("Paired devices");
+    section.header_end = Some(
+        Button::new("revoke-all-devices", "Revoke all")
+            .size(Size::Small)
+            .variant(ButtonVariant::Ghost)
+            .on_click(|_, _, cx| remote::revoke(None, cx))
+            .into_any_element(),
+    );
+    for (index, device) in devices.into_iter().enumerate() {
+        let role = match device.role {
+            remote::Role::View => "View",
+        };
+        let id = device.id.clone();
+        section = section.row(Row {
+            label: device.label.into(),
+            description: Some(format!("{role} · {}", used(now, device.last_used)).into()),
+            control: Button::new(("revoke-device", index), "Revoke")
+                .size(Size::Small)
+                .on_click(move |_, _, cx| remote::revoke(Some(id.clone()), cx))
+                .into_any_element(),
+        });
+    }
+    Some(section)
+}
+
+fn used(now: u64, at: u64) -> String {
+    match now.saturating_sub(at) / (24 * 60 * 60) {
+        0 => "Used today".to_owned(),
+        1 => "Used yesterday".to_owned(),
+        days => format!("Used {days} days ago"),
+    }
+}
+
 struct Row {
     label: SharedString,
     description: Option<SharedString>,
@@ -914,6 +1009,8 @@ struct SettingsWindow {
 impl SettingsWindow {
     fn new(cx: &mut Context<Self>) -> Self {
         cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<remote::Remote>(|_, cx| cx.notify())
             .detach();
         let saved = packages::packages(cx)
             .read(cx)
@@ -1024,7 +1121,7 @@ impl SettingsWindow {
             .iter()
             .position(|&mode| mode == settings.quit_shortcut);
         let channel = settings.update_channel.unwrap_or_else(Channel::running);
-        vec![
+        [
             Block::Section(Section::default().row(Row::new(
                 "Open at launch",
                 None,
@@ -1098,6 +1195,11 @@ impl SettingsWindow {
                         }),
                     )),
             ),
+            Block::Section(remote_access_section(settings.remote_access, cx)),
+        ]
+        .into_iter()
+        .chain(paired_devices_section(cx).map(Block::Section))
+        .chain([
             Block::Section(
                 Section::titled("Updates")
                     .row(Row::new(
@@ -1146,7 +1248,8 @@ impl SettingsWindow {
                 Some("For private script packages and higher GitHub rate limits."),
                 div().w(px(200.0)).child(self.github_token.clone()),
             ))),
-        ]
+        ])
+        .collect()
     }
 
     fn appearance(&self, advanced: bool, cx: &mut Context<Self>) -> Vec<Block> {
@@ -1635,6 +1738,7 @@ mod tests {
         assert!(!Settings::default().skip_update_checks);
         assert!(!Settings::default().separate_aqw_settings);
         assert!(!Settings::default().player.null_renderer);
+        assert!(!Settings::default().remote_access);
         let chosen = Settings {
             start: Start::Manager,
             quit_shortcut: QuitShortcut::DoublePress,
@@ -1667,6 +1771,7 @@ mod tests {
                 performance_stats: false,
                 null_renderer: true,
             },
+            remote_access: true,
             extras: Extras::default().toggled(crate::ruffle::extras::Extra::ChatRecall),
             shortcuts: Overrides::from([(Shortcut::Bank, None)]),
         };
@@ -1680,6 +1785,7 @@ mod tests {
         assert_eq!(saved["collapsedSources"]["folders"], true);
         assert_eq!(saved["player"]["smoothMotion"], true);
         assert_eq!(saved["player"]["nullRenderer"], true);
+        assert_eq!(saved["remoteAccess"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
         assert_eq!(saved["extras"]["copyMenus"], false);
         assert_eq!(saved["updateChannel"], "nightly");
@@ -2104,6 +2210,38 @@ mod tests {
                     cx.new(SettingsWindow::new)
                 },
             );
+        }
+    }
+
+    #[test]
+    fn snapshot_settings_remote_access() {
+        for (name, on, paired) in [
+            ("settings-remote-access-off", false, &[][..]),
+            (
+                "settings-remote-access",
+                true,
+                &[("Safari on Mac", 0), ("Chrome on Mac", 3)][..],
+            ),
+        ] {
+            let dir = crate::storyboard::scratch(name);
+            mira_ui::snapshot(name, size(px(SETTINGS_WIDTH), px(1100.0)), move |_, cx| {
+                cx.set_global(Store {
+                    path: PathBuf::new(),
+                    settings: Settings {
+                        remote_access: on,
+                        ..Settings::default()
+                    },
+                    on_change: |_| {},
+                });
+                packages::init(
+                    dir.join("packages"),
+                    dir.join("skua"),
+                    dir.join("token"),
+                    cx,
+                );
+                remote::fake(&dir, paired, on, cx);
+                cx.new(SettingsWindow::new)
+            });
         }
     }
 

@@ -28,13 +28,18 @@ anyhow.workspace = true
 arboard = { version = "3.7", default-features = false }
 async-channel = "2.5"
 async-task = "4.7"
+base64 = "0.22"
 block2 = "0.6"
 cpal = "0.16"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 encoding_rs = "0.8.35"
+flate2 = "1"
 getrandom = "0.2"
 hex = "0.4"
+http-body-util = { version = "0.1", features = ["channel"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
 libc = "0.2"
 mira-platform.workspace = true

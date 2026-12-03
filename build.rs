@@ -19,8 +19,15 @@ fn main() {
         println!("cargo::rerun-if-changed={}", manifest.join(input).display());
     }
     for package in ["mira", "web"] {
-        if !manifest.join("packages").join(package).join("node_modules").exists() {
-            panic!("packages/{package} needs its JavaScript dependencies. Run `pnpm install`, then build again.");
+        if !manifest
+            .join("packages")
+            .join(package)
+            .join("node_modules")
+            .exists()
+        {
+            panic!(
+                "packages/{package} needs its JavaScript dependencies. Run `pnpm install`, then build again."
+            );
         }
     }
     node(
