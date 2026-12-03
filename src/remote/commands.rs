@@ -14,6 +14,7 @@ pub(super) enum Action {
     Run,
     Replace,
     Stop,
+    Login,
 }
 
 impl Action {
@@ -26,12 +27,13 @@ impl Action {
             Action::Run => view.can_run(),
             Action::Replace => view.can_replace(),
             Action::Stop => view.can_stop(),
+            Action::Login => view.can_log_in(),
         }
     }
 }
 
 pub(super) fn actions(view: &RuffleView) -> Vec<Action> {
-    [Action::Run, Action::Replace, Action::Stop]
+    [Action::Run, Action::Replace, Action::Stop, Action::Login]
         .into_iter()
         .filter(|action| action.allowed(view))
         .collect()
@@ -41,6 +43,7 @@ pub(super) enum Order {
     Run(String),
     Replace(String),
     Stop,
+    Login,
 }
 
 impl Order {
@@ -49,6 +52,7 @@ impl Order {
             Order::Run(_) => Action::Run,
             Order::Replace(_) => Action::Replace,
             Order::Stop => Action::Stop,
+            Order::Login => Action::Login,
         }
     }
 }
@@ -87,6 +91,10 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
         Order::Stop => {
             view.update(cx, |view, cx| view.stop_script(cx));
             let _ = reply.send(Ok(()));
+        }
+        Order::Login => {
+            let queued = ruffle_view::log_in(&view, cx);
+            let _ = reply.send(if queued { Ok(()) } else { Err(Refusal::Gone) });
         }
         Order::Run(script) | Order::Replace(script) => {
             let script = script.clone();

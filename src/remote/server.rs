@@ -493,6 +493,7 @@ async fn command(
         (Action::Run, Some(script)) => Order::Run(script),
         (Action::Replace, Some(script)) => Order::Replace(script),
         (Action::Stop, None) => Order::Stop,
+        (Action::Login, None) => Order::Login,
         _ => return status(StatusCode::BAD_REQUEST),
     };
     let command = Command {
