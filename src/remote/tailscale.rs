@@ -318,18 +318,22 @@ struct Health {
 
 async fn probe(name: &str, instance: &str) -> Result<(), Problem> {
     let unreachable = |error: reqwest::Error| Problem::Unreachable(error.to_string());
-    let body = reqwest::Client::builder()
+    let response = reqwest::Client::builder()
         .timeout(PROBE_DEADLINE)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(unreachable)?
         .get(format!("https://{name}:{PORT}/api/v1/health"))
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(unreachable)?
-        .bytes()
-        .await
         .map_err(unreachable)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(Problem::Unreachable(format!(
+            "Tailscale answered {}.",
+            response.status()
+        )));
+    }
+    let body = response.bytes().await.map_err(unreachable)?;
     let answered = serde_json::from_slice::<Health>(&body).ok();
     if answered.is_none_or(|health| health.instance != instance) {
         return Err(Problem::Unreachable(
