@@ -65,7 +65,15 @@ pub(super) struct Shared {
     pub(super) devices: Arc<Devices>,
     pub(super) requests: async_channel::Sender<Request>,
     pub(super) snapshots: watch::Receiver<Bytes>,
+    pub(super) serve: watch::Receiver<Option<Serve>>,
     pub(super) instance: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Serve {
+    pub(super) host: String,
+    pub(super) origin: String,
+    pub(super) verified: bool,
 }
 
 struct State {
@@ -155,25 +163,39 @@ async fn serve(listener: StdListener, state: Arc<State>, mut stopped: oneshot::R
 
 async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Body> {
     let headers = request.headers();
-    if text(headers, header::HOST) != Some(HOST) {
-        return status(StatusCode::MISDIRECTED_REQUEST);
-    }
+    let serve = state.shared.serve.borrow().clone();
+    let (origin, verified) = match text(headers, header::HOST) {
+        Some(HOST) => (LOOPBACK.to_owned(), true),
+        Some(host) => match serve {
+            Some(serve) if serve.host == host => (serve.origin, serve.verified),
+            _ => return status(StatusCode::MISDIRECTED_REQUEST),
+        },
+        None => return status(StatusCode::MISDIRECTED_REQUEST),
+    };
     if headers.contains_key("tailscale-funnel-request") {
         return status(StatusCode::FORBIDDEN);
     }
     let accepted = Accepted::parse(text(headers, header::ACCEPT_ENCODING));
     let path = request.uri().path().to_owned();
+    if !verified && (request.method(), path.as_str()) != (&Method::GET, "/api/v1/health") {
+        return status(StatusCode::MISDIRECTED_REQUEST);
+    }
     match (request.method(), path.as_str()) {
         (&Method::GET, "/api/version") => json(StatusCode::OK, &Api { api: super::API }, accepted),
-        (&Method::GET, "/api/v1/health") => {
-            json(StatusCode::OK, &Api { api: super::API }, accepted)
-        }
-        (&Method::POST, "/api/v1/pair") => pair(&state, request, accepted).await,
-        (&Method::GET, "/api/v1/tabs") => match sign_in(&state, request.headers()) {
+        (&Method::GET, "/api/v1/health") => json(
+            StatusCode::OK,
+            &Health {
+                api: super::API,
+                instance: &state.shared.instance,
+            },
+            accepted,
+        ),
+        (&Method::POST, "/api/v1/pair") => pair(&state, request, &origin, accepted).await,
+        (&Method::GET, "/api/v1/tabs") => match sign_in(&state, request.headers(), &origin) {
             Ok(_) => tabs(&state, accepted).await,
             Err(refused) => status(refused),
         },
-        (&Method::GET, "/api/v1/events") => match sign_in(&state, request.headers()) {
+        (&Method::GET, "/api/v1/events") => match sign_in(&state, request.headers(), &origin) {
             Ok(signed) => {
                 let log = request
                     .uri()
@@ -206,6 +228,12 @@ fn log_tab(query: &str, state: &State) -> Option<u64> {
 #[derive(Serialize)]
 struct Api {
     api: u32,
+}
+
+#[derive(Serialize)]
+struct Health<'a> {
+    api: u32,
+    instance: &'a str,
 }
 
 #[derive(Serialize)]
@@ -319,9 +347,14 @@ struct Paired {
     token: String,
 }
 
-async fn pair(state: &State, request: HttpRequest<Incoming>, accepted: Accepted) -> Response<Body> {
+async fn pair(
+    state: &State,
+    request: HttpRequest<Incoming>,
+    origin: &str,
+    accepted: Accepted,
+) -> Response<Body> {
     let headers = request.headers();
-    if text(headers, header::ORIGIN) != Some(LOOPBACK) {
+    if text(headers, header::ORIGIN) != Some(origin) {
         return status(StatusCode::FORBIDDEN);
     }
     if !text(headers, header::CONTENT_TYPE).is_some_and(|kind| kind.starts_with("application/json"))
@@ -343,7 +376,7 @@ async fn pair(state: &State, request: HttpRequest<Incoming>, accepted: Accepted)
         return status(StatusCode::BAD_REQUEST);
     };
     let devices = state.shared.devices.clone();
-    let (device, token) = match devices.redeem(&pairing.grant, LOOPBACK, label, now()) {
+    let (device, token) = match devices.redeem(&pairing.grant, origin, label, now()) {
         Ok(paired) => paired,
         Err(Refused::Expired) => {
             return json(StatusCode::GONE, &Problem { error: "expired" }, accepted);
@@ -386,14 +419,14 @@ async fn pair(state: &State, request: HttpRequest<Incoming>, accepted: Accepted)
     }
 }
 
-fn sign_in(state: &State, headers: &HeaderMap) -> Result<Signed, StatusCode> {
+fn sign_in(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, StatusCode> {
     let token = text(headers, header::AUTHORIZATION)
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let (signed, stale) = state
         .shared
         .devices
-        .sign_in(token, LOOPBACK, now())
+        .sign_in(token, origin, now())
         .ok_or(StatusCode::UNAUTHORIZED)?;
     if stale {
         let devices = state.shared.devices.clone();
