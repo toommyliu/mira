@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     env, io,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::{fs::PermissionsExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
     thread,
@@ -25,7 +25,7 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 const SERVE: &str = r#"exec 3<&0
 "$@" </dev/null >/dev/null 3<&- &
 pid=$!
-(cat <&3; kill "$pid") >/dev/null 2>&1 &
+(cat <&3; kill 0) >/dev/null 2>&1 &
 exec 3<&-
 wait "$pid""#;
 
@@ -175,23 +175,25 @@ impl Cli {
         }
     }
 
-    pub(super) fn serve(
-        &self,
-        target: &str,
-    ) -> io::Result<(Route, async_channel::Receiver<String>)> {
-        let mut child = self
-            .command("/bin/sh")
-            .arg("-c")
-            .arg(SERVE)
-            .arg("sh")
+    fn route(&self, target: &str) -> Command {
+        let mut command = self.command("/bin/sh");
+        command
+            .args(["-c", SERVE, "sh"])
             .arg(&self.program)
             .arg("serve")
             .arg(format!("--https={PORT}"))
             .arg(target)
-            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .process_group(0);
+        command
+    }
+
+    pub(super) fn serve(
+        &self,
+        target: &str,
+    ) -> io::Result<(Route, async_channel::Receiver<String>)> {
+        let mut child = self.route(target).stdin(Stdio::piped()).spawn()?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let (exited, on_exit) = async_channel::bounded(1);
         thread::Builder::new()
