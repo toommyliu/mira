@@ -14,6 +14,7 @@ gpui.workspace = true
 gpui_apple = { workspace = true, optional = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 mira-platform = { workspace = true, optional = true }
+qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 unicode-segmentation.workspace = true
 
@@ -24,3 +25,4 @@ workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform.workspace = true
 mira-ui = { path = ".", features = ["test-support"] }
+rqrr = { version = "0.11", default-features = false }
