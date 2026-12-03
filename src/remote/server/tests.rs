@@ -33,7 +33,12 @@ fn scratch() -> PathBuf {
 }
 
 fn harness() -> Harness {
+    harness_with(|_| {})
+}
+
+fn harness_with(on_attach: impl Fn(&Devices) + Send + 'static) -> Harness {
     let devices = Arc::new(Devices::load(scratch().join("remote-devices.json"), now()).unwrap());
+    let gpui = devices.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -43,6 +48,7 @@ fn harness() -> Harness {
         while let Ok(request) = received.recv_blocking() {
             match request {
                 Request::Attach(reply) => {
+                    on_attach(&gpui);
                     let _ = reply.send(());
                 }
                 Request::Follow { reply, .. } => {
@@ -292,18 +298,19 @@ impl Stream {
 
     fn next_chunk(&mut self) -> Option<()> {
         let mut size = String::new();
-        if self.reader.read_line(&mut size).ok()? == 0 {
+        if self.reader.read_line(&mut size).unwrap() == 0 {
             return None;
         }
-        let size = usize::from_str_radix(size.trim(), 16).ok()?;
+        let size = usize::from_str_radix(size.trim(), 16).unwrap();
         if size == 0 {
             return None;
         }
         let mut chunk = vec![0; size + 2];
-        self.reader.read_exact(&mut chunk).ok()?;
+        self.reader.read_exact(&mut chunk).unwrap();
         self.chunks.push(size);
-        self.decoder.write_all(&chunk[..size]).ok()?;
-        self.decoder.flush().ok()
+        self.decoder.write_all(&chunk[..size]).unwrap();
+        self.decoder.flush().unwrap();
+        Some(())
     }
 
     fn text(&self) -> String {
@@ -350,6 +357,44 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
 }
 
 #[test]
+fn a_device_revoked_while_its_stream_attaches_receives_nothing() {
+    let harness = harness_with(|devices| {
+        for device in devices.list(now()) {
+            devices.revoke(&device.id);
+        }
+    });
+    let bearer = format!("Bearer {}", pair(&harness));
+    let (status, mut stream) = Stream::open(harness.port, &bearer);
+    assert_eq!(status, 200);
+    assert!(stream.next_chunk().is_none());
+    assert_eq!(stream.text(), "");
+}
+
+#[test]
+fn a_pairing_body_that_stops_arriving_is_cut_off() {
+    let harness = harness();
+    let mut stream = connect(harness.port);
+    write!(
+        stream,
+        "POST /api/v1/pair HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {LOOPBACK}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"grant\""
+    )
+    .unwrap();
+    let mut status = String::new();
+    BufReader::new(stream).read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 408"), "{status}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_write_that_makes_no_progress_fails() {
+    use tokio::io::AsyncWriteExt as _;
+    let (near, _far) = tokio::io::duplex(8);
+    let mut io = Stalls::new(near);
+    io.write_all(&[0; 8]).await.unwrap();
+    let stalled = io.write_all(&[0; 1]).await.unwrap_err();
+    assert_eq!(stalled.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
 fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
     let harness = harness();
     let bearer = format!("Bearer {}", pair(&harness));
@@ -366,7 +411,7 @@ fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
 }
 
 #[test]
-fn a_device_can_hold_only_so_many_event_streams() {
+fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
     let harness = harness();
     let bearer = format!("Bearer {}", pair(&harness));
     let open: Vec<_> = (0..MAX_STREAMS)
@@ -379,4 +424,10 @@ fn a_device_can_hold_only_so_many_event_streams() {
     let (status, _) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 503);
     drop(open);
+    let reopened = (0..50).any(|_| {
+        let (status, _) = Stream::open(harness.port, &bearer);
+        thread::sleep(Duration::from_millis(20));
+        status == 200
+    });
+    assert!(reopened, "closed streams kept their places");
 }
