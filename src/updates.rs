@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use bundle::Staged;
 use release::Update;
 pub(crate) use relocate::offer as offer_move;
-pub(crate) use view::{button, dot, footer};
+pub(crate) use view::{arrival, button, dot, footer};
 
 use crate::packages::github::{API, GitHub};
 
@@ -107,6 +107,10 @@ struct ChannelGeneration(u64);
 
 impl Global for ChannelGeneration {}
 
+struct Offered(Option<Instant>);
+
+impl Global for Offered {}
+
 #[derive(Default)]
 struct InFlight(Option<(Vec<async_channel::Sender<()>>, bool)>);
 
@@ -149,6 +153,18 @@ pub(crate) fn init(cx: &mut App) {
         })
         .detach();
     });
+    cx.observe_global::<Updates>(|cx| {
+        let offered = cx.global::<Updates>().version().is_some();
+        if offered
+            != cx
+                .try_global::<Offered>()
+                .is_some_and(|since| since.0.is_some())
+        {
+            let now = cx.background_executor().now();
+            cx.set_global(Offered(offered.then_some(now)));
+        }
+    })
+    .detach();
     cx.set_global(match bundle::locate() {
         Ok(_) => Updates::Idle,
         Err(reason) => Updates::Unavailable(reason.map(Into::into)),

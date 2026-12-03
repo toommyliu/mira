@@ -1571,7 +1571,7 @@ impl Client {
             )
     }
 
-    fn bar_start(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bar_start(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let layout = cx.theme().layout;
         let label = match self.sidebar {
             Sidebar::Hidden => "Show sidebar",
@@ -1582,8 +1582,13 @@ impl Client {
             Sidebar::Full => Icon::SidebarOpen,
         };
         let dot = (self.sidebar == Sidebar::Hidden)
-            .then(|| crate::updates::dot(cx).map(|dot| dot.top(px(0.0)).right(px(-1.0))))
-            .flatten();
+            .then(|| crate::updates::dot(cx))
+            .flatten()
+            .map(|dot| {
+                dot.top(px(0.0))
+                    .right(px(-1.0))
+                    .opacity(crate::updates::arrival(window, cx))
+            });
         let mut toggle = bar_icon_button("sidebar-toggle", glyph, label)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
         if dot.is_some() {
@@ -2814,6 +2819,65 @@ mod tests {
                 .child(super::super::game_bar::preview(inset, cx))
                 .child(start)
         }
+    }
+
+    #[test]
+    fn an_update_settles_into_the_sidebar_once() {
+        use crate::updates::Updates;
+        let update = || Updates::available_preview(semver::Version::new(0, 2, 0), None);
+        let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
+            move |_: &mut Window, cx: &mut App| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::updates::init(cx);
+                let client = Client::empty_for_tests(&folder, cx);
+                client.update(cx, |client, _| client.sidebar = sidebar);
+                cx.new(|_| Shown(client))
+            }
+        };
+
+        for (name, sidebar) in [
+            ("client-update-arrives", Sidebar::Full),
+            ("client-update-dot-arrives", Sidebar::Hidden),
+        ] {
+            let arriving = mira_ui::record(
+                name,
+                gpui::size(px(720.0), px(360.0)),
+                Duration::from_millis(400),
+                client_with(crate::storyboard::scratch(name), sidebar),
+                |cx, _| cx.update(|cx| cx.set_global(update())),
+            );
+            let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
+            assert!(moving > 3, "{name} eased in over {moving} frames");
+            assert!(
+                arriving.settled_at() <= mira_ui::motion::SETTLE + Duration::from_millis(17),
+                "{name} settled at {:?}",
+                arriving.settled_at()
+            );
+        }
+
+        let revealed = mira_ui::record(
+            "client-update-revealed",
+            gpui::size(px(720.0), px(360.0)),
+            Duration::from_millis(400),
+            client_with(
+                crate::storyboard::scratch("client-update-revealed"),
+                Sidebar::Hidden,
+            ),
+            |cx, owner| {
+                cx.update(|cx| cx.set_global(update()));
+                cx.advance_clock(Duration::from_secs(1));
+                cx.update_window(owner, |root, window, cx| {
+                    let client = root.downcast::<Shown>().unwrap().read(cx).0.clone();
+                    client.update(cx, |client, cx| client.toggle_sidebar(window, cx));
+                })
+                .unwrap();
+            },
+        );
+        assert_eq!(
+            revealed.frames.iter().filter(|f| f.changed > 0).count(),
+            1,
+            "showing the sidebar later shows the button at rest"
+        );
     }
 
     #[test]
