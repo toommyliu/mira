@@ -3,7 +3,7 @@ use std::{
     time::Instant,
 };
 
-use gpui::{App, Context, EventEmitter, SharedString};
+use gpui::{App, Context, Entity, EventEmitter, SharedString};
 use mira_ui::Tone;
 
 use super::{Loading, RuffleView, script_names};
@@ -412,6 +412,14 @@ impl RuffleView {
 
     pub(super) fn character(&self) -> Option<&str> {
         self.bar.character()
+    }
+
+    pub(crate) fn tab_id(&self) -> crate::roster::TabId {
+        self.seat.tab()
+    }
+
+    pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
+        &self.script_log
     }
 
     pub(super) fn username(&self) -> Option<&str> {

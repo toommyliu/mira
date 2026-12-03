@@ -89,6 +89,86 @@ impl Entry {
     }
 }
 
+const PAGE_ENTRIES: usize = 100;
+const PAGE_BYTES: usize = 64 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    cleared: u64,
+    next: u64,
+    repeats: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Page {
+    pub(crate) reset: Option<u64>,
+    pub(crate) gap: bool,
+    pub(crate) repeat: Option<Line>,
+    pub(crate) lines: Vec<Line>,
+    pub(crate) more: bool,
+    pub(crate) cursor: Cursor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Line {
+    pub(crate) id: u64,
+    pub(crate) at: i64,
+    pub(crate) level: Level,
+    pub(crate) text: SharedString,
+    pub(crate) detail: Option<SharedString>,
+    pub(crate) run: bool,
+    pub(crate) repeats: u32,
+}
+
+impl Line {
+    fn of(entry: &Entry) -> Self {
+        let (text, detail, run) = match &entry.body {
+            Body::Output { text, .. } => (text.clone(), None, false),
+            Body::Run {
+                script,
+                says,
+                detail,
+                ..
+            } => (format!("{script} {says}").into(), detail.clone(), true),
+        };
+        Self {
+            id: entry.id.0,
+            at: entry.at.timestamp_millis(),
+            level: entry.level,
+            text,
+            detail,
+            run,
+            repeats: repeats(entry),
+        }
+    }
+}
+
+fn repeats(entry: &Entry) -> u32 {
+    match entry.body {
+        Body::Output { repeats, .. } => repeats,
+        Body::Run { .. } => 1,
+    }
+}
+
+#[derive(Default)]
+struct Budget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn fits(&mut self, entry: &Entry) -> bool {
+        if self.entries == PAGE_ENTRIES
+            || self.entries > 0 && self.bytes + entry.bytes() > PAGE_BYTES
+        {
+            return false;
+        }
+        self.entries += 1;
+        self.bytes += entry.bytes();
+        true
+    }
+}
+
 pub(super) enum Event<'a> {
     Started {
         place: Option<(usize, usize)>,
@@ -219,7 +299,7 @@ fn clip(text: &str) -> String {
     format!("{}… ({} more bytes)", &text[..end], text.len() - end)
 }
 
-pub(super) struct ScriptLog {
+pub(crate) struct ScriptLog {
     entries: Entries,
     cleared: u64,
     inbox: Arc<Inbox>,
@@ -308,6 +388,55 @@ impl ScriptLog {
         cx.notify();
     }
 
+    pub(crate) fn page(&self, after: Option<Cursor>) -> Page {
+        let items = &self.entries.items;
+        let first = items.front().map_or(self.entries.next, |entry| entry.id.0);
+        let mut page = Page {
+            reset: None,
+            gap: false,
+            repeat: None,
+            lines: Vec::new(),
+            more: false,
+            cursor: Cursor {
+                cleared: self.cleared,
+                next: self.entries.next,
+                repeats: 0,
+            },
+        };
+        let start = match after {
+            Some(cursor) if cursor.cleared == self.cleared => {
+                page.cursor.repeats = cursor.repeats;
+                let last = cursor.next.checked_sub(1).map(EntryId);
+                if let Some(entry) = last.and_then(|id| self.get(id))
+                    && repeats(entry) != cursor.repeats
+                {
+                    page.repeat = Some(Line::of(entry));
+                    page.cursor.repeats = repeats(entry);
+                }
+                page.gap = cursor.next < first;
+                cursor.next.max(first)
+            }
+            _ => {
+                page.reset = Some(self.cleared);
+                let mut budget = Budget::default();
+                let newest = items.iter().rev().take_while(|entry| budget.fits(entry));
+                newest.last().map_or(self.entries.next, |entry| entry.id.0)
+            }
+        };
+        let offset = usize::try_from(start - first).unwrap_or(usize::MAX);
+        let mut budget = Budget::default();
+        for entry in items.iter().skip(offset) {
+            if !budget.fits(entry) {
+                page.more = true;
+                break;
+            }
+            page.lines.push(Line::of(entry));
+            page.cursor.next = entry.id.0 + 1;
+            page.cursor.repeats = repeats(entry);
+        }
+        page
+    }
+
     pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
         self.inbox.pending.lock().unwrap().clear();
         self.entries.clear();
@@ -349,6 +478,59 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    #[gpui::test]
+    fn a_reader_catches_up_on_new_lines_repeats_clears_and_evictions(cx: &mut TestAppContext) {
+        let log = cx.new(ScriptLog::new);
+        let at = Local::now();
+        let record = |log: &Entity<ScriptLog>, text: String, cx: &mut TestAppContext| {
+            log.update(cx, |log, cx| log.record(at, Level::Info, &text, cx));
+        };
+        let texts = |page: &Page| -> Vec<String> {
+            page.lines
+                .iter()
+                .map(|line| line.text.to_string())
+                .collect()
+        };
+        for n in 0..150 {
+            record(&log, format!("line {n}"), cx);
+        }
+        let first = log.read_with(cx, |log, _| log.page(None));
+        assert_eq!(first.reset, Some(0));
+        assert_eq!(first.lines.len(), 100);
+        assert_eq!(first.lines[0].text, "line 50");
+        assert!(!first.more);
+
+        record(&log, "line 149".into(), cx);
+        record(&log, "line 150".into(), cx);
+        let next = log.read_with(cx, |log, _| log.page(Some(first.cursor)));
+        assert_eq!(next.reset, None);
+        assert_eq!(
+            next.repeat
+                .as_ref()
+                .map(|line| (line.text.to_string(), line.repeats)),
+            Some(("line 149".into(), 2))
+        );
+        assert_eq!(texts(&next), ["line 150"]);
+
+        log.update(cx, |log, cx| log.clear(cx));
+        record(&log, "after the clear".into(), cx);
+        let cleared = log.read_with(cx, |log, _| log.page(Some(next.cursor)));
+        assert_eq!(cleared.reset, Some(1));
+        assert_eq!(texts(&cleared), ["after the clear"]);
+
+        for n in 0..MAX_ENTRIES + 10 {
+            record(&log, format!("burst {n}"), cx);
+        }
+        let caught_up = log.read_with(cx, |log, _| log.page(Some(cleared.cursor)));
+        assert!(caught_up.gap);
+        assert!(caught_up.more);
+        assert_eq!(caught_up.lines.len(), PAGE_ENTRIES);
+        assert_eq!(caught_up.lines[0].text, "burst 10");
+        let rest = log.read_with(cx, |log, _| log.page(Some(caught_up.cursor)));
+        assert!(!rest.gap);
+        assert_eq!(rest.lines[0].text, "burst 110");
     }
 
     #[gpui::test]
