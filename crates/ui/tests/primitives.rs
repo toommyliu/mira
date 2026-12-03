@@ -4421,6 +4421,80 @@ impl Render for UnevenTrace {
 }
 
 #[gpui::test]
+fn dragging_selects_whole_log_rows_in_either_direction(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    cx.update(mira_ui::init);
+    let state = mira_ui::components::LogState::default();
+    state.reset(10);
+    let (_, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| UnevenTrace { state }
+    });
+    let first = cx.debug_bounds("line-0").unwrap().center();
+    let start = cx.debug_bounds("line-3").unwrap().center();
+    let last = cx.debug_bounds("line-7").unwrap().center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(last, MouseButton::Left, Modifiers::none());
+    assert_eq!(state.selection(), Some(3..8));
+    cx.simulate_mouse_move(first, MouseButton::Left, Modifiers::none());
+    assert_eq!(state.selection(), Some(0..4));
+    cx.simulate_mouse_up(first, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(last, None, Modifiers::none());
+    assert_eq!(state.selection(), Some(0..4));
+
+    cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_move(last, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
+    assert_eq!(state.selection(), Some(3..8));
+}
+
+#[gpui::test]
+fn holding_a_log_selection_past_the_edge_scrolls_until_release(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px, size};
+
+    cx.update(mira_ui::init);
+    let state = mira_ui::components::LogState::default();
+    state.reset(200);
+    let (_, cx) = cx.add_window_view({
+        let state = state.clone();
+        move |_, _| UnevenTrace { state }
+    });
+    cx.simulate_resize(size(px(400.0), px(160.0)));
+    cx.run_until_parked();
+    let last = cx.debug_bounds("line-199").unwrap().center();
+    let above = point(last.x, px(-60.0));
+    cx.simulate_mouse_down(last, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+    let edge = state.selection().unwrap().start;
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let advance = |cx: &mut VisualTestContext| {
+        for _ in 0..12 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+    advance(cx);
+    let range = state.selection().unwrap();
+    assert!(
+        range.start < edge && range.end == 200,
+        "{range:?} at edge {edge}"
+    );
+    cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+    let row = Box::leak(format!("line-{}", range.start).into_boxed_str());
+    let top = cx.debug_bounds(row).unwrap();
+    advance(cx);
+    cx.simulate_mouse_down(above, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(last, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
+    assert_eq!(cx.debug_bounds(row), Some(top));
+    assert_eq!(state.selection(), Some(range));
+}
+
+#[gpui::test]
 fn dragging_through_rows_of_uneven_height_moves_the_thumb_with_the_pointer(
     cx: &mut TestAppContext,
 ) {

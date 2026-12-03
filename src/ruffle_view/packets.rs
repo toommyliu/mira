@@ -14,7 +14,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
-    components::{Empty, LogLevel, LogLine},
+    components::{Empty, LogDrag, LogLevel, LogLine},
     h_flex,
     primitives::{
         Align, Badge, Button, DropdownMenu, Icon, Input, InputEvent, List, ListItem, MenuItem,
@@ -165,6 +165,7 @@ pub(crate) struct Packets {
     log_lines: Rc<LinesState>,
     send_scroll: ScrollHandle,
     selection: Option<Selection>,
+    inspected: Option<u64>,
     inspector_scroll: ScrollHandle,
     times: bool,
     search: Entity<Input>,
@@ -254,6 +255,7 @@ impl Packets {
             log_lines: Rc::default(),
             send_scroll: ScrollHandle::new(),
             selection: None,
+            inspected: None,
             inspector_scroll: ScrollHandle::new(),
             times: true,
             search,
@@ -743,7 +745,7 @@ impl Packets {
         &mut self,
         theme: &Theme,
         automation: &Automation,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(log) = self.log.clone() else {
@@ -800,11 +802,16 @@ impl Packets {
                     }),
             )
             .child(self.log_menu(!empty, cx));
-        let lines = self.lines(empty, capturing, cx);
+        let drag = LogDrag::for_log(("packets", log.entity_id()), window, cx);
+        let lines = self.lines(empty, capturing, drag.clone(), cx);
         let side = window.viewport_size().width >= theme.layout.split_packets;
+        let single = self.selection.and_then(Selection::single);
+        if !drag.active() && self.inspected != single {
+            self.inspected = single;
+            self.inspector_scroll = ScrollHandle::new();
+        }
         let panel = self
-            .selection
-            .and_then(Selection::single)
+            .inspected
             .and_then(|id| self.packet(id, cx))
             .map(|packet| self.packet_panel(theme, &packet, side, cx));
         let trace = v_flex()
@@ -829,8 +836,15 @@ impl Packets {
             .child(self.composer_bar(theme, cx))
     }
 
-    fn lines(&self, empty: bool, capturing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn lines(
+        &self,
+        empty: bool,
+        capturing: bool,
+        drag: Rc<LogDrag>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.visible.len() == 0 {
+            drag.end();
             let (title, body) = match (empty, capturing) {
                 (true, false) => (
                     "Capture is off",
@@ -862,6 +876,7 @@ impl Packets {
         let opens = cx.weak_entity();
         PacketLines::new(
             self.log_lines.clone(),
+            drag,
             self.visible.len(),
             move |index, cx| {
                 rows.upgrade()
@@ -887,15 +902,15 @@ impl Packets {
                     .map(|this| this.read(cx).line_menu(menus.clone(), index, cx))
                     .unwrap_or_default()
             },
+            move |pick, _, cx| {
+                let _ = picks.update(cx, |this, cx| {
+                    this.pick(pick, cx);
+                    cx.notify();
+                });
+            },
         )
         .dropped(self.visible.dropped())
         .selected(self.selected_rows(), head, single)
-        .on_select(move |pick, _, cx| {
-            let _ = picks.update(cx, |this, cx| {
-                this.pick(pick, cx);
-                cx.notify();
-            });
-        })
         .on_copy(move |cx| {
             if let Some(this) = copies.upgrade() {
                 let this = this.read(cx);
@@ -914,13 +929,13 @@ impl Packets {
     }
 
     fn select(&mut self, packet: Option<u64>) {
-        self.set_selection(packet.map(Selection::one));
+        self.selection = packet.map(Selection::one);
     }
 
     fn pick(&mut self, pick: Pick, cx: &App) {
         let first = self.log.as_ref().map_or(0, |log| log.read(cx).dropped());
         let visible = &self.visible;
-        let selection = match pick {
+        self.selection = match pick {
             Pick::Row(index) => visible.id(index).map(Selection::one),
             Pick::Extend(index) => visible.id(index).map(|head| Selection {
                 anchor: self
@@ -934,15 +949,6 @@ impl Packets {
                 .zip(visible.id(visible.len().saturating_sub(1)))
                 .map(|(anchor, head)| Selection { anchor, head }),
         };
-        self.set_selection(selection);
-    }
-
-    fn set_selection(&mut self, selection: Option<Selection>) {
-        let inspected = self.selection.and_then(Selection::single);
-        self.selection = selection;
-        if self.selection.and_then(Selection::single) != inspected {
-            self.inspector_scroll = ScrollHandle::new();
-        }
     }
 
     fn selected_rows(&self) -> Range<usize> {
@@ -1938,9 +1944,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn shift_extends_the_packet_selection_and_copy_takes_the_shown_rows_in_order(
-        cx: &mut TestAppContext,
-    ) {
+    fn copying_a_packet_selection_takes_the_shown_rows_in_order(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton};
 
         let (packets, _, cx) = open(cx);
@@ -1998,6 +2002,32 @@ mod tests {
         press(cx, "enter");
         assert_eq!(clipboard(cx), range);
 
+        let previous = line(cx, 2);
+        cx.simulate_click(previous, Modifiers::none());
+        let selected = line(cx, 1);
+        let next = line(cx, 2);
+        for (drag, expected) in [(false, ""), (true, ""), (false, "%xt%b%-1%")] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: selected,
+                button: MouseButton::Left,
+                click_count: 2,
+                ..Default::default()
+            });
+            if drag {
+                cx.simulate_mouse_move(next, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(selected, MouseButton::Left, Modifiers::none());
+            }
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: selected,
+                button: MouseButton::Left,
+                click_count: 2,
+                ..Default::default()
+            });
+            packets.read_with(cx, |packets, cx| {
+                assert_eq!(packets.composer.read(cx).text(), expected);
+            });
+        }
+
         search.update(cx, |input, cx| input.set_text("zm", cx));
         cx.run_until_parked();
         let shown = line(cx, 0);
@@ -2007,6 +2037,18 @@ mod tests {
             clipboard(cx),
             "out   %xt%zm%a%1%\nout   %xt%zm%c%1%\nout   %xt%zm%e%1%"
         );
+
+        let shown = line(cx, 0);
+        let last = line(cx, 2);
+        cx.simulate_mouse_down(last, MouseButton::Left, Modifiers::none());
+        assert_eq!(line(cx, 0), shown, "pressing a row moved the trace");
+        cx.simulate_mouse_move(shown, MouseButton::Left, Modifiers::none());
+        let middle = line(cx, 1);
+        cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(middle, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(shown, None, Modifiers::none());
+        press(cx, "cmd-c");
+        assert_eq!(clipboard(cx), "out   %xt%zm%c%1%\nout   %xt%zm%e%1%");
     }
 
     #[gpui::test]
