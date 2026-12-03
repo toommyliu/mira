@@ -15,8 +15,8 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
-pub(crate) use self::run::Start;
-use self::run::{Filter, Runs, Stoppable, plan, setup_work, stoppable};
+use self::run::{Filter, Stoppable, plan, setup_work, stoppable};
+pub(crate) use self::run::{Runs, Start};
 use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
@@ -362,6 +362,12 @@ pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     stop_accounts(&setup_work(setup, &presences).all(), cx);
 }
 
+pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
+    let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    let work = setup_work(setup, &presences);
+    (work.running.len(), work.waiting.len())
+}
+
 pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
     done_by(setup, cx, |account, script| {
         client::finished_at(account, script, cx)
@@ -378,7 +384,7 @@ pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
     handle.update(cx, |_, _, cx| cx.entity()).ok()
 }
 
-pub(crate) fn setup_started(setup: &str, cx: &App) -> Option<Instant> {
+fn setup_started(setup: &str, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
@@ -425,8 +431,9 @@ fn prepare_start(
 }
 
 fn begin_start(work: Work, cx: &mut App) -> Option<anyhow::Error> {
+    let idle = work.runs.is_empty() && work.logins.is_empty();
     let runs = cx.default_global::<Runs>();
-    if work.fresh || runs.started(&work.setup).is_none() {
+    if (work.fresh && !idle) || runs.started(&work.setup).is_none() {
         runs.start(&work.setup, Instant::now());
     }
     let Work {

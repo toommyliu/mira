@@ -87,9 +87,9 @@ pub(crate) use game_bar::{
 pub(crate) use inputs_form::{Read as InputsRead, read as read_inputs};
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
 pub(crate) use manager::{
-    Manager, OpenManager, Start as SetupStart, Unstartable, open as open_manager,
-    open_manager_entity, saved_setups, setup_done, setup_started, start_saved_setup,
-    stop_saved_setup,
+    Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
+    open as open_manager, open_manager_entity, saved_setups, setup_at_work, setup_done,
+    start_saved_setup, stop_saved_setup,
 };
 pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{

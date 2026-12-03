@@ -10,7 +10,7 @@ use super::super::account_card::{Presence, Status};
 use crate::{accounts::AccountId, setups::Setup};
 
 #[derive(Default)]
-pub(super) struct Runs(HashMap<String, Instant>);
+pub(crate) struct Runs(HashMap<String, Instant>);
 
 impl Global for Runs {}
 

@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -10,7 +9,7 @@ use gpui::{
 };
 use hyper::body::Bytes;
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     API, Remote, Request,
@@ -18,10 +17,10 @@ use super::{
     setups,
 };
 use crate::{
-    accounts::{AccountId, Accounts},
+    accounts::Accounts,
     ruffle_view::{
         self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
-        SessionsChanged, Summary, Tab, Updated,
+        SessionsChanged, SetupRuns, Summary, Tab, Updated,
     },
     setups::Setup,
 };
@@ -54,6 +53,7 @@ struct Projector {
     last: Option<(Vec<Row>, Vec<setups::Row>)>,
     clock: Clock,
     setups: Vec<Setup>,
+    loading: Option<Vec<oneshot::Sender<()>>>,
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 2]>,
     manager: Option<(EntityId, Subscription)>,
@@ -61,6 +61,7 @@ struct Projector {
     _saved: Task<()>,
     _new_clients: Subscription,
     _new_managers: Subscription,
+    _runs: Subscription,
     _names: Subscription,
 }
 
@@ -76,13 +77,18 @@ pub(super) fn handle(request: Request, cx: &mut App) {
     match request {
         Request::Paired => super::changed(cx),
         Request::Attach(reply) => {
-            let attached = with_watching(cx, |watching, cx| {
+            let ready = with_watching(cx, |watching, cx| {
                 watching.viewers += 1;
-                if watching.projector.is_none() {
-                    watching.projector = Some(Projector::new(cx));
+                let projector = watching.projector.get_or_insert_with(|| Projector::new(cx));
+                match &mut projector.loading {
+                    Some(waiting) => {
+                        waiting.push(reply);
+                        None
+                    }
+                    None => Some(reply),
                 }
             });
-            if attached.is_some() {
+            if let Some(Some(reply)) = ready {
                 flush(cx);
                 let _ = reply.send(());
             }
@@ -171,21 +177,14 @@ fn flush(cx: &mut App) {
     };
     let tabs = ruffle_view::tabs(cx);
     let clients = ruffle_view::clients(cx);
-    let mut running = HashMap::new();
     let rows: Vec<Row> = tabs
         .iter()
         .map(|tab| {
             let view = tab.view.read(cx);
-            let summary = view.summary(cx);
-            if let (Some(account), Some(script)) = (view.account_id(), &summary.script)
-                && script.running()
-            {
-                running.insert(account, script.entry.clone());
-            }
             row(
                 format!("{instance}-{}", view.tab_id().number()),
                 (tab.setup.clone(), tab.title.clone()),
-                summary,
+                view.summary(cx),
                 view.queued(),
                 (view.control_revision(), commands::actions(view)),
                 &clock,
@@ -208,7 +207,7 @@ fn flush(cx: &mut App) {
     let setups = cx
         .try_global::<Watching>()
         .and_then(|watching| watching.projector.as_ref())
-        .map(|projector| setup_rows(&projector.setups, &running, &clock, cx))
+        .map(|projector| setups::rows(&projector.setups, cx))
         .unwrap_or_default();
     with_watching(cx, |watching, cx| {
         let Some(projector) = watching.projector.as_mut() else {
@@ -233,15 +232,6 @@ fn flush(cx: &mut App) {
     });
 }
 
-fn setup_rows(
-    setups: &[Setup],
-    running: &HashMap<AccountId, PathBuf>,
-    clock: &Clock,
-    cx: &App,
-) -> Vec<setups::Row> {
-    setups::rows(setups, running, |at| clock.unix_ms(at), cx)
-}
-
 impl Projector {
     fn new(cx: &mut App) -> Self {
         let path = cx
@@ -252,25 +242,30 @@ impl Projector {
             last: None,
             clock: Clock::now(),
             setups: Vec::new(),
+            loading: Some(Vec::new()),
             clients: HashMap::new(),
             views: HashMap::new(),
             manager: None,
             flush: None,
             _saved: cx.spawn(async move |cx| {
-                let Some(accounts) = read.await else {
-                    return;
-                };
+                let accounts = read.await;
                 cx.update(|cx| {
-                    with_watching(cx, |watching, _| {
-                        if let Some(projector) = &mut watching.projector {
+                    let waiting = with_watching(cx, |watching, _| {
+                        let projector = watching.projector.as_mut()?;
+                        if let Some(accounts) = accounts {
                             projector.setups = accounts.setups().to_vec();
                         }
+                        projector.loading.take()
                     });
-                    mark(cx);
+                    flush(cx);
+                    for reply in waiting.flatten().into_iter().flatten() {
+                        let _ = reply.send(());
+                    }
                 });
             }),
             _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
             _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
+            _runs: cx.observe_global::<SetupRuns>(mark),
             _names: cx.observe_global::<ScriptNames>(mark),
         }
     }
@@ -469,6 +464,43 @@ mod tests {
 
     use super::*;
     use crate::ruffle_view::{Character, Place, ScriptState};
+
+    #[gpui::test]
+    fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = crate::storyboard::scratch("remote-first-snapshot");
+        std::fs::write(
+            folder.join("accounts.json"),
+            serde_json::to_vec(&json!({
+                "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
+                "setups": [{ "name": "Daily", "members": [{ "username": "main" }] }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            super::super::fake(&folder, &[], Some(super::super::Reach::Checking), None, cx)
+        });
+        let (reply, mut replied) = oneshot::channel();
+        let mut heard = |cx: &mut gpui::TestAppContext| {
+            replied.try_recv().ok()?;
+            let snapshot: serde_json::Value = cx.update(|cx| {
+                serde_json::from_slice(&cx.global::<Watching>().snapshots.borrow()).unwrap()
+            });
+            Some(snapshot["setups"].clone())
+        };
+        cx.update(|cx| handle(Request::Attach(reply), cx));
+        let first = heard(cx).or_else(|| {
+            cx.run_until_parked();
+            heard(cx)
+        });
+
+        assert_eq!(
+            first,
+            Some(json!([{ "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
+        );
+    }
 
     #[test]
     fn a_row_sends_only_what_the_tab_has_and_never_error_text() {
