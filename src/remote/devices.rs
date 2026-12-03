@@ -154,6 +154,17 @@ impl Devices {
             .is_some_and(|pending| pending.digest == digest(grant))
     }
 
+    pub(crate) fn cancel_grant_except(&self, kept: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.origin != kept)
+        {
+            state.grant = None;
+        }
+    }
+
     pub(crate) fn cancel_grant(&self) {
         self.state.lock().unwrap().grant = None;
     }
