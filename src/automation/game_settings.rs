@@ -119,6 +119,7 @@ pub(crate) struct Presentation {
     pub(crate) online: bool,
     pub(crate) unfocused_tab: bool,
     pub(crate) occluded_window: bool,
+    pub(crate) headless: bool,
 }
 
 impl Presentation {
@@ -201,7 +202,6 @@ pub(crate) async fn run(
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
     mut presentation: watch::Receiver<Presentation>,
-    headless: bool,
     present: impl Fn(bool, Option<u32>),
 ) {
     let mut desired = settings.borrow_and_update().clone();
@@ -215,7 +215,7 @@ pub(crate) async fn run(
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         let display = *presentation.borrow_and_update();
-        let minimal = display.online && (headless || desired.rendering.minimal());
+        let minimal = display.online && (display.headless || desired.rendering.minimal());
         if frame_rate_requests.has_changed().unwrap_or(false) {
             request = *frame_rate_requests.borrow_and_update();
         }
@@ -454,7 +454,6 @@ mod tests {
             reports,
             requested,
             presentation,
-            false,
             move |_, fps| {
                 if let Some(fps) = fps {
                     applied.send_if_modified(|current| current.replace(fps) != Some(fps));
@@ -476,13 +475,12 @@ mod tests {
     type Automation = crate::automation::settings::Automation;
 
     fn frame_rates(ready: impl Fn() -> bool + 'static) -> (Sent, Automation) {
-        frame_rates_with(ready, Rc::default(), false)
+        frame_rates_with(ready, Rc::default())
     }
 
     fn frame_rates_with(
         ready: impl Fn() -> bool + 'static,
         unsampled: Rc<Cell<Option<u32>>>,
-        headless: bool,
     ) -> (Sent, Automation) {
         let sent = Sent::default();
         let log = sent.clone();
@@ -507,7 +505,6 @@ mod tests {
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_presentation(),
-            headless,
             move |_, fps| {
                 if let Some(fps) = fps {
                     stage.settle_frame_rate(fps);
@@ -812,7 +809,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let unsampled = Rc::new(Cell::new(None));
-                let (sent, automation) = frame_rates_with(|| true, unsampled.clone(), false);
+                let (sent, automation) = frame_rates_with(|| true, unsampled.clone());
                 automation.observe_frame_rate(30.0);
                 tokio::task::yield_now().await;
                 unsampled.set(Some(48));
@@ -915,7 +912,8 @@ mod tests {
     async fn a_headless_tab_holds_two_fps_once_the_world_is_ready() {
         LocalSet::new()
             .run_until(async {
-                let (sent, automation) = frame_rates_with(|| true, Rc::default(), true);
+                let (sent, automation) = frame_rates(|| true);
+                automation.set_headless(true);
                 automation.set_online(false);
                 automation.observe_frame_rate(24.0);
                 ticks(1).await;
@@ -923,6 +921,11 @@ mod tests {
                 automation.set_online(true);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(2.0)]);
+                automation.observe_frame_rate(2.0);
+                assert_eq!(automation.set_frame_rate(30), Some(2));
+                ticks(1).await;
+                assert!(drain(&sent).is_empty(), "a headless tab took a new rate");
+                assert_eq!(automation.frame_rate(), Some(2));
             })
             .await;
     }

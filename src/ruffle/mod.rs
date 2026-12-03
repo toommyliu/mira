@@ -497,7 +497,6 @@ fn run(
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_presentation(),
-            preferences.null_renderer,
             {
                 let automation = automation.clone();
                 let minimal = minimal.clone();

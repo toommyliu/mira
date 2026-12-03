@@ -198,6 +198,7 @@ impl RuffleView {
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
+        automation.set_headless(preferences.null_renderer);
         let session = Runtime::spawn(
             native.surface(),
             preferences,
