@@ -463,8 +463,10 @@ impl RuffleView {
                     this.start_script(Launch { entry, inputs }, cx);
                 }
             }
-            InputsEvent::Closed => {
-                this.script.drop_ready_run();
+            InputsEvent::Closed { declined } => {
+                if *declined && this.script.entry() == Some(view.read(cx).script()) {
+                    this.script.drop_ready_run();
+                }
                 this.changed(cx);
             }
         });

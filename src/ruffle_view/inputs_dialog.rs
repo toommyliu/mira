@@ -49,7 +49,7 @@ pub(super) fn preflight(read: &Read, saved: &Supplied) -> Preflight {
 
 pub(super) enum InputsEvent {
     Start(Values),
-    Closed,
+    Closed { declined: bool },
 }
 
 impl EventEmitter<InputsEvent> for InputsDialog {}
@@ -133,20 +133,24 @@ impl InputsDialog {
                 let Some(values) = self.form.read(cx).ready_values(cx) else {
                     return;
                 };
-                self.close(cx);
+                self.hide(false, cx);
                 cx.emit(InputsEvent::Start(values));
             }
-            Purpose::Fill | Purpose::Edit => self.close(cx),
+            Purpose::Fill | Purpose::Edit => self.hide(false, cx),
         }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.hide(self.purpose == Purpose::Start, cx);
+    }
+
+    fn hide(&mut self, declined: bool, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         self.open = false;
         self.reveal = None;
-        cx.emit(InputsEvent::Closed);
+        cx.emit(InputsEvent::Closed { declined });
         cx.notify();
     }
 
@@ -338,7 +342,8 @@ mod tests {
                         *ran.borrow_mut() = Some(values.clone());
                         "start"
                     }
-                    InputsEvent::Closed => "closed",
+                    InputsEvent::Closed { declined: true } => "declined",
+                    InputsEvent::Closed { declined: false } => "closed",
                 })
             });
             Host {
@@ -748,6 +753,15 @@ mod tests {
             cx.update(|_, cx| script_inputs::values(&script, cx).unwrap()),
             values(json!({ "kills": 7, "monster": "Frogzard" }))
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_on_a_start_declines_it_and_start_does_not(cx: &mut TestAppContext) {
+        let folder = scratch("declined");
+        let (cx, host, _) = host(cx, &folder, HUNT, Purpose::Start);
+        press(cx, "escape");
+        assert_eq!(state(&host, cx), (false, vec!["declined"]));
         fs::remove_dir_all(folder).unwrap();
     }
 
