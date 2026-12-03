@@ -60,8 +60,6 @@ enum Owner {
 }
 
 struct Running {
-    snapshots: watch::Sender<Bytes>,
-    watching: tabs::Watching,
     _server: server::Handle,
     _requests: Task<()>,
 }
@@ -69,9 +67,9 @@ struct Running {
 pub(crate) struct Remote {
     owner: Owner,
     instance: Arc<str>,
-    revision: u64,
     running: Option<Running>,
     failure: Option<SharedString>,
+    unsaved: Option<SharedString>,
 }
 
 impl Global for Remote {}
@@ -82,9 +80,9 @@ pub(crate) fn init(data: PathBuf, cx: &mut App) {
     cx.set_global(Remote {
         owner: Owner::Loading,
         instance: hex::encode(random).into(),
-        revision: 0,
         running: None,
         failure: None,
+        unsaved: None,
     });
     let opened = cx.background_spawn(async move { open(&data) });
     cx.spawn(async move |cx| {
@@ -135,6 +133,7 @@ pub(crate) fn sync(cx: &mut App) {
             if let Owner::Ready { devices, .. } = &remote.owner {
                 devices.cancel_grant();
             }
+            cx.remove_global::<tabs::Watching>();
         }
         (false, false) => remote.failure = None,
         (true, true) => {}
@@ -188,11 +187,10 @@ fn start(cx: &mut App) {
             cx.update(|cx| tabs::handle(request, cx));
         }
     });
+    cx.set_global(tabs::Watching::new(snapshots));
     let remote = cx.global_mut::<Remote>();
     remote.failure = None;
     remote.running = Some(Running {
-        snapshots,
-        watching: tabs::Watching::default(),
         _server: server,
         _requests: task,
     });
@@ -232,28 +230,51 @@ pub(crate) fn pair_link(role: Role, cx: &App) -> Option<String> {
     Some(format!("{LOOPBACK}/pair#{grant}"))
 }
 
+pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
+    cx.try_global::<Remote>()?.unsaved.clone()
+}
+
 pub(crate) fn revoke(device: Option<DeviceId>, cx: &mut App) {
     let Some(devices) = devices(cx) else {
         return;
     };
-    let saved = cx.background_spawn(async move {
-        match &device {
-            Some(device) => devices.revoke(device),
-            None => devices.revoke_all(),
-        }
-        devices.persist()
-    });
+    match &device {
+        Some(device) => devices.revoke(device),
+        None => devices.revoke_all(),
+    }
+    save(devices, cx);
+}
+
+pub(crate) fn save_devices(cx: &mut App) {
+    if let Some(devices) = devices(cx) {
+        save(devices, cx);
+    }
+}
+
+fn save(devices: Arc<Devices>, cx: &mut App) {
+    let saved = cx.background_spawn(async move { devices.persist() });
     cx.spawn(async move |cx| {
-        if let Err(error) = saved.await {
-            tracing::error!(%error, "couldn't save the revoked devices");
-        }
-        cx.update(changed);
+        let unsaved = saved.await.err().map(|error| {
+            tracing::error!(%error, "couldn't save the paired devices");
+            SharedString::from(error.to_string())
+        });
+        cx.update(|cx| saved_devices(unsaved, cx));
     })
     .detach();
 }
 
+fn saved_devices(unsaved: Option<SharedString>, cx: &mut App) {
+    cx.global_mut::<Remote>().unsaved = unsaved;
+}
+
 #[cfg(test)]
-pub(crate) fn fake(folder: &std::path::Path, paired: &[(&str, u64)], on: bool, cx: &mut App) {
+pub(crate) fn fake(
+    folder: &std::path::Path,
+    paired: &[(&str, u64)],
+    on: bool,
+    unsaved: Option<&str>,
+    cx: &mut App,
+) {
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), now()).unwrap());
     for (label, days) in paired {
         let used = now() - days * 24 * 60 * 60;
@@ -267,6 +288,7 @@ pub(crate) fn fake(folder: &std::path::Path, paired: &[(&str, u64)], on: bool, c
         listener.set_nonblocking(true).unwrap();
         let snapshots = watch::Sender::new(Bytes::new());
         let (requests, _) = async_channel::unbounded();
+        cx.set_global(tabs::Watching::new(snapshots.clone()));
         Running {
             _server: server::spawn(
                 listener,
@@ -278,8 +300,6 @@ pub(crate) fn fake(folder: &std::path::Path, paired: &[(&str, u64)], on: bool, c
                 },
             )
             .unwrap(),
-            snapshots,
-            watching: tabs::Watching::default(),
             _requests: Task::ready(()),
         }
     });
@@ -290,8 +310,48 @@ pub(crate) fn fake(folder: &std::path::Path, paired: &[(&str, u64)], on: bool, c
             _lock: lock,
         },
         instance: "test".into(),
-        revision: 0,
         running,
         failure: None,
+        unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_revocation_that_cannot_be_saved_says_so_until_it_is_saved(cx: &mut gpui::TestAppContext) {
+        let folder = crate::storyboard::scratch("remote-unsaved-revocation");
+        cx.update(|cx| fake(&folder, &[("Safari on Mac", 0)], false, None, cx));
+        cx.update(|cx| devices(cx).unwrap().persist().unwrap());
+        let writable = |on: bool| {
+            std::fs::set_permissions(
+                &folder,
+                Permissions::from_mode(if on { 0o755 } else { 0o555 }),
+            )
+            .unwrap();
+        };
+        let saved = || {
+            Devices::load(folder.join("remote-devices.json"), now())
+                .unwrap()
+                .list(now())
+                .len()
+        };
+
+        writable(false);
+        cx.update(|cx| revoke(None, cx));
+        cx.run_until_parked();
+        writable(true);
+        assert!(cx.update(|cx| paired(cx).is_empty()));
+        assert!(cx.update(|cx| unsaved(cx)).is_some());
+        assert_eq!(saved(), 1);
+
+        cx.update(save_devices);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| unsaved(cx)), None);
+        assert_eq!(saved(), 0);
+    }
 }

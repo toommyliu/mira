@@ -882,18 +882,33 @@ fn remote_access_section(on: bool, cx: &App) -> Section {
 
 fn paired_devices_section(cx: &App) -> Option<Section> {
     let devices = remote::paired(cx);
-    if devices.is_empty() {
+    let unsaved = remote::unsaved(cx);
+    if devices.is_empty() && unsaved.is_none() {
         return None;
     }
     let now = remote::now();
     let mut section = Section::titled("Paired devices");
-    section.header_end = Some(
-        Button::new("revoke-all-devices", "Revoke all")
-            .size(Size::Small)
-            .variant(ButtonVariant::Ghost)
-            .on_click(|_, _, cx| remote::revoke(None, cx))
-            .into_any_element(),
-    );
+    if !devices.is_empty() {
+        section.header_end = Some(
+            Button::new("revoke-all-devices", "Revoke all")
+                .size(Size::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_click(|_, _, cx| remote::revoke(None, cx))
+                .into_any_element(),
+        );
+    }
+    if let Some(problem) = unsaved {
+        section = section.row(Row {
+            label: "Couldn't save devices".into(),
+            description: Some(
+                format!("Revoked devices stay signed out until Mira quits. {problem}").into(),
+            ),
+            control: Button::new("save-devices", "Try again")
+                .size(Size::Small)
+                .on_click(|_, _, cx| remote::save_devices(cx))
+                .into_any_element(),
+        });
+    }
     for (index, device) in devices.into_iter().enumerate() {
         let role = match device.role {
             remote::Role::View => "View",
@@ -2206,12 +2221,18 @@ mod tests {
 
     #[test]
     fn snapshot_settings_remote_access() {
-        for (name, on, paired) in [
-            ("settings-remote-access-off", false, &[][..]),
+        for (name, on, paired, unsaved) in [
+            (
+                "settings-remote-access-off",
+                false,
+                &[][..],
+                Some("Permission denied (os error 13)"),
+            ),
             (
                 "settings-remote-access",
                 true,
                 &[("Safari on Mac", 0), ("Chrome on Mac", 3)][..],
+                None,
             ),
         ] {
             let dir = crate::storyboard::scratch(name);
@@ -2230,7 +2251,7 @@ mod tests {
                     dir.join("token"),
                     cx,
                 );
-                remote::fake(&dir, paired, on, cx);
+                remote::fake(&dir, paired, on, unsaved, cx);
                 cx.new(SettingsWindow::new)
             });
         }

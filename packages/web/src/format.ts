@@ -60,6 +60,12 @@ export function script(row: Row, now: number): string | null {
   }
 }
 
+export function queue(row: Row): string | null {
+  if (row.queue === undefined) return null;
+  const queued = `${row.queue.waiting} queued`;
+  return row.queue.paused === true ? `${queued}, paused` : queued;
+}
+
 export function tone(row: Row): Tone {
   if (row.login === "failed" || row.login === "broken" || row.login === "disconnected") {
     return "danger";

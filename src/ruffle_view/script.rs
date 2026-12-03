@@ -683,6 +683,10 @@ impl RuffleView {
         })
     }
 
+    pub(crate) fn queued(&self) -> (usize, bool) {
+        (self.queue.ahead(), self.queue.playing())
+    }
+
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         edit(&mut self.queue);
         self.run_queued(cx);
