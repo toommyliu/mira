@@ -1,4 +1,4 @@
-import type { Row } from "./api.ts";
+import type { Row, Setup, StartMode } from "./api.ts";
 
 export type Tone = "neutral" | "good" | "warning" | "danger";
 
@@ -94,4 +94,26 @@ export function clock(at: number): string {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+export function startLabel(setup: Setup): { verb: string; mode: StartMode } | null {
+  if (setup.script === undefined) return null;
+  if (setup.members > 0 && setup.done >= setup.members)
+    return { verb: "Start again", mode: "fresh" };
+  if (setup.done > 0) return { verb: "Continue", mode: "continue" };
+  return { verb: "Start", mode: "continue" };
+}
+
+export function progress(setup: Setup): string {
+  const parts = [
+    setup.script ?? "No script",
+    `${setup.running} of ${setup.members} running`,
+    setup.done > 0 ? `${setup.done} done` : null,
+  ];
+  return parts.filter((part) => part !== null).join(" · ");
+}
+
+export function names(list: readonly string[]): string {
+  if (list.length <= 1) return list.join("");
+  return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }

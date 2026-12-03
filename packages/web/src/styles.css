@@ -96,13 +96,15 @@ ol {
   background: color-mix(in srgb, var(--destructive) 90%, var(--background));
 }
 
-[data-slot="button"].primary {
+[data-slot="button"].primary,
+[data-slot="alert-dialog-close"].primary {
   border-color: transparent;
   background: var(--primary);
   color: var(--primary-foreground);
 }
 
-[data-slot="button"].primary:hover {
+[data-slot="button"].primary:hover,
+[data-slot="alert-dialog-close"].primary:hover {
   background: color-mix(in srgb, var(--primary) 90%, var(--background));
 }
 
@@ -219,6 +221,39 @@ ol {
 .empty {
   padding: 16px;
   color: var(--muted-foreground);
+}
+
+.section-title {
+  padding: 8px 12px 4px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.setup-list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0 4px 4px;
+  list-style: none;
+}
+
+.setup {
+  display: grid;
+  align-content: center;
+  min-height: max(var(--touch), 44px);
+  padding: 4px 8px;
+}
+
+.setup-controls .actions {
+  margin-top: 4px;
+}
+
+.setup-controls .note {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
 }
 
 .tabs {

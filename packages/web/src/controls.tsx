@@ -26,7 +26,20 @@ import {
 } from "@ui-sdk/solid/dialog";
 import { For, Show, createSignal, onCleanup } from "solid-js";
 
-import { type Action, type Row, type Script, type Sent, command, scripts } from "./api.ts";
+import {
+  type Action,
+  type Row,
+  type Script,
+  type Sent,
+  type Setup,
+  type SetupOrder,
+  type SetupSent,
+  type StartMode,
+  command,
+  scripts,
+  setupCommand,
+} from "./api.ts";
+import { names, startLabel } from "./format.ts";
 
 function report(sent: Sent, action: Action): string | null {
   switch (sent) {
@@ -264,5 +277,127 @@ function Picker(props: {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function setupReport(sent: SetupSent): string {
+  switch (sent.kind) {
+    case "sent":
+    case "signedOut":
+    case "conflicts":
+      return "";
+    case "viewOnly":
+      return "This browser can only watch. Pair it again with Control access to use controls.";
+    case "gone":
+      return "This setup was renamed or deleted.";
+    case "script":
+      return "This setup has no script. Choose one in Mira's Manager.";
+    case "inputs":
+      return "Saved script inputs couldn't be read. Open Scripts in Mira to recover them.";
+    case "window":
+      return "Mira couldn't open a game window for some accounts.";
+    case "accounts":
+      return "Mira couldn't read its saved setups.";
+    case "failed":
+      return "Mira didn't answer. Try again.";
+  }
+}
+
+export function SetupControls(props: {
+  setup: Setup;
+  token: string;
+  onSignedOut: (token: string) => void;
+}) {
+  const [note, setNote] = createSignal("");
+  const [asking, setAsking] = createSignal<{ names: readonly string[]; mode: StartMode } | null>(
+    null,
+  );
+  let fade: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(fade));
+  const send = async (order: SetupOrder) => {
+    const token = props.token;
+    const sent = await setupCommand(token, props.setup.name, order);
+    if (sent.kind === "signedOut") props.onSignedOut(token);
+    if (sent.kind === "conflicts" && order.action === "start") {
+      setAsking({ names: sent.names, mode: order.mode });
+    }
+    clearTimeout(fade);
+    setNote(setupReport(sent));
+    fade = setTimeout(() => setNote(""), NOTE_MS);
+  };
+  const one = () => asking()?.names.length === 1;
+  return (
+    <div class="setup-controls">
+      <div class="actions">
+        <Show when={startLabel(props.setup)}>
+          {(label) => (
+            <Button onClick={() => send({ action: "start", mode: label().mode })}>
+              {label().verb}
+            </Button>
+          )}
+        </Show>
+        <Show when={props.setup.started !== undefined}>
+          <AlertDialog>
+            <AlertDialogTrigger>Stop</AlertDialogTrigger>
+            <AlertDialogBackdrop />
+            <AlertDialogContent class="confirm">
+              <AlertDialogTitle>Stop {props.setup.name}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This stops {props.setup.script ?? "its script"} on every account in the setup,
+                including ones waiting to start. The accounts stay logged in.
+              </AlertDialogDescription>
+              <div class="dialog-actions">
+                <AlertDialogClose>Cancel</AlertDialogClose>
+                <AlertDialogClose
+                  value="confirm"
+                  class="danger"
+                  action={() => send({ action: "stop" })}
+                >
+                  Stop
+                </AlertDialogClose>
+              </div>
+            </AlertDialogContent>
+          </AlertDialog>
+        </Show>
+      </div>
+      <AlertDialog
+        open={asking() !== null}
+        onOpenChange={(open) => {
+          if (!open) setAsking(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent class="confirm">
+          <AlertDialogTitle>Start {props.setup.name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {one()
+              ? `${names(asking()?.names ?? [])} is already running another script.`
+              : `${names(asking()?.names ?? [])} are already running other scripts.`}
+          </AlertDialogDescription>
+          <div class="dialog-actions">
+            <AlertDialogClose>Cancel</AlertDialogClose>
+            <AlertDialogClose
+              action={() =>
+                send({ action: "start", mode: asking()?.mode ?? "continue", conflicts: "skip" })
+              }
+            >
+              {one() ? "Leave it running" : "Leave them running"}
+            </AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              class="primary"
+              action={() =>
+                send({ action: "start", mode: asking()?.mode ?? "continue", conflicts: "replace" })
+              }
+            >
+              {one() ? "Replace script" : "Replace scripts"}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+      <p class="note" role="status">
+        {note()}
+      </p>
+    </div>
   );
 }

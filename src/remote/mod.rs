@@ -3,6 +3,7 @@ mod catalog;
 mod commands;
 mod devices;
 mod server;
+mod setups;
 mod tabs;
 mod tailscale;
 
@@ -52,6 +53,10 @@ enum Request {
         reply: oneshot::Sender<Result<(), commands::Refusal>>,
     },
     Scripts(oneshot::Sender<Arc<catalog::Listing>>),
+    Setup {
+        command: setups::Command,
+        reply: setups::Reply,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +95,7 @@ pub(crate) struct Remote {
     owner: Owner,
     instance: Arc<str>,
     scripts: PathBuf,
+    accounts: PathBuf,
     running: Option<Running>,
     failure: Option<SharedString>,
     saves: u64,
@@ -98,13 +104,14 @@ pub(crate) struct Remote {
 
 impl Global for Remote {}
 
-pub(crate) fn init(data: PathBuf, scripts: PathBuf, cx: &mut App) {
+pub(crate) fn init(data: PathBuf, scripts: PathBuf, accounts: PathBuf, cx: &mut App) {
     let mut random = [0; 4];
     getrandom::getrandom(&mut random).expect("the system random source works");
     cx.set_global(Remote {
         owner: Owner::Loading,
         instance: hex::encode(random).into(),
         scripts,
+        accounts,
         running: None,
         failure: None,
         saves: 0,
@@ -504,6 +511,7 @@ pub(crate) fn fake(
         },
         instance: "test".into(),
         scripts: folder.join("scripts"),
+        accounts: folder.join("accounts.json"),
         running,
         failure: None,
         saves: 0,

@@ -23,14 +23,16 @@ import {
   type LogEvent,
   type Row,
   type Session,
+  type Setup,
   type Snapshot,
   pair,
   savedSession,
 } from "./api.ts";
-import { character, clock, login, place, queue, script, tone } from "./format.ts";
+import { character, clock, login, place, progress, queue, script, tone } from "./format.ts";
 import { follow } from "./stream.ts";
 
 const Controls = lazy(() => import("./controls.tsx"), { export: "Controls" });
+const SetupControls = lazy(() => import("./controls.tsx"), { export: "SetupControls" });
 
 const KEEP_LINES = 500;
 
@@ -181,6 +183,7 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
   const now = useNow(visible);
   let list: HTMLElement | undefined;
   let listScroll = 0;
+  const controlling = () => props.session.role === "control" && !outdated();
 
   createEffect(
     () => ({ token: props.session.token, tab: selected(), visible: visible() }),
@@ -246,33 +249,62 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
         <section class="list" ref={(element) => (list = element)}>
           <Show when={snapshot()} fallback={<p class="empty">Connecting to Mira…</p>}>
             {(current) => (
-              <Show
-                when={current().tabs.length > 0}
-                fallback={<p class="empty">No tabs are open in Mira.</p>}
-              >
-                <Listbox
-                  aria-label="Tabs"
-                  class="tabs"
-                  value={selected()}
-                  onValueChange={(value) => open(value)}
+              <>
+                <Show when={(current().setups?.length ?? 0) > 0}>
+                  <section class="setups" aria-labelledby="setups-title">
+                    <h2 class="section-title" id="setups-title">
+                      Setups
+                    </h2>
+                    <ul class="setup-list">
+                      <For each={current().setups ?? []} keyed={(setup: Setup) => setup.name}>
+                        {(setup) => (
+                          <li class="setup">
+                            <span class="tab-title">{setup().name}</span>
+                            <span class="tab-meta">{progress(setup())}</span>
+                            <Show when={controlling()}>
+                              <Loading fallback={null}>
+                                <SetupControls
+                                  setup={setup()}
+                                  token={props.session.token}
+                                  onSignedOut={props.onSignedOut}
+                                />
+                              </Loading>
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                  <h2 class="section-title">Tabs</h2>
+                </Show>
+                <Show
+                  when={current().tabs.length > 0}
+                  fallback={<p class="empty">No tabs are open in Mira.</p>}
                 >
-                  <For each={current().tabs} keyed={(tab: Row) => tab.id}>
-                    {(tab) => (
-                      <ListboxItem value={tab().id} label={tab().title} class="tab">
-                        <span class="dot" data-tone={tone(tab())} aria-hidden="true" />
-                        <span class="tab-text">
-                          <span class="tab-title">{tab().title}</span>
-                          <span class="tab-meta">
-                            {[tab().setup, login(tab()), script(tab(), now()), queue(tab())]
-                              .filter((part) => part !== undefined && part !== null)
-                              .join(" · ")}
+                  <Listbox
+                    aria-label="Tabs"
+                    class="tabs"
+                    value={selected()}
+                    onValueChange={(value) => open(value)}
+                  >
+                    <For each={current().tabs} keyed={(tab: Row) => tab.id}>
+                      {(tab) => (
+                        <ListboxItem value={tab().id} label={tab().title} class="tab">
+                          <span class="dot" data-tone={tone(tab())} aria-hidden="true" />
+                          <span class="tab-text">
+                            <span class="tab-title">{tab().title}</span>
+                            <span class="tab-meta">
+                              {[tab().setup, login(tab()), script(tab(), now()), queue(tab())]
+                                .filter((part) => part !== undefined && part !== null)
+                                .join(" · ")}
+                            </span>
                           </span>
-                        </span>
-                      </ListboxItem>
-                    )}
-                  </For>
-                </Listbox>
-              </Show>
+                        </ListboxItem>
+                      )}
+                    </For>
+                  </Listbox>
+                </Show>
+              </>
             )}
           </Show>
         </section>
@@ -303,7 +335,7 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
                 closed={logClosed()}
                 onBack={back}
                 controls={
-                  props.session.role === "control" && !outdated() ? (
+                  controlling() ? (
                     <Loading fallback={null}>
                       <Controls
                         row={row()}

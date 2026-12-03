@@ -10,7 +10,7 @@ use std::{
 use flate2::write::GzDecoder;
 
 use super::*;
-use crate::remote::{catalog, devices::Role};
+use crate::remote::{catalog, devices::Role, setups};
 
 const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
 
@@ -53,6 +53,9 @@ fn answer(request: Request) {
             let _ = reply.send(Err(Refusal::Gone));
         }
         Request::Scripts(_) => {}
+        Request::Setup { reply, .. } => {
+            let _ = reply.send(Err(setups::Refusal::Gone));
+        }
         Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
     }
 }
@@ -544,6 +547,88 @@ impl Stream {
                 .unwrap_or_else(|| panic!("the stream ended before {wanted:?}"));
         }
     }
+}
+
+#[test]
+fn only_a_control_device_starts_or_stops_a_setup_and_hears_why_one_did_not_start() {
+    let harness = harness_with(|request, _| match request {
+        Request::Setup { command, reply } => {
+            let _ = reply.send(match (command.setup.as_str(), command.order) {
+                ("Daily", _) => Ok(()),
+                (
+                    "Farm",
+                    setups::Order::Start {
+                        conflicts: None, ..
+                    },
+                ) => Err(setups::Refusal::Conflicts(vec!["Main".into()])),
+                ("Farm", _) => Ok(()),
+                ("Empty", _) => Err(setups::Refusal::NoScript),
+                ("Locked", _) => Err(setups::Refusal::Inputs),
+                _ => Err(setups::Refusal::Gone),
+            });
+        }
+        request => answer(request),
+    });
+    let viewer = pair(&harness);
+    let controller = pair_on(&harness, HOST, LOOPBACK, Role::Control);
+    let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
+        send(
+            harness.port,
+            "POST",
+            path,
+            &[
+                ("Authorization", bearer),
+                ("Origin", origin),
+                ("Content-Type", "application/json"),
+            ],
+            body,
+        )
+    };
+    let start = |body: &str| send_as("/api/v1/setups/start", &controller, LOOPBACK, body);
+    let stop = |body: &str| send_as("/api/v1/setups/stop", &controller, LOOPBACK, body);
+    let daily = r#"{"setup":"Daily","mode":"continue"}"#;
+
+    assert_eq!(
+        send_as("/api/v1/setups/start", &viewer, LOOPBACK, daily).status,
+        403
+    );
+    assert_eq!(
+        send_as(
+            "/api/v1/setups/start",
+            &controller,
+            "https://evil.test",
+            daily
+        )
+        .status,
+        403
+    );
+    assert_eq!(
+        send_as("/api/v1/setups/start", "Bearer forged", LOOPBACK, daily).status,
+        401
+    );
+    assert_eq!(start(r#"{"setup":"Daily"}"#).status, 400);
+    assert_eq!(stop(daily).status, 400);
+
+    assert_eq!(start(daily).status, 202);
+    let farm = start(r#"{"setup":"Farm","mode":"fresh"}"#);
+    assert_eq!(farm.status, 409);
+    assert_eq!(farm.body, br#"{"error":"conflicts","names":["Main"]}"#);
+    assert_eq!(
+        start(r#"{"setup":"Farm","mode":"fresh","conflicts":"skip"}"#).status,
+        202
+    );
+    let empty = start(r#"{"setup":"Empty","mode":"fresh"}"#);
+    assert_eq!(
+        (empty.status, empty.body),
+        (409, br#"{"error":"script"}"#.to_vec())
+    );
+    let locked = start(r#"{"setup":"Locked","mode":"fresh"}"#);
+    assert_eq!(
+        (locked.status, locked.body),
+        (422, br#"{"error":"inputs"}"#.to_vec())
+    );
+    assert_eq!(start(r#"{"setup":"Renamed","mode":"fresh"}"#).status, 404);
+    assert_eq!(stop(r#"{"setup":"Daily"}"#).status, 202);
 }
 
 #[test]

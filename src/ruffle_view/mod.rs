@@ -86,14 +86,18 @@ pub(crate) use game_bar::{
 };
 pub(crate) use inputs_form::{Read as InputsRead, read as read_inputs};
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
-pub(crate) use manager::{OpenManager, open as open_manager};
+pub(crate) use manager::{
+    Manager, OpenManager, Start as SetupStart, Unstartable, open as open_manager,
+    open_manager_entity, saved_setups, setup_done, setup_started, start_saved_setup,
+    stop_saved_setup,
+};
 pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 pub(crate) use script::needs_inputs;
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
-pub(crate) use script_names::Names as ScriptNames;
+pub(crate) use script_names::{Names as ScriptNames, name as script_name};
 #[cfg(any(test, feature = "storyboard"))]
 pub(crate) use scripts::board as scripts_board;
 pub(crate) use scripts::{LoadScript, OpenScripts, runnable_scripts};
