@@ -871,7 +871,10 @@ fn remote_access_section(
     let (reached, https) = match &reach {
         remote::Reach::Checking => ("Checking…".into(), false),
         remote::Reach::Connected(origin) => (
-            format!("Open {origin} on your other devices.").into(),
+            format!(
+                "Open {origin} on your other devices. Your tailnet policy can limit port 8443 to your own devices."
+            )
+            .into(),
             false,
         ),
         remote::Reach::Failed { problem, https } => (problem.clone(), *https),
@@ -2382,7 +2385,7 @@ mod tests {
             ("Chrome on Mac", remote::LOOPBACK, 3),
         ];
         let no_https = remote::Reach::Failed {
-            problem: "Turn on MagicDNS and HTTPS certificates for your tailnet.".into(),
+            problem: "Turn on MagicDNS and HTTPS certificates for your tailnet. Certificates list this Mac’s Tailscale name in public logs.".into(),
             https: true,
         };
         for (name, reach, paired, unsaved, pairing) in [
