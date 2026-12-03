@@ -1,5 +1,6 @@
 import { Button } from "@ui-sdk/solid/button";
 import { Listbox, ListboxItem } from "@ui-sdk/solid/listbox";
+import type { JSX } from "@solidjs/web";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import {
@@ -12,6 +13,8 @@ import {
   createMemo,
   createSignal,
   flush,
+  lazy,
+  Loading,
   onCleanup,
 } from "solid-js";
 
@@ -19,13 +22,16 @@ import {
   type Line,
   type LogEvent,
   type Row,
+  type Session,
   type Snapshot,
-  forgetToken,
+  forgetSession,
   pair,
-  savedToken,
+  savedSession,
 } from "./api.ts";
 import { character, clock, login, place, queue, script, tone } from "./format.ts";
 import { follow } from "./stream.ts";
+
+const Controls = lazy(() => import("./controls.tsx"), { export: "Controls" });
 
 const KEEP_LINES = 500;
 
@@ -39,7 +45,7 @@ function takeGrant(): string | null {
 }
 
 export function App() {
-  const [token, setToken] = createSignal(savedToken());
+  const [session, setSession] = createSignal(savedSession());
   const [grant, setGrant] = createSignal(takeGrant());
   const [notice, setNotice] = createSignal<string | null>(null);
   return (
@@ -50,7 +56,7 @@ export function App() {
             grant={grant()}
             onPaired={(paired) => {
               setGrant(null);
-              setToken(paired);
+              setSession(paired);
             }}
             onRefused={(why) => {
               setGrant(null);
@@ -59,13 +65,13 @@ export function App() {
           />
         )}
       </Match>
-      <Match when={token()}>
-        {(token) => (
+      <Match when={session()}>
+        {(session) => (
           <Dashboard
-            token={token()}
+            session={session()}
             onSignedOut={() => {
-              forgetToken();
-              setToken(null);
+              forgetSession();
+              setSession(null);
               setNotice("This browser was signed out.");
             }}
           />
@@ -79,7 +85,7 @@ export function App() {
 }
 
 const HOW_TO_PAIR =
-  "In Mira, open Settings → General → Remote access, turn on Web dashboard, then choose Pair a browser.";
+  "In Mira, open Settings → Remote access and turn on Web dashboard. Then press Pair… and open the link it shows.";
 
 function Unpaired(props: { notice: string | null }) {
   return (
@@ -93,7 +99,7 @@ function Unpaired(props: { notice: string | null }) {
 
 function Pair(props: {
   grant: string;
-  onPaired: (token: string) => void;
+  onPaired: (session: Session) => void;
   onRefused: (why: string) => void;
 }) {
   const [failed, setFailed] = createSignal(false);
@@ -101,7 +107,7 @@ function Pair(props: {
     const result = await pair(props.grant);
     switch (result.kind) {
       case "paired":
-        return props.onPaired(result.token);
+        return props.onPaired(result.session);
       case "expired":
         return props.onRefused("That link expired. Links work for 5 minutes.");
       case "refused":
@@ -158,7 +164,8 @@ function apply(items: readonly Item[], event: LogEvent): readonly Item[] {
   return next.length > KEEP_LINES ? next.slice(-KEEP_LINES) : next;
 }
 
-function Dashboard(props: { token: string; onSignedOut: () => void }) {
+function Dashboard(props: { session: Session; onSignedOut: () => void }) {
+  if (props.session.role === "control") void Controls.preload();
   const [snapshot, setSnapshot] = createSignal<Snapshot | null>(null);
   const [live, setLive] = createSignal(false);
   const [outdated, setOutdated] = createSignal(false);
@@ -171,7 +178,7 @@ function Dashboard(props: { token: string; onSignedOut: () => void }) {
   let listScroll = 0;
 
   createEffect(
-    () => ({ token: props.token, tab: selected(), visible: visible() }),
+    () => ({ token: props.session.token, tab: selected(), visible: visible() }),
     ({ token, tab, visible }) => {
       setItems([]);
       setLogClosed(false);
@@ -217,6 +224,9 @@ function Dashboard(props: { token: string; onSignedOut: () => void }) {
     <div class="app" data-view={selected() === null ? "list" : "detail"}>
       <header class="bar">
         <span class="brand">Mira</span>
+        <Show when={props.session.role === "view"}>
+          <span class="access">View only</span>
+        </Show>
         <span class="connection" data-live={live() ? "" : undefined}>
           {live() ? "Live" : snapshot() === null ? "Connecting…" : "Mira unreachable"}
         </span>
@@ -281,7 +291,24 @@ function Dashboard(props: { token: string; onSignedOut: () => void }) {
             }
           >
             {(row) => (
-              <Detail row={row()} now={now()} items={items()} closed={logClosed()} onBack={back} />
+              <Detail
+                row={row()}
+                now={now()}
+                items={items()}
+                closed={logClosed()}
+                onBack={back}
+                controls={
+                  props.session.role === "control" ? (
+                    <Loading fallback={null}>
+                      <Controls
+                        row={row()}
+                        token={props.session.token}
+                        onSignedOut={props.onSignedOut}
+                      />
+                    </Loading>
+                  ) : null
+                }
+              />
             )}
           </Show>
         </section>
@@ -296,6 +323,7 @@ function Detail(props: {
   items: readonly Item[];
   closed: boolean;
   onBack: () => void;
+  controls: JSX.Element;
 }) {
   let log: HTMLOListElement | undefined;
   let stick = true;
@@ -333,6 +361,7 @@ function Detail(props: {
           )}
         </For>
       </dl>
+      {props.controls}
       <h2 class="log-title">Script log</h2>
       <ol
         class="log"
