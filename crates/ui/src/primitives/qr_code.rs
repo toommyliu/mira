@@ -7,13 +7,13 @@ use gpui::{
 };
 
 const QUIET: usize = 4;
+const SIDE: f32 = 192.0;
 
 #[derive(Clone, IntoElement)]
 pub struct QrCode {
     label: SharedString,
     width: usize,
     dark: Rc<[bool]>,
-    side: Pixels,
 }
 
 impl QrCode {
@@ -27,13 +27,7 @@ impl QrCode {
                 .into_iter()
                 .map(|color| color == qrcode::Color::Dark)
                 .collect(),
-            side: px(192.0),
         })
-    }
-
-    pub fn side(mut self, side: Pixels) -> Self {
-        self.side = side;
-        self
     }
 }
 
@@ -41,7 +35,7 @@ impl RenderOnce for QrCode {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let modules = self.width + 2 * QUIET;
         let scale = window.scale_factor();
-        let module = (f32::from(self.side) * scale / modules as f32).floor() / scale;
+        let module = (SIDE * scale / modules as f32).floor() / scale;
         let (width, dark) = (self.width, self.dark);
         div()
             .id(self.label.clone())
