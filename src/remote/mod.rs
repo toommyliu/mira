@@ -369,6 +369,12 @@ pub(crate) struct Invite {
     grant: String,
 }
 
+impl Invite {
+    pub(crate) fn tailscale(&self) -> bool {
+        self.origin != LOOPBACK
+    }
+}
+
 pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
     let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
         Reach::Connected(origin) => origin.clone(),

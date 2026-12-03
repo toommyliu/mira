@@ -313,6 +313,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(replayed.status, 403);
 
     let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
+    assert_eq!(token["role"], "view");
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
     assert_eq!(tabs.status, 200);
