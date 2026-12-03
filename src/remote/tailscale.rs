@@ -80,6 +80,9 @@ enum Port {
 
 impl Cli {
     pub(super) fn find() -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
         let path = env::var_os("PATH").unwrap_or_default();
         env::split_paths(&path)
             .chain([PathBuf::from("/usr/local/bin"), "/opt/homebrew/bin".into()])

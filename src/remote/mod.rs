@@ -231,9 +231,7 @@ pub(crate) fn check_tailscale(cx: &mut App) {
         return;
     };
     running.connecting = None;
-    running.route = None;
-    running.serve.send_replace(None);
-    running.reach = Reach::Checking;
+    stop_serving(Reach::Checking, cx);
     let task = cx.spawn(async move |cx| connect(instance, cx).await);
     if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
         running.connecting = Some(task);
@@ -320,17 +318,21 @@ fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
 
 fn fail(problem: Problem, cx: &mut App) {
     tracing::warn!(?problem, "remote access isn't reachable through Tailscale");
-    let Some(running) = cx.global_mut::<Remote>().running.as_mut() else {
-        return;
-    };
-    running.route = None;
-    running.serve.send_replace(None);
-    running.reach = Reach::Failed {
+    let reach = Reach::Failed {
         https: problem == Problem::NoHttps,
         problem: problem.message().into(),
     };
+    stop_serving(reach, cx);
+}
+
+fn stop_serving(reach: Reach, cx: &mut App) {
     if let Some(devices) = devices(cx) {
         devices.cancel_grant_except(LOOPBACK);
+    }
+    if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+        running.route = None;
+        running.serve.send_replace(None);
+        running.reach = reach;
     }
 }
 
@@ -536,25 +538,25 @@ mod tests {
     fn a_tailscale_link_stops_working_when_its_route_stops(cx: &mut gpui::TestAppContext) {
         let folder = crate::storyboard::scratch("remote-route-stopped");
         let origin = "https://studio.example.ts.net:8443";
-        let connected = || Some(Reach::Connected(origin.into()));
-        cx.update(|cx| fake(&folder, &[], connected(), None, cx));
-        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
-        assert!(cx.update(|cx| waiting(&link, cx)));
+        let reach = |reach: Reach, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| cx.global_mut::<Remote>().running.as_mut().unwrap().reach = reach);
+        };
+        let connected = || Reach::Connected(origin.into());
+        cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
 
-        cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
-        assert!(!cx.update(|cx| waiting(&link, cx)));
-        cx.update(|cx| {
-            cx.global_mut::<Remote>().running.as_mut().unwrap().reach =
-                Reach::Connected(origin.into());
-        });
-        assert!(!cx.update(|cx| waiting(&link, cx)));
+        for stop in [
+            |cx: &mut App| fail(Problem::Stopped(String::new()), cx),
+            check_tailscale,
+        ] {
+            reach(connected(), cx);
+            let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+            assert!(cx.update(|cx| waiting(&link, cx)));
+            cx.update(stop);
+            reach(connected(), cx);
+            assert!(!cx.update(|cx| waiting(&link, cx)));
+        }
 
-        cx.update(|cx| {
-            cx.global_mut::<Remote>().running.as_mut().unwrap().reach = Reach::Failed {
-                problem: "".into(),
-                https: false,
-            };
-        });
+        reach(Reach::Checking, cx);
         let local = cx.update(|cx| invite(Role::View, cx)).unwrap();
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         assert!(cx.update(|cx| waiting(&local, cx)));
