@@ -93,6 +93,7 @@ const PAGE_ENTRIES: usize = 100;
 const PAGE_BYTES: usize = 64 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Cursor {
     cleared: u64,
     next: u64,

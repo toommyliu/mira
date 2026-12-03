@@ -521,10 +521,23 @@ async fn events(
 async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Writer) -> Option<()> {
     let devices = &state.shared.devices;
     let mut revocations = devices.revocations();
-    let held = || devices.holds(&signed.device, now());
-    if !held() {
-        return None;
+    let revoked = async {
+        while devices.holds(&signed.device, now()) {
+            if revocations.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let expiry = time::sleep(Duration::from_secs(signed.expires.saturating_sub(now())));
+    tokio::select! {
+        biased;
+        () = revoked => None,
+        () = expiry => None,
+        sent = feed(state, log, &mut writer) => sent,
     }
+}
+
+async fn feed(state: &State, log: Option<u64>, writer: &mut Writer) -> Option<()> {
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
     writer.event("tabs", &first).await?;
@@ -540,13 +553,8 @@ async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Wri
     };
     let mut pending = following.is_some();
     let mut keepalive = time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
-    let expiry = time::sleep(Duration::from_secs(signed.expires.saturating_sub(now())));
-    tokio::pin!(expiry);
     loop {
         if pending && let Some(follow) = following.as_mut() {
-            if !held() {
-                return None;
-            }
             let page = ask(state, |reply| Request::Read {
                 tab: follow.tab,
                 after: follow.after,
@@ -585,12 +593,6 @@ async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Wri
                 }
             }
             _ = keepalive.tick() => writer.comment().await?,
-            _ = revocations.changed() => {
-                if !held() {
-                    return None;
-                }
-            }
-            () = &mut expiry => return None,
         }
     }
 }
