@@ -6,7 +6,7 @@ use std::{
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 
 use super::{
-    RuffleView, ScriptPhase, ScriptState,
+    LogCursor, RuffleView, ScriptPhase, ScriptState,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
     queue::{self, Queue},
@@ -134,8 +134,10 @@ impl Script {
         }
     }
 
-    fn load(&mut self, launch: Launch, start: bool, run: Option<u64>) {
+    fn load(&mut self, launch: Launch, start: bool, from: Option<LogCursor>) -> Option<u64> {
+        let run = from.map(|from| self.history.open(from));
         self.next = Some(Next { launch, start, run });
+        run
     }
 
     fn hold_next(&mut self) {
@@ -143,6 +145,10 @@ impl Script {
             next.start = false;
             next.run = None;
         }
+        self.drop_ready_run();
+    }
+
+    fn drop_ready_run(&mut self) {
         if let Some(loaded) = &mut self.loaded
             && matches!(loaded.phase, Phase::Ready)
         {
@@ -356,36 +362,34 @@ pub(crate) fn needs_inputs(read: &Read, saved: &Supplied) -> bool {
 
 impl RuffleView {
     pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
-        self.load_entry(entry, start, None, cx);
+        self.load_entry(entry, start, false, cx);
     }
 
     pub(crate) fn run_record(&self, run: u64) -> Option<&super::RunRecord> {
         self.script.run(run)
     }
 
-    pub(crate) fn start_run(&mut self, entry: PathBuf, cx: &mut Context<Self>) -> u64 {
-        let from = self.script_log.read(cx).end();
-        let run = self.script.history.open(from);
-        self.load_entry(entry, true, Some(run), cx);
-        run
+    pub(crate) fn start_run(&mut self, entry: PathBuf, cx: &mut Context<Self>) -> Option<u64> {
+        self.load_entry(entry, true, true, cx)
     }
 
     fn load_entry(
         &mut self,
         entry: PathBuf,
         start: bool,
-        run: Option<u64>,
+        recorded: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<u64> {
         let inputs = script_inputs::saved(&entry, cx);
         self.stop_script(cx);
-        self.script.load(
+        let from = recorded.then(|| self.script_log.read(cx).end());
+        let run = self.script.load(
             Launch {
                 entry: entry.clone(),
                 inputs,
             },
             start,
-            run,
+            from,
         );
         if self.script.take_next() {
             self.request_start(cx);
@@ -393,6 +397,7 @@ impl RuffleView {
             self.check_inputs(entry, Purpose::Fill, cx);
         }
         self.changed(cx);
+        run
     }
 
     pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
@@ -458,7 +463,10 @@ impl RuffleView {
                     this.start_script(Launch { entry, inputs }, cx);
                 }
             }
-            InputsEvent::Closed => this.changed(cx),
+            InputsEvent::Closed => {
+                this.script.drop_ready_run();
+                this.changed(cx);
+            }
         });
         self.script.inputs = Some(Inputs {
             view,
@@ -927,7 +935,7 @@ impl RuffleView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ruffle_view::LogCursor, scripting::Supplied};
+    use crate::scripting::Supplied;
 
     fn preparing(character: Option<&str>) -> Script {
         Script {
@@ -1021,45 +1029,58 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stopped_before_it_starts_ends_as_stopped_and_a_started_one_stays_open() {
+    fn a_run_stays_open_from_its_commit_until_it_ends_or_is_dropped_before_starting() {
         let farm = || Launch {
             entry: PathBuf::from("farm.ts"),
             inputs: Supplied::Values(Default::default()),
         };
-        let end = |script: &mut Script| {
+        let settle = |script: &mut Script| {
             let live = script.live_runs();
             script.history.stop_all_but(live, LogCursor::default());
         };
+        let stopped = Some((LogCursor::default(), RunEnd::Stopped));
 
         let mut waiting = preparing(None);
-        let run = waiting.history.open(LogCursor::default());
-        waiting.load(farm(), true, Some(run));
-        end(&mut waiting);
+        let run = waiting
+            .load(farm(), true, Some(LogCursor::default()))
+            .unwrap();
+        settle(&mut waiting);
         assert_eq!(
             waiting.run(run).unwrap().ended,
             None,
             "it waits to replace hunt.ts"
         );
         waiting.hold_next();
-        end(&mut waiting);
-        assert_eq!(
-            waiting.run(run).unwrap().ended,
-            Some((LogCursor::default(), RunEnd::Stopped))
-        );
+        settle(&mut waiting);
+        assert_eq!(waiting.run(run).unwrap().ended, stopped);
 
         let mut started = Script::default();
-        let run = started.history.open(LogCursor::default());
-        started.load(farm(), true, Some(run));
+        let run = started
+            .load(farm(), true, Some(LogCursor::default()))
+            .unwrap();
         assert!(started.take_next());
         assert_eq!(started.pending_run(Path::new("farm.ts")), Some(run));
         assert_eq!(started.pending_run(Path::new("hunt.ts")), None);
-        end(&mut started);
+        settle(&mut started);
         assert_eq!(started.run(run).unwrap().ended, None);
         started.loaded.as_mut().unwrap().phase = Phase::Finished(Outcome::Completed);
-        end(&mut started);
+        settle(&mut started);
         assert!(
             started.run(run).unwrap().ended.is_some(),
             "a run that ended without closing its record still ends"
+        );
+
+        let mut dismissed = Script::default();
+        let run = dismissed
+            .load(farm(), true, Some(LogCursor::default()))
+            .unwrap();
+        dismissed.take_next();
+        dismissed.drop_ready_run();
+        settle(&mut dismissed);
+        assert_eq!(
+            dismissed.run(run).unwrap().ended,
+            stopped,
+            "closing the inputs dialog instead of starting stops the run"
         );
     }
 

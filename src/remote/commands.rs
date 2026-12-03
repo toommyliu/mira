@@ -61,7 +61,8 @@ impl Principal {
     pub(super) fn holds(&self, cx: &App) -> bool {
         match self {
             Principal::Device(device) => {
-                super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
+                super::web(cx).is_some()
+                    && super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
             }
             Principal::Local => super::command_line_open(cx),
         }
@@ -194,7 +195,7 @@ fn start(command: Command, reply: Reply, cx: &mut App) {
                     return Err(Refusal::Script);
                 }
                 preflight(&read, &script_inputs::saved(&entry, cx))?;
-                Ok(Some(view.update(cx, |view, cx| view.start_run(entry, cx))))
+                Ok(view.update(cx, |view, cx| view.start_run(entry, cx)))
             });
             let _ = reply.send(started);
         });

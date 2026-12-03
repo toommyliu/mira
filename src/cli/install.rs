@@ -1,8 +1,4 @@
-use std::{
-    env, fs, io,
-    os::unix::fs::symlink,
-    path::PathBuf,
-};
+use std::{env, fs, io, os::unix::fs::symlink, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Link {

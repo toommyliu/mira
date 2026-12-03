@@ -862,9 +862,13 @@ async fn the_command_line_runs_a_file_and_follows_it_until_it_ends() {
             });
         }
         Request::Follow { reply, .. } => {
-            let _ = reply.send(Some(ticks.subscribe()));
+            let closed = runs.last().is_some_and(|run| run.ends_with("closes.ts"));
+            let _ = reply.send((!closed).then(|| ticks.subscribe()));
         }
         Request::Run { run, reply, .. } => {
+            if runs[run as usize - 1].ends_with("hangs.ts") {
+                return drop(reply);
+            }
             let failed = runs[run as usize - 1].ends_with("fails.ts");
             let line = crate::ruffle_view::LogLine {
                 id: run,
@@ -899,7 +903,7 @@ async fn the_command_line_runs_a_file_and_follows_it_until_it_ends() {
         }
         request => answer(request),
     });
-    for name in ["fails.ts", "works.ts", "hunt.cs"] {
+    for name in ["fails.ts", "works.ts", "hunt.cs", "closes.ts", "hangs.ts"] {
         std::fs::write(local.folder.join(name), "").unwrap();
     }
     let file = |name: &str| local.folder.join(name).canonicalize().unwrap();
@@ -935,6 +939,30 @@ async fn the_command_line_runs_a_file_and_follows_it_until_it_ends() {
         ordered.recv().unwrap().1,
         PathBuf::from("/Users/me/works.ts")
     );
+
+    let (exit, out) = cli(
+        &local,
+        &["run", &path("closes.ts"), "--tab", "1", "--follow"],
+    )
+    .await;
+    assert_eq!(
+        (exit, out.as_str()),
+        (Ok(crate::cli::Exit::Done), "{\"closed\":true}\n"),
+        "a run that closes its tab before the follow starts ends with the tab"
+    );
+    ordered.recv().unwrap();
+
+    let (exit, _) = cli(
+        &local,
+        &["run", &path("hangs.ts"), "--tab", "1", "--follow"],
+    )
+    .await;
+    assert_eq!(
+        exit.unwrap_err().exit,
+        crate::cli::Exit::Unreachable,
+        "an unanswered read isn't mistaken for a closed tab"
+    );
+    ordered.recv().unwrap();
 
     let (exit, _) = cli(&local, &["run", &path("hunt.cs"), "--tab", "1"]).await;
     let refused = exit.unwrap_err();
@@ -973,5 +1001,19 @@ fn the_command_line_socket_refuses_requests_passed_on_by_a_proxy() {
         let mut reply = String::new();
         stream.read_to_string(&mut reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 403"), "{header}: {reply}");
+    }
+}
+
+#[test]
+fn a_listener_turned_off_frees_its_port_before_the_server_moves_on() {
+    let harness = harness();
+    let mut listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for _ in 0..20 {
+        listener.set_nonblocking(true).unwrap();
+        let acceptor = harness._server.listen(Listener::Web(listener));
+        let _viewer = connect(port);
+        drop(acceptor);
+        listener = TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
     }
 }

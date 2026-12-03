@@ -1,9 +1,9 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use http_body_util::{Either, channel::Channel};
+use http_body_util::{Either, Full, channel::Channel};
 use hyper::{
     Method, Request as HttpRequest, Response, StatusCode,
-    body::Incoming,
+    body::{Bytes, Incoming},
     header::{self, HeaderValue},
 };
 use serde::Serialize;
@@ -86,8 +86,20 @@ async fn log(state: Arc<State>, path: &str, follows: bool) -> Response<Body> {
         return status(StatusCode::SERVICE_UNAVAILABLE);
     }
     let slot = Slot(state.clone());
-    let Some(following) = follow(&state, tab).await else {
-        return status(StatusCode::NOT_FOUND);
+    let following = match follow(&state, tab).await {
+        Some(Some(following)) => following,
+        Some(None) if run.is_some() => {
+            let mut closed = Response::new(Either::Left(Full::new(Bytes::from_static(
+                b"{\"closed\":true}\n",
+            ))));
+            closed.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-ndjson"),
+            );
+            return closed;
+        }
+        Some(None) => return status(StatusCode::NOT_FOUND),
+        None => return status(StatusCode::SERVICE_UNAVAILABLE),
     };
     let (sender, body) = Channel::new(4);
     let writer = Writer { sender, gzip: None };
@@ -131,7 +143,7 @@ async fn feed(
                 .await
                 .map(|page| page.map(|page| RunPage { page, ended: None })),
         };
-        let Some(RunPage { page, ended }) = read.flatten() else {
+        let Some(RunPage { page, ended }) = read? else {
             return writer.line(CLOSED).await;
         };
         for record in records(&page, ended.as_ref().map(|(to, _)| *to)) {

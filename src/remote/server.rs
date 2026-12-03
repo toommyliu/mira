@@ -10,6 +10,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     task::{Context, Poll},
     thread,
@@ -100,7 +101,15 @@ pub(super) enum Listener {
 }
 
 pub(super) struct Acceptor {
-    _closed: watch::Sender<()>,
+    closed: Option<watch::Sender<()>>,
+    released: mpsc::Receiver<()>,
+}
+
+impl Drop for Acceptor {
+    fn drop(&mut self) {
+        drop(self.closed.take());
+        let _ = self.released.recv();
+    }
 }
 
 impl Drop for Handle {
@@ -140,13 +149,22 @@ pub(super) fn spawn(shared: Shared) -> io::Result<Handle> {
 impl Handle {
     pub(super) fn listen(&self, listener: Listener) -> Acceptor {
         let (closed, watched) = watch::channel(());
+        let (releases, released) = mpsc::channel();
         self.runtime
-            .spawn(accept(listener, self.state.clone(), watched));
-        Acceptor { _closed: closed }
+            .spawn(accept(listener, self.state.clone(), watched, releases));
+        Acceptor {
+            closed: Some(closed),
+            released,
+        }
     }
 }
 
-async fn accept(listener: Listener, state: Arc<State>, mut closed: watch::Receiver<()>) {
+async fn accept(
+    listener: Listener,
+    state: Arc<State>,
+    mut closed: watch::Receiver<()>,
+    _released: mpsc::Sender<()>,
+) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let accepted = match listener {
         Listener::Web(listener) => TcpListener::from_std(listener).map(Accepting::Web),
@@ -794,17 +812,15 @@ async fn attach(state: &State) -> Option<Attached> {
     Some(attached)
 }
 
-async fn follow(state: &State, tab: u64) -> Option<Following> {
+async fn follow(state: &State, tab: u64) -> Option<Option<Following>> {
     let unfollow = Unfollow(state.shared.requests.clone(), tab);
-    let tick = ask(state, |reply| Request::Follow { tab, reply })
-        .await
-        .flatten()?;
-    Some(Following {
+    let tick = ask(state, |reply| Request::Follow { tab, reply }).await?;
+    Some(tick.map(|tick| Following {
         tab,
         tick,
         after: None,
         _unfollow: unfollow,
-    })
+    }))
 }
 
 async fn tabs(state: &State, accepted: Accepted) -> Response<Body> {
@@ -892,7 +908,7 @@ async fn feed(state: &State, log: Option<u64>, writer: &mut Writer) -> Option<()
     writer.event("tabs", &first).await?;
     let mut following = match log {
         Some(tab) => {
-            let following = follow(state, tab).await;
+            let following = follow(state, tab).await.flatten();
             if following.is_none() {
                 writer.event("log", br#"{"closed":true}"#).await?;
             }
