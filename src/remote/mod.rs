@@ -329,6 +329,9 @@ fn fail(problem: Problem, cx: &mut App) {
         https: problem == Problem::NoHttps,
         problem: problem.message().into(),
     };
+    if let Some(devices) = devices(cx) {
+        devices.cancel_grant_except(LOOPBACK);
+    }
 }
 
 pub(crate) fn status(cx: &App) -> Status {
@@ -527,5 +530,33 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| unsaved(cx)), None);
         assert_eq!(saved(), 0);
+    }
+
+    #[gpui::test]
+    fn a_tailscale_link_stops_working_when_its_route_stops(cx: &mut gpui::TestAppContext) {
+        let folder = crate::storyboard::scratch("remote-route-stopped");
+        let origin = "https://studio.example.ts.net:8443";
+        let connected = || Some(Reach::Connected(origin.into()));
+        cx.update(|cx| fake(&folder, &[], connected(), None, cx));
+        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        assert!(cx.update(|cx| waiting(&link, cx)));
+
+        cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
+        assert!(!cx.update(|cx| waiting(&link, cx)));
+        cx.update(|cx| {
+            cx.global_mut::<Remote>().running.as_mut().unwrap().reach =
+                Reach::Connected(origin.into());
+        });
+        assert!(!cx.update(|cx| waiting(&link, cx)));
+
+        cx.update(|cx| {
+            cx.global_mut::<Remote>().running.as_mut().unwrap().reach = Reach::Failed {
+                problem: "".into(),
+                https: false,
+            };
+        });
+        let local = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
+        assert!(cx.update(|cx| waiting(&local, cx)));
     }
 }
