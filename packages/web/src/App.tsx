@@ -69,9 +69,10 @@ export function App() {
         {(current) => (
           <Dashboard
             session={current()}
-            onSignedOut={() => {
+            onSignedOut={(token) => {
+              if (token !== current().token) return;
               const saved = savedSession();
-              if (saved !== null && saved.token !== current().token) {
+              if (saved !== null && saved.token !== token) {
                 setSession(saved);
                 return;
               }
@@ -169,7 +170,7 @@ function apply(items: readonly Item[], event: LogEvent): readonly Item[] {
   return next.length > KEEP_LINES ? next.slice(-KEEP_LINES) : next;
 }
 
-function Dashboard(props: { session: Session; onSignedOut: () => void }) {
+function Dashboard(props: { session: Session; onSignedOut: (token: string) => void }) {
   if (props.session.role === "control") void Controls.preload();
   const [snapshot, setSnapshot] = createSignal<Snapshot | null>(null);
   const [live, setLive] = createSignal(false);
@@ -201,7 +202,7 @@ function Dashboard(props: { session: Session; onSignedOut: () => void }) {
           lost: () => setLive(false),
         }).pipe(
           Effect.catchTags({
-            Unauthorized: () => Effect.sync(props.onSignedOut),
+            Unauthorized: () => Effect.sync(() => props.onSignedOut(token)),
             Outdated: () => Effect.sync(() => setOutdated(true)),
           }),
         ),

@@ -391,12 +391,14 @@ async fn pair(
             );
         }
     };
-    if let Some(previous) = previous {
-        devices.revoke_token(&previous, origin);
-    }
     let saved = {
         let devices = devices.clone();
-        tokio::task::spawn_blocking(move || devices.persist()).await
+        let origin = origin.to_owned();
+        tokio::task::spawn_blocking(move || match previous {
+            Some(previous) => devices.persist_replacing(&previous, &origin),
+            None => devices.persist(),
+        })
+        .await
     };
     match saved {
         Ok(Ok(())) => {

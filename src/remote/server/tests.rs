@@ -17,6 +17,7 @@ const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
 struct Harness {
     port: u16,
     devices: Arc<Devices>,
+    saved: PathBuf,
     snapshots: watch::Sender<Bytes>,
     serve: watch::Sender<Option<Serve>>,
     _server: Handle,
@@ -63,7 +64,8 @@ fn revoke_everyone(devices: &Devices) {
 }
 
 fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Harness {
-    let devices = Arc::new(Devices::load(scratch().join("remote-devices.json"), now()).unwrap());
+    let saved = scratch().join("remote-devices.json");
+    let devices = Arc::new(Devices::load(saved.clone(), now()).unwrap());
     let shared = devices.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -90,6 +92,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
     Harness {
         port,
         devices,
+        saved,
         snapshots,
         serve,
         _server: server,
@@ -342,15 +345,27 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     decoded.write_all(&gzipped.body).unwrap();
     assert_eq!(decoded.finish().unwrap(), large.as_bytes());
 
-    let again = harness.devices.grant(LOOPBACK, Role::Control, now());
-    let repaired = send(
-        harness.port,
-        "POST",
-        "/api/v1/pair",
-        &[("Origin", LOOPBACK), json, ("Authorization", &bearer)],
-        &format!(r#"{{"grant":"{again}"}}"#),
+    let repair = || {
+        let grant = harness.devices.grant(LOOPBACK, Role::Control, now());
+        send(
+            harness.port,
+            "POST",
+            "/api/v1/pair",
+            &[("Origin", LOOPBACK), json, ("Authorization", &bearer)],
+            &format!(r#"{{"grant":"{grant}"}}"#),
+        )
+    };
+    let blocked = harness.saved.with_extension("json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(repair().status, 500);
+    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    assert_eq!(
+        tabs.status, 200,
+        "a pairing that can't be saved keeps the old token"
     );
-    assert_eq!(repaired.status, 200);
+    std::fs::remove_dir(&blocked).unwrap();
+
+    assert_eq!(repair().status, 200);
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
     assert_eq!(
         tabs.status, 401,
