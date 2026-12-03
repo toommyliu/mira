@@ -116,6 +116,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             let _ = reply.send(page);
         }
         Request::Command { command, reply } => commands::handle(command, reply, cx),
+        Request::Scripts(reply) => super::catalog::list(reply, cx),
     }
 }
 

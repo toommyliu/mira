@@ -1,4 +1,5 @@
 mod assets;
+mod catalog;
 mod commands;
 mod devices;
 mod server;
@@ -50,6 +51,7 @@ enum Request {
         command: commands::Command,
         reply: oneshot::Sender<Result<(), commands::Refusal>>,
     },
+    Scripts(oneshot::Sender<Arc<catalog::Listing>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,7 @@ struct Running {
     reach: Reach,
     route: Option<tailscale::Route>,
     connecting: Option<Task<()>>,
+    catalog: catalog::Catalog,
     _server: server::Handle,
     _requests: Task<()>,
 }
@@ -86,6 +89,7 @@ struct Running {
 pub(crate) struct Remote {
     owner: Owner,
     instance: Arc<str>,
+    scripts: PathBuf,
     running: Option<Running>,
     failure: Option<SharedString>,
     saves: u64,
@@ -94,12 +98,13 @@ pub(crate) struct Remote {
 
 impl Global for Remote {}
 
-pub(crate) fn init(data: PathBuf, cx: &mut App) {
+pub(crate) fn init(data: PathBuf, scripts: PathBuf, cx: &mut App) {
     let mut random = [0; 4];
     getrandom::getrandom(&mut random).expect("the system random source works");
     cx.set_global(Remote {
         owner: Owner::Loading,
         instance: hex::encode(random).into(),
+        scripts,
         running: None,
         failure: None,
         saves: 0,
@@ -218,6 +223,7 @@ fn start(cx: &mut App) {
         reach: Reach::Checking,
         route: None,
         connecting: None,
+        catalog: catalog::Catalog::default(),
         _server: server,
         _requests: task,
     });
@@ -486,6 +492,7 @@ pub(crate) fn fake(
             reach,
             route: None,
             connecting: None,
+            catalog: catalog::Catalog::default(),
             _requests: Task::ready(()),
         }
     });
@@ -496,6 +503,7 @@ pub(crate) fn fake(
             _lock: lock,
         },
         instance: "test".into(),
+        scripts: folder.join("scripts"),
         running,
         failure: None,
         saves: 0,

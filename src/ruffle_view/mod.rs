@@ -84,17 +84,19 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
+pub(crate) use inputs_form::read as read_inputs;
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
 pub(crate) use manager::{OpenManager, open as open_manager};
 pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
+pub(crate) use script::needs_inputs;
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use script_names::Names as ScriptNames;
 #[cfg(any(test, feature = "storyboard"))]
 pub(crate) use scripts::board as scripts_board;
-pub(crate) use scripts::{LoadScript, OpenScripts};
+pub(crate) use scripts::{LoadScript, OpenScripts, runnable_scripts};
 pub(crate) use shown_tab::Target;
 
 pub(crate) fn init_tools(folder: PathBuf, types: PathBuf, cx: &mut App) {
