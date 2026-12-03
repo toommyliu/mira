@@ -22,6 +22,12 @@ export const Phase = Schema.Literals([
   "failed",
 ]);
 
+export const Action = Schema.Literals(["run", "replace", "stop", "login"]);
+export type Action = typeof Action.Type;
+
+export const Role = Schema.Literals(["view", "control"]);
+export type Role = typeof Role.Type;
+
 const Text = Schema.optionalKey(Schema.String);
 
 export const Row = Schema.Struct({
@@ -49,6 +55,8 @@ export const Row = Schema.Struct({
       paused: Schema.optionalKey(Schema.Boolean),
     }),
   ),
+  revision: Schema.Int,
+  actions: Schema.optionalKey(Schema.Array(Action)),
 });
 export type Row = typeof Row.Type;
 
@@ -79,32 +87,52 @@ export const LogEvent = Schema.Struct({
 });
 export type LogEvent = typeof LogEvent.Type;
 
-const Paired = Schema.Struct({ token: Schema.String });
+export const Script = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  folder: Text,
+  source: Text,
+});
+export type Script = typeof Script.Type;
+
+const Catalog = Schema.Struct({ scripts: Schema.Array(Script) });
+const Paired = Schema.Struct({ token: Schema.String, role: Role });
+const Problem = Schema.Struct({ error: Schema.Literals(["script", "inputs"]) });
 
 export const decodeSnapshot = Schema.decodeUnknownExit(Schema.fromJsonString(Snapshot));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
 const decodePaired = Schema.decodeUnknownExit(Paired);
+const decodeCatalog = Schema.decodeUnknownExit(Catalog);
+const decodeProblem = Schema.decodeUnknownExit(Problem);
+const decodeRole = Schema.decodeUnknownExit(Role);
 
 const TOKEN = "mira.token";
+const ROLE = "mira.role";
 
-export function savedToken(): string | null {
+export type Session = { token: string; role: Role };
+
+export function savedSession(): Session | null {
   try {
-    return localStorage.getItem(TOKEN);
+    const token = localStorage.getItem(TOKEN);
+    if (token === null) return null;
+    const role = decodeRole(localStorage.getItem(ROLE));
+    return { token, role: role._tag === "Success" ? role.value : "view" };
   } catch {
     return null;
   }
 }
 
-export function forgetToken(): void {
+export function forgetSession(): void {
   try {
     localStorage.removeItem(TOKEN);
+    localStorage.removeItem(ROLE);
   } catch {
     return;
   }
 }
 
 export type PairResult =
-  | { kind: "paired"; token: string }
+  | { kind: "paired"; session: Session }
   | { kind: "expired" }
   | { kind: "refused" }
   | { kind: "failed" };
@@ -123,8 +151,72 @@ export async function pair(grant: string): Promise<PairResult> {
   if (paired._tag === "Failure") return { kind: "failed" };
   try {
     localStorage.setItem(TOKEN, paired.value.token);
+    localStorage.setItem(ROLE, paired.value.role);
   } catch {
     return { kind: "failed" };
   }
-  return { kind: "paired", token: paired.value.token };
+  return { kind: "paired", session: paired.value };
+}
+
+export type Sent =
+  | "sent"
+  | "signedOut"
+  | "viewOnly"
+  | "gone"
+  | "notNow"
+  | "stale"
+  | "script"
+  | "inputs"
+  | "failed";
+
+export async function command(
+  token: string,
+  tab: string,
+  action: Action,
+  revision: number,
+  script?: string,
+): Promise<Sent> {
+  const response = await fetch(`/api/v1/tabs/${encodeURIComponent(tab)}/${action}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(script === undefined ? { revision } : { revision, script }),
+  }).catch(() => null);
+  switch (response?.status) {
+    case 202:
+      return "sent";
+    case 401:
+      return "signedOut";
+    case 403:
+      return "viewOnly";
+    case 404:
+      return "gone";
+    case 409:
+      return "notNow";
+    case 412:
+      return "stale";
+    case 422: {
+      const problem = decodeProblem(await response?.json().catch(() => null));
+      return problem._tag === "Success" ? problem.value.error : "failed";
+    }
+    default:
+      return "failed";
+  }
+}
+
+export type Listed =
+  | { kind: "listed"; scripts: readonly Script[] }
+  | { kind: "signedOut" }
+  | { kind: "failed" };
+
+export async function scripts(token: string): Promise<Listed> {
+  const response = await fetch("/api/v1/scripts", {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  }).catch(() => null);
+  if (response?.status === 401) return { kind: "signedOut" };
+  if (response === null || !response.ok) return { kind: "failed" };
+  const catalog = decodeCatalog(await response.json().catch(() => null));
+  return catalog._tag === "Success"
+    ? { kind: "listed", scripts: catalog.value.scripts }
+    : { kind: "failed" };
 }
