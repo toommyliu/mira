@@ -336,7 +336,7 @@ export function SetupControls(props: {
             </Button>
           )}
         </Show>
-        <Show when={props.setup.started !== undefined}>
+        <Show when={props.setup.running + (props.setup.waiting ?? 0) > 0}>
           <AlertDialog>
             <AlertDialogTrigger>Stop</AlertDialogTrigger>
             <AlertDialogBackdrop />

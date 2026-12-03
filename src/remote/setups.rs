@@ -1,12 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, time::Instant};
-
 use gpui::{App, AppContext as _, SharedString};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::{Remote, devices::DeviceId, now};
 use crate::{
-    accounts::{AccountId, Accounts},
+    accounts::Accounts,
     ruffle_view::{self, SetupStart, Unstartable},
     setups::Setup,
 };
@@ -118,36 +116,30 @@ pub(super) struct Row {
     script: Option<SharedString>,
     members: usize,
     running: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    waiting: usize,
     done: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    started: Option<u64>,
 }
 
-pub(super) fn rows(
-    setups: &[Setup],
-    running: &HashMap<AccountId, PathBuf>,
-    unix_ms: impl Fn(Instant) -> u64,
-    cx: &App,
-) -> Vec<Row> {
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
     setups
         .iter()
         .map(|setup| {
-            let script = setup.script.as_deref();
+            let (running, waiting) = ruffle_view::setup_at_work(setup, cx);
             Row {
                 name: setup.name.clone(),
-                script: script.map(|script| ruffle_view::script_name(script, cx)),
+                script: setup
+                    .script
+                    .as_deref()
+                    .map(|script| ruffle_view::script_name(script, cx)),
                 members: setup.members.len(),
-                running: setup
-                    .members
-                    .iter()
-                    .filter(|member| {
-                        running
-                            .get(&member.id())
-                            .is_some_and(|entry| Some(entry.as_path()) == script)
-                    })
-                    .count(),
+                running,
+                waiting,
                 done: ruffle_view::setup_done(setup, cx).len(),
-                started: ruffle_view::setup_started(&setup.name, cx).map(&unix_ms),
             }
         })
         .collect()
@@ -161,7 +153,7 @@ mod tests {
     use crate::setups::Member;
 
     #[gpui::test]
-    fn a_setup_row_counts_the_members_running_its_own_script(cx: &mut gpui::TestAppContext) {
+    fn a_setup_row_names_its_script_and_leaves_out_what_it_lacks(cx: &mut gpui::TestAppContext) {
         let members = |usernames: &[&str]| {
             usernames
                 .iter()
@@ -176,15 +168,11 @@ mod tests {
             members(&["main", "alt1", "alt2"]),
         );
         let empty = Setup::new("Empty".into(), None, members(&["main"]));
-        let running = HashMap::from([
-            (AccountId::of("main"), PathBuf::from("/s/daily.ts")),
-            (AccountId::of("alt1"), PathBuf::from("/s/hunt.ts")),
-        ]);
-        let rows = cx.update(|cx| rows(&[daily, empty], &running, |_| 0, cx));
+        let rows = cx.update(|cx| rows(&[daily, empty], cx));
         assert_eq!(
             serde_json::to_value(rows).unwrap(),
             json!([
-                { "name": "Daily", "script": "daily.ts", "members": 3, "running": 1, "done": 0 },
+                { "name": "Daily", "script": "daily.ts", "members": 3, "running": 0, "done": 0 },
                 { "name": "Empty", "members": 1, "running": 0, "done": 0 },
             ])
         );

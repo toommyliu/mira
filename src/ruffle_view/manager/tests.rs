@@ -1119,15 +1119,43 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     assert_eq!(window("alt2", cx), Some(setup));
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
 
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    let app = &mut cx.cx;
+    app.run_until_parked();
+    let held = |username: &str, app: &mut gpui::TestAppContext| {
+        app.update(|cx| client::holding(&id(username), cx).map(|game| game.window_id()))
+    };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup("Warlord farm").unwrap();
-    cx.update(|_, cx| super::stop_saved_setup(farm, cx));
-    assert_eq!(window("alt2", cx), None, "stopping drops the queued launch");
+    app.update(|cx| super::stop_saved_setup(farm, cx));
+    assert_eq!(held("alt2", app), None, "stopping drops the queued launch");
     let started =
-        cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx));
+        app.update(|cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx));
     assert!(matches!(started, Ok(None)));
-    assert_eq!(window("alt2", cx), Some(setup), "starting needs no Manager");
+    assert_eq!(held("alt2", app), Some(setup), "starting needs no Manager");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn starting_again_with_nothing_left_to_start_keeps_when_the_setup_started(
+    cx: &mut gpui::TestAppContext,
+) {
+    let earlier = Instant::now() - Duration::from_secs(60);
+    cx.update(|cx| {
+        cx.default_global::<Runs>().start("Daily", earlier);
+        let idle = super::Work {
+            setup: "Daily".into(),
+            fresh: true,
+            script: "daily.ts".into(),
+            home: super::Home::Shared,
+            grid: false,
+            runs: Vec::new(),
+            logins: Vec::new(),
+        };
+        assert!(super::begin_start(idle, cx).is_none());
+        assert_eq!(super::setup_started("Daily", cx), Some(earlier));
+    });
 }
 
 #[test]

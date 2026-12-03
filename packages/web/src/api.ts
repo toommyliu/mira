@@ -65,8 +65,8 @@ export const Setup = Schema.Struct({
   script: Text,
   members: Schema.Int,
   running: Schema.Int,
+  waiting: Schema.optionalKey(Schema.Int),
   done: Schema.Int,
-  started: Schema.optionalKey(Schema.Int),
 });
 export type Setup = typeof Setup.Type;
 
