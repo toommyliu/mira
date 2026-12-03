@@ -11,7 +11,10 @@ use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use super::{API, Remote, Request};
+use super::{
+    API, Remote, Request,
+    commands::{self, Action},
+};
 use crate::ruffle_view::{
     self, Changed, Client, Login, RuffleView, ScriptLog, ScriptNames, ScriptPhase, SessionsChanged,
     Summary, Tab, Updated,
@@ -112,6 +115,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             let page = log.flatten().map(|log| log.read(cx).page(after));
             let _ = reply.send(page);
         }
+        Request::Command { command, reply } => commands::handle(command, reply, cx),
     }
 }
 
@@ -120,7 +124,7 @@ fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) 
         .then(|| cx.update_global::<Watching, _>(f))
 }
 
-fn find(tab: u64, cx: &App) -> Option<Entity<RuffleView>> {
+pub(super) fn find(tab: u64, cx: &App) -> Option<Entity<RuffleView>> {
     ruffle_view::tabs(cx)
         .into_iter()
         .map(|found| found.view)
@@ -164,6 +168,7 @@ fn flush(cx: &mut App) {
                 (tab.setup.clone(), tab.title.clone()),
                 view.summary(cx),
                 view.queued(),
+                (view.control_revision(), commands::actions(view)),
                 &clock,
             )
         })
@@ -303,6 +308,9 @@ struct Row {
     script: Option<Script>,
     #[serde(skip_serializing_if = "Option::is_none")]
     queue: Option<Queue>,
+    revision: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    actions: Vec<Action>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -325,6 +333,7 @@ fn row(
     (setup, title): (Option<SharedString>, SharedString),
     summary: Summary,
     (waiting, playing): (usize, bool),
+    (revision, actions): (u64, Vec<Action>),
     clock: &Clock,
 ) -> Row {
     let (login, percent, attempt) = match summary.login {
@@ -371,6 +380,8 @@ fn row(
             waiting,
             paused: !playing,
         }),
+        revision,
+        actions,
     }
 }
 
@@ -407,6 +418,7 @@ mod tests {
             (Some("Farm".into()), "Main".into()),
             online,
             (2, true),
+            (7, vec![Action::Stop]),
             &clock,
         ))
         .unwrap();
@@ -424,6 +436,8 @@ mod tests {
                 "level": 100,
                 "script": {"name": "Hunt", "phase": "running", "since": clock.unix_ms + 90_000},
                 "queue": {"waiting": 2},
+                "revision": 7,
+                "actions": ["stop"],
             })
         );
 
@@ -443,6 +457,7 @@ mod tests {
             (None, "Alt".into()),
             failed,
             (1, false),
+            (8, Vec::new()),
             &clock,
         ))
         .unwrap();
@@ -454,6 +469,7 @@ mod tests {
                 "login": "failed",
                 "script": {"name": "Hunt", "phase": "failed"},
                 "queue": {"waiting": 1, "paused": true},
+                "revision": 8,
             })
         );
 
@@ -468,12 +484,13 @@ mod tests {
             (None, "New tab".into()),
             loading,
             (0, false),
+            (9, Vec::new()),
             &clock,
         ))
         .unwrap();
         assert_eq!(
             encoded,
-            json!({"id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3]})
+            json!({"id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3], "revision": 9})
         );
     }
 }

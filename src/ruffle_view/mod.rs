@@ -178,6 +178,7 @@ pub struct RuffleView {
     status: Option<crate::automation::sign_in::Status>,
     seat: crate::roster::Seat,
     full_screen: bool,
+    control_revision: u64,
     _subscriptions: [Subscription; 5],
 }
 
@@ -562,6 +563,7 @@ impl RuffleView {
                 status: None,
                 seat,
                 full_screen,
+                control_revision: 0,
                 _subscriptions: subscriptions,
             }
         }))
