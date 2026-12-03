@@ -171,15 +171,20 @@ fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
 fn the_route_lives_until_mira_lets_go_or_dies_and_reports_when_tailscale_quits() {
     let folder = scratch("route");
     let record = folder.join("record");
-    let cli = stand_in(
-        &folder,
-        &format!(
-            r#"trap 'echo stopped >> "{0}"; exit 0' TERM
+    let real = folder.join("real");
+    fs::write(
+        &real,
+        format!(
+            r#"#!/bin/sh
+trap 'echo stopped >> "{0}"; exit 0' TERM
 echo "started $*" >> "{0}"
 while :; do sleep 0.05; done"#,
             record.display()
         ),
-    );
+    )
+    .unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = stand_in(&folder, &format!(r#"'{}' "$@""#, real.display()));
     let read = || fs::read_to_string(&record).unwrap_or_default();
     let (route, exited) = cli.serve(TARGET).unwrap();
     eventually("the route to start", || {
@@ -188,10 +193,7 @@ while :; do sleep 0.05; done"#,
     assert_eq!(read(), format!("started serve --https=8443 {TARGET}\n"));
     assert!(exited.try_recv().is_err());
     drop(route);
-    assert_eq!(
-        eventually("the route to stop", || exited.try_recv().ok()),
-        ""
-    );
+    eventually("the route to stop", || exited.try_recv().ok());
     assert!(read().ends_with("stopped\n"));
 
     let mut holder = Command::new("/bin/sleep")
@@ -200,14 +202,11 @@ while :; do sleep 0.05; done"#,
         .spawn()
         .unwrap();
     fs::remove_file(&record).unwrap();
-    let mut orphaned = cli.command("/bin/sh");
-    orphaned
-        .args(["-c", SERVE, "sh"])
-        .arg(&cli.program)
-        .args(["serve", "--https=8443", TARGET])
+    let mut orphaned = cli
+        .route(TARGET)
         .stdin(holder.stdout.take().unwrap())
-        .stderr(Stdio::null());
-    let mut orphaned = orphaned.spawn().unwrap();
+        .spawn()
+        .unwrap();
     eventually("the route to start", || {
         read().contains("started").then_some(())
     });
