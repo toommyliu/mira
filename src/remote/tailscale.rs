@@ -21,7 +21,8 @@ const ASK_DEADLINE: Duration = Duration::from_secs(1);
 const SETTLE_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const SETTLE_DEADLINE: Duration = Duration::from_secs(1);
-const PROBE_DEADLINE: Duration = Duration::from_secs(5);
+// Tailscale holds the first TLS handshake for up to a minute while it fetches the certificate.
+const PROBE_DEADLINE: Duration = Duration::from_secs(75);
 const SERVE: &str = r#"exec 3<&0
 "$@" </dev/null >/dev/null 3<&- &
 pid=$!
