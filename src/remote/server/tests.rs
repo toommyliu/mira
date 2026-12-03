@@ -10,7 +10,7 @@ use std::{
 use flate2::write::GzDecoder;
 
 use super::*;
-use crate::remote::devices::Role;
+use crate::remote::{catalog, devices::Role};
 
 const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
 
@@ -51,6 +51,7 @@ fn answer(request: Request) {
         Request::Command { reply, .. } => {
             let _ = reply.send(Err(Refusal::Gone));
         }
+        Request::Scripts(_) => {}
         Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
     }
 }
@@ -347,20 +348,24 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
     let mut revision = 5;
     let harness = harness_with(move |request, _| match request {
         Request::Command { command, reply } => {
-            let _ = reply.send(match command.tab {
-                1 if command.revision == revision => {
+            let _ = reply.send(match (command.tab, command.order) {
+                (1, _) if command.revision != revision => Err(Refusal::Stale),
+                (1, Order::Run(script)) if script == "needs-inputs" => Err(Refusal::Inputs),
+                (1, _) => {
                     revision += 1;
                     Ok(())
                 }
-                1 => Err(Refusal::Stale),
                 _ => Err(Refusal::Gone),
             });
+        }
+        Request::Scripts(reply) => {
+            let _ = reply.send(Arc::new(catalog::Listing::fake(r#"{"scripts":[]}"#)));
         }
         request => answer(request),
     });
     let viewer = pair(&harness);
     let controller = pair_on(&harness, HOST, LOOPBACK, Role::Control);
-    let post = |path: &str, bearer: &str, origin: &str, body: &str| {
+    let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
         send(
             harness.port,
             "POST",
@@ -372,7 +377,9 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
             ],
             body,
         )
-        .status
+    };
+    let post = |path: &str, bearer: &str, origin: &str, body: &str| {
+        send_as(path, bearer, origin, body).status
     };
     let stop = "/api/v1/tabs/abc-1/stop";
     let seen = r#"{"revision":5}"#;
@@ -399,6 +406,45 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
         ),
         404
     );
+
+    let run = "/api/v1/tabs/abc-1/run";
+    assert_eq!(post(run, &controller, LOOPBACK, r#"{"revision":6}"#), 400);
+    assert_eq!(
+        post(
+            stop,
+            &controller,
+            LOOPBACK,
+            r#"{"revision":6,"script":"hunt"}"#
+        ),
+        400
+    );
+    let refused = send_as(
+        run,
+        &controller,
+        LOOPBACK,
+        r#"{"revision":6,"script":"needs-inputs"}"#,
+    );
+    assert_eq!(refused.status, 422);
+    assert_eq!(refused.body, br#"{"error":"inputs"}"#);
+    assert_eq!(
+        post(
+            run,
+            &controller,
+            LOOPBACK,
+            r#"{"revision":6,"script":"hunt"}"#
+        ),
+        202
+    );
+
+    let listed = |bearer: &str| {
+        get(
+            harness.port,
+            "/api/v1/scripts",
+            &[("Authorization", bearer)],
+        )
+    };
+    assert_eq!(listed(&viewer).status, 403);
+    assert_eq!(listed(&controller).body, br#"{"scripts":[]}"#);
 }
 
 struct Stream {

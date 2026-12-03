@@ -423,6 +423,14 @@ impl RuffleView {
         self.control_revision
     }
 
+    pub(crate) fn can_run(&self) -> bool {
+        self.online() && !self.script.stoppable() && self.waiting().is_none()
+    }
+
+    pub(crate) fn can_replace(&self) -> bool {
+        self.online() && self.script.running()
+    }
+
     pub(crate) fn can_stop(&self) -> bool {
         self.script.can_stop()
     }

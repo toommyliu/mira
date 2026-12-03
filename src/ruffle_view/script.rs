@@ -317,8 +317,12 @@ pub(super) fn failure(outcome: &Outcome) -> Option<String> {
     }
 }
 
+pub(crate) fn needs_inputs(read: &Read, entry: &Path, cx: &App) -> bool {
+    preflight(read, &script_inputs::saved(entry, cx)) == Preflight::Ask
+}
+
 impl RuffleView {
-    pub(super) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+    pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
         let inputs = script_inputs::saved(&entry, cx);
         self.stop_script(cx);
         self.script.load(

@@ -36,7 +36,7 @@ use tokio::{
 use super::{
     LOOPBACK, Request,
     assets::{self, Accepted},
-    commands::{Action, Command, Refusal},
+    commands::{Action, Command, Order, Refusal},
     devices::{self, Devices, Refused, Role, Signed, now},
 };
 use crate::{
@@ -206,8 +206,13 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             }
             Err(refused) => status(refused),
         },
+        (&Method::GET, "/api/v1/scripts") => match sign_in(&state, request.headers(), &origin) {
+            Ok(signed) if signed.role == Role::Control => scripts(&state, accepted).await,
+            Ok(_) => status(StatusCode::FORBIDDEN),
+            Err(refused) => status(refused),
+        },
         (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
-            command(&state, request, &origin).await
+            command(&state, request, &origin, accepted).await
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -444,9 +449,22 @@ async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Resul
 #[derive(Deserialize)]
 struct Expected {
     revision: u64,
+    script: Option<String>,
 }
 
-async fn command(state: &State, request: HttpRequest<Incoming>, origin: &str) -> Response<Body> {
+async fn scripts(state: &State, accepted: Accepted) -> Response<Body> {
+    match ask(state, Request::Scripts).await {
+        Some(listing) => json_bytes(StatusCode::OK, listing.json.clone(), accepted),
+        None => status(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn command(
+    state: &State,
+    request: HttpRequest<Incoming>,
+    origin: &str,
+    accepted: Accepted,
+) -> Response<Body> {
     let target = request
         .uri()
         .path()
@@ -471,11 +489,24 @@ async fn command(state: &State, request: HttpRequest<Incoming>, origin: &str) ->
         Ok(expected) => expected,
         Err(refused) => return status(refused),
     };
+    let order = match (action, expected.script) {
+        (Action::Run, Some(script)) => Order::Run(script),
+        (Action::Replace, Some(script)) => Order::Replace(script),
+        (Action::Stop, None) => Order::Stop,
+        _ => return status(StatusCode::BAD_REQUEST),
+    };
     let command = Command {
         device: signed.device,
         tab,
         revision: expected.revision,
-        action,
+        order,
+    };
+    let unprocessable = |error| {
+        json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &Problem { error },
+            accepted,
+        )
     };
     match ask(state, |reply| Request::Command { command, reply }).await {
         Some(Ok(())) => status(StatusCode::ACCEPTED),
@@ -483,6 +514,8 @@ async fn command(state: &State, request: HttpRequest<Incoming>, origin: &str) ->
         Some(Err(Refusal::Gone)) => status(StatusCode::NOT_FOUND),
         Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
         Some(Err(Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
+        Some(Err(Refusal::Script)) => unprocessable("script"),
+        Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
