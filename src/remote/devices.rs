@@ -304,10 +304,12 @@ impl Devices {
             bytes
         };
         data_file::write_secret(&self.path, &bytes)?;
-        if let Some(folder) = self.path.parent() {
-            File::open(folder)?.sync_all()?;
-        }
         self.forget(&replaced);
+        if let Some(folder) = self.path.parent()
+            && let Err(error) = File::open(folder).and_then(|folder| folder.sync_all())
+        {
+            tracing::warn!(%error, "couldn't sync the folder holding paired devices");
+        }
         Ok(())
     }
 }

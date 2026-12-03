@@ -122,8 +122,9 @@ export function savedSession(): Session | null {
   }
 }
 
-export function forgetSession(): void {
+export function forgetSession(token: string): void {
   try {
+    if (localStorage.getItem(TOKEN) !== token) return;
     localStorage.removeItem(TOKEN);
     localStorage.removeItem(ROLE);
   } catch {

@@ -48,6 +48,22 @@ export function App() {
   const [session, setSession] = createSignal(savedSession());
   const [grant, setGrant] = createSignal(takeGrant());
   const [notice, setNotice] = createSignal<string | null>(null);
+  const adopt = () => {
+    const saved = savedSession();
+    if (saved === null || saved.token === session()?.token) return false;
+    setSession(saved);
+    setNotice(null);
+    return true;
+  };
+  const signedOut = (token: string) => {
+    if (token !== session()?.token || adopt()) return;
+    forgetSession(token);
+    setSession(null);
+    setNotice("This browser was signed out.");
+  };
+  const stored = () => void adopt();
+  window.addEventListener("storage", stored);
+  onCleanup(() => window.removeEventListener("storage", stored));
   return (
     <Switch>
       <Match when={grant()}>
@@ -66,22 +82,7 @@ export function App() {
         )}
       </Match>
       <Match when={session()}>
-        {(current) => (
-          <Dashboard
-            session={current()}
-            onSignedOut={(token) => {
-              if (token !== current().token) return;
-              const saved = savedSession();
-              if (saved !== null && saved.token !== token) {
-                setSession(saved);
-                return;
-              }
-              forgetSession();
-              setSession(null);
-              setNotice("This browser was signed out.");
-            }}
-          />
-        )}
+        {(current) => <Dashboard session={current()} onSignedOut={signedOut} />}
       </Match>
       <Match when={true}>
         <Unpaired notice={notice()} />

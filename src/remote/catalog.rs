@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     fs,
     hash::{BuildHasher as _, RandomState},
+    iter,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -36,8 +37,24 @@ pub(super) fn identity(path: &Path) -> Option<Identity> {
     })
 }
 
+#[derive(Clone, Default, PartialEq)]
+struct Roots {
+    built_in: PathBuf,
+    added: Vec<PathBuf>,
+    packages: PathBuf,
+}
+
+fn roots(cx: &App) -> Option<Roots> {
+    Some(Roots {
+        built_in: cx.try_global::<Remote>()?.scripts.clone(),
+        added: crate::settings::script_folders(cx).to_vec(),
+        packages: crate::packages::packages(cx).read(cx).root().to_owned(),
+    })
+}
+
 pub(super) struct Listing {
     pub(super) json: Bytes,
+    roots: Roots,
     scripts: HashMap<String, (PathBuf, Identity)>,
 }
 
@@ -46,6 +63,7 @@ impl Listing {
     pub(super) fn fake(json: &'static str) -> Self {
         Self {
             json: Bytes::from_static(json.as_bytes()),
+            roots: Roots::default(),
             scripts: HashMap::new(),
         }
     }
@@ -68,12 +86,9 @@ fn with_catalog<R>(cx: &mut App, f: impl FnOnce(&mut Catalog) -> R) -> Option<R>
 }
 
 pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
-    let Some(remote) = cx.try_global::<Remote>() else {
+    let Some(roots) = roots(cx) else {
         return;
     };
-    let built_in = remote.scripts.clone();
-    let added = crate::settings::script_folders(cx).to_vec();
-    let packages = crate::packages::packages(cx).read(cx).root().to_owned();
     let key = with_catalog(cx, |catalog| {
         catalog.waiting.push(reply);
         catalog.scan.is_none().then(|| catalog.key.clone())
@@ -81,7 +96,7 @@ pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
     let Some(Some(key)) = key else {
         return;
     };
-    let scanned = cx.background_spawn(async move { scan(&key, &built_in, &added, &packages) });
+    let scanned = cx.background_spawn(async move { scan(&key, roots) });
     let task = cx.spawn(async move |cx| {
         let listing = Arc::new(scanned.await);
         cx.update(|cx| {
@@ -98,8 +113,13 @@ pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
 }
 
 pub(super) fn find(id: &str, cx: &mut App) -> Option<(PathBuf, Identity)> {
+    let current = roots(cx)?;
     with_catalog(cx, |catalog| {
-        catalog.latest.as_ref()?.scripts.get(id).cloned()
+        let latest = catalog
+            .latest
+            .as_ref()
+            .filter(|latest| latest.roots == current)?;
+        latest.scripts.get(id).cloned()
     })
     .flatten()
 }
@@ -119,15 +139,25 @@ struct Script<'a> {
     source: Option<&'a str>,
 }
 
-fn scan(key: &RandomState, built_in: &Path, added: &[PathBuf], packages: &Path) -> Listing {
-    let listed: Vec<_> = ruffle_view::runnable_scripts(built_in, added, packages)
-        .into_iter()
-        .filter_map(|listed| {
-            let identity = identity(&listed.path)?;
-            let id = format!("{:016x}", key.hash_one((&listed.path, identity)));
-            Some((id, identity, listed))
-        })
+fn scan(key: &RandomState, roots: Roots) -> Listing {
+    let real: Vec<PathBuf> = iter::once(&roots.built_in)
+        .chain(&roots.added)
+        .chain(iter::once(&roots.packages))
+        .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
+    let listed: Vec<_> =
+        ruffle_view::runnable_scripts(&roots.built_in, &roots.added, &roots.packages)
+            .into_iter()
+            .filter(|listed| {
+                fs::canonicalize(&listed.path)
+                    .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))
+            })
+            .filter_map(|listed| {
+                let identity = identity(&listed.path)?;
+                let id = format!("{:016x}", key.hash_one((&listed.path, identity)));
+                Some((id, identity, listed))
+            })
+            .collect();
     let json = serde_json::to_vec(&Body {
         scripts: listed
             .iter()
@@ -142,6 +172,7 @@ fn scan(key: &RandomState, built_in: &Path, added: &[PathBuf], packages: &Path) 
     .expect("the catalog serializes");
     Listing {
         json: Bytes::from(json),
+        roots,
         scripts: listed
             .into_iter()
             .map(|(id, identity, listed)| (id, (listed.path, identity)))
@@ -176,14 +207,33 @@ mod tests {
                 "public void ScriptMain(IScriptInterface bot) {}",
             ),
             ("outside.ts", "export default function* () {}"),
+            ("elsewhere/far.ts", "export default function* () {}"),
+            ("packages/real/package.json", r#"{"name":"Real","mira":{}}"#),
+            (
+                "packages/real/scripts/daily.ts",
+                "export default function* () {}",
+            ),
+            (
+                "packages/linked/package.json",
+                r#"{"name":"Linked","mira":{}}"#,
+            ),
         ] {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
         std::os::unix::fs::symlink(root.join("outside.ts"), added.join("linked.ts")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), packages.join("linked/scripts"))
+            .unwrap();
         let key = RandomState::new();
-        let scan = || scan(&key, &built_in, std::slice::from_ref(&added), &packages);
+        let scan = || {
+            let roots = Roots {
+                built_in: built_in.clone(),
+                added: vec![added.clone()],
+                packages: packages.clone(),
+            };
+            scan(&key, roots)
+        };
         let listed = |listing: &Listing| -> Vec<Value> {
             let body: Value = serde_json::from_slice(&listing.json).unwrap();
             body["scripts"].as_array().unwrap().clone()
@@ -206,6 +256,7 @@ mod tests {
                 json!({"name": "hunt.ts"}),
                 json!({"name": "loop.mjs", "folder": "farm"}),
                 json!({"name": "quest.js", "source": "added"}),
+                json!({"name": "daily.ts", "source": "Real"}),
             ]
         );
         assert_eq!(first.scripts[&id(&entries[0])].0, built_in.join("hunt.ts"));
