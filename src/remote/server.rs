@@ -1,12 +1,15 @@
 use std::{
     convert::Infallible,
+    future::Future as _,
     io::{self, Write as _},
     mem,
     net::TcpListener as StdListener,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     thread,
     time::Duration,
 };
@@ -15,7 +18,7 @@ use flate2::{Compression, write::GzEncoder};
 use http_body_util::{BodyExt as _, Either, Full, Limited, channel::Channel};
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode,
-    body::{Bytes, Incoming},
+    body::{Bytes, Frame, Incoming},
     header::{self, HeaderValue},
     server::conn::http1,
     service::service_fn,
@@ -23,9 +26,11 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
     sync::{Semaphore, oneshot, watch},
-    time::{self, Instant},
+    task::AbortHandle,
+    time::{self, Instant, Sleep},
 };
 
 use super::{
@@ -44,13 +49,17 @@ const MAX_STREAMS: usize = 8;
 const MAX_ASKS: usize = 32;
 const MAX_BODY: usize = 8 << 10;
 const HEADER_DEADLINE: Duration = Duration::from_secs(10);
+#[cfg(not(test))]
+const BODY_DEADLINE: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const BODY_DEADLINE: Duration = Duration::from_millis(300);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const GZIP_AT: usize = 512;
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-type Body = Either<Full<Bytes>, Channel<Bytes>>;
+type Body = Either<Full<Bytes>, Events>;
 
 pub(super) struct Shared {
     pub(super) devices: Arc<Devices>,
@@ -134,7 +143,7 @@ async fn serve(listener: StdListener, state: Arc<State>, mut stopped: oneshot::R
             let served = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_DEADLINE)
-                .serve_connection(TokioIo::new(stream), service)
+                .serve_connection(TokioIo::new(Stalls::new(stream)), service)
                 .await;
             if let Err(error) = served {
                 tracing::debug!(%error, "a remote access connection ended");
@@ -320,8 +329,15 @@ async fn pair(state: &State, request: HttpRequest<Incoming>, accepted: Accepted)
         return status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
     let label = devices::label(text(headers, header::USER_AGENT).unwrap_or_default());
-    let Ok(body) = Limited::new(request.into_body(), MAX_BODY).collect().await else {
-        return status(StatusCode::PAYLOAD_TOO_LARGE);
+    let collected = time::timeout(
+        BODY_DEADLINE,
+        Limited::new(request.into_body(), MAX_BODY).collect(),
+    )
+    .await;
+    let body = match collected {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return status(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => return status(StatusCode::REQUEST_TIMEOUT),
     };
     let Ok(pairing) = serde_json::from_slice::<Pairing>(&body.to_bytes()) else {
         return status(StatusCode::BAD_REQUEST);
@@ -480,11 +496,14 @@ async fn events(
             .then(|| GzEncoder::new(Vec::new(), Compression::default())),
     };
     let gzipped = writer.gzip.is_some();
-    tokio::spawn(async move {
+    let producer = tokio::spawn(async move {
         let _held = (slot, attached);
         stream(&state, signed, log, writer).await;
     });
-    let mut response = Response::new(Either::Right(body));
+    let mut response = Response::new(Either::Right(Events {
+        body,
+        producer: producer.abort_handle(),
+    }));
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -500,6 +519,12 @@ async fn events(
 }
 
 async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Writer) -> Option<()> {
+    let devices = &state.shared.devices;
+    let mut revocations = devices.revocations();
+    let held = || devices.holds(&signed.device, now());
+    if !held() {
+        return None;
+    }
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
     writer.event("tabs", &first).await?;
@@ -514,12 +539,14 @@ async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Wri
         None => None,
     };
     let mut pending = following.is_some();
-    let mut revocations = state.shared.devices.revocations();
     let mut keepalive = time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
     let expiry = time::sleep(Duration::from_secs(signed.expires.saturating_sub(now())));
     tokio::pin!(expiry);
     loop {
         if pending && let Some(follow) = following.as_mut() {
+            if !held() {
+                return None;
+            }
             let page = ask(state, |reply| Request::Read {
                 tab: follow.tab,
                 after: follow.after,
@@ -559,7 +586,7 @@ async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Wri
             }
             _ = keepalive.tick() => writer.comment().await?,
             _ = revocations.changed() => {
-                if !state.shared.devices.holds(&signed.device, now()) {
+                if !held() {
                     return None;
                 }
             }
@@ -597,10 +624,102 @@ impl Writer {
             }
             None => Bytes::from(frame),
         };
-        time::timeout(WRITE_DEADLINE, self.sender.send_data(chunk))
-            .await
-            .ok()?
-            .ok()
+        self.sender.send_data(chunk).await.ok()
+    }
+}
+
+struct Events {
+    body: Channel<Bytes>,
+    producer: AbortHandle,
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.producer.abort();
+    }
+}
+
+impl hyper::body::Body for Events {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+}
+
+struct Stalls<T> {
+    io: T,
+    stalled: Option<Pin<Box<Sleep>>>,
+}
+
+impl<T> Stalls<T> {
+    fn new(io: T) -> Self {
+        Self { io, stalled: None }
+    }
+
+    fn deadline<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<io::Result<R>>,
+    ) -> Poll<io::Result<R>> {
+        if polled.is_ready() {
+            self.stalled = None;
+            return polled;
+        }
+        let stalled = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(time::sleep(WRITE_DEADLINE)));
+        match stalled.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(io::ErrorKind::TimedOut.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Stalls<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Stalls<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.deadline(cx, polled)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.deadline(cx, polled)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let polled = Pin::new(&mut self.io).poll_flush(cx);
+        self.deadline(cx, polled)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
