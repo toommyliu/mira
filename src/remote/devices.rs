@@ -37,6 +37,7 @@ fn digest(secret: &str) -> String {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     View,
+    Control,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

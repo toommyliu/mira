@@ -20,7 +20,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio, RadioGroup,
-        Scrollbar, Select, Switch, Tab, Tabs,
+        Scrollbar, Select, Switch, Tab, Tabs, ToggleGroup,
         button::{Size, Variant as ButtonVariant},
         text_field::Find,
     },
@@ -901,38 +901,22 @@ fn remote_access_section(
             )
             .into_any_element(),
     });
-    if let remote::Reach::Connected(_) = reach {
-        return section.row(Row::new(
+    let (label, description) = match reach {
+        remote::Reach::Connected(_) => (
             "Pair a device",
-            Some("Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes."),
-            Button::new("pair-device", "Pair…")
-                .size(Size::Small)
-                .on_click(pair),
-        ));
-    }
+            "Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes.",
+        ),
+        remote::Reach::Checking | remote::Reach::Failed { .. } => (
+            "Pair a browser",
+            "A link that pairs one browser on this Mac. It works once, for 5 minutes.",
+        ),
+    };
     section.row(Row::new(
-        "Pair a browser",
-        Some("A link that pairs one browser on this Mac. It works once, for 5 minutes."),
-        h_flex()
-            .gap(theme.space(1.0))
-            .child(
-                Button::new("copy-pair-link", "Copy link")
-                    .size(Size::Small)
-                    .on_click(|_, _, cx| {
-                        if let Some(invite) = remote::invite(remote::Role::View, cx) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(invite.link.into()));
-                        }
-                    }),
-            )
-            .child(
-                Button::new("open-pair-link", "Open")
-                    .size(Size::Small)
-                    .on_click(|_, _, cx| {
-                        if let Some(invite) = remote::invite(remote::Role::View, cx) {
-                            cx.open_url(&invite.link);
-                        }
-                    }),
-            ),
+        label,
+        Some(description),
+        Button::new("pair-device", "Pair…")
+            .size(Size::Small)
+            .on_click(pair),
     ))
 }
 
@@ -970,6 +954,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     for (index, device) in devices.into_iter().enumerate() {
         let role = match device.role {
             remote::Role::View => "View",
+            remote::Role::Control => "Control",
         };
         let id = device.id.clone();
         section = section.row(Row {
@@ -1092,6 +1077,7 @@ struct SettingsWindow {
 
 struct Pairing {
     invite: remote::Invite,
+    role: remote::Role,
     code: Option<QrCode>,
     closed: bool,
 }
@@ -1192,7 +1178,7 @@ impl SettingsWindow {
             Pane::Appearance => self.appearance(advanced, cx),
             Pane::Shortcuts => self.shortcuts(cx),
             Pane::Remote => {
-                let pair = cx.listener(|this, _, _, cx| this.pair(cx));
+                let pair = cx.listener(|this, _, _, cx| this.pair(remote::Role::View, cx));
                 let on = cx.global::<Store>().settings.remote_access;
                 [remote_access_section(on, pair, cx)]
                     .into_iter()
@@ -1626,10 +1612,14 @@ impl SettingsWindow {
         })
     }
 
-    fn pair(&mut self, cx: &mut Context<Self>) {
-        self.pairing = remote::invite(remote::Role::View, cx).map(|invite| Pairing {
-            code: QrCode::new("Pairing link", &invite.link),
+    fn pair(&mut self, role: remote::Role, cx: &mut Context<Self>) {
+        self.pairing = remote::invite(role, cx).map(|invite| Pairing {
+            code: invite
+                .tailscale()
+                .then(|| QrCode::new("Pairing link", &invite.link))
+                .flatten(),
             invite,
+            role,
             closed: false,
         });
         cx.notify();
@@ -1643,27 +1633,68 @@ impl SettingsWindow {
     }
 
     fn pair_dialog(&self, cx: &mut Context<Self>) -> Dialog {
-        let open = self
-            .pairing
-            .as_ref()
-            .is_some_and(|pairing| !pairing.closed && remote::waiting(&pairing.invite, cx));
-        let link = self
-            .pairing
-            .as_ref()
+        let pairing = self.pairing.as_ref();
+        let open =
+            pairing.is_some_and(|pairing| !pairing.closed && remote::waiting(&pairing.invite, cx));
+        let link = pairing
             .map(|pairing| pairing.invite.link.clone())
             .unwrap_or_default();
-        let closing = cx.weak_entity();
+        let role = pairing.map_or(remote::Role::View, |pairing| pairing.role);
+        let code = pairing.and_then(|pairing| pairing.code.clone());
+        let this = cx.weak_entity();
+        let closing = this.clone();
         let opening = link.clone();
         let theme = cx.theme();
-        Dialog::new("pair-device", open, "Pair a device")
-            .description(
+        let (title, description) = if code.is_some() {
+            (
+                "Pair a device",
                 "Scan the code with your phone’s camera, or copy the link. It pairs one device and expires in 5 minutes.",
             )
+        } else {
+            (
+                "Pair a browser",
+                "Open the link in a browser on this Mac. It pairs one browser and expires in 5 minutes.",
+            )
+        };
+        let access = match role {
+            remote::Role::View => "Sees tabs and script logs.",
+            remote::Role::Control => {
+                "Also runs, replaces and stops scripts, and logs saved accounts back in."
+            }
+        };
+        Dialog::new("pair-device", open, title)
+            .description(description)
             .body(
                 v_flex()
-                    .items_center()
                     .gap(theme.space(3.0))
-                    .children(self.pairing.as_ref().and_then(|pairing| pairing.code.clone()))
+                    .child(
+                        v_flex()
+                            .gap(theme.space(1.0))
+                            .child(
+                                ToggleGroup::new(
+                                    "pair-role",
+                                    "Access",
+                                    ["View", "Control"],
+                                    usize::from(role == remote::Role::Control),
+                                )
+                                .full_width()
+                                .on_select(move |choice, _, cx| {
+                                    let role = if choice == 0 {
+                                        remote::Role::View
+                                    } else {
+                                        remote::Role::Control
+                                    };
+                                    let _ = this.update(cx, |this, cx| this.pair(role, cx));
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_caption(theme.typography)
+                                    .text_color(theme.muted_foreground)
+                                    .child(access),
+                            ),
+                    )
+                    .children(code.map(|code| h_flex().justify_center().child(code)))
                     .child(
                         div()
                             .w_full()
@@ -2383,28 +2414,35 @@ mod tests {
                 None,
                 &[][..],
                 Some("Permission denied (os error 13)"),
-                false,
+                None,
             ),
             (
                 "settings-remote-access",
                 connected(),
                 &devices[..],
                 None,
-                false,
+                None,
             ),
             (
                 "settings-remote-access-no-https",
-                Some(no_https),
+                Some(no_https.clone()),
                 &[][..],
                 None,
-                false,
+                None,
             ),
             (
                 "settings-pair-device",
                 connected(),
                 &devices[..],
                 None,
-                true,
+                Some(remote::Role::Control),
+            ),
+            (
+                "settings-pair-browser",
+                Some(no_https),
+                &[][..],
+                None,
+                Some(remote::Role::View),
             ),
         ] {
             let dir = crate::storyboard::scratch(name);
@@ -2430,8 +2468,8 @@ mod tests {
                     let window = cx.new(SettingsWindow::new);
                     window.update(cx, |window, cx| {
                         window.show(Pane::Remote, cx);
-                        if pairing {
-                            window.pair(cx);
+                        if let Some(role) = pairing {
+                            window.pair(role, cx);
                         }
                     });
                     window

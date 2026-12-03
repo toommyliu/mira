@@ -36,7 +36,7 @@ use tokio::{
 use super::{
     LOOPBACK, Request,
     assets::{self, Accepted},
-    devices::{self, Devices, Refused, Signed, now},
+    devices::{self, Devices, Refused, Role, Signed, now},
 };
 use crate::{
     ruffle_view::{LogCursor, LogLine, LogPage},
@@ -345,6 +345,7 @@ struct Pairing {
 #[derive(Serialize)]
 struct Paired {
     token: String,
+    role: Role,
 }
 
 async fn pair(
@@ -396,7 +397,14 @@ async fn pair(
     match saved {
         Ok(Ok(())) => {
             let _ = state.shared.requests.try_send(Request::Paired);
-            json(StatusCode::OK, &Paired { token }, accepted)
+            json(
+                StatusCode::OK,
+                &Paired {
+                    token,
+                    role: device.role,
+                },
+                accepted,
+            )
         }
         Ok(Err(error)) => {
             tracing::error!(%error, "couldn't save a paired device");
