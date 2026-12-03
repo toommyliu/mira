@@ -40,6 +40,35 @@ impl Report {
     }
 }
 
+#[cfg(test)]
+impl Report {
+    pub(crate) fn sample() -> Self {
+        let mut report = Self {
+            width: 960,
+            height: 550,
+            game_fps: Some(59.8),
+            target_fps: 60.0,
+            logic: None,
+            render: None,
+            frames: [Frame::default(); GRAPH_SAMPLES],
+            frame_count: GRAPH_SAMPLES,
+            next_frame: 0,
+        };
+        let (mut logic, mut render) = (Durations::default(), Durations::default());
+        for (i, frame) in report.frames.iter_mut().enumerate() {
+            *frame = Frame {
+                logic_ms: 2.0 + (i % 7) as f64 * 0.4,
+                render_ms: 4.0 + (i % 5) as f64 * 0.8,
+            };
+            logic.add(frame.logic_ms);
+            render.add(frame.render_ms);
+        }
+        report.logic = logic.take();
+        report.render = render.take();
+        report
+    }
+}
+
 #[derive(Default)]
 struct Durations {
     sum: f64,
