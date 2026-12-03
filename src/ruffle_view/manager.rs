@@ -431,9 +431,8 @@ fn prepare_start(
 }
 
 fn begin_start(work: Work, cx: &mut App) -> Option<anyhow::Error> {
-    let idle = work.runs.is_empty() && work.logins.is_empty();
     let runs = cx.default_global::<Runs>();
-    if (work.fresh && !idle) || runs.started(&work.setup).is_none() {
+    if work.fresh || runs.started(&work.setup).is_none() {
         runs.start(&work.setup, Instant::now());
     }
     let Work {
