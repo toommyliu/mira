@@ -76,7 +76,7 @@ pub(crate) use account::{
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
-    bind_keys, clients, current as current_client, drag_area, init as init_client,
+    bind_keys, clients, current as current_client, drag_area, init as init_client, log_in,
     open_launch_window, open_tabs, refocus_root_when_lost, tabs, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};

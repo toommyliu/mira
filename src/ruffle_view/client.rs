@@ -383,6 +383,40 @@ pub(crate) fn holding(account: &AccountId, cx: &App) -> Option<WindowHandle<Clie
         .map(|(game, _)| game.handle)
 }
 
+pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
+    let Some(account) = view.read(cx).account_id() else {
+        return false;
+    };
+    let tab = view.read(cx).tab_id();
+    let Some(handle) = live(cx)
+        .find(|(_, client)| {
+            client
+                .read(cx)
+                .sessions
+                .iter()
+                .any(|session| session.view == *view)
+        })
+        .map(|(game, _)| game.handle)
+    else {
+        return false;
+    };
+    handle
+        .update(cx, |client, window, cx| {
+            client.wait_to_launch(
+                Launch {
+                    account,
+                    script: None,
+                    replace: false,
+                    server: None,
+                    tab: Some(tab),
+                },
+                window,
+                cx,
+            )
+        })
+        .is_ok()
+}
+
 pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option<Instant> {
     cx.try_global::<Game>()?
         .finished
@@ -729,6 +763,7 @@ impl Client {
                     script: None,
                     replace: false,
                     server,
+                    tab: None,
                 },
                 window,
                 cx,
@@ -769,6 +804,7 @@ impl Client {
                     script: Some(script),
                     replace,
                     server,
+                    tab: None,
                 },
                 window,
                 cx,
@@ -845,6 +881,7 @@ impl Client {
             script,
             replace,
             server,
+            tab,
         } = launch;
         let account = match Accounts::open(self.accounts.clone()) {
             Ok(accounts) => accounts.get(&id).cloned(),
@@ -860,7 +897,16 @@ impl Client {
             server: server.or(account.server),
             ..account
         };
-        match self.session_of(&id, cx) {
+        let session = self.session_of(&id, cx);
+        let kept = match (session, tab) {
+            (Some(index), Some(tab)) => self.sessions[index].view.read(cx).tab_id() == tab,
+            (None, Some(_)) => false,
+            (_, None) => true,
+        };
+        if !kept {
+            return;
+        }
+        match session {
             Some(index) => {
                 let queued = match queued_script(script, cx) {
                     Ok(queued) => queued,

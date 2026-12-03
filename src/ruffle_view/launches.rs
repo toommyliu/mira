@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::accounts::AccountId;
+use crate::{accounts::AccountId, roster::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
 const JITTER: Duration = Duration::from_millis(250);
@@ -16,6 +16,7 @@ pub(super) struct Launch {
     pub(super) script: Option<PathBuf>,
     pub(super) replace: bool,
     pub(super) server: Option<String>,
+    pub(super) tab: Option<TabId>,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +53,9 @@ impl Launches {
         }
         if launch.server.is_some() {
             waiting.server = launch.server;
+        }
+        if launch.tab.is_none() {
+            waiting.tab = None;
         }
     }
 
@@ -123,6 +127,7 @@ mod tests {
             script,
             replace,
             server: None,
+            tab: None,
         }
     }
 
@@ -220,6 +225,34 @@ mod tests {
         let second = launches.take_due(start + GAP, Duration::ZERO).unwrap();
         assert_eq!(second.script, Some("b.ts".into()));
         assert!(!second.replace);
+    }
+
+    #[test]
+    fn a_launch_for_one_tab_may_open_another_once_a_launch_that_may_joins_it() {
+        let tab = crate::roster::Roster::default().seat().tab();
+        let mut launches = Launches::default();
+        launches.add(Launch {
+            tab: Some(tab),
+            ..queued("main", None, false)
+        });
+        launches.add(Launch {
+            tab: Some(tab),
+            ..queued("main", None, false)
+        });
+        launches.add(Launch {
+            tab: Some(tab),
+            ..queued("alt1", None, false)
+        });
+        launches.add(queued("alt1", None, false));
+        let start = Instant::now();
+        assert_eq!(
+            launches.take_due(start, Duration::ZERO).unwrap().tab,
+            Some(tab)
+        );
+        assert_eq!(
+            launches.take_due(start + GAP, Duration::ZERO).unwrap().tab,
+            None
+        );
     }
 
     #[test]

@@ -435,6 +435,10 @@ impl RuffleView {
         self.script.can_stop()
     }
 
+    pub(crate) fn can_log_in(&self) -> bool {
+        self.signed_out() && matches!(self.auto_relogin, Phase::Off | Phase::Failed(_))
+    }
+
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
         &self.script_log
     }
