@@ -709,6 +709,7 @@ fn colors(
     let section = Section {
         title: shown.then_some(title.into()),
         search_title: Some(title.into()),
+        heading: None,
         header_end: Some(header.into_any_element()),
         rows: Vec::new(),
     };
@@ -855,6 +856,7 @@ impl Row {
 struct Section {
     title: Option<SharedString>,
     search_title: Option<SharedString>,
+    heading: Option<AnyElement>,
     header_end: Option<AnyElement>,
     rows: Vec<Row>,
 }
@@ -873,8 +875,10 @@ impl Section {
     }
 
     fn into_group(self) -> Group {
-        let group = self
-            .title
+        let title = self
+            .heading
+            .or_else(|| self.title.map(IntoElement::into_any_element));
+        let group = title
             .into_iter()
             .fold(Group::new(), |group, title| group.title(title));
         let group = self
@@ -885,11 +889,6 @@ impl Section {
             group.row(row.label, row.description, row.control)
         })
     }
-}
-
-enum Block {
-    Section(Section),
-    Element(AnyElement),
 }
 
 fn contains(text: &str, query: &str) -> bool {
@@ -998,7 +997,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    fn blocks(&self, pane: Pane, advanced: bool, cx: &mut Context<Self>) -> Vec<Block> {
+    fn blocks(&self, pane: Pane, advanced: bool, cx: &mut Context<Self>) -> Vec<Section> {
         match pane {
             Pane::General => self.general(cx),
             Pane::Appearance => self.appearance(advanced, cx),
@@ -1006,7 +1005,7 @@ impl SettingsWindow {
         }
     }
 
-    fn general(&self, cx: &App) -> Vec<Block> {
+    fn general(&self, cx: &App) -> Vec<Section> {
         let settings = &cx.global::<Store>().settings;
         let theme = cx.theme();
         let starts = Start::ALL
@@ -1025,131 +1024,125 @@ impl SettingsWindow {
             .position(|&mode| mode == settings.quit_shortcut);
         let channel = settings.update_channel.unwrap_or_else(Channel::running);
         vec![
-            Block::Section(Section::default().row(Row::new(
+            Section::default().row(Row::new(
                 "Open at launch",
                 None,
                 RadioGroup::new("start", "Open at launch", starts, start).on_select(
                     |index, _, cx| change(cx, |settings| settings.start = Start::ALL[index]),
                 ),
-            ))),
-            Block::Section(
-                Section::titled("Confirmations")
-                    .row(Row::new(
+            )),
+            Section::titled("Confirmations")
+                .row(Row::new(
+                    "Quit shortcut",
+                    Some(settings.quit_shortcut.description()),
+                    Select::new(
+                        "quit-shortcut",
                         "Quit shortcut",
-                        Some(settings.quit_shortcut.description()),
-                        Select::new(
-                            "quit-shortcut",
-                            "Quit shortcut",
-                            QuitShortcut::ALL.map(QuitShortcut::label),
-                            quit,
-                        )
-                        .width(px(136.0))
-                        .on_select(|index, _, cx| {
-                            change(cx, |settings| {
-                                settings.quit_shortcut = QuitShortcut::ALL[index]
-                            })
-                        }),
-                    ))
-                    .row(Row::new(
+                        QuitShortcut::ALL.map(QuitShortcut::label),
+                        quit,
+                    )
+                    .width(px(136.0))
+                    .on_select(|index, _, cx| {
+                        change(cx, |settings| {
+                            settings.quit_shortcut = QuitShortcut::ALL[index]
+                        })
+                    }),
+                ))
+                .row(Row::new(
+                    "Tab close confirmation",
+                    Some("Ask before closing tabs and stopping their running scripts."),
+                    Switch::new(
+                        "confirm-close",
                         "Tab close confirmation",
-                        Some("Ask before closing tabs and stopping their running scripts."),
-                        Switch::new(
-                            "confirm-close",
-                            "Tab close confirmation",
-                            !settings.skip_close_confirmation,
-                        )
+                        !settings.skip_close_confirmation,
+                    )
+                    .hide_label()
+                    .on_toggle(|on, _, cx| set_confirm_close(on, cx)),
+                ))
+                .row(Row::new(
+                    "Shop load warning",
+                    Some("Ask before loading a shop by ID."),
+                    Switch::new("shop-warning", "Shop load warning", shop_warning(cx))
                         .hide_label()
-                        .on_toggle(|on, _, cx| set_confirm_close(on, cx)),
-                    ))
-                    .row(Row::new(
-                        "Shop load warning",
-                        Some("Ask before loading a shop by ID."),
-                        Switch::new("shop-warning", "Shop load warning", shop_warning(cx))
-                            .hide_label()
-                            .on_toggle(|on, _, cx| set_shop_warning(on, cx)),
-                    )),
-            ),
-            Block::Section(
-                Section::titled("Client")
-                    .row(Row::new(
+                        .on_toggle(|on, _, cx| set_shop_warning(on, cx)),
+                )),
+            Section::titled("Client")
+                .row(Row::new(
+                    "Separate AQW settings",
+                    Some("Each account keeps its own in-game options and keybinds."),
+                    Switch::new(
+                        "separate-aqw-settings",
                         "Separate AQW settings",
-                        Some("Each account keeps its own in-game options and keybinds."),
-                        Switch::new(
-                            "separate-aqw-settings",
-                            "Separate AQW settings",
-                            settings.separate_aqw_settings,
-                        )
-                        .hide_label()
-                        .on_toggle(|on, _, cx| {
-                            change(cx, |settings| settings.separate_aqw_settings = on);
-                        }),
-                    ))
-                    .row(Row::new(
+                        settings.separate_aqw_settings,
+                    )
+                    .hide_label()
+                    .on_toggle(|on, _, cx| {
+                        change(cx, |settings| settings.separate_aqw_settings = on);
+                    }),
+                ))
+                .row(Row::new(
+                    "Headless tabs",
+                    Some("New tabs skip drawing the game to save resources."),
+                    Switch::new(
+                        "headless-tabs",
                         "Headless tabs",
-                        Some("New tabs skip drawing the game to save resources."),
-                        Switch::new(
-                            "headless-tabs",
-                            "Headless tabs",
-                            settings.player.null_renderer,
-                        )
-                        .hide_label()
-                        .on_toggle(|on, _, cx| {
-                            change(cx, |settings| settings.player.null_renderer = on);
-                        }),
-                    )),
-            ),
-            Block::Section(
-                Section::titled("Updates")
-                    .row(Row::new(
+                        settings.player.null_renderer,
+                    )
+                    .hide_label()
+                    .on_toggle(|on, _, cx| {
+                        change(cx, |settings| settings.player.null_renderer = on);
+                    }),
+                )),
+            Section::titled("Updates")
+                .row(Row::new(
+                    "Check automatically",
+                    Some("Look for Mira and package updates at launch and every 4 hours."),
+                    Switch::new(
+                        "check-updates-automatically",
                         "Check automatically",
-                        Some("Look for Mira and package updates at launch and every 4 hours."),
-                        Switch::new(
-                            "check-updates-automatically",
-                            "Check automatically",
-                            !settings.skip_update_checks,
-                        )
-                        .hide_label()
-                        .on_toggle(|on, _, cx| {
-                            change(cx, |settings| settings.skip_update_checks = !on);
-                            if on {
-                                crate::updates::Updates::check(false, cx).detach();
-                                crate::packages::packages(cx)
-                                    .update(cx, |packages, cx| packages.check_when_idle(true, cx));
-                            }
-                        }),
+                        !settings.skip_update_checks,
+                    )
+                    .hide_label()
+                    .on_toggle(|on, _, cx| {
+                        change(cx, |settings| settings.skip_update_checks = !on);
+                        if on {
+                            crate::updates::Updates::check(false, cx).detach();
+                            crate::packages::packages(cx)
+                                .update(cx, |packages, cx| packages.check_when_idle(true, cx));
+                        }
+                    }),
+                ))
+                .row(Row::new(
+                    "Channel",
+                    Some(channel.description()),
+                    Select::new(
+                        "update-channel",
+                        "Update channel",
+                        Channel::ALL.map(Channel::label),
+                        Channel::ALL.iter().position(|&option| option == channel),
+                    )
+                    .width(px(136.0))
+                    .disabled(matches!(
+                        cx.try_global::<crate::updates::Updates>(),
+                        Some(crate::updates::Updates::Restarting(_))
                     ))
-                    .row(Row::new(
-                        "Channel",
-                        Some(channel.description()),
-                        Select::new(
-                            "update-channel",
-                            "Update channel",
-                            Channel::ALL.map(Channel::label),
-                            Channel::ALL.iter().position(|&option| option == channel),
-                        )
-                        .width(px(136.0))
-                        .disabled(matches!(
-                            cx.try_global::<crate::updates::Updates>(),
-                            Some(crate::updates::Updates::Restarting(_))
-                        ))
-                        .on_select(|index, _, cx| {
-                            let picked = Channel::ALL[index];
-                            if update_channel(cx) != picked {
-                                change(cx, |settings| settings.update_channel = Some(picked));
-                                crate::updates::Updates::channel_changed(cx);
-                            }
-                        }),
-                    )),
-            ),
-            Block::Section(Section::titled("GitHub").row(Row::new(
+                    .on_select(|index, _, cx| {
+                        let picked = Channel::ALL[index];
+                        if update_channel(cx) != picked {
+                            change(cx, |settings| settings.update_channel = Some(picked));
+                            crate::updates::Updates::channel_changed(cx);
+                        }
+                    }),
+                )),
+            Section::titled("GitHub").row(Row::new(
                 "Token",
                 Some("For private script packages and higher GitHub rate limits."),
                 div().w(px(200.0)).child(self.github_token.clone()),
-            ))),
+            )),
         ]
     }
 
-    fn appearance(&self, advanced: bool, cx: &mut Context<Self>) -> Vec<Block> {
+    fn appearance(&self, advanced: bool, cx: &mut Context<Self>) -> Vec<Section> {
         let settings = &cx.global::<Store>().settings;
         let light = settings.theme(Variant::Light);
         let dark = settings.theme(Variant::Dark);
@@ -1170,149 +1163,152 @@ impl SettingsWindow {
             .position(|&appearance| appearance == settings.appearance);
         let theme = cx.theme();
         let this = cx.weak_entity();
-        let disclosure = h_flex().px(theme.space(3.0)).child(
-            Disclosure::new("advanced", "Advanced", advanced).on_toggle(move |open, _, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.advanced = open;
-                    cx.notify();
-                });
-            }),
-        );
+        let disclosure = h_flex()
+            .child(Disclosure::new("advanced", "Advanced", advanced).on_toggle(
+                move |open, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.advanced = open;
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element();
         let mut blocks = vec![
-            Block::Section(
-                Section::default().row(Row::new(
-                    "Mode",
-                    None,
-                    RadioGroup::new("appearance", "Mode", modes, chosen)
-                        .on_select(|index, _, cx| choose(Appearance::ALL[index], cx)),
-                )),
-            ),
-            Block::Section(colors(
+            Section::default().row(Row::new(
+                "Mode",
+                None,
+                RadioGroup::new("appearance", "Mode", modes, chosen)
+                    .on_select(|index, _, cx| choose(Appearance::ALL[index], cx)),
+            )),
+            colors(
                 "Colors",
                 true,
                 &ColorToken::SEEDS,
                 settings,
                 [&light, &dark],
                 cx,
-            )),
-            Block::Section(
-                Section::titled("Text")
+            ),
+            Section::titled("Text")
+                .row(Row::new(
+                    "Interface font",
+                    None,
+                    with_reset(
+                        settings.font.is_some().then(|| {
+                            reset_button("font", "Interface font", |_, cx| {
+                                change(cx, |settings| settings.font = None)
+                            })
+                        }),
+                        font_select(
+                            "font",
+                            "Interface font",
+                            &[("System", None)],
+                            &self.fonts,
+                            settings.font.as_deref(),
+                            |settings, font| settings.font = font,
+                        ),
+                        theme,
+                    ),
+                ))
+                .row(Row::new(
+                    "Interface font size",
+                    None,
+                    with_reset(
+                        (settings.text_size != TextSize::default()).then(|| {
+                            reset_button(
+                                "text-size",
+                                "Interface font size",
+                                reset_size(&self.text_size, TextSize::default().0),
+                            )
+                        }),
+                        sized(self.text_size.clone(), theme),
+                        theme,
+                    ),
+                )),
+        ];
+        let section = Section {
+            search_title: Some("Advanced".into()),
+            heading: Some(disclosure),
+            ..Section::default()
+        };
+        if !advanced {
+            blocks.push(section);
+        } else {
+            blocks.push(
+                section
                     .row(Row::new(
-                        "Interface font",
+                        "Code font",
                         None,
                         with_reset(
-                            settings.font.is_some().then(|| {
-                                reset_button("font", "Interface font", |_, cx| {
-                                    change(cx, |settings| settings.font = None)
+                            settings.mono_font.is_some().then(|| {
+                                reset_button("mono-font", "Code font", |_, cx| {
+                                    change(cx, |settings| settings.mono_font = None)
                                 })
                             }),
                             font_select(
-                                "font",
-                                "Interface font",
+                                "mono-font",
+                                "Code font",
                                 &[("System", None)],
                                 &self.fonts,
-                                settings.font.as_deref(),
-                                |settings, font| settings.font = font,
+                                settings.mono_font.as_deref(),
+                                |settings, font| settings.mono_font = font,
                             ),
                             theme,
                         ),
                     ))
                     .row(Row::new(
-                        "Interface font size",
+                        "Code font size",
                         None,
                         with_reset(
-                            (settings.text_size != TextSize::default()).then(|| {
+                            (settings.mono_size != MonoSize::default()).then(|| {
                                 reset_button(
-                                    "text-size",
-                                    "Interface font size",
-                                    reset_size(&self.text_size, TextSize::default().0),
+                                    "mono-size",
+                                    "Code font size",
+                                    reset_size(&self.mono_size, MonoSize::default().0),
                                 )
                             }),
-                            sized(self.text_size.clone(), theme),
+                            sized(self.mono_size.clone(), theme),
                             theme,
                         ),
-                    )),
-            ),
-            Block::Element(disclosure.into_any_element()),
-        ];
-        if advanced {
-            blocks.push(Block::Section(
-                Section {
-                    search_title: Some("Advanced".into()),
-                    ..Section::default()
-                }
-                .row(Row::new(
-                    "Code font",
-                    None,
-                    with_reset(
-                        settings.mono_font.is_some().then(|| {
-                            reset_button("mono-font", "Code font", |_, cx| {
-                                change(cx, |settings| settings.mono_font = None)
-                            })
-                        }),
-                        font_select(
-                            "mono-font",
-                            "Code font",
-                            &[("System", None)],
-                            &self.fonts,
-                            settings.mono_font.as_deref(),
-                            |settings, font| settings.mono_font = font,
-                        ),
-                        theme,
-                    ),
-                ))
-                .row(Row::new(
-                    "Code font size",
-                    None,
-                    with_reset(
-                        (settings.mono_size != MonoSize::default()).then(|| {
-                            reset_button(
-                                "mono-size",
-                                "Code font size",
-                                reset_size(&self.mono_size, MonoSize::default().0),
-                            )
-                        }),
-                        sized(self.mono_size.clone(), theme),
-                        theme,
-                    ),
-                ))
-                .row(Row::new(
-                    "Font smoothing",
-                    Some("Use thinner text instead of the macOS default."),
-                    Switch::new("font-smoothing", "Font smoothing", !settings.font_smoothing)
+                    ))
+                    .row(Row::new(
+                        "Font smoothing",
+                        Some("Use thinner text instead of the macOS default."),
+                        Switch::new("font-smoothing", "Font smoothing", !settings.font_smoothing)
+                            .hide_label()
+                            .on_toggle(|on, _, cx| {
+                                change(cx, |settings| settings.font_smoothing = !on)
+                            }),
+                    ))
+                    .row(Row::new(
+                        "Use pointer cursors",
+                        Some("Show a hand cursor over clickable controls."),
+                        Switch::new(
+                            "pointer-cursors",
+                            "Use pointer cursors",
+                            settings.pointer_cursors,
+                        )
                         .hide_label()
                         .on_toggle(|on, _, cx| {
-                            change(cx, |settings| settings.font_smoothing = !on)
+                            change(cx, |settings| settings.pointer_cursors = on)
                         }),
-                ))
-                .row(Row::new(
-                    "Use pointer cursors",
-                    Some("Show a hand cursor over clickable controls."),
-                    Switch::new(
-                        "pointer-cursors",
-                        "Use pointer cursors",
-                        settings.pointer_cursors,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| change(cx, |settings| settings.pointer_cursors = on)),
-                )),
-            ));
-            blocks.push(Block::Section(colors(
+                    )),
+            );
+            blocks.push(colors(
                 "Advanced colors",
                 false,
                 &ColorToken::ADVANCED,
                 settings,
                 [&light, &dark],
                 cx,
-            )));
+            ));
         }
         blocks
     }
 
-    fn shortcuts(&self, cx: &mut Context<Self>) -> Vec<Block> {
+    fn shortcuts(&self, cx: &mut Context<Self>) -> Vec<Section> {
         Category::ALL
             .into_iter()
-            .map(|category| Block::Section(self.category(category, cx)))
+            .map(|category| self.category(category, cx))
             .collect()
     }
 
@@ -1358,10 +1354,7 @@ impl SettingsWindow {
     fn results(&self, query: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut found = Vec::new();
         for pane in Pane::ALL {
-            for block in self.blocks(pane, true, cx) {
-                let Block::Section(section) = block else {
-                    continue;
-                };
+            for section in self.blocks(pane, true, cx) {
                 let heading: SharedString =
                     match section.title.as_ref().or(section.search_title.as_ref()) {
                         Some(title) => format!("{} · {title}", pane.label()).into(),
@@ -1377,6 +1370,7 @@ impl SettingsWindow {
                     let section = Section {
                         title: Some(heading),
                         search_title: None,
+                        heading: None,
                         header_end: section.header_end,
                         rows,
                     };
@@ -1461,10 +1455,7 @@ impl Render for SettingsWindow {
         let groups: Vec<AnyElement> = if query.is_empty() {
             self.blocks(self.pane, self.advanced, cx)
                 .into_iter()
-                .map(|block| match block {
-                    Block::Section(section) => section.into_group().into_any_element(),
-                    Block::Element(element) => element,
-                })
+                .map(|section| section.into_group().into_any_element())
                 .collect()
         } else {
             self.results(&query, cx)
@@ -1579,9 +1570,9 @@ impl Render for SettingsWindow {
                                         .track_scroll(scroll)
                                         .flex()
                                         .flex_col()
-                                        .gap(layout.space(4.0))
-                                        .px(layout.space(4.0))
-                                        .pt(layout.space(3.0))
+                                        .gap(layout.space(8.0))
+                                        .px(layout.space(7.0))
+                                        .pt(layout.space(4.0))
                                         .pb(layout.space(4.0))
                                         .children(groups),
                                 )

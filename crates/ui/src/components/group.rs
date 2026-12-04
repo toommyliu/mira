@@ -7,7 +7,7 @@ use crate::{ActiveTheme as _, StyledExt as _, h_flex, primitives::label::caption
 
 #[derive(IntoElement, Default)]
 pub struct Group {
-    title: Option<SharedString>,
+    title: Option<AnyElement>,
     header_end: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
@@ -17,8 +17,8 @@ impl Group {
         Self::default()
     }
 
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
+    pub fn title(mut self, title: impl IntoElement) -> Self {
+        self.title = Some(title.into_any_element());
         self
     }
 
@@ -52,14 +52,14 @@ impl RenderOnce for Group {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let typography = theme.typography;
+        let header = self.title.is_some() || self.header_end.is_some();
         v_flex()
-            .gap(theme.space(2.0))
-            .when(self.title.is_some() || self.header_end.is_some(), |group| {
+            .when(header, |group| {
                 group.child(
                     h_flex()
                         .justify_between()
                         .gap(theme.space(2.0))
-                        .px(layout.space(3.0))
+                        .pb(layout.space(2.0))
                         .child(
                             div()
                                 .text_title(typography)
@@ -75,17 +75,13 @@ impl RenderOnce for Group {
                         })),
                 )
             })
-            .child(
-                v_flex()
-                    .rounded(theme.radius.panel)
-                    .bg(theme.card)
-                    .child(theme.surface_ring(theme.radius.panel))
-                    .children(self.children.into_iter().enumerate().map(|(index, row)| {
-                        div()
-                            .when(index > 0, |row| row.border_t_1().border_color(theme.border))
-                            .child(row)
-                    })),
-            )
+            .children(self.children.into_iter().enumerate().map(|(index, row)| {
+                div()
+                    .when(header || index > 0, |row| {
+                        row.border_t_1().border_color(theme.border)
+                    })
+                    .child(row)
+            }))
     }
 }
 
@@ -129,7 +125,6 @@ impl RenderOnce for FieldRow {
             .gap(theme.space(2.0))
             .min_h(theme.layout.toolbar)
             .py(layout.space(1.5))
-            .px(layout.space(3.0))
             .text_body(typography)
             .text_color(theme.foreground)
             .child(div().flex_1().min_w(px(120.0)).child(caption))
