@@ -1633,6 +1633,17 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn open_pairing_here(&mut self, cx: &mut Context<Self>) {
+        let here = self
+            .pairing
+            .as_ref()
+            .and_then(|pairing| remote::invite_here(pairing.role, cx));
+        if let Some(here) = here {
+            cx.open_url(&here.link);
+        }
+        self.close_pairing(cx);
+    }
+
     fn close_pairing(&mut self, cx: &mut Context<Self>) {
         if let Some(pairing) = &mut self.pairing {
             pairing.closed = true;
@@ -1651,7 +1662,6 @@ impl SettingsWindow {
         let code = pairing.and_then(|pairing| pairing.code.clone());
         let this = cx.weak_entity();
         let closing = this.clone();
-        let opening = link.clone();
         let theme = cx.theme();
         let (title, description) = if code.is_some() {
             (
@@ -1718,12 +1728,8 @@ impl SettingsWindow {
                 }),
             )
             .action(
-                Button::new("open-pairing-link", "Open on this Mac").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.open_url(&opening);
-                        this.close_pairing(cx);
-                    },
-                )),
+                Button::new("open-pairing-link", "Open on this Mac")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_pairing_here(cx))),
             )
             .on_close(move |_, cx| {
                 let _ = closing.update(cx, |this, cx| this.close_pairing(cx));
@@ -2487,6 +2493,53 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[gpui::test]
+    fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::storyboard::scratch("settings-pair-here");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_global(Store {
+                path: PathBuf::new(),
+                settings: Settings {
+                    remote_access: true,
+                    ..Settings::default()
+                },
+                on_change: |_| {},
+            });
+            packages::init(
+                dir.join("packages"),
+                dir.join("skua"),
+                dir.join("token"),
+                cx,
+            );
+            let tailscale = "https://studio.example.ts.net:8443";
+            remote::fake(
+                &dir,
+                &[],
+                Some(remote::Reach::Connected(tailscale.into())),
+                None,
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+        view.update(cx, |this, cx| {
+            this.pair(remote::Role::Control, cx);
+            this.open_pairing_here(cx);
+        });
+
+        let opened = cx.opened_url().unwrap();
+        assert!(
+            opened.starts_with(&format!("{}/pair#", remote::LOOPBACK)),
+            "{opened}"
+        );
+        assert_eq!(
+            cx.update(|_, cx| remote::redeem(&opened, cx)),
+            Some(remote::Role::Control)
+        );
     }
 
     #[test]

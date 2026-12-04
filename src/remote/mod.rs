@@ -398,6 +398,15 @@ pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
         Reach::Connected(origin) => origin.clone(),
         Reach::Checking | Reach::Failed { .. } => LOOPBACK.into(),
     };
+    invite_on(origin, role, cx)
+}
+
+pub(crate) fn invite_here(role: Role, cx: &App) -> Option<Invite> {
+    cx.try_global::<Remote>()?.running.as_ref()?;
+    invite_on(LOOPBACK.into(), role, cx)
+}
+
+fn invite_on(origin: SharedString, role: Role, cx: &App) -> Option<Invite> {
     let grant = devices(cx)?.grant(&origin, role, now());
     Some(Invite {
         link: format!("{origin}/pair#{grant}").into(),
@@ -524,6 +533,15 @@ pub(crate) fn watch(folder: &std::path::Path, cx: &mut App) {
     fake(folder, &[], Some(Reach::Checking), None, cx);
     let (reply, _) = oneshot::channel();
     tabs::handle(Request::Attach(reply), cx);
+}
+
+#[cfg(test)]
+pub(crate) fn redeem(link: &str, cx: &App) -> Option<Role> {
+    let (origin, grant) = link.split_once("/pair#")?;
+    let (device, _) = devices(cx)?
+        .redeem(grant, origin, "Test".into(), now())
+        .ok()?;
+    Some(device.role)
 }
 
 #[cfg(test)]
