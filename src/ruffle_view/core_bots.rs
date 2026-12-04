@@ -467,7 +467,12 @@ impl CoreBotsPage {
         })
     }
 
-    fn section(&self, title: &str, fields: &'static [Field], cx: &mut Context<Self>) -> Group {
+    fn section(
+        &self,
+        title: &'static str,
+        fields: &'static [Field],
+        cx: &mut Context<Self>,
+    ) -> Group {
         fields
             .iter()
             .fold(Group::new().title(title), |group, field| {
@@ -547,7 +552,7 @@ impl Render for CoreBotsPage {
                             .w_full()
                             .max_w(px(600.0))
                             .mx_auto()
-                            .gap(layout.space(4.0))
+                            .gap(layout.space(8.0))
                             .px(layout.space(4.0))
                             .pt(layout.space(3.0))
                             .pb(layout.space(4.0))
