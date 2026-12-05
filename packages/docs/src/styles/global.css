@@ -1184,7 +1184,7 @@ code.type {
 .hover-card {
   position: fixed;
   z-index: 30;
-  max-width: min(560px, calc(100vw - 16px));
+  max-width: min(560px, calc(100% - 16px));
   max-height: min(360px, 60vh);
   overflow: hidden;
   border-radius: var(--radius-panel);
