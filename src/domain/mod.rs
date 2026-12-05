@@ -60,9 +60,7 @@ impl State {
 }
 
 pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, CallError> {
-    Ok(bridge::auth::is_logged_in(loader)?
-        && !bridge::flash::is_null(loader, "world.myAvatar.dataLeaf")?
-        && !bridge::flash::is_null(loader, "world.myAvatar.objData")?)
+    bridge::player::has_avatar(loader)
 }
 
 pub(crate) fn ready(loader: &impl Loader) -> Result<bool, CallError> {

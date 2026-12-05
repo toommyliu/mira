@@ -47,6 +47,13 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function hasAvatar():Boolean {
+      var game:Object = Main.Game;
+      var avatar:Object = game && game.world ? game.world.myAvatar : null;
+      return Auth.isLoggedIn() && avatar != null && avatar.dataLeaf != null && avatar.objData != null;
+    }
+
+    [BridgeExport]
     public static function getState():int {
       var game:Object = Main.Game;
       return game.world.myAvatar.dataLeaf.intState;
