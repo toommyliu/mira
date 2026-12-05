@@ -103,6 +103,10 @@ Write the notes to a file, then check them:
 Merge commits that make one change into one note. Say what changed for the player, never how:
 Ruffle updates and perf work become a line like "Ruffle is updated for better performance."
 Leave out a section with nothing in it.`;
+const afterPublish = `
+The Release workflow has started on the default branch. Follow it with gh run watch.
+If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
+that commit is the branch tip. If something merged after it, release the next patch version.`;
 
 export function checkNotes(notes: string): string {
   const lines = notes
@@ -354,7 +358,10 @@ async function prepare(versionText: string, notesPath: string) {
 
 async function publish(versionText: string, notesPath: string, dryRun: boolean): Promise<void> {
   const { slug, branch, version, notes } = await prepare(versionText, notesPath);
-  if (dryRun) return;
+  if (dryRun) {
+    console.log("\nThe notes pass. Run the same command without --dry-run to start the release.");
+    return;
+  }
   run(
     "gh",
     [
@@ -372,6 +379,7 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
     ],
     true,
   );
+  console.log(afterPublish);
 }
 
 async function ci(versionText: string, notesPath: string): Promise<void> {
