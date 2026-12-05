@@ -745,7 +745,7 @@ fn scripts_import_installed_packages_by_name() {
         ),
         (
             "scripts/missing.ts",
-            "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
+            "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/fs, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
         ),
     ] {
         let finished = run_in(&folder, entry, Limits::default(), None);
@@ -2424,6 +2424,88 @@ export default function* () {
             },
         ]
         .map(Request::Http)
+    );
+}
+
+#[test]
+fn a_script_reads_back_the_files_it_writes_and_fails_with_tagged_errors() {
+    let folder = Folder::new(&[
+        (
+            "main.ts",
+            r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+const Save = S.object({ runs: S.number() });
+
+export default function* () {
+  const fresh = yield* Fs.readJson("farm/save.json", Save);
+  yield* Fs.writeJson("farm/save.json", { runs: (fresh?.runs ?? 2) + 1 });
+  const save = yield* Fs.readJson("farm/save.json", Save);
+  console.log(`${fresh} ${save?.runs} ${JSON.stringify(yield* Fs.readJson("farm/save.json"))}`);
+  yield* Fs.write("farm/note.txt", "hi");
+  yield* Fs.append("farm/log.txt", "one\n");
+  yield* Fs.append("farm/log.txt", "two\n");
+  console.log(JSON.stringify(yield* Fs.read("farm/log.txt")));
+  const entries = yield* Fs.list("farm");
+  console.log(entries.map((entry) => `${entry.name} ${entry.kind} ${entry.size}`).join(", "));
+  const top = (yield* Fs.list()).map((entry) => `${entry.name} ${entry.kind}`).join(", ");
+  const note = yield* Fs.stat("farm/note.txt");
+  console.log(`${top}; ${note?.name} ${note?.size} ${Math.abs(Date.now() - (note?.modified ?? 0)) < 60_000}`);
+  yield* Fs.remove("farm/log.txt");
+  console.log(`${yield* Fs.exists("farm/note.txt")} ${yield* Fs.exists("farm/log.txt")} ${yield* Fs.read("farm/log.txt")}`);
+  for (const attempt of [
+    () => Fs.readJson("farm/broken.json"),
+    () => Fs.readJson("farm/old.json", Save),
+    () => Fs.read("../main.ts"),
+    () => Fs.read("farm"),
+    () => Fs.writeJson("farm/save.json", 1n),
+    () => Fs.writeJson("farm/save.json", undefined),
+  ]) {
+    try {
+      yield* attempt();
+    } catch (error) {
+      if (!(error instanceof Fs.FileError)) throw error;
+      console.log(`${error._tag} ${error.reason} ${error.path}`);
+    }
+  }
+}
+"#,
+        ),
+        ("data/farm/broken.json", "{"),
+        ("data/farm/old.json", r#"{"count":2}"#),
+    ]);
+    let data = folder.0.join("data");
+    let root = data.clone();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            r#"undefined 3 {"runs":3}"#,
+            r#""one\ntwo\n""#,
+            "broken.json file 1, log.txt file 8, note.txt file 2, old.json file 11, save.json file 16",
+            "farm folder; note.txt 2 true",
+            "true false undefined",
+            "FileError invalidJson farm/broken.json",
+            "FileError invalidShape farm/old.json",
+            "FileError invalidPath ../main.ts",
+            "FileError notFile farm",
+            "FileError invalidJson farm/save.json",
+            "FileError invalidJson farm/save.json",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("farm/save.json")).unwrap(),
+        "{\n  \"runs\": 3\n}\n"
     );
 }
 

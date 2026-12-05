@@ -60,10 +60,10 @@ Scripts don't have these:
 - `fetch`, `XMLHttpRequest`, and `WebSocket`. Use [`mira/http`](/reference/http/) for HTTP requests.
 - `Intl`. `toLocaleString` ignores the locale, so `(1234567.5).toLocaleString()` returns `"1234567.5"`.
 - `structuredClone`, `URL`, `URLSearchParams`, and `crypto`. Use `Math.random` for random numbers.
-- Node's `require`, `process`, `Buffer`, and built-in modules such as `fs`.
+- Node's `require`, `process`, `Buffer`, and built-in modules such as `fs`. Use [`mira/fs`](/reference/fs/) for files.
 - `window`, `document`, `localStorage`, and the rest of the DOM.
 
-Scripts can't import from npm. They can import [`mira`](/reference/), [`mira/http`](/reference/http/), [`mira/schema`](/reference/schema/), `effect` and its top-level modules, [installed packages](/docs/scripting/packages/), and files in their own folder.
+Scripts can't import from npm. They can import [`mira`](/reference/), [`mira/fs`](/reference/fs/), [`mira/http`](/reference/http/), [`mira/schema`](/reference/schema/), `effect` and its top-level modules, [installed packages](/docs/scripting/packages/), and files in their own folder.
 
 ## TypeScript syntax
 
