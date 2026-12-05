@@ -166,6 +166,13 @@ public class BotTests
     }
 
     [Fact]
+    public void The_player_is_not_loaded_when_mira_rejects_the_read()
+    {
+        Assert.True(Offline.Bot(new() { ["skua.isPlayerLoaded:"] = true }).Player.Loaded);
+        Assert.False(new Offline((_, _) => throw new MiraException("The game isn't loaded.")).Bot().Player.Loaded);
+    }
+
+    [Fact]
     public void Drop_options_decide_what_mira_accepts_and_rejects()
     {
         var config = new JsonObject

@@ -18,13 +18,12 @@ sealed class Fight
 
     public JsonNode? Answer(string key, JsonObject request) => key switch
     {
-        "skua.isLoggedIn:" => true,
-        "flash.getGameObject:world.myAvatar.items.length" => "3",
-        "flash.getGameObject:world.mapLoadInProgress" => "false",
-        "flash.callGameFunction0:world.myAvatar.pMC.artLoaded" => "true",
+        "skua.isPlayerLoaded:" => true,
         "player.state" => "idle",
+        "skua.hasTarget:" => TargetAlive,
         "skua.getTargetMonster:" => TargetAlive ? Frogzard : "null",
         "flash.getGameObject:world.actions.active" when Interlocked.Decrement(ref SkillListFailures) >= 0 => throw new InvalidOperationException("Mira refused the read."),
+        "flash.getGameObject:world.actions.active" => """[{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true}]""",
         "skua.availableMonsters:" => $"[{Frogzard}]",
         "skua.globalCooldownRemaining:" => 0,
         "skua.getMonsters:" => Listed(),
@@ -81,6 +80,22 @@ public class SkillTests
         var used = fight.Used.Count;
         Thread.Sleep(300);
         Assert.Equal(used, fight.Used.Count);
+    }
+
+    [Fact]
+    public void A_turn_that_uses_a_skill_sends_mira_eleven_requests()
+    {
+        var fight = new Fight();
+        var game = new Offline(fight.Answer);
+        var bot = game.Bot();
+
+        bot.Skills.StartAdvanced("1 | 2 | 3", -1, SkillUseMode.UseIfAvailable);
+        Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 3, Patience));
+        bot.Skills.Stop();
+
+        var calls = game.Calls.ToList();
+        var uses = calls.Select((call, index) => (call, index)).Where(entry => (string?)entry.call["op"] == "useSkill").Select(entry => entry.index).ToList();
+        Assert.Equal(11, uses[2] - uses[1]);
     }
 
     [Fact]
