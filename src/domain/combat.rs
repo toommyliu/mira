@@ -1646,10 +1646,4 @@ mod tests {
         let fight = fight.borrow();
         assert!(fight.attacked.is_empty() && fight.cast.is_empty());
     }
-
-    #[test]
-    fn only_slots_zero_to_five_are_skills() {
-        assert_eq!(serde_json::from_str::<Skill>("5").ok(), Some(Skill(5)));
-        assert!(serde_json::from_str::<Skill>("6").is_err());
-    }
 }

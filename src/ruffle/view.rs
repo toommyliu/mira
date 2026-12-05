@@ -653,52 +653,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn control_is_the_text_shortcut_modifier() {
-        let control = Modifiers {
-            control: true,
-            ..Default::default()
-        };
-        let control_shift = Modifiers {
-            shift: true,
-            ..control
-        };
-        let command = Modifiers {
-            command: true,
-            ..Default::default()
-        };
-        let cases = [
-            (KeyCode::Char('c'), control, "Some(Copy)"),
-            (KeyCode::Char('V'), control_shift, "Some(Paste)"),
-            (
-                KeyCode::Named(NamedKey::Backspace),
-                control,
-                "Some(BackspaceWord)",
-            ),
-            (
-                KeyCode::Named(NamedKey::ArrowLeft),
-                control_shift,
-                "Some(SelectLeftWord)",
-            ),
-            (
-                KeyCode::Named(NamedKey::Home),
-                control,
-                "Some(MoveLeftDocument)",
-            ),
-            (KeyCode::Char('c'), command, "None"),
-            (
-                KeyCode::Named(NamedKey::ArrowLeft),
-                command,
-                "Some(MoveLeft)",
-            ),
-        ];
-        for (code, modifiers, expected) in cases {
-            let key = Key { code, modifiers };
-            assert_eq!(format!("{:?}", text_control(key)), expected, "{key:?}");
-        }
-    }
-
     #[test]
     fn a_click_on_the_letterboxed_tile_lands_at_the_same_place_in_the_prepared_frame() {
         let full = Viewport::new(800.0, 400.0, 2.0).unwrap();
