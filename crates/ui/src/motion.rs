@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "motion is the one owner of gpui animations and decides what Reduce Motion skips"
+)]
+
 use std::time::{Duration, Instant};
 
 use gpui::{

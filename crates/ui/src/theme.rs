@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the theme is where literal colors and the pointer cursor become tokens"
+)]
+
 use gpui::{
     App, BoxShadow, Div, Global, Hsla, ParentElement as _, Pixels, Rgba, SharedString, Styled,
     WindowAppearance, div, point, px,

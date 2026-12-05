@@ -396,6 +396,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "any instant works as the origin the test adds durations to"
+    )]
     fn stays_for_a_moment_after_scrolling_then_fades() {
         let state = State::default();
         let at = Instant::now();

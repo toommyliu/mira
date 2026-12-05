@@ -7,4 +7,13 @@ disallowed-methods = [
   { path = "gpui::WeakEntity::update_in", reason = "runs in whichever window last rendered the entity; use cx.update(|window, cx| entity.update(cx, ...))" },
   { path = "gpui::App::prompt_for_paths", reason = "the panel floats free of its window; use crate::file_panel::open" },
   { path = "gpui::App::prompt_for_new_path", reason = "the panel floats free of its window; use crate::file_panel::save" },
+  { path = "gpui::rgb", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
+  { path = "gpui::rgba", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
+  { path = "gpui::hsla", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
+  { path = "gpui::Styled::cursor_pointer", reason = "ignores the Pointer cursors setting; use mira_ui::theme::PointerCursor::pointer_cursor" },
+  { path = "gpui::Animation::new", reason = "skips Reduce Motion; animate with mira_ui::motion" },
+  { path = "gpui::AnimationExt::with_animation", reason = "skips Reduce Motion; animate with mira_ui::motion" },
+  { path = "gpui::StatefulInteractiveElement::active", reason = "controls keep their fill while pressed; Button owns the 1 px press nudge" },
+  { path = "gpui::StatefulInteractiveElement::group_active", reason = "controls keep their fill while pressed; Button owns the 1 px press nudge" },
+  { path = "gpui::TextSystem::all_font_names", reason = "takes about 140 ms; call it inside cx.background_spawn" },
 ]

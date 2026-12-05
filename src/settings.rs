@@ -1143,6 +1143,10 @@ impl SettingsWindow {
 
     fn load_fonts(&self, cx: &mut Context<Self>) {
         let system = cx.text_system().clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this is the background task the ban asks for"
+        )]
         let names = cx.background_spawn(async move {
             system
                 .all_font_names()
