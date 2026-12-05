@@ -950,6 +950,11 @@ fn player_cover(
     panel: Option<gpui::Div>,
     select: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the dim falls on the game, which no theme colors"
+    )]
+    let dim = gpui::black().opacity(0.4);
     div()
         .id("player-cover")
         .absolute()
@@ -962,7 +967,7 @@ fn player_cover(
             cover
                 .on_click(select.clone())
                 .on_aux_click(select)
-                .child(div().absolute().inset_0().bg(gpui::black().opacity(0.4)))
+                .child(div().absolute().inset_0().bg(dim))
         })
 }
 

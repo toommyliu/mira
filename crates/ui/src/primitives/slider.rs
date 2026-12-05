@@ -74,6 +74,11 @@ impl RenderOnce for Slider {
             .clone();
         let ring = nav::keyboard_focused(&focus, window, cx);
         let theme = cx.theme().clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the thumb is white on either theme's track"
+        )]
+        let white = gpui::white();
         let (value, min, max, step) = (self.value, self.min, self.max, self.step);
         let fraction = ((value - min) / (max - min)).clamp(0.0, 1.0);
         let snap = move |raw: f32| {
@@ -225,7 +230,7 @@ impl RenderOnce for Slider {
                                     .ml(-layout.thumb / 2.0)
                                     .size(layout.thumb)
                                     .rounded_full()
-                                    .bg(gpui::white())
+                                    .bg(white)
                                     .border_1()
                                     .border_color(theme.ring)
                                     .when(ring, |thumb| {

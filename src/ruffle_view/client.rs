@@ -3332,6 +3332,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "black stands in for the game beside the sidebar"
+    )]
     fn rows_in_a_sidebar(
         theme: &Theme,
         rows: Vec<SessionTab>,
@@ -3901,6 +3905,10 @@ mod tests {
     struct CollapsedBar(Entity<Client>, Option<Unsettled>);
 
     impl Render for CollapsedBar {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "black stands in for the game under the bar"
+        )]
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let unsettled = self.1;
             let (inset, start) = self.0.update(cx, |client, cx| {

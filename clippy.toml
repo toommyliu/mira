@@ -10,6 +10,8 @@ disallowed-methods = [
   { path = "gpui::rgb", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
   { path = "gpui::rgba", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
   { path = "gpui::hsla", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
+  { path = "gpui::black", reason = "a literal color ignores the theme; dim with theme.scrim(), or paint with a role from cx.theme()" },
+  { path = "gpui::white", reason = "a literal color ignores the theme; paint with a role from cx.theme()" },
   { path = "gpui::Styled::cursor_pointer", reason = "ignores the Pointer cursors setting; use mira_ui::theme::PointerCursor::pointer_cursor" },
   { path = "gpui::Animation::new", reason = "skips Reduce Motion; animate with mira_ui::motion" },
   { path = "gpui::AnimationExt::with_animation", reason = "skips Reduce Motion; animate with mira_ui::motion" },
