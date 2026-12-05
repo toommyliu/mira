@@ -337,6 +337,10 @@ impl Styled for Button {
 }
 
 impl RenderOnce for Button {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the 1 px press nudge is the one pressed state"
+    )]
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let typography = cx.theme().typography;
         let focus = match self.focus.take() {

@@ -95,6 +95,10 @@ fn panel(report: Report, area: Size<Pixels>, theme: &Theme) -> Stateful<Div> {
         .frames()
         .map(|frame| frame.logic_ms.max(frame.render_ms))
         .fold(4.0, f64::max);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the two graph series are fixed grays that no theme role names"
+    )]
     let (logic_color, render_color) = (
         gpui::Hsla::from(gpui::rgb(if theme.dark_mode { 0xd4d4d4 } else { 0x404040 })),
         gpui::Hsla::from(gpui::rgb(0x737373)),

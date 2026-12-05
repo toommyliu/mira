@@ -3863,6 +3863,10 @@ mod tests {
         struct PlayerFrame(Entity<Client>);
 
         impl Render for PlayerFrame {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "magenta marks any pixel the frame leaves unpainted"
+            )]
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let frame = self.0.update(cx, |client, cx| {
                     let body = div().flex_1().child(bar(cx));
@@ -4206,6 +4210,10 @@ mod tests {
         struct Tiles(Entity<Client>);
 
         impl Render for Tiles {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "each tile needs a color the test can tell apart"
+            )]
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.read(cx).layout == Layout::Grid;
                 let tile = |label, color| {

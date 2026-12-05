@@ -434,6 +434,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "any instant works as the origin the test adds durations to"
+    )]
     fn typeahead_matches_the_typed_prefix_until_a_pause() {
         let labels = || {
             [
