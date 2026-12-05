@@ -632,6 +632,7 @@ main:focus {
 .prose {
   max-width: 760px;
   margin-inline: auto;
+  overflow-wrap: break-word;
 }
 
 .prose h1 {
