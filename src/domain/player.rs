@@ -654,7 +654,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut place = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" => Value::Bool(place.logged_in),
+                "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(place.logged_in),
                 "world.isLoaded" => {
                     let loaded = place.loading == 0;
                     place.loading = place.loading.saturating_sub(1);
@@ -1161,7 +1161,9 @@ mod tests {
     async fn a_failed_diagnostic_never_changes_a_failed_jumps_result() {
         let _debug = debug_logs();
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Ok(Value::Bool(true)),
+            "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                Ok(Value::Bool(true))
+            }
             "world.getCells" => Ok(Value::List(vec![Value::String("r2".into())])),
             "player.jump" => Ok(Value::Undefined),
             "world.isCellReady" => Ok(Value::Bool(false)),

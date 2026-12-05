@@ -99,6 +99,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getUserId",
     "player.goToPlayer",
     "player.hasActiveBoost",
+    "player.hasAvatar",
     "player.isAfk",
     "player.isLoaded",
     "player.isMember",
@@ -996,6 +997,12 @@ pub(crate) mod player {
         let call_args = vec![Value::String(boost_type.to_owned())];
         let reply = loader.call("player.hasActiveBoost", call_args)?;
         Ok(decode("player.hasActiveBoost", reply)?)
+    }
+
+    pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("player.hasAvatar", call_args)?;
+        Ok(decode("player.hasAvatar", reply)?)
     }
 
     pub(crate) fn is_afk(loader: &impl Loader) -> Result<bool, CallError> {

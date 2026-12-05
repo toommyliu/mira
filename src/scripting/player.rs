@@ -304,7 +304,9 @@ mod tests {
                 landed.borrow_mut().push(args[0].clone());
             }
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
                 "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
                     Value::String(r#""Twilly""#.into())
                 }
@@ -398,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" => Ok(Value::Bool(false)),
+            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [
@@ -452,7 +454,7 @@ mod tests {
         for (avatar_loaded, expected) in [(false, false), (true, true)] {
             let loader = FakeLoader::new(move |callback, _| {
                 Ok(match callback {
-                    "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(true),
+                    "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => Value::Bool(true),
                     "player.isLoaded" => Value::Bool(avatar_loaded),
                     other => panic!("unexpected call {other}"),
                 })
@@ -467,7 +469,9 @@ mod tests {
         let asked = boosts.clone();
         let loader = FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
                 "flash.isNull" => Value::Bool(false),
                 "player.getState" => Value::Number(2.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
@@ -495,6 +499,7 @@ mod tests {
             })
         });
         assert_eq!(ask(&loader, Request::State).await, Ok(json!("combat")));
+        assert_eq!(loader.total_calls(), 2);
         assert_eq!(
             ask(&loader, Request::Position).await,
             Ok(json!({ "x": 10.5, "y": 20.0 }))
@@ -528,7 +533,9 @@ mod tests {
         let mut steps = 0;
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
                 "flash.isNull" => Value::Bool(false),
                 "player.getHp" => Value::Number(500.0),
                 "player.walkTo" => {
@@ -580,8 +587,9 @@ mod tests {
         let loader = FakeLoader::new(move |callback, _| {
             let mut rest = seen.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
-                "flash.isNull" => Value::Bool(false),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
                 "world.isActionAvailable" => {
                     rest.allowed_after = rest.allowed_after.saturating_sub(1);
                     Value::Bool(rest.allowed_after == 0)
@@ -669,6 +677,7 @@ mod tests {
             };
             Ok(match callback {
                 "auth.isLoggedIn"
+                | "player.hasAvatar"
                 | "world.isLoaded"
                 | "world.isActionAvailable"
                 | "player.isLoaded"
@@ -820,6 +829,7 @@ mod tests {
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "auth.isLoggedIn"
+                | "player.hasAvatar"
                 | "world.isLoaded"
                 | "world.isActionAvailable"
                 | "player.isLoaded" => Value::Bool(true),

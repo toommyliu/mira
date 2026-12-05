@@ -394,9 +394,8 @@ mod tests {
         FakeLoader::new(move |callback, args| {
             let mut list = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(true),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => Value::Bool(true),
                 "player.isLoaded" => Value::Bool(!list.loading),
-                "flash.isNull" => Value::Bool(false),
                 "drops.getItems" => Value::List(list.waiting.iter().map(row).collect()),
                 "drops.accept" => match take(&mut list, args) {
                     Some(drop) => {

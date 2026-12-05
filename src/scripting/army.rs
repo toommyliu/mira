@@ -330,8 +330,7 @@ mod tests {
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
                 "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
-                "auth.isLoggedIn" => LoaderValue::Bool(true),
-                "flash.isNull" => LoaderValue::Bool(false),
+                "auth.isLoggedIn" | "player.hasAvatar" => LoaderValue::Bool(true),
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.getHp" => LoaderValue::Number(100.0),
                 "player.getState" => LoaderValue::Number(1.0),
