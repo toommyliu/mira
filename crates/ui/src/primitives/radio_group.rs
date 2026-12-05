@@ -8,7 +8,7 @@ use gpui::{
 
 use super::{label::caption_with, tooltip};
 use crate::{
-    ActiveTheme as _, IndexHandler, PointerCursor as _,
+    ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _,
     nav::{self, Axis, Step},
     theme::DISABLED_OPACITY,
 };
@@ -66,6 +66,7 @@ pub struct RadioGroup {
     label: SharedString,
     choices: Vec<Radio>,
     selected: Option<usize>,
+    captioned: bool,
     on_select: Option<IndexHandler>,
 }
 
@@ -81,8 +82,14 @@ impl RadioGroup {
             label: label.into(),
             choices,
             selected,
+            captioned: false,
             on_select: None,
         }
+    }
+
+    pub fn captioned(mut self) -> Self {
+        self.captioned = true;
+        self
     }
 
     pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -101,6 +108,7 @@ impl RenderOnce for RadioGroup {
         let enabled: Rc<[bool]> = self.choices.iter().map(|c| !c.disabled).collect();
         let count = self.choices.len();
         let previews = self.choices.iter().any(|choice| choice.preview.is_some());
+        let captioned = previews && self.captioned;
         let id = self.id.clone();
         let selected = self.selected;
         let on_select = self.on_select.clone();
@@ -249,6 +257,18 @@ impl RenderOnce for RadioGroup {
                         }
                         None => radio.child(mark).child(caption),
                     })
+                    .when(captioned, |radio| {
+                        radio.child(
+                            div()
+                                .text_caption(typography)
+                                .text_color(if checked {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(tip.clone()),
+                        )
+                    })
                     .when_some(on_select.filter(|_| !disabled), |radio, on_select| {
                         radio.on_click(move |_, window, cx| {
                             window.focus(&focus, cx);
@@ -256,7 +276,7 @@ impl RenderOnce for RadioGroup {
                         })
                     })
                     .map(|radio| {
-                        if previews {
+                        if previews && !captioned {
                             tooltip::attach(
                                 radio,
                                 (id.clone(), SharedString::from(format!("tip-{index}"))),
