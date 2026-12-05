@@ -4,9 +4,12 @@ use std::{
 };
 
 use gpui::{App, Context, EventEmitter, SharedString};
-use mira_ui::Tone;
 
-use super::{Loading, RuffleView, script_names};
+use super::{
+    Loading, RuffleView,
+    account_card::{self, Glance},
+    script_names,
+};
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
@@ -102,28 +105,6 @@ pub(crate) enum ScriptPhase {
     Finished,
     Stopped,
     Failed(SharedString),
-}
-
-#[derive(Clone)]
-pub(crate) struct Glance {
-    pub(crate) label: SharedString,
-    pub(crate) tone: Tone,
-}
-
-impl Glance {
-    fn new(label: impl Into<SharedString>, tone: Tone) -> Self {
-        Self {
-            label: label.into(),
-            tone,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct Details {
-    pub(crate) server: Option<SharedString>,
-    pub(crate) script: Option<SharedString>,
-    pub(crate) error: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -325,88 +306,18 @@ impl RuffleView {
         }
     }
 
-    pub(super) fn glance(&self, cx: &App) -> Option<Glance> {
-        let link = self.account.as_ref();
-        let queued = self.waiting();
-        if self.error.is_some() {
-            return Some(Glance::new("Couldn't start", Tone::Danger));
-        }
-        let online = match self.status.as_ref() {
-            Some(status @ Status::Online(_)) => Some(login_label(status)),
-            Some(Status::Failed(_)) => return Some(Glance::new("Login failed", Tone::Danger)),
-            Some(Status::LoggingIn { attempt: 1, .. }) => {
-                return Some(Glance::new("Logging in", Tone::Accent));
-            }
-            Some(Status::LoggingIn { attempt, of }) => {
-                return Some(Glance::new(
-                    format!("Logging in {attempt}/{of}"),
-                    Tone::Accent,
-                ));
-            }
-            Some(Status::Retrying { attempt, of }) => {
-                return Some(Glance::new(
-                    format!("Retrying {attempt}/{of}"),
-                    Tone::Warning,
-                ));
-            }
-            Some(Status::ChooseServer) => return Some(Glance::new("Choose server", Tone::Warning)),
-            Some(Status::Offline | Status::LoggedOut) if link.is_none() => {
-                return Some(Glance::new("Not logged in", Tone::Neutral));
-            }
-            Some(Status::Offline | Status::LoggedOut) => {
-                return Some(Glance::new("Offline", Tone::Warning));
-            }
-            None => match (link, self.loading) {
-                (None, Loading::Done) => None,
-                (_, Loading::Percent(percent)) => {
-                    return Some(Glance::new(format!("Loading {percent}%"), Tone::Neutral));
-                }
-                (_, _) => return Some(Glance::new("Loading", Tone::Neutral)),
-            },
+    pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
+        let at_login = match self.status.as_ref() {
+            None => matches!(self.loading, Loading::Done),
+            Some(Status::Offline | Status::LoggedOut) => true,
+            Some(_) => false,
         };
-        let script = self.script_status(cx);
-        if let Some(entry) = self.script.entry()
-            && self.script.failed()
-            && queued.is_none()
-        {
-            let name = script_names::name(entry, cx);
-            return Some(Glance::new(format!("{name} failed"), Tone::Danger));
+        if at_login && self.account.is_none() && self.error.is_none() {
+            return Glance::quiet("Not logged in");
         }
-        if self.script.running() {
-            return script.map(|status| Glance::new(status, Tone::Accent));
-        }
-        if let Some(queued) = queued {
-            let waiting = format!("Waiting to run {}", script_names::name(queued, cx));
-            return Some(Glance::new(waiting, Tone::Neutral));
-        }
-        match script {
-            Some(script) => Some(Glance::new(script, Tone::Neutral)),
-            None => online.map(|online| Glance::new(online, Tone::Neutral)),
-        }
-    }
-
-    pub(super) fn details(&self, cx: &App) -> Details {
-        let status = self.status.as_ref();
-        let queued = self.waiting();
-        let server = match status {
-            Some(Status::Online(server)) => server.clone().map(Into::into),
-            _ => None,
-        };
-        let script = queued
-            .or_else(|| self.script.entry().map(PathBuf::as_path))
-            .map(|script| script_names::name(script, cx));
-        let error = match (&self.error, status) {
-            (Some(error), _) | (None, Some(Status::Failed(error))) => Some(error.clone().into()),
-            _ => self
-                .script
-                .failure()
-                .filter(|_| queued.is_none())
-                .map(Into::into),
-        };
-        Details {
-            server,
-            script,
-            error,
+        Glance {
+            queued: self.queue.ahead(),
+            ..account_card::glance(&self.summary(cx), now)
         }
     }
 
@@ -449,23 +360,6 @@ fn relogging(relogin: &Phase) -> bool {
         relogin,
         Phase::Waiting(_) | Phase::Attempt { .. } | Phase::Backoff { .. }
     )
-}
-
-fn login_label(status: &Status) -> SharedString {
-    match status {
-        Status::LoggingIn { attempt: 1, .. } => "Logging in".into(),
-        Status::LoggingIn { attempt, of } => {
-            format!("Logging in, attempt {attempt} of {of}").into()
-        }
-        Status::Retrying { attempt, of } => {
-            format!("Attempt {attempt} of {of} failed, retrying").into()
-        }
-        Status::ChooseServer => "Choose a server".into(),
-        Status::Online(Some(server)) => server.clone().into(),
-        Status::Online(None) => "Online".into(),
-        Status::Offline | Status::LoggedOut => "Offline".into(),
-        Status::Failed(error) => format!("Login failed: {error}").into(),
-    }
 }
 
 pub(crate) fn file_name(path: &std::path::Path) -> String {

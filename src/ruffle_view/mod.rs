@@ -1,6 +1,7 @@
 mod account;
 mod account_card;
 mod client;
+mod clock;
 mod core_bots;
 mod environment;
 mod form;
@@ -69,9 +70,7 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
-pub(crate) use account::{
-    Changed, Details, Glance, Identified, Login, ScriptPhase, ScriptState, Summary, Updated,
-};
+pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, Summary, Updated};
 pub(crate) use client::{
     Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys,
     current as current_client, drag_area, init as init_client, open_launch_window, open_tabs,
