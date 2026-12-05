@@ -1288,10 +1288,13 @@ fn options_panel(
             .child(div().mx(-layout.space(2.0)).children(rendering.take()))
             .into_any_element(),
         Gameplay::WalkSpeed => div()
+            .col_start(1)
+            .debug_selector(|| "walk-speed".into())
             .pt(layout.space(1.5))
             .children(walk_speed.take())
             .into_any_element(),
         Gameplay::FrameRate => div()
+            .debug_selector(|| "frame-rate".into())
             .pt(layout.space(1.5))
             .children(frame_rate.take())
             .into_any_element(),
@@ -1859,6 +1862,15 @@ mod tests {
         let inset = form.left() - panel.left();
         assert!(inset > Pixels::ZERO);
         assert_eq!(panel.right() - form.right(), inset, "inline form padding");
+        let walk_speed = cx.debug_bounds("walk-speed").unwrap();
+        let frame_rate = cx.debug_bounds("frame-rate").unwrap();
+        assert_eq!(walk_speed.left(), form.left(), "Walk speed starts a row");
+        assert_eq!(
+            frame_rate.top(),
+            walk_speed.top(),
+            "Frame rate sits beside it"
+        );
+        assert!(frame_rate.left() > walk_speed.right());
     }
 
     #[gpui::test]
