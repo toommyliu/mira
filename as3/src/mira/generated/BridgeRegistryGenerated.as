@@ -204,6 +204,7 @@ package mira.generated
       external.externalize("skua.globalCooldownRemaining", Skua.globalCooldownRemaining);
       external.externalize("skua.HasAnyActiveAura", Skua.HasAnyActiveAura);
       external.externalize("skua.hasInventoryCategories", Skua.hasInventoryCategories);
+      external.externalize("skua.hasTarget", Skua.hasTarget);
       external.externalize("skua.hidePlayers", Skua.hidePlayers);
       external.externalize("skua.infiniteRange", Skua.infiniteRange);
       external.externalize("skua.inventoryBagUsedSlots", Skua.inventoryBagUsedSlots);
@@ -214,6 +215,7 @@ package mira.generated
       external.externalize("skua.isFavoriteItem", Skua.isFavoriteItem);
       external.externalize("skua.isKicked", Skua.isKicked);
       external.externalize("skua.isLoggedIn", Skua.isLoggedIn);
+      external.externalize("skua.isPlayerLoaded", Skua.isPlayerLoaded);
       external.externalize("skua.jumpCorrectRoom", Skua.jumpCorrectRoom);
       external.externalize("skua.killLag", Skua.killLag);
       external.externalize("skua.magnetize", Skua.magnetize);

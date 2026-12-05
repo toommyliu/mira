@@ -153,6 +153,33 @@ public class Skua
     }
 
     [BridgeExport]
+    public static function hasTarget():Boolean
+    {
+      var world:* = game.world;
+      var target:* = world.myAvatar.target;
+      if (!target || (target.dataLeaf && target.dataLeaf.intHP <= 0))
+      {
+        world.cancelTarget();
+        return false;
+      }
+      return Boolean(target.dataLeaf) && target.dataLeaf.intHP > 0 && target.dataLeaf.intState > 0;
+    }
+
+    [BridgeExport]
+    public static function isPlayerLoaded():Boolean
+    {
+      try
+      {
+        var world:* = game.world;
+        return world.myAvatar.items.length > 0 && !world.mapLoadInProgress && Boolean(world.myAvatar.pMC.artLoaded());
+      }
+      catch (e:Error)
+      {
+      }
+      return false;
+    }
+
+    [BridgeExport]
     public static function attackMonsterName(name:String):String
     {
       return skua.api.Monster.attackMonsterByName(name);
