@@ -183,7 +183,6 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
         return status(StatusCode::MISDIRECTED_REQUEST);
     }
     match (request.method(), path.as_str()) {
-        (&Method::GET, "/api/version") => json(StatusCode::OK, &Api { api: super::API }, accepted),
         (&Method::GET, "/api/v1/health") => json(
             StatusCode::OK,
             &Health {
@@ -243,11 +242,6 @@ fn tab_number(id: &str, state: &State) -> Option<u64> {
     (instance == &*state.shared.instance)
         .then(|| tab.parse().ok())
         .flatten()
-}
-
-#[derive(Serialize)]
-struct Api {
-    api: u32,
 }
 
 #[derive(Serialize)]
