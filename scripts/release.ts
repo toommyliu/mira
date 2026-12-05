@@ -13,6 +13,7 @@ export type Repository = { readonly owner: string; readonly name: string };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
+const changelogPath = join(root, "packages/docs/src/content/docs/changelog.md");
 const usage = `Usage:
   pnpm release changes
   pnpm release publish <version> --notes <file> [--dry-run]
@@ -84,6 +85,28 @@ export function remoteFor(remotes: string, repository: Repository): string {
 
 const sections = ["New", "Bugfixes and improvements"];
 const longest = 120;
+const wording: readonly (readonly [RegExp, string])[] = [
+  [/\bMira\b/, "Leave out the app's name"],
+  [/\byou(r|rs)?\b/i, 'Say what changed without "you"'],
+];
+const guide = `
+Write the notes to a file, then check them:
+  pnpm release publish <version> --notes <file> --dry-run
+
+### New
+- **Name of a feature that needs setup.** The shortest path to it, using the labels in the app.
+- Scripts can <what a script-only feature lets them do>.
+
+### Bugfixes and improvements
+- One sentence on what a player or script author notices, most noticed first.
+
+Merge commits that make one change into one note. Say what changed for the player, never how:
+Ruffle updates and perf work become a line like "Ruffle is updated for better performance."
+Leave out a section with nothing in it.`;
+const afterPublish = `
+The Release workflow has started on the default branch. Follow it with gh run watch.
+If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
+that commit is the branch tip. If something merged after it, release the next patch version.`;
 
 export function checkNotes(notes: string): string {
   const lines = notes
@@ -114,6 +137,9 @@ export function checkNotes(notes: string): string {
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
+    for (const [pattern, problem] of wording) {
+      if (pattern.test(line)) throw new Error(`${problem}: ${line}`);
+    }
     out.push(line);
     items++;
   }
@@ -137,6 +163,30 @@ export function changelog(changes: readonly Change[]): string {
     "</details>",
     "",
   ].join("\n");
+}
+
+export function withRelease(
+  changelog: string,
+  release: {
+    readonly slug: string;
+    readonly version: string;
+    readonly date: Date;
+    readonly notes: string;
+  },
+): string {
+  const day = release.date.toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
+  const link = `https://github.com/${release.slug}/releases/tag/v${release.version}`;
+  const entry = [
+    `## ${release.version}`,
+    "",
+    `${day} · [GitHub release](${link})`,
+    "",
+    release.notes.trim().replace(/^### .+$/gm, "$&\n"),
+    "",
+  ].join("\n");
+  const at = changelog.search(/^## /m);
+  if (at === -1) return `${changelog.trimEnd()}\n\n${entry}`;
+  return `${changelog.slice(0, at)}${entry}\n${changelog.slice(at)}`;
 }
 
 export type Plan = "bump" | "resume";
@@ -282,6 +332,7 @@ async function changes(): Promise<void> {
     console.log(`\n${change.sha.slice(0, 8)} ${change.subject}`);
     if (change.body) console.log(change.body.replace(/^/gm, "  "));
   }
+  console.log(guide);
 }
 
 async function prepare(versionText: string, notesPath: string) {
@@ -307,7 +358,10 @@ async function prepare(versionText: string, notesPath: string) {
 
 async function publish(versionText: string, notesPath: string, dryRun: boolean): Promise<void> {
   const { slug, branch, version, notes } = await prepare(versionText, notesPath);
-  if (dryRun) return;
+  if (dryRun) {
+    console.log("\nThe notes pass. Run the same command without --dry-run to start the release.");
+    return;
+  }
   run(
     "gh",
     [
@@ -325,16 +379,15 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
     ],
     true,
   );
+  console.log(afterPublish);
 }
 
 async function ci(versionText: string, notesPath: string): Promise<void> {
   if (process.env["GITHUB_ACTIONS"] !== "true") {
     throw new Error("Releases run in the Release workflow. Start one with pnpm release publish");
   }
-  const { manifest, slug, remote, branch, tip, version, step, existing, body } = await prepare(
-    versionText,
-    notesPath,
-  );
+  const { manifest, slug, remote, branch, tip, version, step, existing, notes, body } =
+    await prepare(versionText, notesPath);
   if (run("git", ["rev-parse", "HEAD"]).trim() !== tip) {
     throw new Error(`HEAD isn't the tip of ${remote}/${branch}`);
   }
@@ -343,6 +396,9 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   }
   if (step === "bump") {
     await writeFile(manifestPath, withVersion(manifest, formatVersion(version)));
+    const release = { slug, version: formatVersion(version), date: new Date(), notes };
+    await writeFile(changelogPath, withRelease(await readFile(changelogPath, "utf8"), release));
+    run("pnpm", ["exec", "oxfmt", changelogPath]);
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
     run("git", [
       "commit",
@@ -352,6 +408,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
       "--",
       "Cargo.toml",
       "Cargo.lock",
+      changelogPath,
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();

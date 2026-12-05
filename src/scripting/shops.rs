@@ -115,7 +115,7 @@ mod tests {
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" => Ok(Value::Bool(false)),
+            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();

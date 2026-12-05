@@ -220,6 +220,147 @@ impl QuitShortcut {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TabLine {
+    Name,
+    Second,
+    Third,
+    Hidden,
+}
+
+impl TabLine {
+    pub(crate) const ALL: [Self; 4] = [Self::Name, Self::Second, Self::Third, Self::Hidden];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name line",
+            Self::Second => "Second line",
+            Self::Third => "Third line",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TabHeight {
+    #[default]
+    Fit,
+    Same,
+}
+
+impl TabHeight {
+    pub(crate) const ALL: [Self; 2] = [Self::Fit, Self::Same];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit each tab",
+            Self::Same => "Same height",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TabFact {
+    Status,
+    Script,
+    Time,
+    Server,
+    Queue,
+}
+
+impl TabFact {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Status,
+        Self::Script,
+        Self::Time,
+        Self::Server,
+        Self::Queue,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Status => "Status",
+            Self::Script => "Script",
+            Self::Time => "Time",
+            Self::Server => "Server",
+            Self::Queue => "Queue",
+        }
+    }
+
+    pub(crate) fn fits(self, line: TabLine) -> bool {
+        line != TabLine::Name || matches!(self, Self::Status | Self::Time)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<(TabFact, TabLine)>")]
+pub(crate) struct TabRows([(TabFact, TabLine); TabFact::ALL.len()]);
+
+impl Default for TabRows {
+    fn default() -> Self {
+        Self([
+            (TabFact::Status, TabLine::Name),
+            (TabFact::Script, TabLine::Second),
+            (TabFact::Time, TabLine::Second),
+            (TabFact::Server, TabLine::Hidden),
+            (TabFact::Queue, TabLine::Hidden),
+        ])
+    }
+}
+
+impl From<Vec<(TabFact, TabLine)>> for TabRows {
+    fn from(stored: Vec<(TabFact, TabLine)>) -> Self {
+        let Self(defaults) = Self::default();
+        let mut placed: Vec<(TabFact, TabLine)> = Vec::with_capacity(defaults.len());
+        for (fact, line) in stored.into_iter().chain(defaults) {
+            if fact.fits(line) && placed.iter().all(|(other, _)| *other != fact) {
+                placed.push((fact, line));
+            }
+        }
+        placed.sort_by_key(|(_, line)| *line);
+        Self(std::array::from_fn(|at| placed[at]))
+    }
+}
+
+impl TabRows {
+    pub(crate) fn on(self, line: TabLine) -> impl Iterator<Item = TabFact> {
+        self.0
+            .into_iter()
+            .filter(move |(_, at)| *at == line)
+            .map(|(fact, _)| fact)
+    }
+
+    pub(crate) fn below_name(self) -> impl Iterator<Item = TabLine> {
+        [TabLine::Second, TabLine::Third]
+            .into_iter()
+            .filter(move |line| self.on(*line).next().is_some())
+    }
+
+    pub(crate) fn moved(self, fact: TabFact, line: TabLine, index: usize) -> Self {
+        if !fact.fits(line) {
+            return self;
+        }
+        let mut placed: Vec<_> = self
+            .0
+            .into_iter()
+            .filter(|(other, _)| *other != fact)
+            .collect();
+        let at = placed
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, at))| *at == line)
+            .map(|(at, _)| at)
+            .nth(index)
+            .unwrap_or(placed.len());
+        placed.insert(at, (fact, line));
+        placed.sort_by_key(|(_, line)| *line);
+        Self(std::array::from_fn(|at| placed[at]))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct CollapsedSources {
@@ -242,6 +383,8 @@ struct Settings {
     quit_shortcut: QuitShortcut,
     skip_close_confirmation: bool,
     hide_sidebar: bool,
+    tab_rows: TabRows,
+    tab_height: TabHeight,
     appearance: Appearance,
     pointer_cursors: bool,
     font_smoothing: bool,
@@ -444,6 +587,26 @@ pub(crate) fn sidebar(cx: &App) -> bool {
 
 pub(crate) fn set_sidebar(open: bool, cx: &mut App) {
     change(cx, |settings| settings.hide_sidebar = !open);
+}
+
+pub(crate) fn tab_rows(cx: &App) -> TabRows {
+    cx.global::<Store>().settings.tab_rows
+}
+
+pub(crate) fn set_tab_rows(rows: TabRows, cx: &mut App) {
+    if persist(cx, |settings| settings.tab_rows = rows) {
+        cx.refresh_windows();
+    }
+}
+
+pub(crate) fn tab_height(cx: &App) -> TabHeight {
+    cx.global::<Store>().settings.tab_height
+}
+
+pub(crate) fn set_tab_height(height: TabHeight, cx: &mut App) {
+    if persist(cx, |settings| settings.tab_height = height) {
+        cx.refresh_windows();
+    }
 }
 
 pub(crate) fn start_replacements(cx: &App) -> bool {
@@ -1133,6 +1296,10 @@ impl SettingsWindow {
 
     fn load_fonts(&self, cx: &mut Context<Self>) {
         let system = cx.text_system().clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this is the background task the ban asks for"
+        )]
         let names = cx.background_spawn(async move {
             system
                 .all_font_names()
@@ -1869,6 +2036,10 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             skip_close_confirmation: true,
             hide_sidebar: true,
+            tab_rows: TabRows::default()
+                .moved(TabFact::Time, TabLine::Name, 0)
+                .moved(TabFact::Server, TabLine::Third, 0),
+            tab_height: TabHeight::Same,
             appearance: Appearance::Dark,
             pointer_cursors: true,
             font_smoothing: true,
@@ -1951,6 +2122,51 @@ mod tests {
             }
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_tab_layout_keeps_every_fact_once_in_the_order_it_was_dropped() {
+        use TabFact::{Queue, Script, Server, Status, Time};
+        use TabLine::{Hidden, Name, Second, Third};
+        let on = |rows: TabRows, line| rows.on(line).collect::<Vec<_>>();
+        let rows = TabRows::default();
+        assert_eq!(on(rows, Name), [Status]);
+        assert_eq!(on(rows, Second), [Script, Time]);
+        assert_eq!(on(rows, Hidden), [Server, Queue]);
+        assert_eq!(rows.below_name().collect::<Vec<_>>(), [Second]);
+
+        let moved = rows.moved(Server, Second, 1).moved(Status, Third, 0);
+        assert_eq!(on(moved, Name), []);
+        assert_eq!(on(moved, Second), [Script, Server, Time]);
+        assert_eq!(on(moved, Third), [Status]);
+        assert_eq!(moved.below_name().collect::<Vec<_>>(), [Second, Third]);
+        assert_eq!(
+            on(moved.moved(Time, Second, 0), Second),
+            [Time, Script, Server]
+        );
+        assert_eq!(
+            moved.moved(Script, Name, 0),
+            moved,
+            "the name line has no room"
+        );
+        assert_eq!(
+            rows.moved(Status, Third, 0).moved(Status, Name, 0),
+            rows,
+            "a fact put back leaves the layout it started from"
+        );
+
+        let saved = serde_json::to_string(&moved).unwrap();
+        assert_eq!(serde_json::from_str::<TabRows>(&saved).unwrap(), moved);
+        let partial: TabRows =
+            serde_json::from_str(r#"[["time","name"],["script","name"],["time","third"]]"#)
+                .unwrap();
+        assert_eq!(on(partial, Name), [Time, Status]);
+        assert_eq!(on(partial, Second), [Script]);
+        assert_eq!(
+            on(partial, Hidden),
+            [Server, Queue],
+            "a fact the saved layout doesn't know starts where the default puts it"
+        );
     }
 
     #[test]

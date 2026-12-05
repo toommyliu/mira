@@ -119,6 +119,7 @@ package mira.generated
       external.externalize("player.getUserId", Player.getUserId);
       external.externalize("player.goToPlayer", Player.goToPlayer);
       external.externalize("player.hasActiveBoost", Player.hasActiveBoost);
+      external.externalize("player.hasAvatar", Player.hasAvatar);
       external.externalize("player.isAfk", Player.isAfk);
       external.externalize("player.isLoaded", Player.isLoaded);
       external.externalize("player.isMember", Player.isMember);
@@ -203,6 +204,7 @@ package mira.generated
       external.externalize("skua.globalCooldownRemaining", Skua.globalCooldownRemaining);
       external.externalize("skua.HasAnyActiveAura", Skua.HasAnyActiveAura);
       external.externalize("skua.hasInventoryCategories", Skua.hasInventoryCategories);
+      external.externalize("skua.hasTarget", Skua.hasTarget);
       external.externalize("skua.hidePlayers", Skua.hidePlayers);
       external.externalize("skua.infiniteRange", Skua.infiniteRange);
       external.externalize("skua.inventoryBagUsedSlots", Skua.inventoryBagUsedSlots);
@@ -213,6 +215,7 @@ package mira.generated
       external.externalize("skua.isFavoriteItem", Skua.isFavoriteItem);
       external.externalize("skua.isKicked", Skua.isKicked);
       external.externalize("skua.isLoggedIn", Skua.isLoggedIn);
+      external.externalize("skua.isPlayerLoaded", Skua.isPlayerLoaded);
       external.externalize("skua.jumpCorrectRoom", Skua.jumpCorrectRoom);
       external.externalize("skua.killLag", Skua.killLag);
       external.externalize("skua.magnetize", Skua.magnetize);
@@ -228,6 +231,7 @@ package mira.generated
       external.externalize("tempInventory.getItem", TempInventory.getItem);
       external.externalize("tempInventory.getItems", TempInventory.getItems);
       external.externalize("world.getAvailableMonsterMapIds", World.getAvailableMonsterMapIds);
+      external.externalize("world.getAvailableMonstersHere", World.getAvailableMonstersHere);
       external.externalize("world.getCellPads", World.getCellPads);
       external.externalize("world.getCells", World.getCells);
       external.externalize("world.getMapItem", World.getMapItem);

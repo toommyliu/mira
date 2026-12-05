@@ -67,7 +67,7 @@ mod tests {
     #[test]
     fn out_of_game_reads_are_empty() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" => Ok(Value::Bool(false)),
+            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             other => panic!("{other} was called while out of game"),
         });
         let chair = || ItemQuery::Name("Chair".into());

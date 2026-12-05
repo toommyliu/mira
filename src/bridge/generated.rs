@@ -99,6 +99,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getUserId",
     "player.goToPlayer",
     "player.hasActiveBoost",
+    "player.hasAvatar",
     "player.isAfk",
     "player.isLoaded",
     "player.isMember",
@@ -183,6 +184,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.globalCooldownRemaining",
     "skua.HasAnyActiveAura",
     "skua.hasInventoryCategories",
+    "skua.hasTarget",
     "skua.hidePlayers",
     "skua.infiniteRange",
     "skua.inventoryBagUsedSlots",
@@ -193,6 +195,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.isFavoriteItem",
     "skua.isKicked",
     "skua.isLoggedIn",
+    "skua.isPlayerLoaded",
     "skua.jumpCorrectRoom",
     "skua.killLag",
     "skua.magnetize",
@@ -208,6 +211,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "tempInventory.getItem",
     "tempInventory.getItems",
     "world.getAvailableMonsterMapIds",
+    "world.getAvailableMonstersHere",
     "world.getCellPads",
     "world.getCells",
     "world.getMapItem",
@@ -998,6 +1002,12 @@ pub(crate) mod player {
         Ok(decode("player.hasActiveBoost", reply)?)
     }
 
+    pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("player.hasAvatar", call_args)?;
+        Ok(decode("player.hasAvatar", reply)?)
+    }
+
     pub(crate) fn is_afk(loader: &impl Loader) -> Result<bool, CallError> {
         let call_args = vec![];
         let reply = loader.call("player.isAfk", call_args)?;
@@ -1711,6 +1721,12 @@ pub(crate) mod skua {
         Ok(decode("skua.hasInventoryCategories", reply)?)
     }
 
+    pub(crate) fn has_target(loader: &impl Loader) -> Result<bool, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.hasTarget", call_args)?;
+        Ok(decode("skua.hasTarget", reply)?)
+    }
+
     pub(crate) fn hide_players(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
         let call_args = vec![Value::Bool(enabled)];
         let reply = loader.call("skua.hidePlayers", call_args)?;
@@ -1786,6 +1802,12 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.isLoggedIn", call_args)?;
         Ok(decode("skua.isLoggedIn", reply)?)
+    }
+
+    pub(crate) fn is_player_loaded(loader: &impl Loader) -> Result<bool, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.isPlayerLoaded", call_args)?;
+        Ok(decode("skua.isPlayerLoaded", reply)?)
     }
 
     pub(crate) fn jump_correct_room(
@@ -1916,6 +1938,12 @@ pub(crate) mod world {
         let call_args = vec![];
         let reply = loader.call("world.getAvailableMonsterMapIds", call_args)?;
         Ok(decode("world.getAvailableMonsterMapIds", reply)?)
+    }
+
+    pub(crate) fn get_available_monsters_here(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getAvailableMonstersHere", call_args)?;
+        Ok(decode("world.getAvailableMonstersHere", reply)?)
     }
 
     pub(crate) fn get_cell_pads(loader: &impl Loader) -> Result<Value, CallError> {

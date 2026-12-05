@@ -10,6 +10,7 @@ mod environment;
 mod events;
 mod feeds;
 mod flash;
+mod fs;
 mod house;
 mod http;
 mod inputs;
@@ -31,6 +32,7 @@ mod world;
 
 pub(crate) use calls::{CallId, Calls, RunId, ToPlayer, answer};
 pub(crate) use dialog::{Dialog, Request as DialogRequest, ToDialogs};
+pub(crate) use fs::init as init_files;
 pub(crate) use inputs::{
     Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number, extract,
     number, read_meta,

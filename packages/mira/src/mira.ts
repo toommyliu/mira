@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 
 import { drive } from "./drive.ts";
 import { inputs } from "./inputs.ts";
@@ -1019,7 +1019,12 @@ export const Script = {
     }).pipe(Effect.andThen(Deferred.succeed(exited, undefined)), Effect.andThen(Effect.never)),
 };
 
-export type Subscription<A> = { readonly next: () => Effect.Effect<A> };
+export type Subscription<A> = {
+  /** Waits for the next value. Fails once the subscription is closed, even if it was already waiting. */
+  readonly take: () => Effect.Effect<A>;
+  /** Ends the subscription now. One left open ends with the script. */
+  readonly close: () => Effect.Effect<void>;
+};
 
 /** An Effect, or the generator a `function*` returns. */
 export type Work<A> =
@@ -1061,6 +1066,8 @@ export type PacketFor<F extends PacketFilter> = F extends { readonly from: "clie
     ? ServerPacket
     : Packet;
 
+const CLOSED = "the subscription is closed";
+
 const lost: unique symbol = Symbol("lost");
 type Lost = typeof lost;
 type Batch<I> = {
@@ -1077,16 +1084,19 @@ const openFeed = <I extends object, A>(
 ): Effect.Effect<Subscription<A | Lost>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const id = ++lastFeed;
-    let closed = false;
-    yield* Effect.acquireRelease(subscribe(id), () =>
-      Effect.suspend(() => {
-        closed = true;
-        return feeds<null>("close", { id });
-      }),
-    );
-    const scope = yield* Effect.scope;
-    const buffer: (A | Lost)[] = [];
+    const scope = yield* Scope.fork(yield* Effect.scope);
     let pulling: Deferred.Deferred<void> | undefined;
+    yield* Scope.provide(
+      Effect.acquireRelease(subscribe(id), () =>
+        Effect.suspend(() => {
+          if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
+          return feeds<null>("close", { id });
+        }),
+      ),
+      scope,
+    );
+    const closed = () => scope.state._tag === "Closed";
+    const buffer: (A | Lost)[] = [];
     const pull = feeds<Batch<I>>("next", { id }).pipe(
       Effect.map(({ items, lagged }) => {
         if (lagged) console.warn("A subscription fell behind and dropped what it was holding.");
@@ -1101,28 +1111,34 @@ const openFeed = <I extends object, A>(
         }),
       ),
     );
-    const next: Effect.Effect<A | Lost> = Effect.suspend(() => {
-      if (closed) return Effect.die(new Error("the subscription is closed"));
+    const pulled = (done: Deferred.Deferred<void>) =>
+      Effect.catchCause(Deferred.await(done), (cause) =>
+        closed() ? Effect.void : Effect.failCause(cause),
+      );
+    const take: Effect.Effect<A | Lost> = Effect.suspend(() => {
+      if (closed()) return Effect.die(new Error(CLOSED));
       if (buffer.length > 0) return Effect.succeed(buffer.shift() as A | Lost);
-      if (pulling !== undefined) return Effect.andThen(Deferred.await(pulling), next);
+      if (pulling !== undefined) return Effect.andThen(pulled(pulling), take);
       const done = Deferred.makeUnsafe<void>();
       pulling = done;
       return Effect.forkIn(pull.pipe(Deferred.into(done)), scope).pipe(
-        Effect.andThen(Deferred.await(done)),
-        Effect.andThen(next),
+        Effect.andThen(pulled(done)),
+        Effect.andThen(take),
       );
     });
-    return { next: () => next };
+    const close = Scope.close(scope, Exit.void);
+    return { take: () => take, close: () => close };
   });
 
-const skipLost = <A>({ next }: Subscription<A | Lost>): Subscription<A> => ({
-  next: () =>
+const skipLost = <A>({ take, close }: Subscription<A | Lost>): Subscription<A> => ({
+  take: () =>
     Effect.gen(function* () {
       while (true) {
-        const value = yield* next();
+        const value = yield* take();
         if (value !== lost) return value;
       }
     }),
+  close,
 });
 
 const run = <A>(work: Work<A>): Effect.Effect<A, unknown> =>
@@ -1141,12 +1157,12 @@ const failingTheScript = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E
   );
 
 const listen = <A>(
-  next: () => Effect.Effect<A>,
+  take: () => Effect.Effect<A>,
   handler: Handler<A>,
 ): Effect.Effect<void, never, Scope.Scope> =>
   Effect.forkScoped(
     failingTheScript(
-      Effect.forever(Effect.flatMap(next(), (value) => Effect.suspend(() => run(handler(value))))),
+      Effect.forever(Effect.flatMap(take(), (value) => Effect.suspend(() => run(handler(value))))),
     ),
   ).pipe(Effect.asVoid);
 
@@ -1163,9 +1179,9 @@ const waitFor = <A>(
 ): Effect.Effect<A | null> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { next } = yield* open;
+      const { take } = yield* open;
       if (trigger !== undefined && !(yield* perform(trigger))) return null;
-      const first = Effect.map(next(), (value) => (value === lost ? null : value));
+      const first = Effect.map(take(), (value) => (value === lost ? null : value));
       return timeout === undefined
         ? yield* first
         : Option.getOrNull(yield* Effect.timeoutOption(first, timeout));
@@ -1248,7 +1264,7 @@ export const Packets = {
     filter: F,
     handler: Handler<PacketFor<F>>,
   ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).next, handler)),
+    Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).take, handler)),
   /** A full `%xt%zm%cmd%room%...%` packet. False when not logged in. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** The game handles `data` as a json packet from the server. False when not in game. */
@@ -1372,7 +1388,7 @@ export const Events = {
    *
    * export default function* () {
    *   const messages = yield* Events.subscribe({ type: "message" });
-   *   const message = yield* messages.next();
+   *   const message = yield* messages.take();
    *   console.log(message.text);
    * }
    * ```
@@ -1400,7 +1416,7 @@ export const Events = {
     filter: EventFilter<T>,
     handler: Handler<EventOf<T>>,
   ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openEvents(filter), (feed) => listen(skipLost(feed).next, handler)),
+    Effect.flatMap(openEvents(filter), (feed) => listen(skipLost(feed).take, handler)),
 };
 
 export type UntilOptions = {
@@ -1484,16 +1500,27 @@ export type SessionStatus = {
 
 type Watched = { readonly version: number; readonly status: SessionStatus | null };
 
-const watchSession = (username: string): Subscription<SessionStatus | null> => {
+const watchSession = (username: string): Effect.Effect<SessionStatus | null> => {
   let after: number | null = null;
+  return Effect.suspend(() =>
+    Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
+      after = version;
+      return status;
+    }),
+  );
+};
+
+const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
+  const changed = watchSession(username);
+  const closed = Deferred.makeUnsafe<never>();
+  const take = Effect.suspend(() =>
+    Deferred.isDoneUnsafe(closed)
+      ? Deferred.await(closed)
+      : Effect.raceFirst(changed, Deferred.await(closed)),
+  );
   return {
-    next: () =>
-      Effect.suspend(() =>
-        Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
-          after = version;
-          return status;
-        }),
-      ),
+    take: () => take,
+    close: () => Effect.asVoid(Deferred.die(closed, new Error(CLOSED))),
   };
 };
 
@@ -1504,7 +1531,7 @@ export const Session = {
   /** Null when no tab is playing as `username`. */
   get: (username: string) => session<SessionStatus | null>("get", { username }),
   /**
-   * The first `next()` returns the current status. Each later one waits for a change and returns
+   * The first `take()` returns the current status. Each later one waits for a change and returns
    * only the newest, skipping any in between. Null means no tab is playing as `username`.
    *
    * @example
@@ -1512,9 +1539,9 @@ export const Session = {
    * import { Player, Session } from "mira";
    *
    * export default function* () {
-   *   const leader = yield* Session.watch("Leader");
+   *   const leader = yield* Session.subscribe("Leader");
    *   while (true) {
-   *     const place = (yield* leader.next())?.place;
+   *     const place = (yield* leader.take())?.place;
    *     if (place == null) continue;
    *     const area = place.room === null ? place.map : `${place.map}-${place.room}`;
    *     yield* Player.joinMap(area, { cell: place.cell, pad: place.pad });
@@ -1522,8 +1549,8 @@ export const Session = {
    * }
    * ```
    */
-  watch: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
-    Effect.sync(() => watchSession(username)),
+  subscribe: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
+    Effect.sync(() => subscribeSession(username)),
   /**
    * Runs `handler` with the current status, then after each change. Changes made while it runs
    * reach it once, as the newest status.
@@ -1532,7 +1559,10 @@ export const Session = {
     username: string,
     handler: Handler<SessionStatus | null>,
   ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.suspend(() => listen(watchSession(username).next, handler)),
+    Effect.suspend(() => {
+      const changed = watchSession(username);
+      return listen(() => changed, handler);
+    }),
 };
 
 /**

@@ -697,8 +697,9 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut fight = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(fight.in_game()),
-                "flash.isNull" => Value::Bool(false),
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => {
+                    Value::Bool(fight.in_game())
+                }
                 "player.getCell" => Value::String(fight.cell.into()),
                 "world.getMonsters" => Value::List(
                     fight
@@ -717,6 +718,23 @@ mod tests {
                                         monster.hp > 0 && fight.unloaded_clip != Some(monster.id),
                                     ),
                                 ),
+                            ])
+                        })
+                        .collect(),
+                ),
+                "world.getAvailableMonstersHere" => Value::List(
+                    fight
+                        .monsters
+                        .iter()
+                        .filter(|monster| {
+                            fight.cell == "r2"
+                                && monster.hp > 0
+                                && fight.unloaded_clip != Some(monster.id)
+                        })
+                        .map(|monster| {
+                            row(&[
+                                ("monMapId", number(monster.id)),
+                                ("name", Value::String(monster.name.into())),
                             ])
                         })
                         .collect(),
@@ -1298,7 +1316,8 @@ mod tests {
             let state = here.clone();
             let loader = FakeLoader::new(move |callback, args| {
                 Ok(match callback {
-                    "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                    "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded"
+                    | "player.isLoaded" => Value::Bool(true),
                     "player.getCell" => Value::String(state.borrow().clone()),
                     "world.getCells" => Value::List(
                         ["Enter", "r2", "r3", "r4"]
@@ -1329,10 +1348,10 @@ mod tests {
                         *state.borrow_mut() = cell.clone();
                         Value::Undefined
                     }
+                    "flash.isNull" => Value::Bool(false),
                     "world.isCellReady" => {
                         Value::Bool(args[0] == Value::String(state.borrow().clone()))
                     }
-                    "flash.isNull" => Value::Bool(false),
                     other => panic!("unexpected call {other} {args:?}"),
                 })
             });
@@ -1466,9 +1485,8 @@ mod tests {
                     });
                 }
                 Ok(match callback {
-                    "auth.isLoggedIn" => Value::Bool(!logged_out),
+                    "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(!logged_out),
                     "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
-                    "flash.isNull" => Value::Bool(false),
                     "player.getCell" => Value::String(at.0.clone()),
                     "player.getPad" => Value::String("Left".into()),
                     "player.getHp" => number(if died { 0.0 } else { 100.0 }),

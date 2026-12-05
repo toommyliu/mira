@@ -3,6 +3,7 @@
   "compilerOptions": {
     "paths": {
       "mira": ["../mira/src/mira.ts"],
+      "mira/fs": ["../mira/src/fs.ts"],
       "mira/http": ["../mira/src/http.ts"],
       "mira/schema": ["../mira/src/schema.ts"],
       "effect": ["../mira/node_modules/effect/dist/index.d.ts"],

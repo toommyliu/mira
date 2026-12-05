@@ -9,7 +9,7 @@ const dialog = document.querySelector<HTMLDialogElement>("dialog.search");
 const input = dialog?.querySelector<HTMLInputElement>("input");
 const list = dialog?.querySelector<HTMLUListElement>("[role='listbox']");
 const empty = dialog?.querySelector<HTMLElement>(".search-empty");
-let entries: Promise<Entry[]> | undefined;
+let searchIndex: { readonly url: string; readonly entries: Promise<Entry[]> } | undefined;
 type Result = { readonly entry: Entry; readonly snippet: string | undefined };
 const SNIPPET_BEFORE = 40;
 const SNIPPET_AFTER = 80;
@@ -135,11 +135,19 @@ function select(index: number) {
 async function search() {
   if (!input) return;
   const query = input.value.trim().toLowerCase();
-  entries ??= fetch(`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}search.json`).then(
-    (response): Promise<Entry[]> => response.json(),
-  );
-  const all = await entries;
-  if (input.value.trim().toLowerCase() !== query) return;
+  const url = `${document.documentElement.dataset.base ?? "/"}search.json`;
+  if (searchIndex?.url !== url) {
+    searchIndex = {
+      url,
+      entries: fetch(url).then((response): Promise<Entry[]> => response.json()),
+    };
+    results = [];
+    render();
+    if (empty) empty.hidden = true;
+  }
+  const current = searchIndex;
+  const all = await current.entries;
+  if (current !== searchIndex || input.value.trim().toLowerCase() !== query) return;
   const pool = filter === "" ? all : all.filter((entry) => entry.group === filter);
   results =
     query === ""
@@ -165,6 +173,10 @@ function open() {
   input?.select();
   void search();
 }
+
+document.addEventListener("astro:after-swap", () => {
+  if (dialog?.open) void search();
+});
 
 document.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest("[data-open-search]")) open();

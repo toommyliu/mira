@@ -2,14 +2,21 @@ import { join } from "node:path";
 
 export type Version = { readonly label: string; readonly base: string };
 
+export type NightlyBuild = { readonly version: string; readonly subjects: readonly string[] };
+
+export type Unreleased = { readonly since: string; readonly builds: readonly NightlyBuild[] };
+
 export type Build = {
   readonly source: string;
   readonly base: string;
   readonly versions: readonly Version[];
   readonly releases?: string;
+  readonly unreleased?: Unreleased;
 };
 
 export const BUILD_ENV = "MIRA_DOCS_BUILD";
+
+export const nightlyBase = "/nightly/";
 
 function parse(text: string | undefined): Build {
   if (text === undefined) {
@@ -22,7 +29,7 @@ function parse(text: string | undefined): Build {
   return build;
 }
 
-export const { source, base, versions, releases } = parse(process.env[BUILD_ENV]);
+export const { source, base, versions, releases, unreleased } = parse(process.env[BUILD_ENV]);
 
 export function url(path: string): string {
   return path.startsWith("/") ? `${base}${path.slice(1)}` : path;

@@ -43,7 +43,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScrip
         }
     }
     public bool LoggedIn => flash.Call<bool>("isLoggedIn");
-    public bool Playing => LoggedIn && Self.Alive;
+    public bool Playing => Self.Alive;
     public string Username => paths.Static<string>("loginInfo.strUsername", null!);
     public string Password => paths.Static<string>("loginInfo.strPassword", null!);
     public bool Kicked => flash.Call<bool>("isKicked");
@@ -60,10 +60,21 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScrip
         : null;
     public int CurrentClassRank => paths.Get<int>("world.myAvatar.objData.iRank");
     public Monster? Target => flash.Call<Monster>("getTargetMonster") ?? new();
-    public bool HasTarget => Target?.Alive ?? false;
-    public bool Loaded => paths.Get<int>("world.myAvatar.items.length") > 0
-        && !paths.Get<bool>("world.mapLoadInProgress")
-        && paths.Call<bool>("world.myAvatar.pMC.artLoaded");
+    public bool HasTarget => flash.Call<bool>("hasTarget");
+    public bool Loaded
+    {
+        get
+        {
+            try
+            {
+                return flash.Call<bool>("isPlayerLoaded");
+            }
+            catch (MiraException)
+            {
+                return false;
+            }
+        }
+    }
     public SkillInfo[]? Skills => paths.Get("world.actions.active", Array.Empty<SkillInfo>());
     public PlayerStats? Stats => paths.Get<PlayerStats>("world.myAvatar.dataLeaf.sta", null!);
     public bool AFK => paths.Get<bool>("world.myAvatar.dataLeaf.afk");

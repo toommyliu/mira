@@ -17,6 +17,7 @@ import {
   plan,
   releaseBody,
   remoteFor,
+  withRelease,
   withVersion,
 } from "./release.ts";
 
@@ -109,6 +110,60 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   assert.throws(() => checkNotes("### New\n- **Sidebar updates.** Click to download"));
   assert.throws(() => checkNotes(`### New\n- ${"a".repeat(117)}.`));
   assert.equal(checkNotes(`### New\n- ${"a".repeat(116)}.`).split("\n")[1]?.length, 119);
+  assert.throws(() => checkNotes("### New\n- Mira opens faster."), /app's name/);
+  assert.throws(
+    () => checkNotes("### New\n- The picker keeps the hue when you pick white."),
+    /you/,
+  );
+  assert.throws(() => checkNotes("### New\n- Your scripts start faster."), /you/);
+  assert.equal(checkNotes("### New\n- Admiral skins load."), "### New\n- Admiral skins load.");
+});
+
+test("a release adds its notes above the previous one in the docs changelog", () => {
+  const changelog = [
+    "---",
+    "title: Changelog",
+    "---",
+    "",
+    "## 0.1.2",
+    "",
+    "Initial release.",
+    "",
+  ].join("\n");
+  const notes = checkNotes(
+    "### New\n- Scripts can follow tabs.\n### Bugfixes and improvements\n- Fixes a crash.",
+  );
+  const release = {
+    slug: "toommyliu/mira",
+    version: "0.2.0",
+    date: new Date("2026-12-05T01:17:29Z"),
+    notes,
+  };
+  assert.equal(
+    withRelease(changelog, release),
+    [
+      "---",
+      "title: Changelog",
+      "---",
+      "",
+      "## 0.2.0",
+      "",
+      "December 5, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.2.0)",
+      "",
+      "### New",
+      "",
+      "- Scripts can follow tabs.",
+      "",
+      "### Bugfixes and improvements",
+      "",
+      "- Fixes a crash.",
+      "",
+      "## 0.1.2",
+      "",
+      "Initial release.",
+      "",
+    ].join("\n"),
+  );
 });
 
 test("a publish bumps a newer version, resumes its own release commit, and refuses the rest", () => {

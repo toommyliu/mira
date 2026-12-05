@@ -110,16 +110,6 @@ impl Script {
             || matches!(self.checking, Some((Purpose::Start, _)))
     }
 
-    pub(super) fn failed(&self) -> bool {
-        matches!(
-            self.loaded,
-            Some(Loaded {
-                phase: Phase::Finished(Outcome::Failed { .. } | Outcome::Killed(_)),
-                ..
-            })
-        )
-    }
-
     fn bind(&mut self, character: &AccountId) -> bool {
         let running = self.running();
         match &mut self.loaded {
@@ -691,14 +681,6 @@ impl RuffleView {
             }
         }
         self.changed(cx);
-    }
-
-    pub(super) fn script_status(&self, cx: &App) -> Option<String> {
-        let status = self.script.status(cx)?;
-        Some(match self.queue.ahead() {
-            queued @ 1.. if self.script.running() => format!("{status} · {queued} queued"),
-            _ => status,
-        })
     }
 
     pub(crate) fn queued(&self) -> (usize, bool) {

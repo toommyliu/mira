@@ -22,6 +22,7 @@ export const GET: APIRoute = async ({ site }) => {
     ...section("Scripting", "Scripting"),
     ...section("API", "API reference"),
     ...section("Packages", "Bundled script packages"),
+    ...section("Changelog", "Changelog"),
   ].join("\n\n");
   return new Response(`${body}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
 };

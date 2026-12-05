@@ -90,6 +90,7 @@ fn main() -> anyhow::Result<()> {
                         data.join("github-token"),
                         cx,
                     );
+                    scripting::init_files(files.join("data"));
                     scripting::init_skua(scripting::SkuaSetup {
                         runner: packages::resources()
                             .unwrap_or_default()

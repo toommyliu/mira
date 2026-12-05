@@ -30,12 +30,16 @@ pub(crate) enum MonsterQuery {
 
 impl MonsterQuery {
     pub(super) fn matches(&self, monster: &Monster) -> bool {
+        self.picks(monster.mon_map_id, &monster.name)
+    }
+
+    fn picks(&self, mon_map_id: f64, monster_name: &str) -> bool {
         match self {
             MonsterQuery::Name(name) => {
                 let name = name.trim();
-                name == "*" || monster.name.trim().to_lowercase() == name.to_lowercase()
+                name == "*" || monster_name.trim().to_lowercase() == name.to_lowercase()
             }
-            MonsterQuery::MonMapId { mon_map_id } => monster.mon_map_id == *mon_map_id,
+            MonsterQuery::MonMapId { mon_map_id: wanted } => mon_map_id == *wanted,
         }
     }
 }
@@ -380,13 +384,28 @@ pub(crate) fn first_available_mon_map_id(
     if queries.is_empty() {
         return Ok(None);
     }
-    let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-    let monsters = monsters(loader, Some(&cell))?;
+    let Value::List(rows) = bridge::world::get_available_monsters_here(loader)? else {
+        return Ok(None);
+    };
+    let here: Vec<(f64, String)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let Value::Object(mut fields) = row else {
+                return None;
+            };
+            let Some(Value::Number(id)) = fields.remove("monMapId") else {
+                return None;
+            };
+            let Some(Value::String(name)) = fields.remove("name") else {
+                return None;
+            };
+            (id > 0.0).then_some((id, name))
+        })
+        .collect();
     Ok(queries.iter().find_map(|query| {
-        monsters
-            .iter()
-            .find(|monster| monster.available && query.matches(monster) && keep(monster.mon_map_id))
-            .map(|monster| monster.mon_map_id)
+        here.iter()
+            .find(|(id, name)| query.picks(*id, name) && keep(*id))
+            .map(|(id, _)| *id)
     }))
 }
 
@@ -715,6 +734,13 @@ mod tests {
         domain::testing::{FakeLoader, debug_logs},
     };
 
+    const LAIR: [(f64, &str, &str, f64, bool); 4] = [
+        (1.0, "Frogzard", "r2", 1.0, true),
+        (2.0, "Frogzard", "r2", 0.0, false),
+        (3.0, "Slime", "r3", 1.0, true),
+        (f64::NAN, "Broken", "r2", 1.0, true),
+    ];
+
     fn monster_row(mon_map_id: f64, name: &str, cell: &str, state: f64, available: bool) -> Value {
         Value::Object(
             [
@@ -775,12 +801,27 @@ mod tests {
                 }
                 "world.isCellReady" => Value::Bool(scene.loading == 0 && scene.old_cell_survives),
                 "player.getCell" => Value::String(scene.cell.into()),
-                "world.getMonsters" => Value::List(vec![
-                    monster_row(1.0, "Frogzard", "r2", 1.0, true),
-                    monster_row(2.0, "Frogzard", "r2", 0.0, false),
-                    monster_row(3.0, "Slime", "r3", 1.0, true),
-                    monster_row(f64::NAN, "Broken", "r2", 1.0, true),
-                ]),
+                "world.getMonsters" => Value::List(
+                    LAIR.into_iter()
+                        .map(|(id, name, cell, state, available)| {
+                            monster_row(id, name, cell, state, available)
+                        })
+                        .collect(),
+                ),
+                "world.getAvailableMonstersHere" => Value::List(
+                    LAIR.into_iter()
+                        .filter(|(_, _, cell, _, available)| *available && *cell == scene.cell)
+                        .map(|(id, name, ..)| {
+                            Value::Object(
+                                [
+                                    ("monMapId".to_owned(), Value::Number(id)),
+                                    ("name".to_owned(), Value::String(name.into())),
+                                ]
+                                .into(),
+                            )
+                        })
+                        .collect(),
+                ),
                 "flash.getGameObject" => match &args[0] {
                     Value::String(path) if path == "world.strAreaName" => scene
                         .area
@@ -888,7 +929,9 @@ mod tests {
         let nearest = monster(&elsewhere, &MonsterQuery::Name("*".into())).unwrap();
         assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(3.0));
         let available = |query: MonsterQuery| monster_available(&loader, &query).unwrap();
+        let calls = loader.total_calls();
         assert!(available(MonsterQuery::Name("frogzard".into())));
+        assert_eq!(loader.total_calls() - calls, 1);
         assert!(!available(MonsterQuery::MonMapId { mon_map_id: 2.0 }));
         assert!(!available(MonsterQuery::Name("Slime".into())));
     }

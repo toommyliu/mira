@@ -314,11 +314,12 @@ fn run(
         .with_fullscreen(full_screen)
         .with_movie(movie)
         .build();
-    // Ruffle clears to white until it reads the movie's background tag; a preset color replaces that tag.
-    player
-        .lock()
-        .unwrap()
-        .set_background_color(Some(ruffle_core::Color::BLACK));
+    {
+        let mut player = player.lock().unwrap();
+        // Ruffle clears to white until it reads the movie's background tag; a preset color replaces that tag.
+        player.set_background_color(Some(ruffle_core::Color::BLACK));
+        player.set_mouse_in_stage(false);
+    }
     bridge.attach(&player);
     let phases = outputs.clone();
     let logins = Rc::new(Logins::gated(&LOGIN_GATE));

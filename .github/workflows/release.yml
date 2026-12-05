@@ -108,6 +108,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts publish
+      - name: Rebuild the docs changelog with this nightly
+        if: github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          DOCS_DEPLOY_HOOK: ${{ secrets.DOCS_DEPLOY_HOOK }}
+        run: curl -fsS -X POST -o /dev/null "$DOCS_DEPLOY_HOOK"
       - if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}

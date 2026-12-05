@@ -21,7 +21,7 @@ use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
     client::{self, Home, Layout},
-    script_names,
+    clock, script_names,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
@@ -50,7 +50,6 @@ const MAX_FIELD: usize = 64;
 const RECENT_LIMIT: usize = 8;
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
-const CLOCK: Duration = Duration::from_secs(30);
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
 
@@ -1714,18 +1713,7 @@ impl Manager {
     }
 
     fn keep_clock(&mut self, ticking: bool, cx: &mut Context<Self>) {
-        if !ticking {
-            self.clock = None;
-        } else if self.clock.is_none() {
-            self.clock = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(CLOCK).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
+        clock::keep(&mut self.clock, ticking, cx);
     }
 }
 

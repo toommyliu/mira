@@ -6,7 +6,7 @@ import { load } from "./reference/project.ts";
 import { url } from "./version.ts";
 
 export type Route = {
-  readonly section: "App" | "Scripting" | "API" | "Packages";
+  readonly section: "App" | "Scripting" | "API" | "Packages" | "Changelog";
   readonly group: string | null;
   readonly kind: "page" | "package" | "namespace";
   readonly title: string;
@@ -66,7 +66,12 @@ export async function routes(): Promise<readonly Route[]> {
       const href = url(`/${entry.id}/`);
       const folder = entry.id.split("/").slice(2, -1).at(-1);
       return {
-        section: entry.id.startsWith("docs/scripting/") ? "Scripting" : "App",
+        section:
+          entry.id === "changelog"
+            ? "Changelog"
+            : entry.id.startsWith("docs/scripting/")
+              ? "Scripting"
+              : "App",
         group: folder === undefined ? null : groupTitle(folder),
         kind: "page",
         title: entry.data.title,

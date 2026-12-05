@@ -1,6 +1,7 @@
 mod account;
 mod account_card;
 mod client;
+mod clock;
 mod core_bots;
 mod environment;
 mod form;
@@ -69,9 +70,7 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
-pub(crate) use account::{
-    Changed, Details, Glance, Identified, Login, ScriptPhase, ScriptState, Summary, Updated,
-};
+pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, Summary, Updated};
 #[cfg(test)]
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
@@ -594,6 +593,8 @@ impl RuffleView {
         if shown {
             self.native
                 .set_frame(self.player_bounds, window.scale_factor());
+        } else if std::mem::take(&mut self.hovered) {
+            self.session.send(ViewEvent::MouseLeave);
         }
         self.native.set_shown(shown);
     }
@@ -819,6 +820,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             }
             down_view.update(cx, |this, cx| {
                 window.focus(&this.focus, cx);
+                this.hovered = true;
                 let event = this.mouse.down(event, down_hitbox.origin);
                 this.session.send(event);
             });

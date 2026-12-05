@@ -611,12 +611,28 @@ main:focus {
 }
 
 .drawer::backdrop {
-  background: rgb(0 0 0 / 0.4);
+  background: color-mix(in srgb, var(--frame) 70%, transparent);
+}
+
+.drawer-site:not(:last-child) {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--sidebar-border);
+}
+
+.drawer-site a {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.drawer-site a:hover,
+.drawer-site a[aria-current] {
+  color: var(--foreground);
 }
 
 .prose {
   max-width: 760px;
   margin-inline: auto;
+  overflow-wrap: break-word;
 }
 
 .prose h1 {
@@ -671,6 +687,48 @@ main:focus {
 
 .prose a:hover {
   text-decoration-color: currentColor;
+}
+
+.prose a > .external {
+  display: inline;
+  width: 0.85em;
+  height: 0.85em;
+  margin-left: 1px;
+  vertical-align: -0.05em;
+}
+
+.prose .nightly {
+  margin: 0 0 16px;
+}
+
+.prose .nightly > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  margin-left: -2px;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+.prose .nightly > summary::-webkit-details-marker {
+  display: none;
+}
+
+.prose .nightly > summary:hover {
+  color: var(--foreground);
+}
+
+.prose .nightly > summary svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.prose .nightly[open] > summary svg {
+  rotate: 90deg;
 }
 
 .prose :not(pre, .shape-row dt) > code:not(.type) {
@@ -1160,7 +1218,7 @@ code.type {
 .hover-card {
   position: fixed;
   z-index: 30;
-  max-width: min(560px, calc(100vw - 16px));
+  max-width: min(560px, calc(100% - 16px));
   max-height: min(360px, 60vh);
   overflow: hidden;
   border-radius: var(--radius-panel);
@@ -1621,6 +1679,12 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
 }
 
+@media (min-width: 1201px) {
+  .frame.bare:has(> .contents) {
+    grid-template-columns: minmax(0, 1fr) var(--contents);
+  }
+}
+
 .landing {
   max-width: 1040px;
   margin-inline: auto;
@@ -1748,10 +1812,6 @@ kbd {
 }
 
 @media (max-width: 840px) {
-  .bar:not(:has(.menu-button)) .site {
-    display: flex;
-  }
-
   .landing h1 {
     font-size: 32px;
     line-height: 40px;

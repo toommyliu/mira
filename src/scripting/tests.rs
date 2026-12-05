@@ -745,7 +745,7 @@ fn scripts_import_installed_packages_by_name() {
         ),
         (
             "scripts/missing.ts",
-            "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
+            "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/fs, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
         ),
     ] {
         let finished = run_in(&folder, entry, Limits::default(), None);
@@ -1505,8 +1505,8 @@ import { Packets } from "mira";
 
 export default function* () {
   const subscription = yield* Packets.subscribe({ cmd: "ct" });
-  console.log((yield* Effect.timeoutOption(subscription.next(), "30 millis"))._tag);
-  console.log((yield* subscription.next()).cmd);
+  console.log((yield* Effect.timeoutOption(subscription.take(), "30 millis"))._tag);
+  console.log((yield* subscription.take()).cmd);
 }
 "#,
     )]);
@@ -1542,6 +1542,64 @@ export default function* () {
         .filter(|seen| matches!(seen, Seen::Call(_, Request::Feeds(F::Next { .. }))))
         .count();
     assert_eq!(nexts, 1);
+}
+
+#[test]
+fn closing_a_subscription_fails_its_takes_and_ends_the_feed_before_the_script_does() {
+    use super::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber } from "effect";
+import { Packets, Session } from "mira";
+
+export default function* () {
+  for (const subscription of [yield* Packets.subscribe(), yield* Session.subscribe("Leader")]) {
+    const closing = yield* Effect.forkChild(subscription.close());
+    for (const take of ["waiting", "later"]) {
+      try {
+        yield* subscription.take();
+      } catch (error) {
+        console.log(`${take}: ${error}`);
+      }
+    }
+    yield* Fiber.join(closing);
+    yield* subscription.close();
+  }
+  yield* Packets.sendToServer("%xt%zm%afk%1%false%");
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) | Request::Session(SE::Watch { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "waiting: Error: the subscription is closed",
+            "later: Error: the subscription is closed",
+            "waiting: Error: the subscription is closed",
+            "later: Error: the subscription is closed",
+        ]
+    );
+    let calls: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, Request::Feeds(F::Close { .. })) => Some("close"),
+            Seen::Call(_, Request::Session(SE::Watch { .. })) => Some("watch"),
+            Seen::Call(_, Request::Packets(PK::SendToServer { .. })) => Some("send"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["close", "watch", "send"]);
 }
 
 #[tokio::test]
@@ -2366,6 +2424,88 @@ export default function* () {
             },
         ]
         .map(Request::Http)
+    );
+}
+
+#[test]
+fn a_script_reads_back_the_files_it_writes_and_fails_with_tagged_errors() {
+    let folder = Folder::new(&[
+        (
+            "main.ts",
+            r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+const Save = S.object({ runs: S.number() });
+
+export default function* () {
+  const fresh = yield* Fs.readJson("farm/save.json", Save);
+  yield* Fs.writeJson("farm/save.json", { runs: (fresh?.runs ?? 2) + 1 });
+  const save = yield* Fs.readJson("farm/save.json", Save);
+  console.log(`${fresh} ${save?.runs} ${JSON.stringify(yield* Fs.readJson("farm/save.json"))}`);
+  yield* Fs.write("farm/note.txt", "hi");
+  yield* Fs.append("farm/log.txt", "one\n");
+  yield* Fs.append("farm/log.txt", "two\n");
+  console.log(JSON.stringify(yield* Fs.read("farm/log.txt")));
+  const entries = yield* Fs.list("farm");
+  console.log(entries.map((entry) => `${entry.name} ${entry.kind} ${entry.size}`).join(", "));
+  const top = (yield* Fs.list()).map((entry) => `${entry.name} ${entry.kind}`).join(", ");
+  const note = yield* Fs.stat("farm/note.txt");
+  console.log(`${top}; ${note?.name} ${note?.size} ${Math.abs(Date.now() - (note?.modified ?? 0)) < 60_000}`);
+  yield* Fs.remove("farm/log.txt");
+  console.log(`${yield* Fs.exists("farm/note.txt")} ${yield* Fs.exists("farm/log.txt")} ${yield* Fs.read("farm/log.txt")}`);
+  for (const attempt of [
+    () => Fs.readJson("farm/broken.json"),
+    () => Fs.readJson("farm/old.json", Save),
+    () => Fs.read("../main.ts"),
+    () => Fs.read("farm"),
+    () => Fs.writeJson("farm/save.json", 1n),
+    () => Fs.writeJson("farm/save.json", undefined),
+  ]) {
+    try {
+      yield* attempt();
+    } catch (error) {
+      if (!(error instanceof Fs.FileError)) throw error;
+      console.log(`${error._tag} ${error.reason} ${error.path}`);
+    }
+  }
+}
+"#,
+        ),
+        ("data/farm/broken.json", "{"),
+        ("data/farm/old.json", r#"{"count":2}"#),
+    ]);
+    let data = folder.0.join("data");
+    let root = data.clone();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            r#"undefined 3 {"runs":3}"#,
+            r#""one\ntwo\n""#,
+            "broken.json file 1, log.txt file 8, note.txt file 2, old.json file 11, save.json file 16",
+            "farm folder; note.txt 2 true",
+            "true false undefined",
+            "FileError invalidJson farm/broken.json",
+            "FileError invalidShape farm/old.json",
+            "FileError invalidPath ../main.ts",
+            "FileError notFile farm",
+            "FileError invalidJson farm/save.json",
+            "FileError invalidJson farm/save.json",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("farm/save.json")).unwrap(),
+        "{\n  \"runs\": 3\n}\n"
     );
 }
 
@@ -3246,7 +3386,7 @@ export default function* () {
 }
 
 #[test]
-fn session_watches_pick_up_after_the_version_they_last_saw() {
+fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
     use super::session::Request as SE;
     let player = FakePlayer::default();
     let leader = json!({
@@ -3262,9 +3402,9 @@ fn session_watches_pick_up_after_the_version_they_last_saw() {
 export default function* () {
   console.log((yield* Session.getAll()).map((tab) => tab.username).join(","));
   console.log(`${(yield* Session.get("leader"))?.place?.map}`);
-  const leader = yield* Session.watch("Leader");
-  console.log(`${(yield* leader.next())?.username}`);
-  const place = (yield* leader.next())?.place;
+  const leader = yield* Session.subscribe("Leader");
+  console.log(`${(yield* leader.take())?.username}`);
+  const place = (yield* leader.take())?.place;
   console.log(`${place?.map}-${place?.room} ${place?.cell}`);
   yield* Session.on("Other", function* (status) {
     console.log(`on ${status?.username ?? "none"}`);
