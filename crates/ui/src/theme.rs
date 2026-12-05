@@ -588,12 +588,18 @@ impl Theme {
             .border_1()
             .border_color(self.surface_edge())
     }
+    pub fn scrim(&self) -> Hsla {
+        gpui::black().opacity(if self.dark_mode { 0.6 } else { 0.4 })
+    }
+    fn shadow_ink(&self) -> Hsla {
+        gpui::black().opacity(if self.dark_mode { 0.4 } else { 0.1 })
+    }
     pub fn popup_shadow(&self) -> Vec<BoxShadow> {
-        let black = gpui::black().opacity(0.1);
+        let black = self.shadow_ink();
         vec![shadow(black, 4.0, 6.0, -1.0), shadow(black, 2.0, 4.0, -2.0)]
     }
     pub fn large_shadow(&self) -> Vec<BoxShadow> {
-        let black = gpui::black().opacity(0.1);
+        let black = self.shadow_ink();
         vec![
             shadow(black, 10.0, 15.0, -3.0),
             shadow(black, 4.0, 6.0, -4.0),
@@ -842,6 +848,26 @@ mod tests {
             let rows = [theme.warning_row(), theme.destructive_row()]
                 .map(|fill| hue(theme.background.blend(fill)));
             assert!((rows[0] - rows[1]).abs() >= 45.0, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_scrim_leaves_the_window_under_it_legible() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let under = |color: Hsla| color.blend(theme.scrim());
+            let ratio = contrast(under(theme.foreground), under(theme.background));
+            assert!(ratio >= 2.5, "text under the scrim is {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn a_shadow_shows_on_the_page_under_it() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let page = theme.background;
+            for shadow in theme.popup_shadow().into_iter().chain(theme.large_shadow()) {
+                let step = lightness(page) - lightness(page.blend(shadow.color));
+                assert!(step >= 0.03, "a shadow darkens the page by {step:.3}");
+            }
         }
     }
 
