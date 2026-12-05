@@ -1,0 +1,900 @@
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read as _, Write as _},
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{
+    runtime::{Builder, Handle, Runtime},
+    sync::Semaphore,
+};
+
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 1_000;
+const MAX_PATH_BYTES: usize = 1_024;
+const MAX_NAME_BYTES: usize = 255;
+const TEMPORARY_PREFIX: &str = ".mira-";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+const LEFTOVER_AFTER: Duration = Duration::from_secs(60);
+const FINDER_METADATA: &str = ".DS_Store";
+
+struct Files {
+    root: PathBuf,
+    workers: Runtime,
+}
+
+static FILES: OnceLock<Files> = OnceLock::new();
+
+pub(crate) fn init(root: PathBuf) {
+    let workers = match Builder::new_current_thread()
+        .thread_name("mira-files")
+        .build()
+    {
+        Ok(workers) => workers,
+        Err(error) => {
+            tracing::error!(%error, "couldn't start the workers for script files");
+            return;
+        }
+    };
+    let files = FILES.get_or_init(|| Files { root, workers });
+    files.workers.spawn_blocking(|| sweep(&files.root));
+}
+
+fn sweep(root: &Path) {
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(items) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for item in items.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !name.starts_with('.') {
+                folders.push(item.path());
+            } else if kind.is_file() && leftover(name, &item) {
+                let _ = fs::remove_file(item.path());
+            }
+        }
+    }
+}
+
+fn leftover(name: &str, item: &fs::DirEntry) -> bool {
+    name.starts_with(TEMPORARY_PREFIX)
+        && name.ends_with(TEMPORARY_SUFFIX)
+        && item
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > LEFTOVER_AFTER)
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Request {
+    Read { path: String },
+    Write { path: String, text: String },
+    Append { path: String, text: String },
+    List { path: Option<String> },
+    Stat { path: String },
+    Remove { path: String },
+}
+
+pub(crate) struct Queue(Arc<Semaphore>);
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Reason {
+    InvalidPath,
+    NotFile,
+    NotFolder,
+    FolderNotEmpty,
+    TooLarge,
+    TooManyEntries,
+    InvalidUtf8,
+    Denied,
+    Io,
+}
+
+#[derive(Debug, PartialEq)]
+struct Failure {
+    reason: Reason,
+    message: String,
+}
+
+impl Failure {
+    fn new(reason: Reason, verb: &str, path: &str, problem: impl std::fmt::Display) -> Self {
+        Self {
+            reason,
+            message: format!("couldn't {verb} {path}: {problem}"),
+        }
+    }
+
+    fn io(verb: &str, path: &str, error: &io::Error) -> Self {
+        use io::ErrorKind as Kind;
+        let (reason, problem) = match error.kind() {
+            Kind::IsADirectory => (Reason::NotFile, "it's a folder".to_owned()),
+            Kind::NotADirectory | Kind::AlreadyExists => (
+                Reason::NotFolder,
+                "part of the path isn't a folder".to_owned(),
+            ),
+            Kind::DirectoryNotEmpty => {
+                (Reason::FolderNotEmpty, "the folder isn't empty".to_owned())
+            }
+            Kind::PermissionDenied | Kind::ReadOnlyFilesystem => {
+                (Reason::Denied, "permission denied".to_owned())
+            }
+            _ => (Reason::Io, error.to_string()),
+        };
+        Self::new(reason, verb, path, problem)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Entry {
+    name: String,
+    kind: Kind,
+    size: u64,
+    modified: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    File,
+    Folder,
+}
+
+impl Entry {
+    fn of(name: &str, metadata: &Metadata) -> Option<Self> {
+        let kind = if metadata.is_file() {
+            Kind::File
+        } else if metadata.is_dir() {
+            Kind::Folder
+        } else {
+            return None;
+        };
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis() as u64);
+        Some(Self {
+            name: name.to_owned(),
+            kind,
+            size: if kind == Kind::File {
+                metadata.len()
+            } else {
+                0
+            },
+            modified,
+        })
+    }
+}
+
+pub(super) async fn serve(queue: &Queue, request: Request) -> Value {
+    match FILES.get() {
+        Some(files) => serve_in(files.workers.handle(), files.root.clone(), queue, request).await,
+        None => reply(Err(Failure {
+            reason: Reason::Io,
+            message: "the data folder isn't set up".into(),
+        })),
+    }
+}
+
+async fn serve_in(workers: &Handle, root: PathBuf, queue: &Queue, request: Request) -> Value {
+    let turn = queue.0.clone().acquire_owned().await;
+    let done = workers
+        .spawn_blocking(move || {
+            let _turn = turn;
+            perform(&root, request)
+        })
+        .await;
+    reply(done.unwrap_or_else(|error| {
+        Err(Failure {
+            reason: Reason::Io,
+            message: format!("the file operation stopped: {error}"),
+        })
+    }))
+}
+
+#[cfg(test)]
+pub(super) fn serve_now(root: &Path, request: Request) -> Value {
+    reply(perform(root, request))
+}
+
+fn reply(result: Result<Value, Failure>) -> Value {
+    match result {
+        Ok(value) => json!({ "ok": true, "value": value }),
+        Err(Failure { reason, message }) => {
+            json!({ "ok": false, "reason": reason, "message": message })
+        }
+    }
+}
+
+fn perform(root: &Path, request: Request) -> Result<Value, Failure> {
+    match request {
+        Request::Read { path } => read(root, &path),
+        Request::Write { path, text } => write(root, &path, &text),
+        Request::Append { path, text } => append(root, &path, &text),
+        Request::List { path } => list(root, path.as_deref()),
+        Request::Stat { path } => stat(root, &path),
+        Request::Remove { path } => remove(root, &path),
+    }
+}
+
+fn locate(root: &Path, verb: &str, path: &str) -> Result<PathBuf, Failure> {
+    let problem = if path.is_empty() {
+        "the path is empty"
+    } else if path.len() > MAX_PATH_BYTES {
+        "the path is longer than 1,024 bytes"
+    } else if path.starts_with('/') {
+        "paths start inside the data folder, not at /"
+    } else if path.contains('\\') {
+        "folders are separated with /, not \\"
+    } else if path.contains('\0') {
+        "the path has a NUL character"
+    } else if path.split('/').any(str::is_empty) {
+        "the path has an empty name"
+    } else if path.split('/').any(|name| name == "..") {
+        "paths can't leave the data folder"
+    } else if path.split('/').any(|name| name.starts_with('.')) {
+        "names can't start with a dot"
+    } else if path.split('/').any(|name| name.len() > MAX_NAME_BYTES) {
+        "a name in the path is longer than 255 bytes"
+    } else {
+        return Ok(root.join(path));
+    };
+    Err(Failure::new(Reason::InvalidPath, verb, path, problem))
+}
+
+fn missing(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
+fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
+    if text.len() > MAX_BYTES {
+        return Err(Failure::new(
+            Reason::TooLarge,
+            verb,
+            path,
+            "the text is larger than 8 MiB",
+        ));
+    }
+    Ok(())
+}
+
+fn read(root: &Path, path: &str) -> Result<Value, Failure> {
+    let failed = |error: io::Error| Failure::io("read", path, &error);
+    let file = match File::open(locate(root, "read", path)?) {
+        Ok(file) => file,
+        Err(error) if missing(&error) => return Ok(Value::Null),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Failure::new(
+            Reason::TooLarge,
+            "read",
+            path,
+            "it's larger than 8 MiB",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Value::String)
+        .map_err(|_| Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text"))
+}
+
+fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    fits("write", path, text)?;
+    let target = locate(root, "write", path)?;
+    let target = match fs::canonicalize(&target) {
+        Ok(linked) => linked,
+        Err(error) if missing(&error) && target.is_symlink() => {
+            return Err(Failure::new(
+                Reason::Io,
+                "write",
+                path,
+                "it links to a file that isn't there",
+            ));
+        }
+        Err(error) if missing(&error) => target,
+        Err(error) => return Err(Failure::io("write", path, &error)),
+    };
+    let folder = target.parent().unwrap_or(root);
+    let temporary = folder.join(format!(
+        "{TEMPORARY_PREFIX}{}-{}{TEMPORARY_SUFFIX}",
+        process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::create_dir_all(folder)
+        .and_then(|()| fs::write(&temporary, text))
+        .and_then(|()| fs::rename(&temporary, &target));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+        .map(|()| Value::Null)
+        .map_err(|error| Failure::io("write", path, &error))
+}
+
+fn append(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+    fits("append to", path, text)?;
+    let target = locate(root, "append to", path)?;
+    target
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| OpenOptions::new().append(true).create(true).open(&target))
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map(|()| Value::Null)
+        .map_err(|error| Failure::io("append to", path, &error))
+}
+
+fn list(root: &Path, path: Option<&str>) -> Result<Value, Failure> {
+    let (shown, folder) = match path {
+        Some(path) => (path, locate(root, "list", path)?),
+        None => ("the data folder", root.to_owned()),
+    };
+    let failed = |error: io::Error| Failure::io("list", shown, &error);
+    let items = match fs::read_dir(&folder) {
+        Ok(items) => items,
+        Err(error) if missing(&error) => return Ok(json!([])),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut entries = Vec::new();
+    for item in items {
+        let item = item.map_err(failed)?;
+        let name = item.file_name();
+        let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
+            continue;
+        };
+        let Some(entry) = fs::metadata(item.path())
+            .ok()
+            .and_then(|metadata| Entry::of(name, &metadata))
+        else {
+            continue;
+        };
+        if entries.len() == MAX_ENTRIES {
+            return Err(Failure::new(
+                Reason::TooManyEntries,
+                "list",
+                shown,
+                "it has more than 1,000 entries",
+            ));
+        }
+        entries.push(entry);
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(json!(entries))
+}
+
+fn stat(root: &Path, path: &str) -> Result<Value, Failure> {
+    let target = locate(root, "check", path)?;
+    match fs::metadata(&target) {
+        Ok(metadata) => {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            Ok(json!(Entry::of(name, &metadata)))
+        }
+        Err(error) if missing(&error) => Ok(Value::Null),
+        Err(error) => Err(Failure::io("check", path, &error)),
+    }
+}
+
+fn remove(root: &Path, path: &str) -> Result<Value, Failure> {
+    let target = locate(root, "remove", path)?;
+    let removed = fs::symlink_metadata(&target).and_then(|metadata| {
+        if metadata.is_dir() {
+            remove_folder(&target)
+        } else {
+            fs::remove_file(&target)
+        }
+    });
+    match removed {
+        Ok(()) => Ok(Value::Null),
+        Err(error) if missing(&error) => Ok(Value::Null),
+        Err(error) => Err(Failure::io("remove", path, &error)),
+    }
+}
+
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir(folder) {
+        Err(error)
+            if error.kind() == io::ErrorKind::DirectoryNotEmpty
+                && holds_only_finder_metadata(folder) =>
+        {
+            fs::remove_file(folder.join(FINDER_METADATA))?;
+            fs::remove_dir(folder)
+        }
+        removed => removed,
+    }
+}
+
+fn holds_only_finder_metadata(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut items| {
+        items.all(|item| item.is_ok_and(|item| item.file_name() == FINDER_METADATA))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _},
+        sync::mpsc,
+        thread,
+        time::{Instant, SystemTime},
+    };
+
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let mut random = [0; 8];
+            getrandom::getrandom(&mut random).unwrap();
+            let root =
+                std::env::temp_dir().join(format!("mira-data-{:x}", u64::from_ne_bytes(random)));
+            fs::create_dir_all(&root).unwrap();
+            Self(fs::canonicalize(root).unwrap())
+        }
+
+        fn data(&self) -> PathBuf {
+            self.0.join("data")
+        }
+
+        fn pipe(&self) -> PathBuf {
+            fs::create_dir_all(self.data()).unwrap();
+            let pipe = self.data().join("pipe");
+            let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            pipe
+        }
+
+        fn hold(pipe: &Path) -> File {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let writer = OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(pipe);
+                match writer {
+                    Ok(writer) => return writer,
+                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                    Err(error) => panic!("nothing started reading the pipe: {error}"),
+                }
+            }
+        }
+
+        fn run(&self, request: Request) -> Value {
+            serve_now(&self.data(), request)
+        }
+
+        fn value(&self, request: Request) -> Value {
+            let reply = self.run(request);
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["value"].clone()
+        }
+
+        fn reason(&self, request: Request) -> Value {
+            let reply = self.run(request);
+            assert_eq!(reply["ok"], false, "{reply}");
+            reply["reason"].clone()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn read(path: &str) -> Request {
+        Request::Read { path: path.into() }
+    }
+
+    fn write(path: &str, text: &str) -> Request {
+        Request::Write {
+            path: path.into(),
+            text: text.into(),
+        }
+    }
+
+    fn append(path: &str, text: &str) -> Request {
+        Request::Append {
+            path: path.into(),
+            text: text.into(),
+        }
+    }
+
+    fn list(path: &str) -> Request {
+        Request::List {
+            path: Some(path.into()),
+        }
+    }
+
+    fn stat(path: &str) -> Request {
+        Request::Stat { path: path.into() }
+    }
+
+    fn remove(path: &str) -> Request {
+        Request::Remove { path: path.into() }
+    }
+
+    #[test]
+    fn a_file_reads_back_what_was_written_and_appended() {
+        let folder = Folder::new();
+        assert_eq!(folder.value(read("farm/save.json")), Value::Null);
+        assert_eq!(folder.value(stat("farm/save.json")), Value::Null);
+        assert_eq!(folder.value(list("farm")), json!([]));
+        assert_eq!(folder.value(Request::List { path: None }), json!([]));
+
+        folder.value(write("farm/save.json", "{\"runs\":1}"));
+        folder.value(write("farm/save.json", "{\"runs\":2}"));
+        assert_eq!(folder.value(read("farm/save.json")), "{\"runs\":2}");
+
+        folder.value(append("farm/logs/today.txt", "one\n"));
+        folder.value(append("farm/logs/today.txt", "två\n"));
+        assert_eq!(folder.value(read("farm/logs/today.txt")), "one\ntvå\n");
+
+        fs::write(folder.data().join("farm/.DS_Store"), "").unwrap();
+        let listed = folder.value(list("farm"));
+        let shown: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (&entry["name"], &entry["kind"], &entry["size"]))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (&json!("logs"), &json!("folder"), &json!(0)),
+                (&json!("save.json"), &json!("file"), &json!(10)),
+            ]
+        );
+        assert_eq!(folder.value(stat("farm/save.json")), listed[1]);
+        let written = fs::metadata(folder.data().join("farm/save.json"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(listed[1]["modified"], written.as_millis() as u64);
+        assert_eq!(
+            folder.value(Request::List { path: None })[0]["name"],
+            "farm"
+        );
+    }
+
+    #[test]
+    fn removing_takes_a_file_or_an_empty_folder_and_ignores_what_is_missing() {
+        let folder = Folder::new();
+        folder.value(write("farm/save.json", "{}"));
+        assert_eq!(folder.reason(remove("farm")), "folderNotEmpty");
+        folder.value(remove("farm/save.json"));
+        folder.value(remove("farm/save.json"));
+        assert_eq!(folder.value(read("farm/save.json")), Value::Null);
+        folder.value(remove("farm"));
+        assert!(!folder.data().join("farm").exists());
+        folder.value(remove("never/there"));
+
+        folder.value(write("seen/save.json", "{}"));
+        folder.value(remove("seen/save.json"));
+        fs::write(folder.data().join("seen/.DS_Store"), "").unwrap();
+        assert_eq!(folder.value(list("seen")), json!([]));
+        folder.value(remove("seen"));
+        assert!(!folder.data().join("seen").exists());
+
+        folder.value(write("kept/save.json", "{}"));
+        folder.value(remove("kept/save.json"));
+        fs::write(folder.data().join("kept/.DS_Store"), "").unwrap();
+        fs::write(folder.data().join("kept/.gitignore"), "").unwrap();
+        assert_eq!(folder.reason(remove("kept")), "folderNotEmpty");
+        assert!(folder.data().join("kept/.DS_Store").exists());
+    }
+
+    #[test]
+    fn what_an_interrupted_write_left_is_swept_once_it_is_stale() {
+        let folder = Folder::new();
+        folder.value(write("farm/logs/save.json", "{}"));
+        let stale = folder.data().join("farm/logs/.mira-1-1.tmp");
+        let in_flight = folder.data().join("farm/.mira-2-2.tmp");
+        let hidden = folder.data().join("farm/.DS_Store");
+        let named_alike = folder.data().join(".git/.mira-3-3.tmp");
+        fs::create_dir_all(named_alike.parent().unwrap()).unwrap();
+        let long_ago = SystemTime::now() - LEFTOVER_AFTER * 2;
+        for (path, modified) in [
+            (&stale, long_ago),
+            (&in_flight, SystemTime::now()),
+            (&hidden, long_ago),
+            (&named_alike, long_ago),
+        ] {
+            fs::write(path, "half").unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+
+        sweep(&folder.data());
+
+        assert!(!stale.exists());
+        assert!(in_flight.exists() && hidden.exists() && named_alike.exists());
+        assert_eq!(folder.value(read("farm/logs/save.json")), "{}");
+    }
+
+    #[test]
+    fn paths_that_leave_the_data_folder_are_refused() {
+        let folder = Folder::new();
+        fs::write(folder.0.join("secret.txt"), "token").unwrap();
+        let long = "a/".repeat(MAX_PATH_BYTES / 2) + "a";
+        let long_name = format!("{}/save.json", "a".repeat(MAX_NAME_BYTES + 1));
+        for path in [
+            "",
+            "../secret.txt",
+            "farm/../../secret.txt",
+            "/etc/hosts",
+            "farm//save.json",
+            "farm/",
+            "./save.json",
+            ".hidden",
+            "farm/.mira-1-1.tmp",
+            "farm\\save.json",
+            "farm/sa\0ve.json",
+            long.as_str(),
+            long_name.as_str(),
+        ] {
+            for request in [
+                read(path),
+                write(path, "x"),
+                append(path, "x"),
+                list(path),
+                stat(path),
+                remove(path),
+            ] {
+                assert_eq!(folder.reason(request), "invalidPath", "{path:?}");
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(folder.0.join("secret.txt")).unwrap(),
+            "token"
+        );
+        assert!(!folder.data().exists());
+    }
+
+    #[test]
+    fn failures_name_their_reason() {
+        let folder = Folder::new();
+        folder.value(write("farm/save.json", "{}"));
+        assert_eq!(folder.reason(read("farm")), "notFile");
+        assert_eq!(folder.reason(write("farm", "x")), "notFile");
+        assert_eq!(folder.reason(append("farm", "x")), "notFile");
+        assert_eq!(folder.reason(list("farm/save.json")), "notFolder");
+        assert_eq!(folder.reason(read("farm/save.json/inner")), "notFolder");
+        assert_eq!(
+            folder.reason(write("farm/save.json/inner", "x")),
+            "notFolder"
+        );
+        assert_eq!(
+            folder.reason(append("farm/save.json/inner", "x")),
+            "notFolder"
+        );
+
+        fs::write(
+            folder.data().join("farm/latin1.txt"),
+            [0x63, 0x61, 0x66, 0xe9],
+        )
+        .unwrap();
+        assert_eq!(folder.reason(read("farm/latin1.txt")), "invalidUtf8");
+
+        let most = "a".repeat(MAX_BYTES);
+        folder.value(write("farm/big.txt", &most));
+        assert_eq!(
+            folder.value(read("farm/big.txt")).as_str().map(str::len),
+            Some(MAX_BYTES)
+        );
+        folder.value(append("farm/big.txt", "b"));
+        assert_eq!(folder.reason(read("farm/big.txt")), "tooLarge");
+        let over = format!("{most}b");
+        assert_eq!(folder.reason(write("farm/over.txt", &over)), "tooLarge");
+        assert_eq!(folder.reason(append("farm/over.txt", &over)), "tooLarge");
+        assert_eq!(folder.value(stat("farm/over.txt")), Value::Null);
+
+        fs::create_dir_all(folder.data().join("many")).unwrap();
+        for index in 0..MAX_ENTRIES {
+            fs::write(folder.data().join(format!("many/{index}")), "").unwrap();
+        }
+        assert_eq!(
+            folder.value(list("many")).as_array().map(Vec::len),
+            Some(MAX_ENTRIES)
+        );
+        fs::write(folder.data().join("many/one-more"), "").unwrap();
+        assert_eq!(folder.reason(list("many")), "tooManyEntries");
+    }
+
+    #[test]
+    fn a_write_replaces_the_file_whole_and_leaves_nothing_behind() {
+        let folder = Folder::new();
+        folder.value(write("farm/save.json", "old"));
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let folder = &folder;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        folder.value(write("farm/save.json", &writer.to_string().repeat(4096)));
+                    }
+                });
+            }
+            for _ in 0..200 {
+                let text = folder.value(read("farm/save.json"));
+                let text = text.as_str().unwrap();
+                assert!(
+                    text == "old"
+                        || (text.len() == 4096
+                            && text.bytes().all(|byte| byte == text.as_bytes()[0])),
+                    "read a torn file of {} bytes",
+                    text.len()
+                );
+            }
+        });
+        let left: Vec<_> = fs::read_dir(folder.data().join("farm"))
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["save.json"]);
+    }
+
+    #[test]
+    fn lines_appended_from_several_tabs_stay_whole() {
+        let folder = Folder::new();
+        std::thread::scope(|scope| {
+            for tab in 0..4 {
+                let folder = &folder;
+                scope.spawn(move || {
+                    for _ in 0..100 {
+                        folder.value(append(
+                            "log.txt",
+                            &format!("{}\n", tab.to_string().repeat(200)),
+                        ));
+                    }
+                });
+            }
+        });
+        let text = folder.value(read("log.txt"));
+        let lines: Vec<&str> = text.as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), 400);
+        assert!(
+            lines.iter().all(
+                |line| line.len() == 200 && line.bytes().all(|byte| byte == line.as_bytes()[0])
+            )
+        );
+    }
+
+    #[test]
+    fn a_link_placed_in_the_data_folder_is_followed() {
+        let folder = Folder::new();
+        let outside = folder.0.join("synced");
+        fs::create_dir_all(outside.join("logs")).unwrap();
+        fs::write(outside.join("save.json"), "old").unwrap();
+        fs::create_dir_all(folder.data()).unwrap();
+        std::os::unix::fs::symlink(outside.join("save.json"), folder.data().join("save.json"))
+            .unwrap();
+        std::os::unix::fs::symlink(outside.join("logs"), folder.data().join("logs")).unwrap();
+
+        assert_eq!(folder.value(read("save.json")), "old");
+        folder.value(write("save.json", "new"));
+        folder.value(append("logs/today.txt", "line\n"));
+        assert_eq!(
+            fs::read_to_string(outside.join("save.json")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("logs/today.txt")).unwrap(),
+            "line\n"
+        );
+        assert_eq!(folder.value(stat("logs"))["kind"], "folder");
+
+        std::os::unix::fs::symlink(outside.join("gone.json"), folder.data().join("gone.json"))
+            .unwrap();
+        assert_eq!(folder.reason(write("gone.json", "x")), "io");
+        assert!(folder.data().join("gone.json").is_symlink());
+        assert!(!outside.join("gone.json").exists());
+
+        folder.value(remove("save.json"));
+        assert_eq!(folder.value(read("save.json")), Value::Null);
+        assert_eq!(
+            fs::read_to_string(outside.join("save.json")).unwrap(),
+            "new"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runs_calls_wait_for_each_other_but_not_for_another_runs() {
+        let folder = Folder::new();
+        let pipe = folder.pipe();
+
+        let run = Arc::new(Queue::default());
+        let serve = |queue: &Arc<Queue>, request: Request| {
+            let (root, queue) = (folder.data(), queue.clone());
+            tokio::spawn(async move { serve_in(&Handle::current(), root, &queue, request).await })
+        };
+        let blocked = serve(&run, read("pipe"));
+        let reading = Folder::hold(&pipe);
+        let waiting = serve(&run, write("mine.txt", "x"));
+        let other = serve(&Arc::new(Queue::default()), write("theirs.txt", "x"));
+        let theirs = other.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let jumped_ahead = folder.data().join("mine.txt").exists();
+        blocked.abort();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let jumped_a_cancelled_call = folder.data().join("mine.txt").exists();
+        drop(reading);
+
+        assert_eq!(theirs["ok"], true);
+        assert!(!jumped_ahead);
+        assert!(!jumped_a_cancelled_call);
+        assert_eq!(waiting.await.unwrap()["ok"], true);
+        assert!(folder.data().join("mine.txt").exists());
+    }
+
+    #[test]
+    fn a_tab_closes_while_one_of_its_file_calls_is_stuck() {
+        let folder = Folder::new();
+        let pipe = folder.pipe();
+        let workers = Builder::new_current_thread().build().unwrap();
+        let tab = Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let (handle, root) = (workers.handle().clone(), folder.data());
+        let written = tab.block_on(serve_in(
+            &handle,
+            root.clone(),
+            &Queue::default(),
+            write("save.json", "{}"),
+        ));
+        assert_eq!(written["ok"], true);
+        tab.spawn(async move { serve_in(&handle, root, &Queue::default(), read("pipe")).await });
+        let reading = Folder::hold(&pipe);
+
+        let (closed, closing) = mpsc::channel();
+        thread::spawn(move || {
+            drop(tab);
+            let _ = closed.send(());
+        });
+        let closed = closing.recv_timeout(Duration::from_secs(2));
+        drop(reading);
+
+        assert!(closed.is_ok());
+    }
+}
