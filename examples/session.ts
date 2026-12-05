@@ -12,9 +12,9 @@ export default function* () {
   }
 
   if (WATCH) {
-    const statuses = yield* Session.watch(WATCH);
+    const statuses = yield* Session.subscribe(WATCH);
     for (let changes = 0; changes < 5; changes++) {
-      const status = yield* statuses.next();
+      const status = yield* statuses.take();
       console.log(
         `${WATCH}: ${status?.place ? `${status.place.map} ${status.place.cell}` : "no place"}`,
       );

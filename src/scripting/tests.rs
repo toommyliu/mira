@@ -1505,8 +1505,8 @@ import { Packets } from "mira";
 
 export default function* () {
   const subscription = yield* Packets.subscribe({ cmd: "ct" });
-  console.log((yield* Effect.timeoutOption(subscription.next(), "30 millis"))._tag);
-  console.log((yield* subscription.next()).cmd);
+  console.log((yield* Effect.timeoutOption(subscription.take(), "30 millis"))._tag);
+  console.log((yield* subscription.take()).cmd);
 }
 "#,
     )]);
@@ -1542,6 +1542,64 @@ export default function* () {
         .filter(|seen| matches!(seen, Seen::Call(_, Request::Feeds(F::Next { .. }))))
         .count();
     assert_eq!(nexts, 1);
+}
+
+#[test]
+fn closing_a_subscription_fails_its_takes_and_ends_the_feed_before_the_script_does() {
+    use super::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber } from "effect";
+import { Packets, Session } from "mira";
+
+export default function* () {
+  for (const subscription of [yield* Packets.subscribe(), yield* Session.subscribe("Leader")]) {
+    const closing = yield* Effect.forkChild(subscription.close());
+    for (const take of ["waiting", "later"]) {
+      try {
+        yield* subscription.take();
+      } catch (error) {
+        console.log(`${take}: ${error}`);
+      }
+    }
+    yield* Fiber.join(closing);
+    yield* subscription.close();
+  }
+  yield* Packets.sendToServer("%xt%zm%afk%1%false%");
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) | Request::Session(SE::Watch { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "waiting: Error: the subscription is closed",
+            "later: Error: the subscription is closed",
+            "waiting: Error: the subscription is closed",
+            "later: Error: the subscription is closed",
+        ]
+    );
+    let calls: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, Request::Feeds(F::Close { .. })) => Some("close"),
+            Seen::Call(_, Request::Session(SE::Watch { .. })) => Some("watch"),
+            Seen::Call(_, Request::Packets(PK::SendToServer { .. })) => Some("send"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["close", "watch", "send"]);
 }
 
 #[tokio::test]
@@ -3246,7 +3304,7 @@ export default function* () {
 }
 
 #[test]
-fn session_watches_pick_up_after_the_version_they_last_saw() {
+fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
     use super::session::Request as SE;
     let player = FakePlayer::default();
     let leader = json!({
@@ -3262,9 +3320,9 @@ fn session_watches_pick_up_after_the_version_they_last_saw() {
 export default function* () {
   console.log((yield* Session.getAll()).map((tab) => tab.username).join(","));
   console.log(`${(yield* Session.get("leader"))?.place?.map}`);
-  const leader = yield* Session.watch("Leader");
-  console.log(`${(yield* leader.next())?.username}`);
-  const place = (yield* leader.next())?.place;
+  const leader = yield* Session.subscribe("Leader");
+  console.log(`${(yield* leader.take())?.username}`);
+  const place = (yield* leader.take())?.place;
   console.log(`${place?.map}-${place?.room} ${place?.cell}`);
   yield* Session.on("Other", function* (status) {
     console.log(`on ${status?.username ?? "none"}`);

@@ -124,11 +124,11 @@ export default function* () {
 function* followLeader(name: string, me: string) {
   const { fight, profile } = Script.inputs<typeof inputs>();
 
-  const leader = yield* Session.watch(name);
-  const mine = yield* Session.watch(me);
-  yield* leader.next();
-  yield* mine.next();
-  const changed = () => Effect.raceFirst(leader.next(), mine.next());
+  const leader = yield* Session.subscribe(name);
+  const mine = yield* Session.subscribe(me);
+  yield* leader.take();
+  yield* mine.take();
+  const changed = () => Effect.raceFirst(leader.take(), mine.take());
 
   const killing: KillOptions = profile.trim() === "" ? {} : { profile: profile.trim() };
   let said = "";
