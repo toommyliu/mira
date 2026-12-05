@@ -10,7 +10,7 @@ use gpui::{
     px, size,
 };
 use image::{
-    Rgba, RgbaImage,
+    DynamicImage, Rgba, RgbaImage,
     imageops::{self, FilterType},
 };
 
@@ -218,11 +218,23 @@ impl Change {
 }
 
 fn change(before: &RgbaImage, after: &RgbaImage) -> Option<Change> {
+    let row = before.width() as usize * 4;
     before
-        .enumerate_pixels()
-        .zip(after.pixels())
-        .filter(|((_, _, a), b)| a != b)
-        .map(|((x, y, _), _)| Change {
+        .chunks_exact(row)
+        .zip(after.chunks_exact(row))
+        .enumerate()
+        .filter(|(_, (before, after))| before != after)
+        .flat_map(|(y, (before, after))| {
+            before
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(after.as_chunks::<4>().0)
+                .enumerate()
+                .filter(|(_, (before, after))| before != after)
+                .map(move |(x, _)| (x as u32, y as u32))
+        })
+        .map(|(x, y)| Change {
             pixels: 1,
             min: (x, y),
             max: (x + 1, y + 1),
@@ -297,7 +309,9 @@ fn contact_sheet(
         )
         .to_image();
         let shot = if shrink > 1 {
-            imageops::resize(&cropped, shot.0, shot.1, FilterType::Triangle)
+            DynamicImage::ImageRgba8(cropped)
+                .resize_exact(shot.0, shot.1, FilterType::Triangle)
+                .into_rgba8()
         } else {
             cropped
         };
