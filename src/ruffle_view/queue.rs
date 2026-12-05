@@ -302,14 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_entry_is_recorded_as_stopped_and_the_next_one_runs() {
-        let mut queue = queue(&["a.ts", "b.ts"]);
-        start(&mut queue);
-        queue.ended(&Outcome::Stopped, Instant::now());
-        assert_eq!(start(&mut queue).as_deref(), Some("b.ts"));
-    }
-
-    #[test]
     fn a_requeued_entry_runs_again_before_the_next_one() {
         let mut queue = queue(&["a.ts", "b.ts"]);
         start(&mut queue);

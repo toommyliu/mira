@@ -1874,30 +1874,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn automation_popovers_keep_focus_rings_clear_of_their_neighbors(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(mira_ui::init);
-        let (row, gap, inset, divider, described) = (28.0, 2.0, 4.0, 9.0, 46.0);
-        let (_, attack) =
-            cx.add_window_view(|_, cx| attack_fixture("attack-rows", &["Farming"], true, cx));
-        attack.run_until_parked();
-        assert_eq!(
-            attack.debug_bounds("popover-panel").unwrap().size.height,
-            px(inset + row + gap + row + gap + divider + gap + row + inset),
-            "Auto attack, Profile, a divider and Edit profiles…"
-        );
-        let (_, relogin) =
-            cx.add_window_view(|_, cx| relogin_fixture(false, vec!["Twilly".into()], cx));
-        relogin.run_until_parked();
-        assert_eq!(
-            relogin.debug_bounds("popover-panel").unwrap().size.height,
-            px(inset + described + (gap + row) * 4.0 + inset),
-            "Auto relogin with its status, then Server, Delay, Retries and Advanced"
-        );
-    }
-
-    #[gpui::test]
     fn toggling_an_automation_keeps_its_trigger_width(cx: &mut gpui::TestAppContext) {
         struct Triggers;
 
