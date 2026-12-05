@@ -299,6 +299,10 @@ impl RenderOnce for ColorPicker {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the picker shows every hue, shaded to white and black, whatever the theme"
+)]
 fn panel(
     id: &ElementId,
     picker: &Rc<Picker>,
@@ -425,10 +429,6 @@ fn panel(
                 .top(relative(1.0 - hsv.v))
                 .mt(-SQUARE_THUMB / 2.0),
         );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the hue track shows every hue, whatever the theme"
-    )]
     let stops =
         [0.0, 60.0, 120.0, 180.0, 240.0, 300.0, 360.0].map(|h: f32| hsla(h / 360.0, 1.0, 0.5, 1.0));
     let red = stops[0];

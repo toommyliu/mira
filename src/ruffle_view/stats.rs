@@ -240,6 +240,10 @@ mod tests {
     struct Tile(Report);
 
     impl Render for Tile {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "black stands in for the game under the panel"
+        )]
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
