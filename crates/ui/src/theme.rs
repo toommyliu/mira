@@ -622,9 +622,13 @@ pub fn is_dark(color: Hsla) -> bool {
 }
 
 pub fn to_hex(color: Hsla) -> SharedString {
+    let [r, g, b] = to_bytes(color);
+    format!("#{r:02X}{g:02X}{b:02X}").into()
+}
+
+pub(crate) fn to_bytes(color: Hsla) -> [u8; 3] {
     let rgb = color.to_rgb();
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02X}{:02X}{:02X}", byte(rgb.r), byte(rgb.g), byte(rgb.b)).into()
+    [rgb.r, rgb.g, rgb.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 pub fn parse_hex(text: &str) -> Option<Hsla> {

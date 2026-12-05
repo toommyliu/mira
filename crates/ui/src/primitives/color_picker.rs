@@ -14,7 +14,7 @@ use gpui::{
 use super::{Align, Button, Input, InputEvent, Placement, Popover, Side, button::Size};
 use crate::{
     ActiveTheme as _, PointerCursor as _, Theme, h_flex, nav,
-    theme::{parse_hex, to_hex},
+    theme::{parse_hex, to_bytes, to_hex},
     v_flex,
 };
 
@@ -37,18 +37,18 @@ struct Hsv {
 
 impl Hsv {
     fn of(color: Hsla, keep_hue: f32) -> Self {
-        let rgb = color.to_rgb();
-        let max = rgb.r.max(rgb.g).max(rgb.b);
-        let min = rgb.r.min(rgb.g).min(rgb.b);
+        let [r, g, b] = to_bytes(color).map(|byte| f32::from(byte) / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
         let delta = max - min;
         let h = if delta <= f32::EPSILON {
             keep_hue
-        } else if max == rgb.r {
-            60.0 * ((rgb.g - rgb.b) / delta).rem_euclid(6.0)
-        } else if max == rgb.g {
-            60.0 * ((rgb.b - rgb.r) / delta + 2.0)
+        } else if max == r {
+            60.0 * ((g - b) / delta).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / delta + 2.0)
         } else {
-            60.0 * ((rgb.r - rgb.g) / delta + 4.0)
+            60.0 * ((r - g) / delta + 4.0)
         };
         Self {
             h,
@@ -538,7 +538,10 @@ fn tracker(picker: &Rc<Picker>, area: Area) -> gpui::Canvas<()> {
 #[cfg(test)]
 mod tests {
     use super::Hsv;
-    use crate::theme::{parse_hex, to_hex};
+    use crate::{
+        Theme,
+        theme::{ColorToken, parse_hex, to_hex},
+    };
 
     #[test]
     fn hex_codes_survive_the_trip_through_hue_saturation_and_value() {
@@ -552,7 +555,9 @@ mod tests {
 
     #[test]
     fn a_gray_keeps_the_hue_the_picker_was_on() {
-        let gray = parse_hex("#808080").unwrap();
-        assert_eq!(Hsv::of(gray, 210.0).h, 210.0);
+        let preset = |dark| Theme::customized(dark, &[]).color(ColorToken::Card);
+        for gray in [parse_hex("#808080").unwrap(), preset(false), preset(true)] {
+            assert_eq!(Hsv::of(gray, 210.0).h, 210.0, "{}", to_hex(gray));
+        }
     }
 }
