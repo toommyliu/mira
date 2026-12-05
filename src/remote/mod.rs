@@ -69,6 +69,7 @@ pub(crate) enum Status {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reach {
+    Off,
     Checking,
     Connected(SharedString),
     Failed { problem: SharedString, https: bool },
@@ -85,7 +86,7 @@ struct Running {
     serve: watch::Sender<Option<server::Serve>>,
     reach: Reach,
     route: Option<tailscale::Route>,
-    connecting: Option<Task<()>>,
+    connecting: Option<(watch::Sender<()>, Task<()>)>,
     catalog: catalog::Catalog,
     _server: server::Handle,
     _requests: Task<()>,
@@ -171,6 +172,17 @@ pub(crate) fn sync(cx: &mut App) {
         (false, false) => remote.failure = None,
         (true, true) => {}
     }
+    let serving = reach(cx).map(|reach| reach != Reach::Off);
+    match (crate::settings::tailscale(cx), serving) {
+        (true, Some(false)) => check_tailscale(cx),
+        (false, Some(true)) => {
+            if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+                running.connecting = None;
+            }
+            stop_serving(Reach::Off, cx);
+        }
+        _ => {}
+    }
     changed(cx);
 }
 
@@ -227,7 +239,7 @@ fn start(cx: &mut App) {
     remote.failure = None;
     remote.running = Some(Running {
         serve,
-        reach: Reach::Checking,
+        reach: Reach::Off,
         route: None,
         connecting: None,
         catalog: catalog::Catalog::default(),
@@ -235,7 +247,6 @@ fn start(cx: &mut App) {
         _requests: task,
     });
     tracing::info!(port = PORT, "remote access is listening");
-    check_tailscale(cx);
 }
 
 pub(crate) fn reach(cx: &App) -> Option<Reach> {
@@ -250,17 +261,24 @@ pub(crate) fn check_tailscale(cx: &mut App) {
     };
     running.connecting = None;
     stop_serving(Reach::Checking, cx);
-    let task = cx.spawn(async move |cx| connect(instance, cx).await);
+    let (stop, stopped) = watch::channel(());
+    let task = cx.spawn(async move |cx| connect(instance, stopped, cx).await);
     if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
-        running.connecting = Some(task);
+        running.connecting = Some((stop, task));
     }
 }
 
-async fn connect(instance: Arc<str>, cx: &mut AsyncApp) {
+async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut AsyncApp) {
     let found = cx
         .background_spawn(async move {
             let cli = tailscale::Cli::find().ok_or(Problem::Missing)?;
-            let name = block_on(cli.check(LOOPBACK))??;
+            let name = block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = stopped.changed() => Err(Problem::Stopped(String::new())),
+                    name = cli.check(LOOPBACK) => name,
+                }
+            })??;
             Ok::<_, Problem>((cli, name))
         })
         .await;
@@ -396,7 +414,7 @@ impl Invite {
 pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
     let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
         Reach::Connected(origin) => origin.clone(),
-        Reach::Checking | Reach::Failed { .. } => LOOPBACK.into(),
+        Reach::Off | Reach::Checking | Reach::Failed { .. } => LOOPBACK.into(),
     };
     invite_on(origin, role, cx)
 }

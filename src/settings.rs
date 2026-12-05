@@ -260,6 +260,7 @@ struct Settings {
     collapsed_sources: CollapsedSources,
     player: Player,
     remote_access: bool,
+    tailscale: bool,
     extras: Extras,
     #[serde(with = "shortcuts")]
     shortcuts: Overrides,
@@ -475,6 +476,15 @@ pub(crate) fn remote_access(cx: &App) -> bool {
 
 fn set_remote_access(on: bool, cx: &mut App) {
     change(cx, |settings| settings.remote_access = on);
+    crate::remote::sync(cx);
+}
+
+pub(crate) fn tailscale(cx: &App) -> bool {
+    cx.global::<Store>().settings.tailscale
+}
+
+fn set_tailscale(on: bool, cx: &mut App) {
+    change(cx, |settings| settings.tailscale = on);
     crate::remote::sync(cx);
 }
 
@@ -870,6 +880,10 @@ fn remote_access_section(
     };
     let theme = cx.theme();
     let (reached, https) = match &reach {
+        remote::Reach::Off => (
+            "Open the dashboard from other devices on your tailnet.".into(),
+            false,
+        ),
         remote::Reach::Checking => ("Checking…".into(), false),
         remote::Reach::Connected(origin) => (
             format!(
@@ -884,7 +898,7 @@ fn remote_access_section(
         label: "Tailscale".into(),
         description: Some(reached),
         control: h_flex()
-            .gap(theme.space(1.0))
+            .gap(theme.space(2.0))
             .when(https, |row| {
                 row.child(
                     Button::new("tailscale-admin", "Open admin console")
@@ -893,11 +907,22 @@ fn remote_access_section(
                         .on_click(|_, _, cx| cx.open_url(TAILSCALE_DNS)),
                 )
             })
+            .when(reach != remote::Reach::Off, |row| {
+                row.child(
+                    Button::new("tailscale-check", "Check again")
+                        .size(Size::Small)
+                        .disabled(reach == remote::Reach::Checking)
+                        .on_click(|_, _, cx| {
+                            if tailscale(cx) {
+                                remote::check_tailscale(cx);
+                            }
+                        }),
+                )
+            })
             .child(
-                Button::new("tailscale-check", "Check again")
-                    .size(Size::Small)
-                    .disabled(reach == remote::Reach::Checking)
-                    .on_click(|_, _, cx| remote::check_tailscale(cx)),
+                Switch::new("tailscale", "Tailscale", tailscale(cx))
+                    .hide_label()
+                    .on_toggle(|on, _, cx| set_tailscale(on, cx)),
             )
             .into_any_element(),
     });
@@ -906,7 +931,7 @@ fn remote_access_section(
             "Pair a device",
             "Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes.",
         ),
-        remote::Reach::Checking | remote::Reach::Failed { .. } => (
+        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed { .. } => (
             "Pair a browser",
             "A link that pairs one browser on this Mac. It works once, for 5 minutes.",
         ),
@@ -1928,6 +1953,7 @@ mod tests {
         assert!(!Settings::default().separate_aqw_settings);
         assert!(!Settings::default().player.null_renderer);
         assert!(!Settings::default().remote_access);
+        assert!(!Settings::default().tailscale);
         let chosen = Settings {
             start: Start::Manager,
             quit_shortcut: QuitShortcut::DoublePress,
@@ -1961,6 +1987,7 @@ mod tests {
                 null_renderer: true,
             },
             remote_access: true,
+            tailscale: true,
             extras: Extras::default().toggled(crate::ruffle::extras::Extra::ChatRecall),
             shortcuts: Overrides::from([(Shortcut::Bank, None)]),
         };
@@ -1975,6 +2002,7 @@ mod tests {
         assert_eq!(saved["player"]["smoothMotion"], true);
         assert_eq!(saved["player"]["nullRenderer"], true);
         assert_eq!(saved["remoteAccess"], true);
+        assert_eq!(saved["tailscale"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
         assert_eq!(saved["extras"]["copyMenus"], false);
         assert_eq!(saved["updateChannel"], "nightly");
@@ -2414,12 +2442,20 @@ mod tests {
             problem: "Turn on MagicDNS and HTTPS certificates for your tailnet. Certificates list this Mac’s Tailscale name in public logs.".into(),
             https: true,
         };
+        let no_https = Some(no_https);
         for (name, reach, paired, unsaved, pairing) in [
             (
                 "settings-remote-access-off",
                 None,
                 &[][..],
                 Some("Permission denied (os error 13)"),
+                None,
+            ),
+            (
+                "settings-remote-access-local",
+                Some(remote::Reach::Off),
+                &[][..],
+                None,
                 None,
             ),
             (
@@ -2431,7 +2467,7 @@ mod tests {
             ),
             (
                 "settings-remote-access-no-https",
-                Some(no_https.clone()),
+                no_https,
                 &[][..],
                 None,
                 None,
@@ -2445,7 +2481,7 @@ mod tests {
             ),
             (
                 "settings-pair-browser",
-                Some(no_https),
+                Some(remote::Reach::Off),
                 &[][..],
                 None,
                 Some(remote::Role::View),
@@ -2460,6 +2496,9 @@ mod tests {
                         path: PathBuf::new(),
                         settings: Settings {
                             remote_access: reach.is_some(),
+                            tailscale: reach
+                                .as_ref()
+                                .is_some_and(|reach| *reach != remote::Reach::Off),
                             ..Settings::default()
                         },
                         on_change: |_| {},
@@ -2495,6 +2534,7 @@ mod tests {
                 path: PathBuf::new(),
                 settings: Settings {
                     remote_access: true,
+                    tailscale: true,
                     ..Settings::default()
                 },
                 on_change: |_| {},
@@ -2528,6 +2568,53 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| remote::redeem(&opened, cx)),
             Some(remote::Role::Control)
+        );
+    }
+
+    #[gpui::test]
+    fn turning_tailscale_off_ends_its_pairing_link_and_leaves_the_dashboard_and_its_links(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::storyboard::scratch("settings-tailscale-switch");
+        let tailscale = "https://studio.example.ts.net:8443";
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_global(Store {
+                path: dir.join("settings.json"),
+                settings: Settings {
+                    remote_access: true,
+                    tailscale: true,
+                    ..Settings::default()
+                },
+                on_change: |_| {},
+            });
+            remote::fake(
+                &dir,
+                &[],
+                Some(remote::Reach::Connected(tailscale.into())),
+                None,
+                cx,
+            );
+        });
+        let link = cx.update(|cx| remote::invite(remote::Role::View, cx).unwrap());
+        assert!(link.tailscale());
+
+        cx.update(|cx| set_tailscale(false, cx));
+        assert_eq!(cx.update(|cx| remote::reach(cx)), Some(remote::Reach::Off));
+        assert_eq!(cx.update(|cx| remote::status(cx)), remote::Status::On);
+        assert_eq!(cx.update(|cx| remote::redeem(&link.link, cx)), None);
+        let local = cx.update(|cx| remote::invite(remote::Role::View, cx).unwrap());
+        assert!(!local.tailscale());
+
+        cx.update(|cx| set_tailscale(true, cx));
+        assert_eq!(
+            cx.update(|cx| remote::reach(cx)),
+            Some(remote::Reach::Checking)
+        );
+        cx.update(|cx| set_tailscale(false, cx));
+        assert_eq!(
+            cx.update(|cx| remote::redeem(&local.link, cx)),
+            Some(remote::Role::View)
         );
     }
 
