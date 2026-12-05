@@ -91,14 +91,17 @@ async function vendored(): Promise<Source[]> {
 }
 
 async function build(): Promise<Reference> {
+  const inThisRelease = (module: Source) => existsSync(module.path);
   const sources: Source[] = [
-    ...modules.map((module): Source => ({
-      specifier: module.specifier,
-      slug: module.specifier === "mira" ? "" : module.specifier.replace(/^mira\//, ""),
-      origin: "runtime",
-      description: undefined,
-      path: join(runtime, "src", `${module.source}.ts`),
-    })),
+    ...modules
+      .map((module): Source => ({
+        specifier: module.specifier,
+        slug: module.specifier === "mira" ? "" : module.specifier.replace(/^mira\//, ""),
+        origin: "runtime",
+        description: undefined,
+        path: join(runtime, "src", `${module.source}.ts`),
+      }))
+      .filter(inThisRelease),
     ...(await vendored()),
   ];
   const project = await convert(
