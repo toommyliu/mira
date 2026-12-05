@@ -506,9 +506,18 @@ impl Glance {
     }
 }
 
-pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
+pub(super) fn glance<'a>(
+    summary: &Summary,
+    loaded: impl FnOnce() -> Option<(SharedString, &'a Path)>,
+    now: Instant,
+) -> Glance {
     let online = summary.login == Login::Online;
     let script = summary.script.as_ref().filter(|_| online);
+    let (ready, ready_path) = (online && script.is_none())
+        .then(loaded)
+        .flatten()
+        .map(|(name, entry)| (name, home_relative(entry)))
+        .unzip();
     let phase = script.map(|script| &script.phase);
     let status = match open_status(summary) {
         Status::Idle if phase == Some(&ScriptPhase::Finished) => Status::Done,
@@ -553,14 +562,15 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
         state,
         about: error
             .clone()
-            .or_else(|| script.map(|script| script.name.clone())),
+            .or_else(|| script.map(|script| script.name.clone()))
+            .or(ready),
         time: time.map(Into::into),
         note: line
             .as_ref()
             .filter(|line| explains(line))
             .map(|line| line.text.clone()),
         server,
-        script: line.and_then(|line| line.path),
+        script: line.and_then(|line| line.path).or(ready_path),
         queued: 0,
         error,
     }
@@ -826,26 +836,39 @@ pub(super) mod tests {
             ),
         ];
         for (summary, status, sentence) in cases {
-            let glance = glance(&summary, now);
+            let glance = glance(&summary, || None, now);
             assert_eq!(glance.status, status, "{summary:?}");
             assert_eq!(glance.sentence(), sentence, "{summary:?}");
         }
 
-        let waiting = glance(&online(ScriptPhase::NeedsInput, minutes(1)), now);
+        let loaded = || Some(("farm.ts".into(), Path::new("/s/farm.ts")));
+        let unread = || -> Option<(SharedString, &Path)> { panic!("read a name no row shows") };
+        let ready = glance(&tab(Login::Online, None), loaded, now);
+        assert_eq!(ready.status, Status::Idle);
+        assert_eq!(ready.sentence(), "Online · farm.ts");
+        assert_eq!(ready.script.as_deref(), Some("/s/farm.ts"));
+        let busy = glance(&online(ScriptPhase::Running, minutes(14)), unread, now);
+        assert_eq!(busy.sentence(), "Running · daily.ts · 14m");
+        let away = glance(&tab(Login::Disconnected, None), unread, now);
+        assert_eq!(away.sentence(), "Disconnected");
+        assert_eq!(away.script, None);
+
+        let waiting = glance(&online(ScriptPhase::NeedsInput, minutes(1)), || None, now);
         assert_eq!(waiting.note.as_deref(), Some("daily.ts is waiting for you"));
-        let disconnected = glance(&tab(Login::Disconnected, None), now);
+        let disconnected = glance(&tab(Login::Disconnected, None), || None, now);
         assert_eq!(
             disconnected.note.as_deref(),
             Some("Disconnected, auto relogin is off")
         );
         let failed = glance(
             &online(ScriptPhase::Failed("bank is full".into()), None),
+            || None,
             now,
         );
         assert_eq!(failed.error.as_deref(), Some("Bank is full"));
         assert_eq!(failed.script.as_deref(), Some("/s/daily.ts"));
         assert_eq!(failed.note, None);
-        let running = glance(&online(ScriptPhase::Running, minutes(1)), now);
+        let running = glance(&online(ScriptPhase::Running, minutes(1)), || None, now);
         assert_eq!((running.note, running.error), (None, None));
     }
 

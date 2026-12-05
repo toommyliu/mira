@@ -315,9 +315,13 @@ impl RuffleView {
         if at_login && self.account.is_none() && self.error.is_none() {
             return Glance::quiet("Not logged in");
         }
+        let loaded = || {
+            let entry = self.script.entry()?;
+            Some((script_names::name(entry, cx), entry.as_path()))
+        };
         Glance {
             queued: self.queue.ahead(),
-            ..account_card::glance(&self.summary(cx), now)
+            ..account_card::glance(&self.summary(cx), loaded, now)
         }
     }
 
