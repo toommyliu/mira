@@ -1294,6 +1294,33 @@ fn right_clicking_a_tab_opens_its_menu_without_pressing_it() {
 }
 
 #[test]
+fn a_qr_code_reads_back_as_its_text_in_both_themes() {
+    let link =
+        "https://studio.tail1234ab.ts.net:8443/pair#0123456789abcdefghijABCDEFGHIJ-_0123456789ab";
+    for path in snapshot("qr-code", size(px(260.0), px(260.0)), move |window, cx| {
+        Scene::open(
+            move |_, _| {
+                mira_ui::primitives::QrCode::new("Pairing link", link)
+                    .unwrap()
+                    .into_any_element()
+            },
+            window,
+            cx,
+        )
+    }) {
+        let image = image::open(&path).unwrap().to_luma8();
+        let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(
+            image.width() as usize,
+            image.height() as usize,
+            |x, y| image.get_pixel(x as u32, y as u32)[0],
+        );
+        let grids = prepared.detect_grids();
+        assert_eq!(grids.len(), 1, "{}", path.display());
+        assert_eq!(grids[0].decode().unwrap().1, link, "{}", path.display());
+    }
+}
+
+#[test]
 fn snapshot_server_signal() {
     scene("server-signal", 380.0, 220.0, |_, cx| {
         let theme = cx.theme().clone();

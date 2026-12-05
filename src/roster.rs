@@ -143,7 +143,17 @@ pub(crate) struct Seat {
     key: Option<String>,
 }
 
+impl TabId {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+}
+
 impl Seat {
+    pub(crate) fn tab(&self) -> TabId {
+        self.tab
+    }
+
     pub(crate) fn viewer(&self) -> Viewer {
         Viewer {
             roster: self.roster.clone(),

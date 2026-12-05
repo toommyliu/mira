@@ -71,25 +71,35 @@ use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
 pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, Summary, Updated};
+#[cfg(test)]
+pub(crate) use account::{Character, Place};
 pub(crate) use client::{
-    Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys,
-    current as current_client, drag_area, init as init_client, open_launch_window, open_tabs,
-    refocus_root_when_lost, window_bar,
+    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
+    bind_keys, clients, current as current_client, drag_area, init as init_client, log_in,
+    open_launch_window, open_tabs, refocus_root_when_lost, tabs, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
+pub(crate) use inputs_form::{Read as InputsRead, read as read_inputs};
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
-pub(crate) use manager::{OpenManager, open as open_manager};
+pub(crate) use manager::{
+    Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
+    open as open_manager, open_manager_entity, saved_setups, setup_at_work, setup_done,
+    start_saved_setup, stop_saved_setup,
+};
 pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
+pub(crate) use script::needs_inputs;
+pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
+pub(crate) use script_names::{Names as ScriptNames, name as script_name};
 #[cfg(any(test, feature = "storyboard"))]
 pub(crate) use scripts::board as scripts_board;
-pub(crate) use scripts::{LoadScript, OpenScripts};
+pub(crate) use scripts::{LoadScript, OpenScripts, runnable_scripts};
 pub(crate) use shown_tab::Target;
 
 pub(crate) fn init_tools(folder: PathBuf, types: PathBuf, cx: &mut App) {
@@ -173,6 +183,7 @@ pub struct RuffleView {
     status: Option<crate::automation::sign_in::Status>,
     seat: crate::roster::Seat,
     full_screen: bool,
+    control_revision: u64,
     _subscriptions: [Subscription; 5],
 }
 
@@ -557,6 +568,7 @@ impl RuffleView {
                 status: None,
                 seat,
                 full_screen,
+                control_revision: 0,
                 _subscriptions: subscriptions,
             }
         }))
