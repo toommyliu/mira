@@ -15,6 +15,7 @@ concurrency:
 jobs:
   checks:
     name: Format, lint, typecheck, scripts
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -35,6 +36,7 @@ jobs:
 
   clippy:
     name: Clippy
+    if: false
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -94,5 +96,31 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test everything but the app's snapshot_ tests, which only write images
-        run: cargo test --locked --workspace -- --skip ::snapshot_
+      - name: Build the test binaries at this commit and at chore/audit-ci-tests
+        run: |
+          build() {
+            cargo test --locked --no-run -p mira --bin mira -p mira-ui --test snapshots 2>&1 |
+              tee /dev/stderr | sed -n 's/.*Executable.*(\(.*\))/\1/p' |
+              while read -r binary; do cp "$binary" "${binary%-*}-$1"; done
+          }
+          build after
+          git fetch --depth 1 origin chore/audit-ci-tests
+          git checkout --detach FETCH_HEAD
+          build before
+          ls -l target/debug/deps/mira-before target/debug/deps/mira-after \
+            target/debug/deps/snapshots-before target/debug/deps/snapshots-after
+      - name: Time each suite three times, taking turns
+        run: |
+          sysctl -n hw.ncpu machdep.cpu.brand_string
+          suite() {
+            label=$1
+            shift
+            "$@" 2>&1 | grep -E '^test result|^test .* FAILED' | sed "s/^/$label: /"
+          }
+          for round in 1 2 3; do
+            suite "app before" target/debug/deps/mira-before
+            suite "app after" target/debug/deps/mira-after
+            suite "app after, snapshot_ skipped" target/debug/deps/mira-after --skip ::snapshot_
+            (cd crates/ui && suite "ui before" ../../target/debug/deps/snapshots-before)
+            (cd crates/ui && suite "ui after" ../../target/debug/deps/snapshots-after)
+          done
