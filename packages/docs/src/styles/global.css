@@ -611,7 +611,7 @@ main:focus {
 }
 
 .drawer::backdrop {
-  background: rgb(0 0 0 / 0.4);
+  background: color-mix(in srgb, var(--frame) 70%, transparent);
 }
 
 .drawer-site:not(:last-child) {
