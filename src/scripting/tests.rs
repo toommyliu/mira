@@ -143,13 +143,8 @@ fn start_with(
     }
 }
 
-fn run_in(folder: &Folder, entry: &str, limits: Limits, stop_after: Option<Duration>) -> Finished {
-    let started = start(folder, entry, limits, Box::new(|_| {}));
-    if let Some(delay) = stop_after {
-        std::thread::sleep(delay);
-        started.run.stop();
-    }
-    started.finish()
+fn run_in(folder: &Folder, entry: &str, limits: Limits) -> Finished {
+    start(folder, entry, limits, Box::new(|_| {})).finish()
 }
 
 #[derive(Debug, PartialEq)]
@@ -200,7 +195,7 @@ impl FakePlayer {
 
 fn run(files: &[(&str, &str)]) -> Finished {
     let folder = Folder::new(files);
-    run_in(&folder, files[0].0, Limits::default(), None)
+    run_in(&folder, files[0].0, Limits::default())
 }
 
 fn run_with_inputs(files: &[(&str, &str)], inputs: Supplied) -> Finished {
@@ -550,14 +545,14 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         "script/platform.ts",
         "script/guessed.ts",
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert!(
             matches!(finished.outcome, Outcome::Failed { .. }),
             "{entry} should fail to import, got {:?}",
             finished.outcome
         );
     }
-    let finished = run_in(&folder, "script/module.ts", Limits::default(), None);
+    let finished = run_in(&folder, "script/module.ts", Limits::default());
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["function"]);
 
@@ -604,7 +599,6 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         &packages,
         "dailies/scripts/farming/hunt.ts",
         Limits::default(),
-        None,
     );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["ready"]);
@@ -613,19 +607,14 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         "dailies/scripts/linked.ts",
         "npm/scripts/pad.ts",
     ] {
-        let finished = run_in(&packages, entry, Limits::default(), None);
+        let finished = run_in(&packages, entry, Limits::default());
         assert!(
             matches!(finished.outcome, Outcome::Failed { .. }),
             "{entry} should fail to import, got {:?}",
             finished.outcome
         );
     }
-    let finished = run_in(
-        &packages,
-        "future/scripts/later.ts",
-        Limits::default(),
-        None,
-    );
+    let finished = run_in(&packages, "future/scripts/later.ts", Limits::default());
     assert_eq!(failure(&finished.outcome).0, "Needs Mira 999.0.0 or newer.");
 }
 
@@ -710,7 +699,7 @@ fn scripts_import_installed_packages_by_name() {
         "added/dailies.ts",
         "packages/o-consumer/scripts/dailies.ts",
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert_eq!(finished.outcome, Outcome::Completed, "{entry}");
         assert_eq!(finished.logs, ["ready"], "{entry}");
     }
@@ -748,7 +737,7 @@ fn scripts_import_installed_packages_by_name() {
             "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/fs, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
         ),
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert_eq!(failure(&finished.outcome).0, message, "{entry}");
     }
 }
@@ -766,11 +755,11 @@ fn every_run_starts_with_fresh_globals() {
         ),
     ]);
     assert_eq!(
-        run_in(&folder, "leak.js", Limits::default(), None).outcome,
+        run_in(&folder, "leak.js", Limits::default()).outcome,
         Outcome::Completed
     );
     assert_eq!(
-        run_in(&folder, "check.js", Limits::default(), None).outcome,
+        run_in(&folder, "check.js", Limits::default()).outcome,
         Outcome::Completed
     );
 }
@@ -833,12 +822,14 @@ export default function* () {
 }
 "#,
     )]);
-    let finished = run_in(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Some(Duration::from_millis(200)),
-    );
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
     let [running, thrown, event, cleanup] = finished.logs.as_slice() else {
         panic!("logs were {:?}", finished.logs);
@@ -861,6 +852,7 @@ import { Script } from "mira";
 
 export default function* () {
   try {
+    console.log("waiting");
     yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => console.log("cleaned up"))));
   } catch {
     console.log("caught");
@@ -871,14 +863,19 @@ export default function* () {
 }
 "#,
     )]);
-    let finished = run_in(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Some(Duration::from_millis(200)),
-    );
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
-    assert_eq!(finished.logs, ["cleaned up", "finally, aborted true"]);
+    assert_eq!(
+        finished.logs,
+        ["waiting", "cleaned up", "finally, aborted true"]
+    );
 }
 
 #[test]
@@ -1157,21 +1154,23 @@ export default function* () {{
 #[test]
 fn stopping_interrupts_a_loop_that_never_yields() {
     for script in [
-        "export default function* () { while (true) {} }\n",
-        "while (true) {}\nexport default function* () {}\n",
+        "export default function* () { console.log(\"looping\"); while (true) {} }\n",
+        "console.log(\"looping\");\nwhile (true) {}\nexport default function* () {}\n",
     ] {
         let folder = Folder::new(&[("main.js", script)]);
-        let finished = run_in(
-            &folder,
-            "main.js",
-            Limits::default(),
-            Some(Duration::from_millis(200)),
-        );
-        assert_eq!(finished.outcome, Outcome::Stopped, "{script}");
+        let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.logs.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the script started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = Instant::now();
+        started.run.stop();
+        assert_eq!(started.finish().outcome, Outcome::Stopped, "{script}");
         assert!(
-            finished.elapsed < Duration::from_millis(1500),
+            stopped.elapsed() < Duration::from_millis(1500),
             "took {:?}",
-            finished.elapsed
+            stopped.elapsed()
         );
     }
 }
@@ -1186,7 +1185,7 @@ fn a_turn_that_never_yields_is_killed_at_the_limit() {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits, None);
+    let finished = run_in(&folder, "main.js", limits);
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed >= Duration::from_millis(300));
 }
@@ -1195,14 +1194,14 @@ fn a_turn_that_never_yields_is_killed_at_the_limit() {
 fn a_script_that_waits_is_not_a_hang() {
     let folder = Folder::new(&[(
         "main.ts",
-        "import { Effect } from \"effect\";\nexport default function* () { yield* Effect.sleep(\"600 millis\"); }\n",
+        "import { Effect } from \"effect\";\nexport default function* () { yield* Effect.sleep(\"1200 millis\"); }\n",
     )]);
     let limits = Limits {
-        turn: Duration::from_millis(300),
+        turn: Duration::from_secs(1),
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "main.ts", limits, None).outcome,
+        run_in(&folder, "main.ts", limits).outcome,
         Outcome::Completed
     );
 }
@@ -1218,7 +1217,7 @@ fn running_out_of_memory_ends_the_run() {
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "main.js", limits, None).outcome,
+        run_in(&folder, "main.js", limits).outcome,
         Outcome::Killed(Limit::Memory)
     );
 }
@@ -1239,10 +1238,10 @@ fn an_error_thrown_by_a_timer_ends_the_run() {
             "import { Effect } from \"effect\";\nsetTimeout(() => { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }, 10);\nexport default function* () { yield* Effect.never; }\n",
         ),
     ]);
-    let thrown = run_in(&folder, "throws.ts", Limits::default(), None);
+    let thrown = run_in(&folder, "throws.ts", Limits::default());
     assert_eq!(failure(&thrown.outcome).0, "timer boom");
     assert!(matches!(
-        run_in(&folder, "null.js", Limits::default(), None).outcome,
+        run_in(&folder, "null.js", Limits::default()).outcome,
         Outcome::Failed { .. }
     ));
     let limits = Limits {
@@ -1250,7 +1249,7 @@ fn an_error_thrown_by_a_timer_ends_the_run() {
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "exhausts.js", limits, None).outcome,
+        run_in(&folder, "exhausts.js", limits).outcome,
         Outcome::Killed(Limit::Memory)
     );
 }
@@ -1265,7 +1264,7 @@ fn an_endless_promise_chain_is_killed_at_the_turn_limit() {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits, None);
+    let finished = run_in(&folder, "main.js", limits);
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed < Duration::from_secs(5));
 }
