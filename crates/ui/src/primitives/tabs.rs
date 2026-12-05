@@ -323,6 +323,17 @@ impl Render {
         } else {
             theme.sidebar_accent
         };
+        let close = tab.on_close.filter(|_| pose == Pose::Rest).map(|close| {
+            Button::icon(("close", index), Icon::X, "Close")
+                .size(Size::XSmall)
+                .icon_size(Size::Small.icon_size())
+                .on_click(move |_, window, cx| close(window, cx))
+        });
+        let (close_over, close_beside) = if tab.end.is_some() {
+            (close, None)
+        } else {
+            (None, close)
+        };
         let line = div()
             .flex()
             .items_start()
@@ -349,10 +360,19 @@ impl Render {
                 }
             }))
             .when(tab.end.is_some() || more.is_some(), |row| {
-                let shown = more
-                    .as_ref()
-                    .is_some_and(|(_, open)| *open || (current && self.ring));
-                let reveals = more.is_some();
+                let reveals = more.is_some() || close_over.is_some();
+                let shown = more.as_ref().is_some_and(|(_, open)| *open)
+                    || (reveals && current && self.ring);
+                let over = |button: AnyElement| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(-4.0))
+                        .when(!shown, |over| {
+                            over.invisible().group_hover(GROUP, |over| over.visible())
+                        })
+                        .child(button)
+                };
                 row.child(
                     div()
                         .relative()
@@ -375,20 +395,14 @@ impl Render {
                             )
                         })
                         .when_some(more, |slot, (trigger, _)| {
-                            slot.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .right(px(-4.0))
-                                    .when(!shown, |more| {
-                                        more.invisible().group_hover(GROUP, |more| more.visible())
-                                    })
-                                    .child(trigger),
-                            )
+                            slot.child(over(trigger.into_any_element()))
+                        })
+                        .when_some(close_over, |slot, close| {
+                            slot.child(over(close.into_any_element()))
                         }),
                 )
             })
-            .when_some(tab.on_close.filter(|_| pose == Pose::Rest), |row, close| {
+            .when_some(close_beside, |row, close| {
                 row.child(
                     div()
                         .flex_none()
@@ -396,12 +410,7 @@ impl Render {
                         .when(!current, |slot| {
                             slot.invisible().group_hover(GROUP, |slot| slot.visible())
                         })
-                        .child(
-                            Button::icon(("close", index), Icon::X, "Close")
-                                .size(Size::XSmall)
-                                .icon_size(Size::Small.icon_size())
-                                .on_click(move |_, window, cx| close(window, cx)),
-                        ),
+                        .child(close),
                 )
             });
         base.flex()

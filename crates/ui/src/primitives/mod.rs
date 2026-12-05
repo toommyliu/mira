@@ -15,6 +15,7 @@ pub mod text_field {
 }
 mod kbd;
 pub(crate) mod label;
+mod lanes;
 mod list;
 pub mod marquee;
 mod menu;
@@ -59,6 +60,7 @@ pub use hover_card::HoverCard;
 pub use icon::{Icon, icon, small_icon};
 pub use input::{Input, InputEvent, Numeric};
 pub use kbd::Kbd;
+pub use lanes::{Lane, Lanes};
 pub use list::{List, ListItem, VirtualList, VirtualListState};
 pub use marquee::Marquee;
 pub use menu::{DropdownMenu, MenuItem, MenuList, divider};

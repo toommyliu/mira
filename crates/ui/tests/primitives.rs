@@ -2685,6 +2685,209 @@ fn the_focus_ring_survives_pointer_moves_until_a_click(cx: &mut TestAppContext) 
 
 type Moves = Rc<std::cell::RefCell<Vec<(usize, usize, usize)>>>;
 
+struct Board {
+    focus: gpui::FocusHandle,
+    moves: Moves,
+    sinks: bool,
+}
+
+impl Render for Board {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::primitives::{Lane, Lanes};
+        let moves = self.moves.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .w(gpui::px(400.0))
+            .when(self.sinks && !self.moves.borrow().is_empty(), |board| {
+                board.pt(gpui::px(20.0))
+            })
+            .child(
+                Lanes::new(
+                    "board",
+                    "Board",
+                    [
+                        Lane::new("One", [0, 1]),
+                        Lane::new("Two", [2]),
+                        Lane::new("Three", []),
+                    ],
+                    |item| format!("Item {item}").into(),
+                )
+                .accepts(|item, lane| !(item == 2 && lane == 0))
+                .on_move(move |item, lane, index, _, _| {
+                    moves.borrow_mut().push((item, lane, index))
+                }),
+            )
+    }
+}
+
+fn board(cx: &mut TestAppContext) -> (Moves, &mut VisualTestContext) {
+    board_that(false, cx)
+}
+
+fn board_that(sinks: bool, cx: &mut TestAppContext) -> (Moves, &mut VisualTestContext) {
+    cx.update(mira_ui::init);
+    let moves = Moves::default();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Board {
+            focus,
+            moves: Rc::clone(&moves),
+            sinks,
+        }
+    });
+    cx.run_until_parked();
+    (moves, cx)
+}
+
+fn carry(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let start = point(px(from.0), px(from.1));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start + point(px(5.0), px(0.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(px(to.0), px(to.1)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+}
+
+fn drop_chip(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    carry(cx, from, to);
+    release(cx, to.0, to.1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_chip_dropped_on_a_lane_moves_there_after_the_chips_it_passed(cx: &mut TestAppContext) {
+    let (moves, cx) = board(cx);
+    drop_chip(cx, (110.0, 18.0), (380.0, 60.0));
+    drop_chip(cx, (110.0, 18.0), (105.0, 60.0));
+    drop_chip(cx, (110.0, 18.0), (200.0, 100.0));
+    drop_chip(cx, (110.0, 18.0), (900.0, 60.0));
+    drop_chip(cx, (110.0, 18.0), (300.0, 900.0));
+    drop_chip(cx, (110.0, 18.0), (112.0, 20.0));
+    assert_eq!(
+        *moves.borrow(),
+        [(0, 1, 1), (0, 1, 0), (0, 2, 0), (0, 1, 1), (0, 2, 0)],
+        "past the lanes, the chip stays in the nearest one, and its own place is no move"
+    );
+}
+
+#[gpui::test]
+fn a_dropped_chip_settles_onto_its_place_when_the_drop_moves_the_lanes(cx: &mut TestAppContext) {
+    let (moves, cx) = board_that(true, cx);
+    carry(cx, (110.0, 18.0), (300.0, 100.0));
+    release(cx, 300.0, 100.0);
+    assert_eq!(*moves.borrow(), [(0, 2, 0)]);
+    for wait in [16, 114] {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(wait));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let lifted = cx
+        .debug_bounds("lane-lifted")
+        .expect("the chip is still settling");
+    let chip = cx.debug_bounds("lane-chip-0").unwrap();
+    let apart = lifted.origin - chip.origin;
+    assert!(
+        f32::from(apart.x).hypot(f32::from(apart.y)) < 4.0,
+        "the lifted chip ends {apart:?} from the chip it turns back into"
+    );
+}
+
+struct LiveBoard {
+    focus: gpui::FocusHandle,
+    lanes: Rc<std::cell::RefCell<[Vec<usize>; 3]>>,
+}
+
+impl Render for LiveBoard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::primitives::{Lane, Lanes};
+        let lanes = self.lanes.clone();
+        let shown = self.lanes.borrow().clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .w(gpui::px(400.0))
+            .child(
+                Lanes::new(
+                    "board",
+                    "Board",
+                    shown.map(|items| Lane::new("Lane", items)),
+                    |item| format!("Item {item}").into(),
+                )
+                .on_move(move |item, lane, index, window, _| {
+                    let mut lanes = lanes.borrow_mut();
+                    for items in lanes.iter_mut() {
+                        items.retain(|other| *other != item);
+                    }
+                    lanes[lane].insert(index, item);
+                    window.refresh();
+                }),
+            )
+    }
+}
+
+#[gpui::test]
+fn option_arrows_keep_moving_the_chip_they_moved(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let lanes = Rc::new(std::cell::RefCell::new([vec![0], vec![1, 2], vec![]]));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        LiveBoard {
+            focus,
+            lanes: Rc::clone(&lanes),
+        }
+    });
+    cx.run_until_parked();
+    for key in ["tab", "alt-down", "alt-down", "alt-down", "alt-up"] {
+        press(cx, key);
+    }
+    assert_eq!(*lanes.borrow(), [vec![], vec![0, 1, 2], vec![]]);
+}
+
+#[gpui::test]
+fn a_chip_stays_put_when_its_lane_refuses_it_or_escape_ends_the_drag(cx: &mut TestAppContext) {
+    let (moves, cx) = board(cx);
+    carry(cx, (110.0, 60.0), (300.0, 18.0));
+    release(cx, 300.0, 18.0);
+    carry(cx, (110.0, 18.0), (300.0, 60.0));
+    press(cx, "escape");
+    release(cx, 300.0, 60.0);
+    assert!(moves.borrow().is_empty());
+}
+
+#[gpui::test]
+fn option_arrows_move_the_focused_chip_along_its_lane_and_across_lanes(cx: &mut TestAppContext) {
+    let (moves, cx) = board(cx);
+    press(cx, "tab");
+    press(cx, "alt-down");
+    press(cx, "alt-up");
+    press(cx, "alt-right");
+    press(cx, "right");
+    press(cx, "alt-left");
+    press(cx, "down");
+    press(cx, "alt-up");
+    press(cx, "alt-down");
+    assert_eq!(
+        *moves.borrow(),
+        [(0, 1, 0), (0, 0, 1), (1, 0, 0), (2, 2, 0)]
+    );
+}
+
 struct Rows {
     lists: usize,
     count: usize,

@@ -16,8 +16,10 @@ use gpui::{
 };
 
 use super::{
-    Changed, Details, Glance, Identified, RuffleView, ScriptPhase, ScriptState, Summary,
-    TabRequest, Target, Updated,
+    Changed, Identified, RuffleView, ScriptPhase, ScriptState, Summary, TabRequest, Target,
+    Updated,
+    account_card::{self, Glance},
+    clock,
     launches::{self, Launch, Launches, Pace},
     script::Finished,
 };
@@ -26,11 +28,13 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, HoverCard, Icon, Kbd,
-        MenuItem, Placement, Side, Tab as TabItem, Tabs,
+        Align, Button, Checkbox, CheckedState, ContextMenu, Dialog, DropdownMenu, Field, HoverCard,
+        Icon, Kbd, Lane, Lanes, MenuItem, Placement, Radio, RadioGroup, Side, Tab as TabItem, Tabs,
         button::{Size, Variant},
+        icon,
     },
-    theme::CONTROL_SM,
+    theme::{CONTROL_SM, tabular},
+    v_flex,
 };
 
 use crate::{
@@ -42,7 +46,8 @@ use crate::{
     ruffle::{Inbox, Msg, extras},
     script_inputs,
     scripting::Values,
-    settings, shared_objects,
+    settings::{self, TabFact, TabHeight, TabLine, TabRows},
+    shared_objects,
     shortcuts::keys_for,
 };
 
@@ -69,6 +74,8 @@ const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
+const TAB_LINE_GAP: Pixels = px(2.0);
+const TABS_DIALOG_WIDTH: Pixels = px(620.0);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -115,8 +122,16 @@ pub struct Client {
     ended: HashMap<AccountId, ScriptState>,
     closing: Option<Closing>,
     replacing: Option<Replacing>,
+    clock: Option<Task<()>>,
+    customizing: Option<Customizing>,
     _activation: Subscription,
+    _visibility: Subscription,
     _focus_lost: Subscription,
+}
+
+struct Customizing {
+    open: bool,
+    sample: usize,
 }
 
 struct Closing {
@@ -145,6 +160,7 @@ struct Session {
     number: usize,
     view: Entity<RuffleView>,
     player: Inbox,
+    unseen: bool,
     _changes: Subscription,
     _moved: Subscription,
     _identified: Subscription,
@@ -165,40 +181,355 @@ struct SessionTab {
     number: usize,
     view: EntityId,
     title: SharedString,
-    glance: Option<Glance>,
-    details: Details,
+    glance: Glance,
+    unseen: bool,
+    rows: TabRows,
+    height: TabHeight,
     hint: Option<SharedString>,
 }
 
 impl SessionTab {
-    fn tab(&self, theme: &Theme, active: bool) -> TabItem {
-        let mut tab = TabItem::new(self.title.clone())
-            .child(tab_title(theme, &self.title, active, self.hint.clone()))
-            .detail(tab_glance(theme, self.glance.clone()));
-        if let Some(glance) = &self.glance {
-            tab = tab.description(glance.label.clone());
+    fn row(&self, theme: &Theme, active: bool) -> TabItem {
+        let end = match &self.hint {
+            Some(hint) => Kbd::new(hint.clone()).into_any_element(),
+            None => self.name_end(theme).into_any_element(),
+        };
+        let tab = TabItem::new(self.title.clone())
+            .description(self.glance.sentence())
+            .child(tab_title(theme, &self.title, active))
+            .end_slot(end);
+        let blank = match self.height {
+            TabHeight::Fit => None,
+            TabHeight::Same => Some(theme.typography.secondary_line),
+        };
+        let lines: Vec<gpui::Div> = self
+            .rows
+            .below_name()
+            .filter_map(|line| {
+                self.line(theme, line)
+                    .or_else(|| blank.map(|height| div().h(height)))
+            })
+            .collect();
+        if lines.is_empty() {
+            return tab;
         }
-        let Details {
+        tab.detail(
+            v_flex()
+                .mt(theme.space(1.0))
+                .gap(TAB_LINE_GAP)
+                .children(lines),
+        )
+    }
+
+    fn tab(&self, theme: &Theme, active: bool) -> TabItem {
+        let tab = self.row(theme, active);
+        let Glance {
+            status,
+            note,
             server,
             script,
+            queued,
             error,
-        } = &self.details;
-        if server.is_none() && script.is_none() && error.is_none() {
+            ..
+        } = &self.glance;
+        if note.is_none() && server.is_none() && script.is_none() && error.is_none() {
             return tab;
         }
         let mut card = HoverCard::new(("tab-card", self.number), self.title.clone())
             .placement(Placement::new(Side::Right, Align::Start));
+        if let Some(note) = note {
+            let tone = match status {
+                account_card::Status::NeedsYou => Tone::Attention,
+                _ => Tone::Neutral,
+            };
+            card = card.row("Status", note.clone(), tone);
+        }
         if let Some(server) = server {
             card = card.row("Server", server.clone(), Tone::Neutral);
         }
         if let Some(script) = script {
             card = card.path_row("Script", script.clone());
         }
+        match queued {
+            0 => {}
+            1 => card = card.row("Queue", "1 script waiting", Tone::Neutral),
+            queued => card = card.row("Queue", format!("{queued} scripts waiting"), Tone::Neutral),
+        }
         if let Some(error) = error {
             card = card.row("Error", error.clone(), Tone::Danger);
         }
         tab.hover_card(card)
     }
+
+    fn fact(&self, theme: &Theme, fact: TabFact) -> Option<gpui::Div> {
+        let glance = &self.glance;
+        let text = |text: &SharedString, ink| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(ink)
+                .child(text.clone())
+        };
+        match fact {
+            TabFact::Status => Some(tab_state(theme, glance, self.unseen)),
+            TabFact::Script => glance
+                .about
+                .as_ref()
+                .map(|about| text(about, voice(theme, glance, self.unseen).about)),
+            TabFact::Time => glance.time.clone().map(|time| tab_figure(theme, time)),
+            TabFact::Server => glance
+                .server
+                .as_ref()
+                .map(|server| text(server, theme.muted_foreground)),
+            TabFact::Queue => (glance.queued > 0)
+                .then(|| tab_figure(theme, format!("{} queued", glance.queued).into())),
+        }
+    }
+
+    fn name_end(&self, theme: &Theme) -> impl IntoElement + use<> {
+        h_flex().gap(theme.space(1.5)).children(
+            self.rows
+                .on(TabLine::Name)
+                .filter_map(|fact| self.fact(theme, fact)),
+        )
+    }
+
+    fn line(&self, theme: &Theme, line: TabLine) -> Option<gpui::Div> {
+        let facts: Vec<TabFact> = self.rows.on(line).collect();
+        let last = facts.len().checked_sub(1).filter(|last| *last > 0);
+        let typography = theme.typography;
+        let floor = typography.secondary_line * 1.5;
+        let mut start: Vec<gpui::Div> = Vec::new();
+        let mut end = None;
+        for (at, fact) in facts.into_iter().enumerate() {
+            let ends = last == Some(at);
+            let Some(mut drawn) = self.fact(theme, fact) else {
+                continue;
+            };
+            let (gives, least) = match (fact, ends) {
+                (TabFact::Script | TabFact::Server, false) => (4000.0, floor),
+                (TabFact::Script | TabFact::Server, true) => (1000.0, floor),
+                (TabFact::Status | TabFact::Time | TabFact::Queue, _) => (1.0, px(0.0)),
+            };
+            let style = drawn.style();
+            style.flex_grow = Some(0.0);
+            style.flex_shrink = Some(gives);
+            let drawn = drawn.min_w(least);
+            if ends {
+                end = Some(drawn);
+                continue;
+            }
+            if !start.is_empty() {
+                start.push(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child("·"),
+                );
+            }
+            start.push(drawn);
+        }
+        if start.is_empty() && end.is_none() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .h(typography.secondary_line)
+                .gap(px(3.0))
+                .text_caption(typography)
+                .font_weight(gpui::FontWeight::NORMAL)
+                .children(start)
+                .when(end.is_some(), |line| {
+                    line.child(div().flex_1().min_w(theme.space(1.0)))
+                })
+                .children(end),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Notice {
+    Finished,
+    NeedsYou,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unsettled {
+    worst: Notice,
+    tabs: usize,
+}
+
+impl Unsettled {
+    fn among(tabs: impl IntoIterator<Item = (account_card::Status, bool)>) -> Option<Self> {
+        use account_card::Status;
+        let mut found: Option<Self> = None;
+        for (status, unseen) in tabs {
+            let notice = match status {
+                Status::Failed => Notice::Failed,
+                Status::NeedsYou => Notice::NeedsYou,
+                Status::Done if unseen => Notice::Finished,
+                _ => continue,
+            };
+            match &mut found {
+                Some(found) if found.worst == notice => found.tabs += 1,
+                Some(found) if found.worst > notice => {}
+                _ => {
+                    found = Some(Self {
+                        worst: notice,
+                        tabs: 1,
+                    })
+                }
+            }
+        }
+        found
+    }
+
+    fn says(self) -> String {
+        match (self.worst, self.tabs) {
+            (Notice::Failed, tabs) => format!("{tabs} failed"),
+            (Notice::NeedsYou, 1) => "1 needs you".to_owned(),
+            (Notice::NeedsYou, tabs) => format!("{tabs} need you"),
+            (Notice::Finished, tabs) => format!("{tabs} finished"),
+        }
+    }
+}
+
+fn customize_item(client: &WeakEntity<Client>) -> MenuItem {
+    let client = client.clone();
+    MenuItem::action("Customize tabs…", move |_, cx| {
+        client
+            .update(cx, |client, cx| client.customize_tabs(cx))
+            .ok();
+    })
+}
+
+fn row_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) -> Vec<MenuItem> {
+    let mut items = tool_menu(client, view, title);
+    items.extend([MenuItem::separator(), customize_item(client)]);
+    items
+}
+
+fn height_sketch(theme: &Theme, height: TabHeight) -> gpui::Div {
+    let bar = |ink: gpui::Hsla, width: f32| {
+        div()
+            .h(px(2.0))
+            .w(gpui::relative(width))
+            .rounded_full()
+            .bg(ink)
+    };
+    v_flex()
+        .w(px(72.0))
+        .h(px(52.0))
+        .justify_center()
+        .gap(px(2.0))
+        .p(px(5.0))
+        .bg(theme.frame)
+        .children([true, false, true].map(|detailed| {
+            let detail = match (detailed, height) {
+                (true, _) => Some(theme.muted_foreground.opacity(0.5)),
+                (false, TabHeight::Same) => Some(gpui::transparent_black()),
+                (false, TabHeight::Fit) => None,
+            };
+            v_flex()
+                .gap(px(2.0))
+                .p(px(3.0))
+                .rounded(px(2.0))
+                .bg(theme.sidebar_accent)
+                .child(bar(theme.foreground.opacity(0.7), 0.55))
+                .children(detail.map(|ink| bar(ink, 0.85)))
+        }))
+}
+
+fn tab_preview(
+    theme: &Theme,
+    rows: TabRows,
+    height: TabHeight,
+    view: EntityId,
+    selected: usize,
+    client: WeakEntity<Client>,
+) -> impl IntoElement + use<> {
+    use account_card::Status;
+    let sample =
+        |status, state: &'static str, about: Option<&'static str>, time: Option<&'static str>| {
+            Glance {
+                status,
+                about: about.map(Into::into),
+                time: time.map(Into::into),
+                server: Some("Twig".into()),
+                queued: if status == Status::Running { 2 } else { 0 },
+                ..Glance::quiet(state)
+            }
+        };
+    let samples: Rc<[SessionTab]> = [
+        (
+            "Artix",
+            sample(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+        ),
+        (
+            "Cysero",
+            sample(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+        ),
+        (
+            "Nythera",
+            sample(
+                Status::Failed,
+                "Failed",
+                Some("Bank is full"),
+                Some("3m ago"),
+            ),
+        ),
+        ("Twilly", sample(Status::Idle, "Online", None, None)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (title, glance))| SessionTab {
+        number: index,
+        view,
+        title: title.into(),
+        glance,
+        unseen: false,
+        rows,
+        height,
+        hint: None,
+    })
+    .collect();
+    let face = theme.clone();
+    let typography = theme.typography;
+    let tallest = theme.space(3.0)
+        + typography.body_line
+        + theme.space(1.0)
+        + typography.secondary_line * 2.0
+        + TAB_LINE_GAP;
+    let count = samples.len() as f32;
+    div()
+        .flex_none()
+        .w(theme.layout.sidebar)
+        .min_h(tallest * count + px(count - 1.0) + theme.space(4.0))
+        .rounded(theme.radius.control)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.frame)
+        .text_color(theme.sidebar_foreground)
+        .child(
+            Tabs::new("tab-preview", "Preview", samples.len(), move |index| {
+                samples[index]
+                    .row(&face, index == selected)
+                    .on_close(|_, _| {})
+            })
+            .vertical()
+            .selected(selected)
+            .on_select(move |index, _, cx| {
+                client
+                    .update(cx, |client, cx| {
+                        if let Some(customizing) = &mut client.customizing {
+                            customizing.sample = index;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            }),
+        )
 }
 
 type OpenTool = fn(Entity<Client>, Target, &mut App);
@@ -516,6 +847,17 @@ impl Client {
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
+                clock: None,
+                customizing: None,
+                _visibility: cx.observe_window_visibility(
+                    window,
+                    |this: &mut Self, visibility, _, cx| {
+                        if !visibility.is_visible() {
+                            this.clock = None;
+                        }
+                        cx.notify();
+                    },
+                ),
                 _activation: cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     if window.is_window_active() {
                         activated(window.window_handle().window_id(), cx);
@@ -572,7 +914,10 @@ impl Client {
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
+                clock: None,
+                customizing: None,
                 _activation: Subscription::new(|| {}),
+                _visibility: Subscription::new(|| {}),
                 _focus_lost: Subscription::new(|| {}),
             }
         })
@@ -612,12 +957,20 @@ impl Client {
             number: self.numbered,
             view: view.clone(),
             player,
+            unseen: false,
             _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
             _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
             _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
                 this.link(&view, name, cx)
             }),
             _finished: cx.subscribe(&view, |this, view, Finished(entry), cx| {
+                let shown = this.sessions.get(this.active).map(|session| &session.view);
+                if this.layout == Layout::Single
+                    && shown != Some(&view)
+                    && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
+                {
+                    session.unseen = true;
+                }
                 if let Some(account) = view.read(cx).account_id() {
                     this.record_finished(account, entry.clone(), cx);
                 }
@@ -933,6 +1286,10 @@ impl Client {
     fn asking(&self, cx: &App) -> bool {
         self.closing.as_ref().is_some_and(|closing| closing.open)
             || self
+                .customizing
+                .as_ref()
+                .is_some_and(|customizing| customizing.open)
+            || self
                 .replacing
                 .as_ref()
                 .is_some_and(|replacing| replacing.open)
@@ -1117,6 +1474,112 @@ impl Client {
         )
     }
 
+    fn customize_tabs(&mut self, cx: &mut Context<Self>) {
+        if !self.asking(cx) {
+            self.customizing = Some(Customizing {
+                open: true,
+                sample: 0,
+            });
+            cx.notify();
+        }
+    }
+
+    fn dismiss_customize(&mut self, cx: &mut Context<Self>) {
+        if let Some(customizing) = self
+            .customizing
+            .as_mut()
+            .filter(|customizing| customizing.open)
+        {
+            customizing.open = false;
+            cx.notify();
+        }
+    }
+
+    fn tabs_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
+        let customizing = self.customizing.as_ref()?;
+        let rows = settings::tab_rows(cx);
+        let height = settings::tab_height(cx);
+        let theme = cx.theme().clone();
+        let client = cx.weak_entity();
+        let heights = RadioGroup::new(
+            "tab-height",
+            "Row height",
+            TabHeight::ALL
+                .map(|choice| Radio::new(choice.label()).preview(height_sketch(&theme, choice)))
+                .into(),
+            TabHeight::ALL.iter().position(|choice| *choice == height),
+        )
+        .captioned()
+        .on_select(move |index, _, cx| {
+            settings::set_tab_height(TabHeight::ALL[index], cx);
+        });
+        let id = |fact: TabFact| TabFact::ALL.iter().position(|other| *other == fact);
+        let lanes = Lanes::new(
+            "tab-lines",
+            "Tab layout",
+            TabLine::ALL.map(|line| {
+                let lane = Lane::new(line.label(), rows.on(line).filter_map(id));
+                match line {
+                    TabLine::Hidden => lane.apart().hint("Drop a fact here to hide it."),
+                    _ => lane,
+                }
+            }),
+            |fact| TabFact::ALL[fact].label().into(),
+        )
+        .accepts(|fact, line| TabFact::ALL[fact].fits(TabLine::ALL[line]))
+        .on_move(move |fact, line, index, _, cx| {
+            let rows = settings::tab_rows(cx).moved(TabFact::ALL[fact], TabLine::ALL[line], index);
+            settings::set_tab_rows(rows, cx);
+        });
+        let dismiss = client.clone();
+        Some(
+            Dialog::new("customize-tabs", customizing.open, "Customize tabs")
+                .width(TABS_DIALOG_WIDTH)
+                .description(
+                    "Drag a fact to the line it should sit on. Every tab uses the same layout.",
+                )
+                .body(
+                    h_flex()
+                        .items_start()
+                        .gap(theme.space(4.0))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(theme.space(4.0))
+                                .child(lanes)
+                                .child(Field::new("Row height", heights)),
+                        )
+                        .child(tab_preview(
+                            &theme,
+                            rows,
+                            height,
+                            cx.entity_id(),
+                            customizing.sample,
+                            client,
+                        )),
+                )
+                .footer_start_slot(
+                    Button::new("customize-tabs-reset", "Reset")
+                        .disabled(rows == TabRows::default() && height == TabHeight::default())
+                        .on_click(move |_, _, cx| {
+                            settings::set_tab_rows(TabRows::default(), cx);
+                            settings::set_tab_height(TabHeight::default(), cx);
+                        }),
+                )
+                .default_action(
+                    Button::new("customize-tabs-done", "Done")
+                        .variant(Variant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_customize(cx))),
+                )
+                .on_close(move |_, cx| {
+                    dismiss
+                        .update(cx, |this, cx| this.dismiss_customize(cx))
+                        .ok();
+                }),
+        )
+    }
+
     fn close_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.sessions.len() {
             return;
@@ -1287,8 +1750,11 @@ impl Client {
         self.layout_change = None;
         let tiled = self.layout == Layout::Grid;
         self.present_players = true;
-        for (index, session) in self.sessions.iter().enumerate() {
+        for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
+            if tiled || active {
+                session.unseen = false;
+            }
             session
                 .view
                 .update(cx, |view, cx| view.present(tiled, active, window, cx));
@@ -1478,39 +1944,50 @@ impl Client {
         }
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn glances(&self, cx: &App) -> Vec<Glance> {
+        let now = Instant::now();
+        self.sessions
+            .iter()
+            .map(|session| session.view.read(cx).glance(now, cx))
+            .collect()
+    }
+
+    fn sidebar(&self, glances: Vec<Glance>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let layout = theme.layout;
+        let tab_rows = settings::tab_rows(cx);
+        let tab_height = settings::tab_height(cx);
         let rows: Rc<[SessionTab]> = self
             .sessions
             .iter()
+            .zip(glances)
             .enumerate()
-            .map(|(index, session)| {
-                let view = session.view.read(cx);
-                SessionTab {
-                    number: session.number,
-                    view: session.view.entity_id(),
-                    title: session.title(cx),
-                    glance: view.glance(cx),
-                    details: view.details(cx),
-                    hint: self
-                        .shortcut_hints
-                        .then(|| keys_for(&SelectSession(index), cx))
-                        .flatten(),
-                }
+            .map(|(index, (session, glance))| SessionTab {
+                number: session.number,
+                view: session.view.entity_id(),
+                title: session.title(cx),
+                glance,
+                unseen: session.unseen,
+                rows: tab_rows,
+                height: tab_height,
+                hint: self
+                    .shortcut_hints
+                    .then(|| keys_for(&SelectSession(index), cx))
+                    .flatten(),
             })
             .collect();
         let active = self.active;
         let client = cx.weak_entity();
         let selector = client.clone();
         let mover = client.clone();
+        let customizer = client.clone();
         let face_theme = theme.clone();
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
             let tab = row.tab(&face_theme, index == active).context_menu({
                 let client = client.clone();
                 let (view, title) = (row.view, row.title.clone());
-                move |_, _| tool_menu(&client, view, &title)
+                move |_, _| row_menu(&client, view, &title)
             });
             if row.hint.is_some() {
                 return tab;
@@ -1559,7 +2036,14 @@ impl Client {
                     .child(self.grid_toggle(cx)),
             )
             .child(tabs)
-            .child(drag_area().flex_1())
+            .child(
+                div().flex_1().min_h_0().child(
+                    ContextMenu::new("sessions-space", "Tabs")
+                        .fill()
+                        .items(move |_, _| vec![customize_item(&customizer)])
+                        .child(drag_area().size_full()),
+                ),
+            )
             .children(
                 crate::updates::button(Placement::new(Side::Right, Align::End), cx).map(|update| {
                     h_flex()
@@ -1571,7 +2055,12 @@ impl Client {
             )
     }
 
-    fn bar_start(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bar_start(
+        &self,
+        unsettled: Option<Unsettled>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let layout = cx.theme().layout;
         let label = match self.sidebar {
             Sidebar::Hidden => "Show sidebar",
@@ -1602,18 +2091,37 @@ impl Client {
             .occlude()
             .child(div().relative().child(toggle).children(dot))
             .when(self.sidebar == Sidebar::Hidden, |row| {
-                row.child(self.tab_menu(cx))
+                let theme = cx.theme();
+                let dot = unsettled.map(|unsettled| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(-1.0))
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(match unsettled.worst {
+                            Notice::Failed => theme.destructive,
+                            Notice::NeedsYou => theme.warning,
+                            Notice::Finished => theme.foreground,
+                        })
+                });
+                row.child(
+                    div()
+                        .relative()
+                        .child(self.tab_menu(unsettled, cx))
+                        .children(dot),
+                )
             })
     }
 
-    fn tab_menu(&self, cx: &mut Context<Self>) -> DropdownMenu {
+    fn tab_menu(&self, unsettled: Option<Unsettled>, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
+        let mut trigger = bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, "Tabs");
+        if let Some(unsettled) = unsettled {
+            trigger = trigger.tooltip(format!("Tabs · {}", unsettled.says()));
+        }
         DropdownMenu::new("tab-menu")
-            .trigger(bar_icon_button(
-                "tab-menu",
-                Icon::GalleryVerticalEnd,
-                "Tabs",
-            ))
+            .trigger(trigger)
             .disabled(self.asking(cx))
             .width(TAB_MENU_WIDTH)
             .items(move |_, cx| {
@@ -1624,10 +2132,11 @@ impl Client {
                 let tabs = this
                     .sessions
                     .iter()
+                    .zip(this.glances(cx))
                     .enumerate()
-                    .map(|(index, session)| MenuTab {
+                    .map(|(index, (session, glance))| MenuTab {
                         title: session.title(cx),
-                        glance: session.view.read(cx).glance(cx).map(|glance| glance.label),
+                        glance: glance.sentence(),
                         active: index == this.active,
                         shortcut: keys_for(&SelectSession(index), cx),
                     })
@@ -1742,7 +2251,7 @@ impl Client {
 
 struct MenuTab {
     title: SharedString,
-    glance: Option<SharedString>,
+    glance: SharedString,
     active: bool,
     shortcut: Option<SharedString>,
 }
@@ -1769,10 +2278,8 @@ fn tab_items(
             });
             let mut item = MenuItem::action(tab.title, select)
                 .checked(tab.active)
+                .description(tab.glance)
                 .dismiss("Close tab", close);
-            if let Some(glance) = tab.glance {
-                item = item.description(glance);
-            }
             if let Some(keys) = tab.shortcut {
                 item = item.shortcut(keys);
             }
@@ -1813,46 +2320,63 @@ fn on_client(
     }
 }
 
-fn tab_title(
-    theme: &Theme,
-    label: &SharedString,
-    active: bool,
-    hint: Option<SharedString>,
-) -> impl IntoElement {
+fn tab_title(theme: &Theme, label: &SharedString, active: bool) -> impl IntoElement {
     let typography = theme.typography;
     div()
-        .flex()
-        .items_center()
-        .gap(theme.space(2.0))
         .h(typography.body_line)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .line_height(typography.body_line)
-                .truncate()
-                .when(active, |name| name.font_weight(gpui::FontWeight::MEDIUM))
-                .child(label.clone()),
-        )
-        .children(hint.map(Kbd::new))
+        .line_height(typography.body_line)
+        .truncate()
+        .when(active, |name| name.font_weight(gpui::FontWeight::MEDIUM))
+        .child(label.clone())
 }
 
-fn tab_glance(theme: &Theme, glance: Option<Glance>) -> impl IntoElement {
-    let typography = theme.typography;
+struct Voice {
+    mark: Option<Icon>,
+    state: gpui::Hsla,
+    about: gpui::Hsla,
+}
+
+fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
+    let quiet = theme.muted_foreground;
+    let (mark, state, about) = match glance.status {
+        account_card::Status::Failed => (
+            Some(Icon::CircleAlert),
+            theme.destructive,
+            theme.destructive,
+        ),
+        account_card::Status::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
+        account_card::Status::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
+        _ => (None, quiet, quiet),
+    };
+    Voice { mark, state, about }
+}
+
+fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
+    let voice = voice(theme, glance, unseen);
+    h_flex()
+        .flex_none()
+        .max_w_full()
+        .gap(theme.space(1.0))
+        .text_caption(theme.typography)
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_color(voice.state)
+        .children(
+            voice
+                .mark
+                .map(|mark| icon(mark, voice.state).size(px(12.0))),
+        )
+        .child(div().truncate().child(glance.state.clone()))
+}
+
+fn tab_figure(theme: &Theme, figure: SharedString) -> gpui::Div {
     div()
-        .mt(theme.space(1.0))
-        .h(typography.secondary_line)
+        .flex_none()
+        .text_caption(theme.typography)
+        .font_weight(gpui::FontWeight::NORMAL)
+        .font_features(tabular())
+        .text_color(theme.muted_foreground)
         .truncate()
-        .text_caption(typography)
-        .children(glance.map(|glance| {
-            div()
-                .truncate()
-                .text_color(match glance.tone {
-                    Tone::Neutral => theme.muted_foreground,
-                    tone => theme.tone(tone).2,
-                })
-                .child(glance.label)
-        }))
+        .child(figure)
 }
 
 pub(super) fn reveal_tab(scroll: &ScrollHandle, index: usize, count: usize) {
@@ -2008,6 +2532,23 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let glances = self.glances(cx);
+        let shown = self.sidebar == Sidebar::Full;
+        let timed = settings::tab_rows(cx)
+            .on(TabLine::Hidden)
+            .all(|fact| fact != TabFact::Time);
+        let ticking = shown
+            && timed
+            && window.is_visible()
+            && glances.iter().any(|glance| glance.time.is_some());
+        clock::keep(&mut self.clock, ticking, cx);
+        let unsettled = Unsettled::among(
+            glances
+                .iter()
+                .zip(&self.sessions)
+                .map(|(glance, session)| (glance.status, session.unseen)),
+        );
+        let sidebar = shown.then(|| self.sidebar(glances, cx));
         div()
             .when(self.present_players, |root| {
                 let client = cx.weak_entity();
@@ -2062,9 +2603,7 @@ impl Client {
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))
-            .when(self.sidebar == Sidebar::Full, |root| {
-                root.child(self.sidebar(cx))
-            })
+            .children(sidebar)
             .child(
                 div()
                     .flex()
@@ -2076,9 +2615,10 @@ impl Client {
                     .child(body)
                     .children(status),
             )
-            .child(self.bar_start(window, cx))
+            .child(self.bar_start(unsettled, window, cx))
             .children(self.close_dialog(cx))
             .children(self.replace_dialog(cx))
+            .children(self.tabs_dialog(cx))
     }
 }
 
@@ -2341,6 +2881,321 @@ mod tests {
         }
     }
 
+    fn send(
+        cx: &mut gpui::HeadlessAppContext,
+        owner: gpui::AnyWindowHandle,
+        events: impl IntoIterator<Item = gpui::PlatformInput>,
+    ) {
+        for event in events {
+            cx.update_window(owner, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.refresh();
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    fn press(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
+        gpui::PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: point(px(x), px(y)),
+            click_count: 1,
+            ..Default::default()
+        })
+    }
+
+    fn lift(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position: point(px(x), px(y)),
+            click_count: 1,
+            ..Default::default()
+        })
+    }
+
+    fn slide(held: Option<MouseButton>, x: f32, y: f32) -> gpui::PlatformInput {
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: held,
+            ..Default::default()
+        })
+    }
+
+    fn customizing(folder: &Path, cx: &mut App) -> Entity<Shown> {
+        crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+        settings::set_tab_rows(TabRows::default(), cx);
+        settings::set_tab_height(TabHeight::default(), cx);
+        let client = Client::empty_for_tests(folder, cx);
+        client.update(cx, |client, _| {
+            client.sidebar = Sidebar::Full;
+            client.customizing = Some(Customizing {
+                open: true,
+                sample: 0,
+            });
+        });
+        cx.new(|_| Shown(client))
+    }
+
+    const TABS_DIALOG: gpui::Size<Pixels> = gpui::size(px(860.0), px(480.0));
+    const SERVER_CHIP: (f32, f32) = (262.0, 240.0);
+    const THIRD_LINE: (f32, f32) = (300.0, 198.0);
+    const SECOND_LINE_START: (f32, f32) = (250.0, 156.0);
+    const STATUS_CHIP: (f32, f32) = (250.0, 114.0);
+    const HIDDEN_LINE_START: (f32, f32) = (250.0, 240.0);
+
+    #[test]
+    fn right_clicking_the_sidebar_space_leads_to_the_tab_layout() {
+        let folder = crate::storyboard::scratch("client-customize-tabs");
+        mira_ui::snapshot_with(
+            "client-customize-tabs",
+            TABS_DIALOG,
+            |_, cx| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                let client = Client::empty_for_tests(&folder, cx);
+                client.update(cx, |client, _| client.sidebar = Sidebar::Full);
+                cx.new(|_| Shown(client))
+            },
+            |cx, owner| {
+                let (right, left) = (MouseButton::Right, MouseButton::Left);
+                send(
+                    cx,
+                    owner,
+                    [
+                        press(right, 100.0, 300.0),
+                        lift(right, 100.0, 300.0),
+                        press(left, 130.0, 322.0),
+                        lift(left, 130.0, 322.0),
+                    ],
+                );
+                let open = cx
+                    .update_window(owner, |shown, _, cx| {
+                        let shown = shown.downcast::<Shown>().unwrap();
+                        let client = shown.read(cx).0.read(cx);
+                        client
+                            .customizing
+                            .as_ref()
+                            .map(|customizing| customizing.open)
+                    })
+                    .unwrap();
+                assert_eq!(open, Some(true));
+            },
+        );
+    }
+
+    #[test]
+    fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
+        let folder = crate::storyboard::scratch("client-customize-tabs-drop");
+        let left = Some(MouseButton::Left);
+        let (from, to) = (SERVER_CHIP, THIRD_LINE);
+        mira_ui::snapshot_with(
+            "client-customize-tabs-dragging",
+            TABS_DIALOG,
+            |_, cx| customizing(&folder, cx),
+            |cx, owner| {
+                cx.update_window(owner, |_, window, cx| {
+                    cx.stop_active_drag(window);
+                })
+                .unwrap();
+                send(
+                    cx,
+                    owner,
+                    [
+                        press(MouseButton::Left, from.0, from.1),
+                        slide(left, from.0 + 5.0, from.1),
+                        slide(left, to.0, to.1),
+                    ],
+                );
+            },
+        );
+        mira_ui::snapshot_with(
+            "client-customize-tabs-dropped",
+            TABS_DIALOG,
+            |_, cx| customizing(&folder, cx),
+            |cx, owner| {
+                send(
+                    cx,
+                    owner,
+                    [
+                        press(MouseButton::Left, from.0, from.1),
+                        slide(left, from.0 + 5.0, from.1),
+                        slide(left, to.0, to.1),
+                        lift(MouseButton::Left, to.0, to.1),
+                    ],
+                );
+                let rows = cx.update(|cx| settings::tab_rows(cx));
+                assert_eq!(
+                    rows.on(TabLine::Third).collect::<Vec<_>>(),
+                    [TabFact::Server]
+                );
+                assert_eq!(
+                    rows.on(TabLine::Hidden).collect::<Vec<_>>(),
+                    [TabFact::Queue]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_carried_fact_slides_the_others_aside_and_settles_where_it_lands() {
+        use mira_ui::{FRAME, motion::TRAVEL};
+        let left = Some(MouseButton::Left);
+        let carry = || {
+            [
+                press(MouseButton::Left, SERVER_CHIP.0, SERVER_CHIP.1),
+                slide(left, SERVER_CHIP.0 + 5.0, SERVER_CHIP.1),
+                slide(left, SECOND_LINE_START.0, SECOND_LINE_START.1),
+            ]
+        };
+        let at_rest = |folder: &Path, cx: &mut App| {
+            cx.set_reduce_motion(true);
+            customizing(folder, cx)
+        };
+        let animate = |cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle| {
+            cx.update(|cx| cx.set_reduce_motion(false));
+            for wait in [Duration::ZERO, Duration::from_secs(1)] {
+                cx.advance_clock(wait);
+                cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let eased = |name: &str, recording: &mira_ui::Recording| {
+            let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
+            assert!(moving > 3, "{name} moved over {moving} frames");
+            assert!(
+                recording.settled_at() <= TRAVEL + FRAME,
+                "{name} settled at {:?}",
+                recording.settled_at()
+            );
+        };
+
+        let folder = crate::storyboard::scratch("client-customize-tabs-make-room");
+        let making_room = mira_ui::record(
+            "client-customize-tabs-make-room",
+            TABS_DIALOG,
+            TRAVEL * 2,
+            |_, cx| at_rest(&folder, cx),
+            |cx, owner| {
+                animate(cx, owner);
+                send(cx, owner, carry());
+            },
+        );
+        eased("client-customize-tabs-make-room", &making_room);
+
+        let folder = crate::storyboard::scratch("client-customize-tabs-settle");
+        let settling = mira_ui::record(
+            "client-customize-tabs-settle",
+            TABS_DIALOG,
+            TRAVEL * 2,
+            |_, cx| at_rest(&folder, cx),
+            |cx, owner| {
+                animate(cx, owner);
+                send(cx, owner, carry());
+                cx.advance_clock(TRAVEL);
+                let (x, y) = (SECOND_LINE_START.0 + 6.0, SECOND_LINE_START.1 + 8.0);
+                send(
+                    cx,
+                    owner,
+                    [slide(left, x, y), lift(MouseButton::Left, x, y)],
+                );
+                let rows = cx.update(|cx| settings::tab_rows(cx));
+                assert_eq!(
+                    rows.on(TabLine::Second).collect::<Vec<_>>(),
+                    [TabFact::Server, TabFact::Script, TabFact::Time]
+                );
+            },
+        );
+        eased("client-customize-tabs-settle", &settling);
+    }
+
+    #[test]
+    fn a_lane_wraps_the_facts_its_row_has_no_room_for() {
+        let folder = crate::storyboard::scratch("client-customize-tabs-wrapped");
+        let crowded = |status: TabLine| {
+            TabFact::ALL
+                .into_iter()
+                .rev()
+                .fold(TabRows::default(), |rows, fact| {
+                    let line = match fact {
+                        TabFact::Status => status,
+                        _ => TabLine::Hidden,
+                    };
+                    rows.moved(fact, line, 0)
+                })
+        };
+        let left = Some(MouseButton::Left);
+        for (name, status, carry) in [
+            ("client-customize-tabs-wrapped", TabLine::Hidden, None),
+            (
+                "client-customize-tabs-wrapping",
+                TabLine::Name,
+                Some((STATUS_CHIP, HIDDEN_LINE_START)),
+            ),
+        ] {
+            mira_ui::snapshot_with(
+                name,
+                TABS_DIALOG,
+                |_, cx| {
+                    let shown = customizing(&folder, cx);
+                    settings::set_tab_rows(crowded(status), cx);
+                    shown
+                },
+                |cx, owner| {
+                    cx.update_window(owner, |_, window, cx| cx.stop_active_drag(window))
+                        .unwrap();
+                    let Some((from, to)) = carry else {
+                        return;
+                    };
+                    send(
+                        cx,
+                        owner,
+                        [
+                            press(MouseButton::Left, from.0, from.1),
+                            slide(left, from.0 + 5.0, from.1),
+                            slide(left, to.0, to.1),
+                            slide(left, to.0 + 1.0, to.1),
+                        ],
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_row_answers_the_pointer_like_a_sidebar_row() {
+        let folder = crate::storyboard::scratch("client-customize-tabs-hover");
+        mira_ui::snapshot_with(
+            "client-customize-tabs-hover",
+            TABS_DIALOG,
+            |_, cx| customizing(&folder, cx),
+            |cx, owner| {
+                let (x, y) = (600.0, 240.0);
+                send(
+                    cx,
+                    owner,
+                    [
+                        slide(None, x, y),
+                        slide(None, x + 1.0, y),
+                        press(MouseButton::Left, x, y),
+                        lift(MouseButton::Left, x, y),
+                    ],
+                );
+                let sample = cx
+                    .update_window(owner, |shown, _, cx| {
+                        let shown = shown.downcast::<Shown>().unwrap();
+                        let client = shown.read(cx).0.read(cx);
+                        client
+                            .customizing
+                            .as_ref()
+                            .map(|customizing| customizing.sample)
+                    })
+                    .unwrap();
+                assert_eq!(sample, Some(2), "a click shows the row as the current tab");
+            },
+        );
+    }
+
     #[test]
     fn snapshot_replace_running_script() {
         let folder = std::env::temp_dir().join("mira-replace-script-snapshot");
@@ -2463,6 +3318,54 @@ mod tests {
         }
     }
 
+    fn glance(
+        status: account_card::Status,
+        state: &'static str,
+        about: Option<&'static str>,
+        time: Option<&'static str>,
+    ) -> Glance {
+        Glance {
+            status,
+            about: about.map(Into::into),
+            time: time.map(Into::into),
+            ..Glance::quiet(state)
+        }
+    }
+
+    fn rows_in_a_sidebar(
+        theme: &Theme,
+        rows: Vec<SessionTab>,
+        current: usize,
+    ) -> impl IntoElement + use<> {
+        let face = theme.clone();
+        div()
+            .size_full()
+            .window_text(theme)
+            .bg(gpui::black())
+            .child(
+                div()
+                    .w(theme.layout.sidebar)
+                    .h_full()
+                    .bg(theme.frame)
+                    .child(
+                        Tabs::new("sessions", "Tabs", rows.len(), move |index| {
+                            let row = &rows[index];
+                            let (view, title) = (row.view, row.title.clone());
+                            let tab = row.tab(&face, index == current).context_menu(move |_, _| {
+                                row_menu(&WeakEntity::new_invalid(), view, &title)
+                            });
+                            if row.hint.is_some() {
+                                return tab;
+                            }
+                            tab.on_close(|_, _| {})
+                        })
+                        .vertical()
+                        .selected(current)
+                        .on_reorder(|_, _, _, _| {}),
+                    ),
+            )
+    }
+
     struct SessionRow;
 
     impl Render for SessionRow {
@@ -2472,94 +3375,276 @@ mod tests {
                 view: cx.entity_id(),
                 number: 1,
                 title: "Artix".into(),
-                glance: Some(Glance {
-                    label: "Twig".into(),
-                    tone: Tone::Neutral,
-                }),
-                details: Details {
+                glance: Glance {
                     server: Some("Twig".into()),
-                    script: Some("daily.ts".into()),
-                    error: None,
+                    script: Some("~/Mira/scripts/daily.ts".into()),
+                    ..glance(account_card::Status::Idle, "Online", None, None)
                 },
+                unseen: false,
+                rows: TabRows::default(),
+                height: TabHeight::Fit,
                 hint: None,
             };
-            div()
-                .size_full()
-                .window_text(&theme)
-                .bg(gpui::black())
-                .child(
-                    div()
-                        .w(theme.layout.sidebar)
-                        .h_full()
-                        .bg(theme.frame)
-                        .child(
-                            Tabs::new("sessions", "Tabs", 1, move |_| {
-                                let (view, title) = (row.view, row.title.clone());
-                                row.tab(&theme, true)
-                                    .context_menu(move |_, _| {
-                                        tool_menu(&WeakEntity::new_invalid(), view, &title)
-                                    })
-                                    .on_close(|_, _| {})
-                            })
-                            .vertical()
-                            .on_reorder(|_, _, _, _| {}),
-                        ),
-                )
+            rows_in_a_sidebar(&theme, vec![row], 0)
         }
     }
 
-    struct StressRows;
+    struct StressRows {
+        rows: TabRows,
+        height: TabHeight,
+        hints: bool,
+    }
 
     impl Render for StressRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use account_card::Status;
             let theme = cx.theme().clone();
             let view = cx.entity_id();
-            let rows: Vec<SessionTab> = [
-                ("The Legendary Hero Of Battleon And Beyond", "Swordhaven (EU) · tercessuinotlim-99999", Tone::Neutral, Some("⌘1".into())),
-                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", "legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you", Tone::Attention, Some("⌘2".into())),
-                ("a", "Couldn't join house-12345678, the room is full", Tone::Danger, None),
-                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", "Logging in, attempt 2 of 3", Tone::Neutral, Some("⌘10".into())),
+            let script = "legion-revenant-fealty-and-exalted-crown-farm.ts";
+            let rows = [
+                ("The Legendary Hero Of Battleon And Beyond", glance(Status::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
+                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(Status::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
+                ("a", glance(Status::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
+                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(Status::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
             ]
             .into_iter()
             .enumerate()
-            .map(|(index, (title, label, tone, hint))| SessionTab {
+            .map(|(index, (title, glance, hint))| SessionTab {
                 view,
                 number: index + 1,
                 title: title.into(),
-                glance: Some(Glance { label: label.into(), tone }),
-                details: Details {
+                glance: Glance {
+                    note: Some("legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you".into()),
                     server: Some("Swordhaven (EU)".into()),
-                    script: Some("/Users/player/Mira/scripts/legion/daily-quests-and-weekly-bosses/legion-revenant-fealty-and-exalted-crown-farm.ts".into()),
+                    script: Some("~/Mira/scripts/legion/daily-quests-and-weekly-bosses/legion-revenant-fealty-and-exalted-crown-farm.ts".into()),
+                    queued: 12,
                     error: Some("Couldn't join house-12345678, the room is full and the fallback room house-12345679 is full too".into()),
+                    ..glance
                 },
-                hint,
+                unseen: false,
+                rows: self.rows,
+                height: self.height,
+                hint: hint.filter(|_| self.hints),
             })
             .collect();
-            div()
-                .size_full()
-                .window_text(&theme)
-                .bg(gpui::black())
-                .child(
-                    div()
-                        .w(theme.layout.sidebar)
-                        .h_full()
-                        .bg(theme.frame)
-                        .child(
-                            Tabs::new("sessions", "Tabs", rows.len(), move |index| {
-                                let row = &rows[index];
-                                let (view, title) = (row.view, row.title.clone());
-                                let tab = row.tab(&theme, index == 0).context_menu(move |_, _| {
-                                    tool_menu(&WeakEntity::new_invalid(), view, &title)
-                                });
-                                if row.hint.is_some() {
-                                    return tab;
-                                }
-                                tab.on_close(|_, _| {})
-                            })
-                            .vertical()
-                            .on_reorder(|_, _, _, _| {}),
-                        ),
-                )
+            rows_in_a_sidebar(&theme, rows, 0)
+        }
+    }
+
+    fn three_lines() -> TabRows {
+        TabRows::default()
+            .moved(TabFact::Server, TabLine::Third, 0)
+            .moved(TabFact::Queue, TabLine::Second, 1)
+    }
+
+    fn one_line() -> TabRows {
+        TabRows::default()
+            .moved(TabFact::Script, TabLine::Hidden, 0)
+            .moved(TabFact::Time, TabLine::Hidden, 0)
+    }
+
+    struct StatusRows {
+        rows: TabRows,
+        height: TabHeight,
+    }
+
+    impl Render for StatusRows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use account_card::Status;
+            let theme = cx.theme().clone();
+            let view = cx.entity_id();
+            let rows = [
+                (
+                    "Artix",
+                    glance(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+                    false,
+                ),
+                (
+                    "Alina",
+                    glance(
+                        Status::Running,
+                        "Running",
+                        Some("legion-revenant.ts"),
+                        Some("2h 5m"),
+                    ),
+                    false,
+                ),
+                (
+                    "Cysero",
+                    glance(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+                    false,
+                ),
+                (
+                    "Beleen",
+                    glance(Status::NeedsYou, "Disconnected", None, None),
+                    false,
+                ),
+                (
+                    "Nythera",
+                    glance(
+                        Status::Failed,
+                        "Failed",
+                        Some("Bank is full"),
+                        Some("3m ago"),
+                    ),
+                    false,
+                ),
+                (
+                    "Zhoom",
+                    glance(Status::Done, "Done", Some("daily.ts"), Some("20m ago")),
+                    true,
+                ),
+                (
+                    "Warlic",
+                    glance(Status::Done, "Done", Some("daily.ts"), Some("1h ago")),
+                    false,
+                ),
+                (
+                    "Galanoth",
+                    glance(Status::Starting, "Reconnecting", None, None),
+                    false,
+                ),
+                (
+                    "Rolith",
+                    glance(Status::Idle, "Stopped", Some("warlord.ts"), Some("2m ago")),
+                    false,
+                ),
+                ("Twilly", glance(Status::Idle, "Online", None, None), false),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (title, glance, unseen))| SessionTab {
+                view,
+                number: index + 1,
+                title: title.into(),
+                glance: Glance {
+                    server: Some(if index % 2 == 0 { "Twig" } else { "Yorumi" }.into()),
+                    queued: [2, 1].get(index).copied().unwrap_or(0),
+                    ..glance
+                },
+                unseen,
+                rows: self.rows,
+                height: self.height,
+                hint: None,
+            })
+            .collect();
+            rows_in_a_sidebar(&theme, rows, 0)
+        }
+    }
+
+    #[test]
+    fn snapshot_session_statuses() {
+        use TabHeight::{Fit, Same};
+        for (name, rows, height, tall) in [
+            ("session-statuses", TabRows::default(), Fit, 570.0),
+            (
+                "session-statuses-same-height",
+                TabRows::default(),
+                Same,
+                570.0,
+            ),
+            ("session-statuses-three-lines", three_lines(), Fit, 760.0),
+            ("session-statuses-one-line", one_line(), Fit, 350.0),
+        ] {
+            for path in mira_ui::snapshot(name, gpui::size(px(208.0), px(tall)), move |_, cx| {
+                cx.new(|_| StatusRows { rows, height })
+            }) {
+                assert!(path.exists(), "{} was not written", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
+        mira_ui::snapshot_with(
+            "session-statuses-one-line-hover",
+            gpui::size(px(208.0), px(350.0)),
+            |_, cx| {
+                cx.new(|_| StatusRows {
+                    rows: one_line(),
+                    height: TabHeight::Fit,
+                })
+            },
+            |cx, owner| {
+                fn tinted(width: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> usize {
+                    let scale = width / 208;
+                    (100 * scale..200 * scale)
+                        .flat_map(|x| (70 * scale..94 * scale).map(move |y| (x, y)))
+                        .filter(|&(x, y)| {
+                            let [r, _, b, _] = pixel(x, y);
+                            r.saturating_sub(b) > 80
+                        })
+                        .count()
+                }
+                let rest = cx.capture_screenshot(owner).unwrap();
+                let state = tinted(rest.width(), |x, y| rest.get_pixel(x, y).0);
+                assert!(state > 0, "the state shows at rest");
+                for nudge in [0.0, 1.0] {
+                    cx.update_window(owner, |_, window, cx| {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position: point(px(60.0 + nudge), px(82.0)),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        window.refresh();
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                }
+                let hovered = cx.capture_screenshot(owner).unwrap();
+                let state = tinted(hovered.width(), |x, y| hovered.get_pixel(x, y).0);
+                assert_eq!(state, 0, "Close replaces the state on hover");
+            },
+        );
+    }
+
+    fn sized(size: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+        move |cx, _| {
+            cx.update(|cx| {
+                let mut theme = cx.theme().clone();
+                theme.typography = mira_ui::theme::Typography::sized(size);
+                cx.set_global(theme);
+            })
+        }
+    }
+
+    #[test]
+    fn snapshot_large_text_in_the_tab_layout() {
+        let folder = crate::storyboard::scratch("client-customize-tabs-large-text");
+        mira_ui::snapshot_with(
+            "client-customize-tabs-large-text",
+            gpui::size(px(860.0), px(640.0)),
+            |_, cx| customizing(&folder, cx),
+            sized(16.0),
+        );
+    }
+
+    #[test]
+    fn snapshot_every_fact_on_one_line() {
+        let crowded = TabFact::ALL
+            .into_iter()
+            .rev()
+            .fold(TabRows::default(), |rows, fact| {
+                rows.moved(fact, TabLine::Second, 0)
+            });
+        for (name, size) in [
+            ("stress-sessions-crowded", 13.0),
+            ("stress-sessions-crowded-large-text", 16.0),
+        ] {
+            mira_ui::snapshot_with(
+                name,
+                gpui::size(px(230.0), px(280.0)),
+                move |_, cx| {
+                    cx.new(|_| StressRows {
+                        rows: crowded,
+                        height: TabHeight::Fit,
+                        hints: false,
+                    })
+                },
+                sized(size),
+            );
         }
     }
 
@@ -2568,7 +3653,13 @@ mod tests {
         mira_ui::snapshot_with(
             "stress-sessions",
             gpui::size(px(600.0), px(320.0)),
-            |_, cx| cx.new(|_| StressRows),
+            |_, cx| {
+                cx.new(|_| StressRows {
+                    rows: TabRows::default(),
+                    height: TabHeight::Fit,
+                    hints: true,
+                })
+            },
             |cx, owner| {
                 for nudge in [0.0, 1.0] {
                     cx.update_window(owner, |_, window, cx| {
@@ -2669,7 +3760,7 @@ mod tests {
                 let image = cx.capture_screenshot(owner).unwrap();
                 let scale = image.width() / 220;
                 let lightness = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0[0];
-                let (row, button) = (lightness(150, 23), lightness(175, 23));
+                let (row, button) = (lightness(150, 24), lightness(178, 24));
                 assert!(
                     row.abs_diff(button) >= 8,
                     "hover fill {button} is too close to the row fill {row}"
@@ -2682,7 +3773,7 @@ mod tests {
     fn snapshot_session_tool_menu() {
         mira_ui::snapshot_with(
             "session-tool-menu",
-            size(px(260.0), px(154.0)),
+            size(px(260.0), px(196.0)),
             |_, cx| cx.new(|_| SessionRow),
             |cx, owner| {
                 cx.update_window(owner, |_, window, cx| {
@@ -2803,13 +3894,14 @@ mod tests {
         );
     }
 
-    struct CollapsedBar(Entity<Client>);
+    struct CollapsedBar(Entity<Client>, Option<Unsettled>);
 
     impl Render for CollapsedBar {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let unsettled = self.1;
             let (inset, start) = self.0.update(cx, |client, cx| {
                 let inset = bar_inset(window, client.sidebar, cx.theme());
-                (inset, client.bar_start(window, cx))
+                (inset, client.bar_start(unsettled, window, cx))
             });
             div()
                 .window_text(cx.theme())
@@ -2882,18 +3974,58 @@ mod tests {
 
     #[test]
     fn snapshot_collapsed_bar() {
-        let folder = crate::storyboard::scratch("client-collapsed-bar");
-        for path in mira_ui::snapshot(
-            "client-collapsed-bar",
-            gpui::size(px(720.0), px(80.0)),
-            move |_, cx| {
+        let needs_you = Unsettled {
+            worst: Notice::NeedsYou,
+            tabs: 2,
+        };
+        for (name, unsettled) in [
+            ("client-collapsed-bar", None),
+            ("client-collapsed-bar-needs-you", Some(needs_you)),
+        ] {
+            let folder = crate::storyboard::scratch(name);
+            for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
-                cx.new(|_| CollapsedBar(client))
-            },
-        ) {
-            assert!(path.exists(), "{} was not written", path.display());
+                cx.new(|_| CollapsedBar(client, unsettled))
+            }) {
+                assert!(path.exists(), "{} was not written", path.display());
+            }
         }
+    }
+
+    #[test]
+    fn the_hidden_sidebar_reports_the_tab_that_most_needs_a_look() {
+        use account_card::Status;
+        let says =
+            |tabs: &[(Status, bool)]| Unsettled::among(tabs.iter().copied()).map(Unsettled::says);
+        assert_eq!(
+            says(&[(Status::Running, false), (Status::Idle, false)]),
+            None
+        );
+        assert_eq!(
+            says(&[(Status::Done, false)]),
+            None,
+            "a finished run already seen"
+        );
+        assert_eq!(says(&[(Status::Done, true)]).as_deref(), Some("1 finished"));
+        assert_eq!(
+            says(&[
+                (Status::Done, true),
+                (Status::NeedsYou, false),
+                (Status::NeedsYou, false)
+            ])
+            .as_deref(),
+            Some("2 need you")
+        );
+        assert_eq!(
+            says(&[
+                (Status::NeedsYou, false),
+                (Status::Failed, false),
+                (Status::Done, true)
+            ])
+            .as_deref(),
+            Some("1 failed")
+        );
     }
 
     struct TabMenu {
@@ -2915,19 +4047,23 @@ mod tests {
                 .items({
                     let (extra, active) = (self.extra, self.active);
                     move |_, cx| {
-                        let tab = |title: &str, glance: Option<&str>, number: usize| MenuTab {
+                        let tab = |title: &str, glance: &str, number: usize| MenuTab {
                             title: title.to_owned().into(),
-                            glance: glance.map(|glance| glance.to_owned().into()),
+                            glance: glance.to_owned().into(),
                             active: number == active,
                             shortcut: keys_for(&SelectSession(number - 1), cx),
                         };
                         let mut tabs = vec![
-                            tab("Artix", Some("Running hunt.ts"), 1),
-                            tab("Zorbak", Some("Logging in, attempt 2 of 3"), 2),
-                            tab("Warlic", None, 3),
+                            tab("Artix", "Running · hunt.ts · 14m", 1),
+                            tab("Zorbak", "Logging in 2/3", 2),
+                            tab("Warlic", "Twig", 3),
                         ];
                         tabs.extend((4..4 + extra).map(|number| {
-                            tab(&format!("Farmer{number}"), Some("Running daily.ts"), number)
+                            tab(
+                                &format!("Farmer{number}"),
+                                "Running · daily.ts · 2h 5m",
+                                number,
+                            )
                         }));
                         tab_items(&WeakEntity::new_invalid(), tabs, Layout::Single, cx)
                     }
