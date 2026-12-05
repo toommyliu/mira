@@ -582,6 +582,8 @@ impl RuffleView {
         if shown {
             self.native
                 .set_frame(self.player_bounds, window.scale_factor());
+        } else if std::mem::take(&mut self.hovered) {
+            self.session.send(ViewEvent::MouseLeave);
         }
         self.native.set_shown(shown);
     }
@@ -807,6 +809,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             }
             down_view.update(cx, |this, cx| {
                 window.focus(&this.focus, cx);
+                this.hovered = true;
                 let event = this.mouse.down(event, down_hitbox.origin);
                 this.session.send(event);
             });

@@ -273,12 +273,15 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
             at,
             button: pressed,
             clicks,
-        } => Event::MouseDown {
-            x: x(at),
-            y: y(at),
-            button: button(pressed),
-            index: Some(clicks.saturating_sub(1)),
-        },
+        } => {
+            out.push(Effect::MouseInStage(true));
+            Event::MouseDown {
+                x: x(at),
+                y: y(at),
+                button: button(pressed),
+                index: Some(clicks.saturating_sub(1)),
+            }
+        }
         ViewEvent::MouseUp {
             at,
             button: released,
@@ -594,7 +597,11 @@ mod tests {
                     button: MouseButton::Left,
                     clicks: 2,
                 },
-                "[Event(MouseDown { x: 20.0, y: 41.0, button: Left, index: Some(1) })]",
+                "[MouseInStage(true), Event(MouseDown { x: 20.0, y: 41.0, button: Left, index: Some(1) })]",
+            ),
+            (
+                ViewEvent::MouseLeave,
+                "[MouseInStage(false), Event(MouseLeave)]",
             ),
             (
                 ViewEvent::KeyDown(Key {
@@ -708,7 +715,7 @@ mod tests {
             viewport,
             &mut effects,
         );
-        let [Effect::Event(PlayerEvent::MouseDown { x, y, .. })] = effects.as_slice() else {
+        let [_, Effect::Event(PlayerEvent::MouseDown { x, y, .. })] = effects.as_slice() else {
             panic!("expected a mouse press");
         };
         assert_eq!((*x, *y), (400.0, 200.0));
