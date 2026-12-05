@@ -33,7 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod previews;
 
 use crate::{
-    data_file, packages, remote,
+    cli, data_file, packages, remote,
     ruffle::extras::Extras,
     ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
@@ -260,6 +260,7 @@ struct Settings {
     collapsed_sources: CollapsedSources,
     player: Player,
     remote_access: bool,
+    command_line: bool,
     extras: Extras,
     #[serde(with = "shortcuts")]
     shortcuts: Overrides,
@@ -475,6 +476,15 @@ pub(crate) fn remote_access(cx: &App) -> bool {
 
 fn set_remote_access(on: bool, cx: &mut App) {
     change(cx, |settings| settings.remote_access = on);
+    crate::remote::sync(cx);
+}
+
+pub(crate) fn command_line(cx: &App) -> bool {
+    cx.global::<Store>().settings.command_line
+}
+
+fn set_command_line(on: bool, cx: &mut App) {
+    change(cx, |settings| settings.command_line = on);
     crate::remote::sync(cx);
 }
 
@@ -787,6 +797,7 @@ fn open(cx: &mut App) {
         let view = cx.new(|cx| {
             let settings = SettingsWindow::new(cx);
             settings.load_fonts(cx);
+            settings.find_tool(|tool| Ok(tool.check()), cx);
             settings
         });
         let root = view.read(cx).focus.clone();
@@ -921,6 +932,70 @@ fn remote_access_section(
 }
 
 const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
+
+fn command_line_section(
+    on: bool,
+    tool: &Tool,
+    install: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Section {
+    let trust = "Any app you run on this Mac can use it too.";
+    let description: SharedString = match remote::command_line_status(cx) {
+        remote::Status::Loading => "Checking…".into(),
+        remote::Status::Off => {
+            format!("Lets the mira command run scripts and control tabs. {trust}").into()
+        }
+        remote::Status::On => format!("Run mira --help in Terminal. {trust}").into(),
+        remote::Status::Failed(problem) => problem,
+    };
+    let links = "Links mira into ~/.local/bin.";
+    let (installed, button, enabled): (SharedString, _, _) = match tool {
+        Tool::Checking => (links.into(), "Install", false),
+        Tool::Found(cli::Link::Missing) => (links.into(), "Install", true),
+        Tool::Found(cli::Link::Ours) => (
+            "~/.local/bin/mira opens this Mira.".into(),
+            "Installed",
+            false,
+        ),
+        Tool::Found(cli::Link::Elsewhere(target)) => (
+            format!(
+                "~/.local/bin/mira opens {}. Install links this Mira instead.",
+                target.display()
+            )
+            .into(),
+            "Install",
+            true,
+        ),
+        Tool::Found(cli::Link::Blocked) => (
+            "Another file is already at ~/.local/bin/mira.".into(),
+            "Install",
+            false,
+        ),
+        Tool::Failed(problem) => (
+            format!("Couldn’t install: {problem}").into(),
+            "Install",
+            true,
+        ),
+    };
+    Section::default()
+        .row(Row {
+            label: "Command line".into(),
+            description: Some(description),
+            control: Switch::new("command-line", "Command line", on)
+                .hide_label()
+                .on_toggle(|on, _, cx| set_command_line(on, cx))
+                .into_any_element(),
+        })
+        .row(Row {
+            label: "Install command line tool".into(),
+            description: Some(installed),
+            control: Button::new("install-command-line", button)
+                .size(Size::Small)
+                .disabled(!enabled)
+                .on_click(install)
+                .into_any_element(),
+        })
+}
 
 fn paired_devices_section(cx: &App) -> Option<Section> {
     let devices = remote::paired(cx);
@@ -1072,7 +1147,15 @@ struct SettingsWindow {
     github_token: Entity<Input>,
     resetting: Option<Pane>,
     pairing: Option<Pairing>,
+    tool: Tool,
     _subscriptions: [Subscription; 4],
+}
+
+#[derive(Clone)]
+enum Tool {
+    Checking,
+    Found(cli::Link),
+    Failed(SharedString),
 }
 
 struct Pairing {
@@ -1144,6 +1227,7 @@ impl SettingsWindow {
             advanced: false,
             resetting: None,
             pairing: None,
+            tool: Tool::Checking,
             search,
             text_size,
             mono_size,
@@ -1151,6 +1235,32 @@ impl SettingsWindow {
             github_token,
             _subscriptions: [token_changes, search_changes, size_changes, mono_changes],
         }
+    }
+
+    fn find_tool(
+        &self,
+        act: impl FnOnce(&cli::Tool) -> io::Result<cli::Link> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let found =
+            cx.background_spawn(async move { cli::Tool::find().and_then(|tool| act(&tool)) });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tool = match found {
+                    Ok(link) => Tool::Found(link),
+                    Err(error) => Tool::Failed(error.to_string().into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_tool(&mut self, cx: &mut Context<Self>) {
+        self.tool = Tool::Checking;
+        cx.notify();
+        self.find_tool(cli::Tool::install, cx);
     }
 
     fn load_fonts(&self, cx: &mut Context<Self>) {
@@ -1179,11 +1289,16 @@ impl SettingsWindow {
             Pane::Shortcuts => self.shortcuts(cx),
             Pane::Remote => {
                 let pair = cx.listener(|this, _, _, cx| this.pair(remote::Role::View, cx));
-                let on = cx.global::<Store>().settings.remote_access;
-                [remote_access_section(on, pair, cx)]
-                    .into_iter()
-                    .chain(paired_devices_section(cx))
-                    .collect()
+                let install = cx.listener(|this, _, _, cx| this.install_tool(cx));
+                let settings = &cx.global::<Store>().settings;
+                let (web, cli) = (settings.remote_access, settings.command_line);
+                [
+                    remote_access_section(web, pair, cx),
+                    command_line_section(cli, &self.tool, install, cx),
+                ]
+                .into_iter()
+                .chain(paired_devices_section(cx))
+                .collect()
             }
         }
     }
@@ -1928,6 +2043,7 @@ mod tests {
         assert!(!Settings::default().separate_aqw_settings);
         assert!(!Settings::default().player.null_renderer);
         assert!(!Settings::default().remote_access);
+        assert!(!Settings::default().command_line);
         let chosen = Settings {
             start: Start::Manager,
             quit_shortcut: QuitShortcut::DoublePress,
@@ -1961,6 +2077,7 @@ mod tests {
                 null_renderer: true,
             },
             remote_access: true,
+            command_line: true,
             extras: Extras::default().toggled(crate::ruffle::extras::Extra::ChatRecall),
             shortcuts: Overrides::from([(Shortcut::Bank, None)]),
         };
@@ -1975,6 +2092,7 @@ mod tests {
         assert_eq!(saved["player"]["smoothMotion"], true);
         assert_eq!(saved["player"]["nullRenderer"], true);
         assert_eq!(saved["remoteAccess"], true);
+        assert_eq!(saved["commandLine"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
         assert_eq!(saved["extras"]["copyMenus"], false);
         assert_eq!(saved["updateChannel"], "nightly");
@@ -2529,6 +2647,57 @@ mod tests {
             cx.update(|_, cx| remote::redeem(&opened, cx)),
             Some(remote::Role::Control)
         );
+    }
+
+    #[test]
+    fn snapshot_settings_command_line() {
+        for (name, on, tool) in [
+            (
+                "settings-command-line-off",
+                false,
+                Tool::Found(cli::Link::Missing),
+            ),
+            ("settings-command-line", true, Tool::Found(cli::Link::Ours)),
+            (
+                "settings-command-line-moved",
+                true,
+                Tool::Found(cli::Link::Elsewhere(
+                    "/Users/me/Downloads/Mira.app/Contents/MacOS/mira".into(),
+                )),
+            ),
+        ] {
+            let dir = crate::storyboard::scratch(name);
+            mira_ui::snapshot(
+                name,
+                size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
+                move |_, cx| {
+                    cx.set_global(Store {
+                        path: PathBuf::new(),
+                        settings: Settings {
+                            command_line: on,
+                            ..Settings::default()
+                        },
+                        on_change: |_| {},
+                    });
+                    packages::init(
+                        dir.join("packages"),
+                        dir.join("skua"),
+                        dir.join("token"),
+                        cx,
+                    );
+                    remote::fake(&dir, &[], None, None, cx);
+                    if on {
+                        remote::fake_command_line(cx);
+                    }
+                    let window = cx.new(SettingsWindow::new);
+                    window.update(cx, |window, cx| {
+                        window.show(Pane::Remote, cx);
+                        window.tool = tool.clone();
+                    });
+                    window
+                },
+            );
+        }
     }
 
     #[test]

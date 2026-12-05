@@ -100,6 +100,25 @@ pub(crate) struct Cursor {
     repeats: u32,
 }
 
+impl Cursor {
+    #[cfg(test)]
+    pub(crate) fn at(next: u64) -> Self {
+        Self {
+            cleared: 0,
+            next,
+            repeats: 0,
+        }
+    }
+
+    pub(crate) fn reached(self, to: Cursor) -> bool {
+        self.next >= to.next
+    }
+
+    pub(crate) fn passed(self, line: &Line) -> bool {
+        line.id < self.next
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Page {
     pub(crate) reset: Option<u64>,
@@ -387,6 +406,14 @@ impl ScriptLog {
             },
         });
         cx.notify();
+    }
+
+    pub(crate) fn end(&self) -> Cursor {
+        Cursor {
+            cleared: self.cleared,
+            next: self.entries.next,
+            repeats: self.entries.items.back().map_or(0, repeats),
+        }
     }
 
     pub(crate) fn page(&self, after: Option<Cursor>) -> Page {

@@ -8,6 +8,7 @@ mod automation;
 mod beep;
 mod bridge;
 mod characters;
+mod cli;
 mod clock;
 mod combat_profiles;
 mod core_bots;
@@ -41,6 +42,9 @@ use gpui::AppContext as _;
 fn main() -> anyhow::Result<()> {
     #[cfg(feature = "storyboard")]
     return storyboard::run();
+    if let Some(args) = cli::arguments() {
+        std::process::exit(cli::main(args));
+    }
     let logging = logging::init();
     let data = dirs::data_dir()
         .ok_or_else(|| anyhow::anyhow!("No application data directory"))?

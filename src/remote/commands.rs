@@ -1,15 +1,24 @@
-use gpui::{App, AppContext as _, Entity};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use gpui::{App, AppContext as _, Entity, Task};
 use serde::{
     Deserialize, Serialize,
     de::value::{Error, StrDeserializer},
 };
 use tokio::sync::oneshot;
 
-use super::{catalog, devices::DeviceId, now, tabs};
+use super::{
+    catalog::{self, Identity},
+    devices::DeviceId,
+    now, tabs,
+};
 use crate::{
     ruffle_view::{self, InputsRead, RuffleView},
     script_inputs,
-    scripting::{Declared, Supplied},
+    scripting::{self, Declared, Supplied},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -43,9 +52,31 @@ pub(super) fn actions(view: &RuffleView) -> Vec<Action> {
         .collect()
 }
 
+pub(super) enum Principal {
+    Device(DeviceId),
+    Local,
+}
+
+impl Principal {
+    pub(super) fn holds(&self, cx: &App) -> bool {
+        match self {
+            Principal::Device(device) => {
+                super::web(cx).is_some()
+                    && super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
+            }
+            Principal::Local => super::command_line_open(cx),
+        }
+    }
+}
+
+pub(super) enum Source {
+    Listed(String),
+    File(PathBuf),
+}
+
 pub(super) enum Order {
-    Run(String),
-    Replace(String),
+    Run(Source),
+    Replace(Source),
     Stop,
     Login,
 }
@@ -62,7 +93,7 @@ impl Order {
 }
 
 pub(super) struct Command {
-    pub(super) device: DeviceId,
+    pub(super) principal: Principal,
     pub(super) tab: u64,
     pub(super) revision: u64,
     pub(super) order: Order,
@@ -77,9 +108,10 @@ pub(super) enum Refusal {
     Script,
     Broken,
     Inputs,
+    Skua,
 }
 
-type Reply = oneshot::Sender<Result<(), Refusal>>;
+type Reply = oneshot::Sender<Result<Option<u64>, Refusal>>;
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     if reply.is_closed() {
@@ -92,24 +124,21 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
             return;
         }
     };
-    match &command.order {
+    match command.order {
         Order::Stop => {
             view.update(cx, |view, cx| view.stop_script(cx));
-            let _ = reply.send(Ok(()));
+            let _ = reply.send(Ok(None));
         }
         Order::Login => {
             let queued = ruffle_view::log_in(&view, cx);
-            let _ = reply.send(if queued { Ok(()) } else { Err(Refusal::Gone) });
+            let _ = reply.send(if queued { Ok(None) } else { Err(Refusal::Gone) });
         }
-        Order::Run(script) | Order::Replace(script) => {
-            let script = script.clone();
-            start(command, script, reply, cx);
-        }
+        Order::Run(_) | Order::Replace(_) => start(command, reply, cx),
     }
 }
 
 fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
-    if !super::devices(cx).is_some_and(|devices| devices.holds(&command.device, now())) {
+    if !command.principal.holds(cx) {
         return Err(Refusal::Revoked);
     }
     let view = tabs::find(command.tab, cx).ok_or(Refusal::Gone)?;
@@ -123,14 +152,28 @@ fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
     Ok(view)
 }
 
-fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
-    let Some((entry, identity)) = catalog::find(&script, cx) else {
-        let _ = reply.send(Err(Refusal::Script));
-        return;
+fn start(command: Command, reply: Reply, cx: &mut App) {
+    let found: Task<Result<(PathBuf, Identity), Refusal>> = match &command.order {
+        Order::Run(Source::Listed(id)) | Order::Replace(Source::Listed(id)) => {
+            Task::ready(catalog::find(id, cx).ok_or(Refusal::Script))
+        }
+        Order::Run(Source::File(path)) | Order::Replace(Source::File(path)) => {
+            let path = path.clone();
+            cx.background_spawn(async move { file(&path) })
+        }
+        Order::Stop | Order::Login => return,
     };
-    let read = ruffle_view::read_inputs(entry.clone(), cx);
     cx.spawn(async move |cx| {
-        let read = read.await;
+        let (entry, identity) = match found.await {
+            Ok(found) => found,
+            Err(refusal) => {
+                let _ = reply.send(Err(refusal));
+                return;
+            }
+        };
+        let read = cx
+            .update(|cx| ruffle_view::read_inputs(entry.clone(), cx))
+            .await;
         let unchanged = cx
             .background_spawn({
                 let entry = entry.clone();
@@ -141,19 +184,38 @@ fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
             if reply.is_closed() {
                 return;
             }
-            let listed = catalog::find(&script, cx) == Some((entry.clone(), identity));
+            let listed = match &command.order {
+                Order::Run(Source::Listed(id)) | Order::Replace(Source::Listed(id)) => {
+                    catalog::find(id, cx) == Some((entry.clone(), identity))
+                }
+                _ => true,
+            };
             let started = check(&command, cx).and_then(|view| {
                 if !unchanged || !listed {
                     return Err(Refusal::Script);
                 }
                 preflight(&read, &script_inputs::saved(&entry, cx))?;
-                view.update(cx, |view, cx| view.load_script(entry, true, cx));
-                Ok(())
+                Ok(view.update(cx, |view, cx| view.start_run(entry, cx)))
             });
             let _ = reply.send(started);
         });
     })
     .detach();
+}
+
+fn file(path: &Path) -> Result<(PathBuf, Identity), Refusal> {
+    let entry = fs::canonicalize(path).map_err(|_| Refusal::Script)?;
+    let identity = catalog::identity(&entry).ok_or(Refusal::Script)?;
+    if scripting::is_skua(&entry) {
+        scripting::skua_ready().map_err(|_| Refusal::Skua)?;
+    } else if !entry
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(scripting::runnable)
+    {
+        return Err(Refusal::Script);
+    }
+    Ok((entry, identity))
 }
 
 fn preflight(read: &InputsRead, saved: &Supplied) -> Result<(), Refusal> {

@@ -10,7 +10,10 @@ use std::{
 use flate2::write::GzDecoder;
 
 use super::*;
-use crate::remote::{catalog, devices::Role, setups};
+use crate::{
+    remote::{catalog, devices::Role, setups},
+    ruffle_view::RunEnd,
+};
 
 const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
 
@@ -20,6 +23,7 @@ struct Harness {
     saved: PathBuf,
     snapshots: watch::Sender<Bytes>,
     serve: watch::Sender<Option<Serve>>,
+    _acceptor: Acceptor,
     _server: Handle,
 }
 
@@ -52,7 +56,10 @@ fn answer(request: Request) {
         Request::Command { reply, .. } => {
             let _ = reply.send(Err(Refusal::Gone));
         }
-        Request::Scripts(_) => {}
+        Request::Run { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Request::Scripts(_) | Request::LocalScripts(_) => {}
         Request::Setup { reply, .. } => {
             let _ = reply.send(Err(setups::Refusal::Gone));
         }
@@ -81,16 +88,13 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
             gpui(request, &shared);
         }
     });
-    let server = spawn(
-        listener,
-        Shared {
-            devices: devices.clone(),
-            requests,
-            snapshots: snapshots.subscribe(),
-            serve: serve.subscribe(),
-            instance: "abc".into(),
-        },
-    )
+    let server = spawn(Shared {
+        devices: devices.clone(),
+        requests,
+        snapshots: snapshots.subscribe(),
+        serve: serve.subscribe(),
+        instance: "abc".into(),
+    })
     .unwrap();
     Harness {
         port,
@@ -98,6 +102,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
         saved,
         snapshots,
         serve,
+        _acceptor: server.listen(Listener::Web(listener)),
         _server: server,
     }
 }
@@ -384,10 +389,12 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
         Request::Command { command, reply } => {
             let _ = reply.send(match (command.tab, command.order) {
                 (1, _) if command.revision != revision => Err(Refusal::Stale),
-                (1, Order::Run(script)) if script == "needs-inputs" => Err(Refusal::Inputs),
+                (1, Order::Run(Source::Listed(script))) if script == "needs-inputs" => {
+                    Err(Refusal::Inputs)
+                }
                 (1, _) => {
                     revision += 1;
-                    Ok(())
+                    Ok(None)
                 }
                 _ => Err(Refusal::Gone),
             });
@@ -443,6 +450,16 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
 
     let run = "/api/v1/tabs/abc-1/run";
     assert_eq!(post(run, &controller, LOOPBACK, r#"{"revision":6}"#), 400);
+    assert_eq!(
+        post(
+            run,
+            &controller,
+            LOOPBACK,
+            r#"{"revision":6,"path":"/Users/me/hunt.ts"}"#
+        ),
+        400,
+        "a file path runs only from the command line"
+    );
     assert_eq!(
         post(
             stop,
@@ -775,4 +792,228 @@ fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
         status == 200
     });
     assert!(reopened, "closed streams kept their places");
+}
+
+struct Local {
+    folder: PathBuf,
+    socket: PathBuf,
+    _acceptor: Acceptor,
+    _server: Handle,
+}
+
+fn local_harness(mut gpui: impl FnMut(Request) + Send + 'static) -> Local {
+    let folder = scratch();
+    let socket = folder.join("m/cli.sock");
+    let (listener, bound) = crate::remote::socket::bind(&socket).unwrap();
+    std::mem::forget(bound);
+    let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), now()).unwrap());
+    let (requests, received) = async_channel::unbounded();
+    let snapshot = r#"{"api":1,"revision":1,"tabs":[{"id":"abc-1","title":"Main","login":"online","revision":5,"actions":["run"]}]}"#;
+    let snapshots = watch::Sender::new(Bytes::from_static(snapshot.as_bytes()));
+    let serve = watch::Sender::new(None);
+    let server = spawn(Shared {
+        devices,
+        requests,
+        snapshots: snapshots.subscribe(),
+        serve: serve.subscribe(),
+        instance: "abc".into(),
+    })
+    .unwrap();
+    thread::spawn(move || {
+        let _kept = (snapshots, serve);
+        while let Ok(request) = received.recv_blocking() {
+            gpui(request);
+        }
+    });
+    Local {
+        folder,
+        socket,
+        _acceptor: server.listen(Listener::Local(listener)),
+        _server: server,
+    }
+}
+
+async fn cli(
+    local: &Local,
+    words: &[&str],
+) -> (Result<crate::cli::Exit, crate::cli::Stop>, String) {
+    let mut out = Vec::new();
+    let args = words.iter().map(std::ffi::OsString::from).collect();
+    let exit = crate::cli::run(args, Ok(local.socket.clone()), &mut out).await;
+    (exit, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn the_command_line_runs_a_file_and_follows_it_until_it_ends() {
+    let (orders, ordered) = std::sync::mpsc::channel();
+    let mut runs = Vec::new();
+    let ticks = watch::Sender::new(());
+    let local = local_harness(move |request| match request {
+        Request::Command { command, reply } => {
+            let Order::Run(Source::File(path)) = command.order else {
+                return answer(Request::Command { command, reply });
+            };
+            orders.send((command.revision, path.clone())).unwrap();
+            let _ = reply.send(if path.extension().is_some_and(|it| it == "cs") {
+                Err(Refusal::Skua)
+            } else {
+                runs.push(path);
+                Ok(Some(runs.len() as u64))
+            });
+        }
+        Request::Follow { reply, .. } => {
+            let closed = runs.last().is_some_and(|run| run.ends_with("closes.ts"));
+            let _ = reply.send((!closed).then(|| ticks.subscribe()));
+        }
+        Request::Run { run, reply, .. } => {
+            if runs[run as usize - 1].ends_with("hangs.ts") {
+                return drop(reply);
+            }
+            let failed = runs[run as usize - 1].ends_with("fails.ts");
+            let line = crate::ruffle_view::LogLine {
+                id: run,
+                at: 0,
+                level: crate::scripting::Level::Info,
+                text: format!("run {run}").into(),
+                detail: None,
+                run: false,
+                repeats: 1,
+            };
+            let end = if failed {
+                RunEnd::Failed("boom".into())
+            } else {
+                RunEnd::Finished
+            };
+            let _ = reply.send(Some(crate::remote::tabs::RunPage {
+                page: crate::ruffle_view::LogPage {
+                    reset: None,
+                    gap: false,
+                    repeat: None,
+                    lines: vec![line],
+                    more: false,
+                    cursor: LogCursor::at(run + 1),
+                },
+                ended: Some((LogCursor::at(run + 1), end)),
+            }));
+        }
+        Request::LocalScripts(reply) => {
+            let _ = reply.send(Bytes::from_static(
+                br#"{"scripts":[{"name":"Works","path":"/Users/me/works.ts"}]}"#,
+            ));
+        }
+        request => answer(request),
+    });
+    for name in ["fails.ts", "works.ts", "hunt.cs", "closes.ts", "hangs.ts"] {
+        std::fs::write(local.folder.join(name), "").unwrap();
+    }
+    let file = |name: &str| local.folder.join(name).canonicalize().unwrap();
+    let path = |name: &str| file(name).to_str().unwrap().to_owned();
+
+    let (exit, out) = cli(
+        &local,
+        &["run", &path("fails.ts"), "--tab", "1", "--follow"],
+    )
+    .await;
+    assert_eq!(exit, Ok(crate::cli::Exit::Failed));
+    assert_eq!(
+        out,
+        "{\"id\":1,\"at\":0,\"level\":\"info\",\"text\":\"run 1\"}\n{\"end\":\"failed\",\"error\":\"boom\"}\n"
+    );
+    assert_eq!(ordered.recv().unwrap(), (5, file("fails.ts")));
+
+    let (exit, out) = cli(
+        &local,
+        &["run", &path("works.ts"), "--tab=abc-1", "--follow"],
+    )
+    .await;
+    assert_eq!(exit, Ok(crate::cli::Exit::Done));
+    assert!(out.ends_with("{\"end\":\"finished\"}\n"), "{out}");
+    ordered.recv().unwrap();
+
+    let (exit, out) = cli(&local, &["run", "works", "--tab", "1"]).await;
+    assert_eq!(
+        (exit, out.as_str()),
+        (Ok(crate::cli::Exit::Done), "Started run 3 on Main.\n")
+    );
+    assert_eq!(
+        ordered.recv().unwrap().1,
+        PathBuf::from("/Users/me/works.ts")
+    );
+
+    let (exit, out) = cli(
+        &local,
+        &["run", &path("closes.ts"), "--tab", "1", "--follow"],
+    )
+    .await;
+    assert_eq!(
+        (exit, out.as_str()),
+        (Ok(crate::cli::Exit::Done), "{\"closed\":true}\n"),
+        "a run that closes its tab before the follow starts ends with the tab"
+    );
+    ordered.recv().unwrap();
+
+    let (exit, _) = cli(
+        &local,
+        &["run", &path("hangs.ts"), "--tab", "1", "--follow"],
+    )
+    .await;
+    assert_eq!(
+        exit.unwrap_err().exit,
+        crate::cli::Exit::Unreachable,
+        "an unanswered read isn't mistaken for a closed tab"
+    );
+    ordered.recv().unwrap();
+
+    let (exit, _) = cli(&local, &["run", &path("hunt.cs"), "--tab", "1"]).await;
+    let refused = exit.unwrap_err();
+    assert_eq!(refused.exit, crate::cli::Exit::Refused);
+    assert!(refused.message.starts_with("Skua isn’t set up."));
+
+    let (exit, out) = cli(&local, &["tabs", "--json"]).await;
+    assert_eq!(exit, Ok(crate::cli::Exit::Done));
+    assert_eq!(
+        out,
+        "[{\"id\":\"abc-1\",\"title\":\"Main\",\"login\":\"online\",\"revision\":5,\"actions\":[\"run\"]}]\n"
+    );
+    let (exit, _) = cli(&local, &["stop", "--tab", "9"]).await;
+    assert_eq!(exit.unwrap_err().exit, crate::cli::Exit::Refused);
+}
+
+#[test]
+fn the_command_line_socket_refuses_requests_passed_on_by_a_proxy() {
+    let local = local_harness(answer);
+    for header in [
+        "X-Forwarded-For: 100.64.0.1",
+        "Tailscale-User-Login: me@example.com",
+    ] {
+        let mut stream = std::os::unix::net::UnixStream::connect(&local.socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        std::io::Write::write_all(
+            &mut stream,
+            format!(
+                "GET /api/v1/tabs HTTP/1.1\r\nHost: mira\r\n{header}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 403"), "{header}: {reply}");
+    }
+}
+
+#[test]
+fn a_listener_turned_off_frees_its_port_before_the_server_moves_on() {
+    let harness = harness();
+    let mut listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for _ in 0..20 {
+        listener.set_nonblocking(true).unwrap();
+        let acceptor = harness._server.listen(Listener::Web(listener));
+        let _viewer = connect(port);
+        drop(acceptor);
+        listener = TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
+    }
 }

@@ -4,6 +4,7 @@ mod commands;
 mod devices;
 mod server;
 mod setups;
+pub(crate) mod socket;
 mod tabs;
 mod tailscale;
 
@@ -50,9 +51,16 @@ enum Request {
     },
     Command {
         command: commands::Command,
-        reply: oneshot::Sender<Result<(), commands::Refusal>>,
+        reply: oneshot::Sender<Result<Option<u64>, commands::Refusal>>,
+    },
+    Run {
+        tab: u64,
+        run: u64,
+        after: Option<LogCursor>,
+        reply: oneshot::Sender<Option<tabs::RunPage>>,
     },
     Scripts(oneshot::Sender<Arc<catalog::Listing>>),
+    LocalScripts(oneshot::Sender<Bytes>),
     Setup {
         command: setups::Command,
         reply: setups::Reply,
@@ -81,14 +89,25 @@ enum Owner {
     Broken(SharedString),
 }
 
-struct Running {
+struct Server {
+    handle: server::Handle,
     serve: watch::Sender<Option<server::Serve>>,
+    catalog: catalog::Catalog,
+    web: Option<Web>,
+    cli: Option<Cli>,
+    _requests: Task<()>,
+}
+
+struct Web {
     reach: Reach,
     route: Option<tailscale::Route>,
     connecting: Option<Task<()>>,
-    catalog: catalog::Catalog,
-    _server: server::Handle,
-    _requests: Task<()>,
+    _acceptor: server::Acceptor,
+}
+
+struct Cli {
+    _acceptor: server::Acceptor,
+    _socket: socket::Bound,
 }
 
 pub(crate) struct Remote {
@@ -96,8 +115,9 @@ pub(crate) struct Remote {
     instance: Arc<str>,
     scripts: PathBuf,
     accounts: PathBuf,
-    running: Option<Running>,
+    server: Option<Server>,
     failure: Option<SharedString>,
+    cli_failure: Option<SharedString>,
     saves: u64,
     unsaved: Option<SharedString>,
 }
@@ -112,8 +132,9 @@ pub(crate) fn init(data: PathBuf, scripts: PathBuf, accounts: PathBuf, cx: &mut 
         instance: hex::encode(random).into(),
         scripts,
         accounts,
-        running: None,
+        server: None,
         failure: None,
+        cli_failure: None,
         saves: 0,
         unsaved: None,
     });
@@ -156,103 +177,172 @@ fn open(data: &std::path::Path) -> io::Result<Option<(Devices, File)>> {
 }
 
 pub(crate) fn sync(cx: &mut App) {
-    let wanted = crate::settings::remote_access(cx);
+    let web = crate::settings::remote_access(cx);
+    let cli = crate::settings::command_line(cx);
     let remote = cx.global_mut::<Remote>();
-    match (wanted, remote.running.is_some()) {
-        (true, false) => start(cx),
-        (false, true) => {
-            remote.running = None;
-            remote.failure = None;
+    if !web {
+        remote.failure = None;
+        if let Some(server) = &mut remote.server
+            && server.web.take().is_some()
+        {
+            server.serve.send_replace(None);
             if let Owner::Ready { devices, .. } = &remote.owner {
                 devices.cancel_grant();
             }
-            cx.remove_global::<tabs::Watching>();
         }
-        (false, false) => remote.failure = None,
-        (true, true) => {}
+    }
+    if !cli {
+        remote.cli_failure = None;
+        if let Some(server) = &mut remote.server {
+            server.cli = None;
+        }
+    }
+    if web && !serving(cx, |server| server.web.is_some()) {
+        start_web(cx);
+    }
+    if cli && !serving(cx, |server| server.cli.is_some()) {
+        start_cli(cx);
+    }
+    if serving(cx, |server| server.web.is_none() && server.cli.is_none()) {
+        cx.global_mut::<Remote>().server = None;
+        cx.remove_global::<tabs::Watching>();
     }
     changed(cx);
+}
+
+fn serving(cx: &App, f: impl FnOnce(&Server) -> bool) -> bool {
+    cx.global::<Remote>().server.as_ref().is_some_and(f)
 }
 
 fn changed(cx: &mut App) {
     cx.update_global::<Remote, _>(|_, _| {});
 }
 
-fn start(cx: &mut App) {
+fn start_server(cx: &mut App) -> Result<(), SharedString> {
     let remote = cx.global_mut::<Remote>();
+    if remote.server.is_some() {
+        return Ok(());
+    }
     let Owner::Ready { devices, .. } = &remote.owner else {
-        return;
-    };
-    let devices = devices.clone();
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
-        .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
-    {
-        Ok(listener) => listener,
-        Err(error) => {
-            tracing::warn!(%error, port = PORT, "couldn't listen for remote access");
-            remote.failure = Some(match error.kind() {
-                io::ErrorKind::AddrInUse => format!("Another app is using port {PORT}.").into(),
-                _ => format!("Couldn’t listen on port {PORT}: {error}").into(),
-            });
-            return;
-        }
+        return Err("Remote access isn’t ready.".into());
     };
     let (requests, received) = async_channel::unbounded();
     let snapshots = watch::Sender::new(Bytes::new());
     let serve = watch::Sender::new(None);
-    let server = match server::spawn(
-        listener,
-        server::Shared {
-            devices,
-            requests,
-            snapshots: snapshots.subscribe(),
-            serve: serve.subscribe(),
-            instance: remote.instance.clone(),
-        },
-    ) {
-        Ok(server) => server,
-        Err(error) => {
-            tracing::error!(%error, "couldn't start the remote access server");
-            remote.failure = Some(format!("Couldn’t start: {error}").into());
-            return;
-        }
-    };
+    let handle = server::spawn(server::Shared {
+        devices: devices.clone(),
+        requests,
+        snapshots: snapshots.subscribe(),
+        serve: serve.subscribe(),
+        instance: remote.instance.clone(),
+    })
+    .map_err(|error| {
+        tracing::error!(%error, "couldn't start the remote access server");
+        SharedString::from(format!("Couldn’t start: {error}"))
+    })?;
     let task = cx.spawn(async move |cx| {
         while let Ok(request) = received.recv().await {
             cx.update(|cx| tabs::handle(request, cx));
         }
     });
     cx.set_global(tabs::Watching::new(snapshots));
-    let remote = cx.global_mut::<Remote>();
-    remote.failure = None;
-    remote.running = Some(Running {
+    cx.global_mut::<Remote>().server = Some(Server {
+        handle,
         serve,
+        catalog: catalog::Catalog::default(),
+        web: None,
+        cli: None,
+        _requests: task,
+    });
+    Ok(())
+}
+
+fn start_web(cx: &mut App) {
+    if !matches!(cx.global::<Remote>().owner, Owner::Ready { .. }) {
+        return;
+    }
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
+        .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+    {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, port = PORT, "couldn't listen for remote access");
+            cx.global_mut::<Remote>().failure = Some(match error.kind() {
+                io::ErrorKind::AddrInUse => format!("Another app is using port {PORT}.").into(),
+                _ => format!("Couldn’t listen on port {PORT}: {error}").into(),
+            });
+            return;
+        }
+    };
+    let started = start_server(cx);
+    let remote = cx.global_mut::<Remote>();
+    remote.failure = started.err();
+    let Some(server) = remote.server.as_mut() else {
+        return;
+    };
+    server.web = Some(Web {
         reach: Reach::Checking,
         route: None,
         connecting: None,
-        catalog: catalog::Catalog::default(),
-        _server: server,
-        _requests: task,
+        _acceptor: server.handle.listen(server::Listener::Web(listener)),
     });
     tracing::info!(port = PORT, "remote access is listening");
     check_tailscale(cx);
 }
 
+fn start_cli(cx: &mut App) {
+    if !matches!(cx.global::<Remote>().owner, Owner::Ready { .. }) {
+        return;
+    }
+    let (listener, bound) = match socket::path().and_then(|path| socket::bind(&path)) {
+        Ok(bound) => bound,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't open the command line socket");
+            cx.global_mut::<Remote>().cli_failure = Some(error.to_string().into());
+            return;
+        }
+    };
+    let started = start_server(cx);
+    let remote = cx.global_mut::<Remote>();
+    remote.cli_failure = started.err();
+    let Some(server) = remote.server.as_mut() else {
+        return;
+    };
+    server.cli = Some(Cli {
+        _acceptor: server.handle.listen(server::Listener::Local(listener)),
+        _socket: bound,
+    });
+    tracing::info!("the command line is listening");
+}
+
+pub(crate) fn command_line_open(cx: &App) -> bool {
+    cx.try_global::<Remote>()
+        .and_then(|remote| remote.server.as_ref())
+        .is_some_and(|server| server.cli.is_some())
+}
+
+fn web(cx: &App) -> Option<&Web> {
+    cx.try_global::<Remote>()?.server.as_ref()?.web.as_ref()
+}
+
+fn web_mut(cx: &mut App) -> Option<&mut Web> {
+    cx.global_mut::<Remote>().server.as_mut()?.web.as_mut()
+}
+
 pub(crate) fn reach(cx: &App) -> Option<Reach> {
-    Some(cx.try_global::<Remote>()?.running.as_ref()?.reach.clone())
+    Some(web(cx)?.reach.clone())
 }
 
 pub(crate) fn check_tailscale(cx: &mut App) {
-    let remote = cx.global_mut::<Remote>();
-    let instance = remote.instance.clone();
-    let Some(running) = remote.running.as_mut() else {
+    let instance = cx.global::<Remote>().instance.clone();
+    let Some(web) = web_mut(cx) else {
         return;
     };
-    running.connecting = None;
+    web.connecting = None;
     stop_serving(Reach::Checking, cx);
     let task = cx.spawn(async move |cx| connect(instance, cx).await);
-    if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
-        running.connecting = Some(task);
+    if let Some(web) = web_mut(cx) {
+        web.connecting = Some(task);
     }
 }
 
@@ -273,9 +363,12 @@ async fn connect(instance: Arc<str>, cx: &mut AsyncApp) {
     let exited = match cli.serve(LOOPBACK) {
         Ok((route, exited)) => {
             cx.update(|cx| {
-                if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
-                    running.route = Some(route);
-                    running.serve.send_replace(Some(server::Serve {
+                let Some(server) = cx.global_mut::<Remote>().server.as_mut() else {
+                    return;
+                };
+                if let Some(web) = server.web.as_mut() {
+                    web.route = Some(route);
+                    server.serve.send_replace(Some(server::Serve {
                         host,
                         origin: origin.clone(),
                         verified: false,
@@ -305,16 +398,18 @@ async fn connect(instance: Arc<str>, cx: &mut AsyncApp) {
         return cx.update(|cx| fail(problem, cx));
     }
     cx.update(|cx| {
-        let remote = cx.global_mut::<Remote>();
-        let Some(running) = remote.running.as_mut() else {
+        let Some(server) = cx.global_mut::<Remote>().server.as_mut() else {
             return;
         };
-        running.serve.send_modify(|serve| {
+        let Some(web) = server.web.as_mut() else {
+            return;
+        };
+        server.serve.send_modify(|serve| {
             if let Some(serve) = serve {
                 serve.verified = true;
             }
         });
-        running.reach = Reach::Connected(origin.clone().into());
+        web.reach = Reach::Connected(origin.clone().into());
         tracing::info!(%origin, "remote access is reachable through Tailscale");
         if let Some(devices) = devices(cx)
             && devices.revoke_origins_except(&[LOOPBACK, &origin])
@@ -347,10 +442,12 @@ fn stop_serving(reach: Reach, cx: &mut App) {
     if let Some(devices) = devices(cx) {
         devices.cancel_grant_except(LOOPBACK);
     }
-    if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
-        running.route = None;
-        running.serve.send_replace(None);
-        running.reach = reach;
+    if let Some(server) = cx.global_mut::<Remote>().server.as_mut()
+        && let Some(web) = server.web.as_mut()
+    {
+        web.route = None;
+        server.serve.send_replace(None);
+        web.reach = reach;
     }
 }
 
@@ -358,15 +455,30 @@ pub(crate) fn status(cx: &App) -> Status {
     let Some(remote) = cx.try_global::<Remote>() else {
         return Status::Off;
     };
-    match (&remote.owner, &remote.failure, &remote.running) {
-        (Owner::Loading, _, _) => Status::Loading,
-        (Owner::Elsewhere, _, _) => {
-            Status::Failed("Another copy of Mira is running with remote access.".into())
+    let web = remote
+        .server
+        .as_ref()
+        .is_some_and(|server| server.web.is_some());
+    remote.status(&remote.failure, web)
+}
+
+pub(crate) fn command_line_status(cx: &App) -> Status {
+    let Some(remote) = cx.try_global::<Remote>() else {
+        return Status::Off;
+    };
+    remote.status(&remote.cli_failure, command_line_open(cx))
+}
+
+impl Remote {
+    fn status(&self, failure: &Option<SharedString>, on: bool) -> Status {
+        match (&self.owner, failure) {
+            (Owner::Loading, _) => Status::Loading,
+            (Owner::Elsewhere, _) => Status::Failed("Another copy of Mira is open.".into()),
+            (Owner::Broken(problem), _) => Status::Failed(problem.clone()),
+            (Owner::Ready { .. }, Some(failure)) => Status::Failed(failure.clone()),
+            (Owner::Ready { .. }, None) if on => Status::On,
+            (Owner::Ready { .. }, None) => Status::Off,
         }
-        (Owner::Broken(problem), _, _) => Status::Failed(problem.clone()),
-        (Owner::Ready { .. }, Some(failure), _) => Status::Failed(failure.clone()),
-        (Owner::Ready { .. }, None, Some(_)) => Status::On,
-        (Owner::Ready { .. }, None, None) => Status::Off,
     }
 }
 
@@ -394,7 +506,7 @@ impl Invite {
 }
 
 pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
-    let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
+    let origin: SharedString = match &web(cx)?.reach {
         Reach::Connected(origin) => origin.clone(),
         Reach::Checking | Reach::Failed { .. } => LOOPBACK.into(),
     };
@@ -402,7 +514,7 @@ pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
 }
 
 pub(crate) fn invite_here(role: Role, cx: &App) -> Option<Invite> {
-    cx.try_global::<Remote>()?.running.as_ref()?;
+    web(cx)?;
     invite_on(LOOPBACK.into(), role, cx)
 }
 
@@ -416,14 +528,11 @@ fn invite_on(origin: SharedString, role: Role, cx: &App) -> Option<Invite> {
 }
 
 pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
-    let Some(running) = cx
-        .try_global::<Remote>()
-        .and_then(|remote| remote.running.as_ref())
-    else {
+    let Some(web) = web(cx) else {
         return false;
     };
     let served = invite.origin == LOOPBACK
-        || matches!(&running.reach, Reach::Connected(origin) if *origin == invite.origin);
+        || matches!(&web.reach, Reach::Connected(origin) if *origin == invite.origin);
     served && devices(cx).is_some_and(|devices| devices.awaits(&invite.grant))
 }
 
@@ -485,30 +594,32 @@ pub(crate) fn fake(
             .redeem(&grant, origin, (*label).to_owned(), used)
             .unwrap();
     }
-    let running = reach.map(|reach| {
+    let server = reach.map(|reach| {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let snapshots = watch::Sender::new(Bytes::new());
         let (requests, _) = async_channel::unbounded();
         cx.set_global(tabs::Watching::new(snapshots.clone()));
         let serve = watch::Sender::new(None);
-        Running {
-            _server: server::spawn(
-                listener,
-                server::Shared {
-                    devices: devices.clone(),
-                    requests,
-                    snapshots: snapshots.subscribe(),
-                    serve: serve.subscribe(),
-                    instance: "test".into(),
-                },
-            )
-            .unwrap(),
+        let handle = server::spawn(server::Shared {
+            devices: devices.clone(),
+            requests,
+            snapshots: snapshots.subscribe(),
+            serve: serve.subscribe(),
+            instance: "test".into(),
+        })
+        .unwrap();
+        Server {
+            web: Some(Web {
+                reach,
+                route: None,
+                connecting: None,
+                _acceptor: handle.listen(server::Listener::Web(listener)),
+            }),
+            handle,
             serve,
-            reach,
-            route: None,
-            connecting: None,
             catalog: catalog::Catalog::default(),
+            cli: None,
             _requests: Task::ready(()),
         }
     });
@@ -521,11 +632,28 @@ pub(crate) fn fake(
         instance: "test".into(),
         scripts: folder.join("scripts"),
         accounts: folder.join("accounts.json"),
-        running,
+        server,
         failure: None,
+        cli_failure: None,
         saves: 0,
         unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
+}
+
+#[cfg(test)]
+pub(crate) fn fake_command_line(cx: &mut App) -> PathBuf {
+    let mut random = [0; 4];
+    getrandom::getrandom(&mut random).unwrap();
+    let folder = std::env::temp_dir().join(format!("mira-{}", hex::encode(random)));
+    let path = folder.join("cli.sock");
+    let (listener, bound) = socket::bind(&path).unwrap();
+    start_server(cx).unwrap();
+    let server = cx.global_mut::<Remote>().server.as_mut().unwrap();
+    server.cli = Some(Cli {
+        _acceptor: server.handle.listen(server::Listener::Local(listener)),
+        _socket: bound,
+    });
+    path
 }
 
 #[cfg(test)]
@@ -592,11 +720,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_command_line_and_the_dashboard_turn_off_on_their_own(cx: &mut gpui::TestAppContext) {
+        for (settings, web, cli) in [
+            (r#"{"remoteAccess":true}"#, Status::On, false),
+            (r#"{"commandLine":true}"#, Status::Off, true),
+        ] {
+            let folder = crate::storyboard::scratch("remote-turn-off-alone");
+            std::fs::write(folder.join("settings.json"), settings).unwrap();
+            cx.update(|cx| {
+                mira_ui::init(cx);
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                fake(&folder, &[], Some(Reach::Checking), None, cx);
+                let socket = fake_command_line(cx);
+                sync(cx);
+                assert_eq!(status(cx), web, "{settings}");
+                assert_eq!(command_line_open(cx), cli, "{settings}");
+                assert_eq!(socket.exists(), cli, "{settings}");
+                assert!(cx.has_global::<tabs::Watching>());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn a_tailscale_link_stops_working_when_its_route_stops(cx: &mut gpui::TestAppContext) {
         let folder = crate::storyboard::scratch("remote-route-stopped");
         let origin = "https://studio.example.ts.net:8443";
         let reach = |reach: Reach, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| cx.global_mut::<Remote>().running.as_mut().unwrap().reach = reach);
+            cx.update(|cx| web_mut(cx).unwrap().reach = reach);
         };
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
