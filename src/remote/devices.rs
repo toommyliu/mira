@@ -15,7 +15,7 @@ use crate::data_file;
 
 const DAY: u64 = 24 * 60 * 60;
 pub(super) const LIFETIME: u64 = 30 * DAY;
-const GRANT_LIFETIME: u64 = 5 * 60;
+pub(super) const GRANT_LIFETIME: u64 = 5 * 60;
 
 pub(crate) fn now() -> u64 {
     SystemTime::now()

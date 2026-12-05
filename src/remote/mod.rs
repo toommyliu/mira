@@ -15,7 +15,7 @@ use std::{
     os::fd::AsRawFd as _,
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, SharedString, Task};
@@ -421,6 +421,7 @@ pub(crate) struct Invite {
     pub(crate) link: SharedString,
     origin: SharedString,
     grant: String,
+    expires: Instant,
 }
 
 impl Invite {
@@ -444,10 +445,17 @@ pub(crate) fn invite_here(role: Role, cx: &App) -> Option<Invite> {
 
 fn invite_on(origin: SharedString, role: Role, cx: &App) -> Option<Invite> {
     let grant = devices(cx)?.grant(&origin, role, now());
+    let lifetime = Duration::from_secs(devices::GRANT_LIFETIME);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(lifetime).await;
+        cx.update(changed);
+    })
+    .detach();
     Some(Invite {
         link: format!("{origin}/pair#{grant}").into(),
         origin,
         grant,
+        expires: cx.background_executor().now() + lifetime,
     })
 }
 
@@ -460,7 +468,9 @@ pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
     };
     let served = invite.origin == LOOPBACK
         || matches!(&running.reach, Reach::Connected(origin) if *origin == invite.origin);
-    served && devices(cx).is_some_and(|devices| devices.awaits(&invite.grant))
+    served
+        && cx.background_executor().now() < invite.expires
+        && devices(cx).is_some_and(|devices| devices.awaits(&invite.grant))
 }
 
 pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
@@ -587,7 +597,7 @@ pub(crate) fn published(cx: &App) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
+    use std::{cell::Cell, fs::Permissions, os::unix::fs::PermissionsExt as _, rc::Rc};
 
     use super::*;
 
@@ -647,6 +657,30 @@ mod tests {
         let local = cx.update(|cx| invite(Role::View, cx)).unwrap();
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         assert!(cx.update(|cx| waiting(&local, cx)));
+    }
+
+    #[gpui::test]
+    fn a_pairing_link_stops_waiting_when_it_expires_and_not_when_the_link_it_replaced_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = crate::storyboard::scratch("remote-link-expires");
+        cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+
+        cx.update(|cx| invite(Role::View, cx)).unwrap();
+        cx.executor().advance_clock(minutes(4));
+        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        let shown = Rc::new(Cell::new(true));
+        let _settings = cx.update(|cx| {
+            let shown = shown.clone();
+            cx.observe_global::<Remote>(move |cx| shown.set(waiting(&link, cx)))
+        });
+
+        cx.executor().advance_clock(minutes(1));
+        assert!(shown.get());
+
+        cx.executor().advance_clock(minutes(4));
+        assert!(!shown.get());
     }
 
     #[gpui::test]
