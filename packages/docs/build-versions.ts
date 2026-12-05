@@ -20,6 +20,7 @@ export type Target = Version & { readonly ref: string | null };
 const docs = fileURLToPath(new URL(".", import.meta.url));
 const root = join(docs, "..", "..");
 const stableTag = /^v\d+\.\d+\.\d+$/;
+const changelog = "src/content/docs/changelog.md";
 const inputs = [
   "package.json",
   "packages/docs/src/content",
@@ -80,6 +81,7 @@ async function checkout(ref: string, scratch: string): Promise<string> {
     join(docs, "reference.tsconfig.json"),
     join(dir, "packages", "docs", "reference.tsconfig.json"),
   );
+  await cp(join(docs, changelog), join(dir, "packages", "docs", changelog));
   await symlink(
     join(root, "packages", "mira", "node_modules"),
     join(dir, "packages", "mira", "node_modules"),
@@ -107,7 +109,12 @@ async function buildAll(
         env: { ...process.env, [BUILD_ENV]: JSON.stringify(build) },
         stdio: ["ignore", "inherit", "inherit"],
       });
-      await cp(out, join(dist, target.base), { recursive: true });
+      const assets = join(out, "_astro");
+      await cp(assets, join(dist, "_astro"), { recursive: true });
+      await cp(out, join(dist, target.base), {
+        recursive: true,
+        filter: (path) => path !== assets,
+      });
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

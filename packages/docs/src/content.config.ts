@@ -16,6 +16,7 @@ export const collections = {
       title: z.string(),
       description: z.string().optional(),
       order: z.number().default(0),
+      contentsDepth: z.union([z.literal(2), z.literal(3)]).default(3),
     }),
   }),
 };
