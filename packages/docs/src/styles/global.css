@@ -614,6 +614,21 @@ main:focus {
   background: rgb(0 0 0 / 0.4);
 }
 
+.drawer-site:not(:last-child) {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--sidebar-border);
+}
+
+.drawer-site a {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.drawer-site a:hover,
+.drawer-site a[aria-current] {
+  color: var(--foreground);
+}
+
 .prose {
   max-width: 760px;
   margin-inline: auto;
@@ -1762,10 +1777,6 @@ kbd {
 }
 
 @media (max-width: 840px) {
-  .bar:not(:has(.menu-button)) .site {
-    display: flex;
-  }
-
   .landing h1 {
     font-size: 32px;
     line-height: 40px;

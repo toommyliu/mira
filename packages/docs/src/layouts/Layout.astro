@@ -28,6 +28,11 @@ const currentArea = area(current);
 const sections = currentArea === null ? [] : await navigation(currentArea);
 const docsHome = await home("docs");
 const changelog = url("/changelog/");
+const siteLinks = [
+  { label: "Docs", href: docsHome, current: currentArea === "docs" },
+  { label: "Reference", href: url("/reference/"), current: currentArea === "reference" },
+  { label: "Changelog", href: changelog, current: current === changelog },
+];
 const route = (await routes()).find((candidate) => candidate.href === current);
 const {
   title,
@@ -90,23 +95,19 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="bar">
-      {
-        currentArea !== null && (
-          <button class="icon-button menu-button" type="button" aria-label="Open navigation" data-open-nav>
-            <Fragment set:html={Menu} />
-          </button>
-        )
-      }
+      <button class="icon-button menu-button" type="button" aria-label="Open navigation" data-open-nav>
+        <Fragment set:html={Menu} />
+      </button>
       <a class="brand" href={url("/")}>
         <img src={icon.src} alt="" width="20" height="20" />
         <span>Mira</span>
       </a>
       <nav class="site" aria-label="Site">
-        <a href={docsHome} aria-current={currentArea === "docs" ? "true" : undefined}>Docs</a>
-        <a href={url("/reference/")} aria-current={currentArea === "reference" ? "true" : undefined}>
-          Reference
-        </a>
-        <a href={changelog} aria-current={current === changelog ? "true" : undefined}>Changelog</a>
+        {
+          siteLinks.map((link) => (
+            <a href={link.href} aria-current={link.current ? "true" : undefined}>{link.label}</a>
+          ))
+        }
       </nav>
       <div class="bar-end">
         {
@@ -260,13 +261,20 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
       <ul id="search-results" role="listbox" aria-label="Results"></ul>
       <p class="search-empty" hidden>No results</p>
     </dialog>
-    {
-      currentArea !== null && (
-        <dialog class="drawer" aria-label="Navigation">
-          <Nav sections={sections} current={current} />
-        </dialog>
-      )
-    }
+    <dialog class="drawer" aria-label="Navigation">
+      <nav class="nav drawer-site" aria-label="Site">
+        <ul>
+          {
+            siteLinks.map((link) => (
+              <li>
+                <a href={link.href} aria-current={link.current ? "true" : undefined}>{link.label}</a>
+              </li>
+            ))
+          }
+        </ul>
+      </nav>
+      {sections.length > 0 && <Nav sections={sections} current={current} />}
+    </dialog>
     <script is:inline set:html={page} />
     <script>
       import "../scripts/chrome.ts";
