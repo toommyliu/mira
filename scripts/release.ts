@@ -13,6 +13,7 @@ export type Repository = { readonly owner: string; readonly name: string };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
+const changelogPath = join(root, "packages/docs/src/content/docs/changelog.md");
 const usage = `Usage:
   pnpm release changes
   pnpm release publish <version> --notes <file> [--dry-run]
@@ -137,6 +138,30 @@ export function changelog(changes: readonly Change[]): string {
     "</details>",
     "",
   ].join("\n");
+}
+
+export function withRelease(
+  changelog: string,
+  release: {
+    readonly slug: string;
+    readonly version: string;
+    readonly date: Date;
+    readonly notes: string;
+  },
+): string {
+  const day = release.date.toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
+  const link = `https://github.com/${release.slug}/releases/tag/v${release.version}`;
+  const entry = [
+    `## ${release.version}`,
+    "",
+    `${day} · [GitHub release](${link})`,
+    "",
+    release.notes.trim().replace(/^### .+$/gm, "$&\n"),
+    "",
+  ].join("\n");
+  const at = changelog.search(/^## /m);
+  if (at === -1) return `${changelog.trimEnd()}\n\n${entry}`;
+  return `${changelog.slice(0, at)}${entry}\n${changelog.slice(at)}`;
 }
 
 export type Plan = "bump" | "resume";
@@ -331,10 +356,8 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   if (process.env["GITHUB_ACTIONS"] !== "true") {
     throw new Error("Releases run in the Release workflow. Start one with pnpm release publish");
   }
-  const { manifest, slug, remote, branch, tip, version, step, existing, body } = await prepare(
-    versionText,
-    notesPath,
-  );
+  const { manifest, slug, remote, branch, tip, version, step, existing, notes, body } =
+    await prepare(versionText, notesPath);
   if (run("git", ["rev-parse", "HEAD"]).trim() !== tip) {
     throw new Error(`HEAD isn't the tip of ${remote}/${branch}`);
   }
@@ -343,6 +366,9 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   }
   if (step === "bump") {
     await writeFile(manifestPath, withVersion(manifest, formatVersion(version)));
+    const release = { slug, version: formatVersion(version), date: new Date(), notes };
+    await writeFile(changelogPath, withRelease(await readFile(changelogPath, "utf8"), release));
+    run("pnpm", ["exec", "oxfmt", changelogPath]);
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
     run("git", [
       "commit",
@@ -352,6 +378,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
       "--",
       "Cargo.toml",
       "Cargo.lock",
+      changelogPath,
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();

@@ -27,6 +27,7 @@ const current = Astro.url.pathname.endsWith("/") ? Astro.url.pathname : `${Astro
 const currentArea = area(current);
 const sections = currentArea === null ? [] : await navigation(currentArea);
 const docsHome = await home("docs");
+const changelog = url("/changelog/");
 const route = (await routes()).find((candidate) => candidate.href === current);
 const {
   title,
@@ -105,6 +106,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
         <a href={url("/reference/")} aria-current={currentArea === "reference" ? "true" : undefined}>
           Reference
         </a>
+        <a href={changelog} aria-current={current === changelog ? "true" : undefined}>Changelog</a>
       </nav>
       <div class="bar-end">
         {

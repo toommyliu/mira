@@ -1629,6 +1629,12 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
 }
 
+@media (min-width: 1201px) {
+  .frame.bare:has(> .contents) {
+    grid-template-columns: minmax(0, 1fr) var(--contents);
+  }
+}
+
 .landing {
   max-width: 1040px;
   margin-inline: auto;
