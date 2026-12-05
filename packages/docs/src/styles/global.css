@@ -611,12 +611,28 @@ main:focus {
 }
 
 .drawer::backdrop {
-  background: rgb(0 0 0 / 0.4);
+  background: color-mix(in srgb, var(--frame) 70%, transparent);
+}
+
+.drawer-site:not(:last-child) {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--sidebar-border);
+}
+
+.drawer-site a {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.drawer-site a:hover,
+.drawer-site a[aria-current] {
+  color: var(--foreground);
 }
 
 .prose {
   max-width: 760px;
   margin-inline: auto;
+  overflow-wrap: break-word;
 }
 
 .prose h1 {
@@ -1168,7 +1184,7 @@ code.type {
 .hover-card {
   position: fixed;
   z-index: 30;
-  max-width: min(560px, calc(100vw - 16px));
+  max-width: min(560px, calc(100% - 16px));
   max-height: min(360px, 60vh);
   overflow: hidden;
   border-radius: var(--radius-panel);
@@ -1762,10 +1778,6 @@ kbd {
 }
 
 @media (max-width: 840px) {
-  .bar:not(:has(.menu-button)) .site {
-    display: flex;
-  }
-
   .landing h1 {
     font-size: 32px;
     line-height: 40px;

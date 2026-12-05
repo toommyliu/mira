@@ -51,11 +51,14 @@ function open(link: HTMLElement, entrance: boolean) {
   card.hidden = false;
   card.classList.remove("entering");
   const box = link.getBoundingClientRect();
+  // The card shrinks to the room right of its left edge, so measure it from the viewport's edge.
+  card.style.left = "0px";
   const size = card.getBoundingClientRect();
-  const below = box.bottom + OFFSET + size.height <= window.innerHeight - MARGIN;
+  const view = document.documentElement;
+  const below = box.bottom + OFFSET + size.height <= view.clientHeight - MARGIN;
   card.dataset.side = below ? "bottom" : "top";
   card.style.top = `${below ? box.bottom + OFFSET : Math.max(MARGIN, box.top - OFFSET - size.height)}px`;
-  card.style.left = `${Math.max(MARGIN, Math.min(box.left - ALIGN, window.innerWidth - MARGIN - size.width))}px`;
+  card.style.left = `${Math.max(MARGIN, Math.min(box.left - ALIGN, view.clientWidth - MARGIN - size.width))}px`;
   if (entrance) {
     void card.offsetWidth;
     card.classList.add("entering");
