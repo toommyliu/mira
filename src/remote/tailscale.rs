@@ -55,7 +55,7 @@ impl Problem {
                 "Install Tailscale to open the dashboard on your other devices.".into()
             }
             Problem::NotRunning => "Tailscale isn’t running or is signed out.".into(),
-            Problem::NoHttps => "Turn on MagicDNS and HTTPS certificates for your tailnet. Certificates list this Mac’s Tailscale name in public logs.".into(),
+            Problem::NoHttps => "Turn on MagicDNS and HTTPS certificates for your tailnet.".into(),
             Problem::PortTaken => format!("Another Tailscale Serve route uses port {PORT}."),
             Problem::Funnel => format!(
                 "Funnel is on for port {PORT}. Turn it off to open the dashboard through Tailscale."
