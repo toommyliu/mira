@@ -7,7 +7,7 @@ import mdx from "@astrojs/mdx";
 import { satteri } from "@astrojs/markdown-satteri";
 import { defineConfig } from "astro/config";
 
-import { features, highlightPlugin, versionedLinksPlugin } from "./src/markdown.ts";
+import { features, highlightPlugin, linksPlugin } from "./src/markdown.ts";
 import { base, releases, source } from "./src/version.ts";
 
 const sources = [join(source, "packages", "mira", "src"), join(source, "script-packages")];
@@ -31,7 +31,7 @@ export default defineConfig({
   server: { allowedHosts: [".ts.net"] },
   markdown: {
     syntaxHighlight: false,
-    processor: satteri({ hastPlugins: [highlightPlugin, versionedLinksPlugin], features }),
+    processor: satteri({ hastPlugins: [highlightPlugin, linksPlugin], features }),
   },
   integrations: [mdx()],
   vite: {

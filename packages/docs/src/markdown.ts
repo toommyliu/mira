@@ -1,6 +1,6 @@
 import { createSatteriMarkdownProcessor, satteriHighlightPlugin } from "@astrojs/markdown-satteri";
 import { codeToTokens, isSupportedLanguage } from "@pierre/highlights";
-import { codeActions as actions, svgAttributes } from "./icons.ts";
+import { codeActions as actions, icon, svgAttributes } from "./icons.ts";
 import { url } from "./version.ts";
 
 type Highlight = Parameters<typeof satteriHighlightPlugin>[0];
@@ -87,14 +87,27 @@ export const highlight: Highlight = async (code, lang) => ({
 
 export const highlightPlugin = satteriHighlightPlugin(highlight, []);
 
-export const versionedLinksPlugin: HastPlugin = {
-  name: "versioned-links",
+const externalIcon: Content = {
+  type: "element",
+  tagName: "svg",
+  properties: { ...svgAttributes, className: ["external"] },
+  children: icon("arrow-up-right").map(({ tag, attributes }): Content => ({
+    type: "element",
+    tagName: tag,
+    properties: { ...attributes },
+    children: [],
+  })),
+};
+
+export const linksPlugin: HastPlugin = {
+  name: "links",
   element: {
     filter: ["a"],
     visit(node, ctx) {
       const href = node.properties?.["href"];
-      if (typeof href === "string" && href.startsWith("/"))
-        ctx.setProperty(node, "href", url(href));
+      if (typeof href !== "string") return;
+      if (href.startsWith("/")) ctx.setProperty(node, "href", url(href));
+      else if (/^https?:\/\//.test(href)) ctx.appendChild(node, externalIcon);
     },
   },
 };

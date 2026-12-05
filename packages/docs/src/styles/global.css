@@ -673,6 +673,14 @@ main:focus {
   text-decoration-color: currentColor;
 }
 
+.prose a > .external {
+  display: inline;
+  width: 0.85em;
+  height: 0.85em;
+  margin-left: 1px;
+  vertical-align: -0.05em;
+}
+
 .prose :not(pre, .shape-row dt) > code:not(.type) {
   padding: 1px 5px;
   border-radius: var(--radius-tag);
