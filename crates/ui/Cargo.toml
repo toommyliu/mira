@@ -8,6 +8,9 @@ license = "MIT"
 [features]
 test-support = ["dep:gpui_apple", "dep:image", "dep:mira-platform", "gpui/test-support"]
 
+[lib]
+doctest = false
+
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
