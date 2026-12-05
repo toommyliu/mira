@@ -85,6 +85,24 @@ export function remoteFor(remotes: string, repository: Repository): string {
 
 const sections = ["New", "Bugfixes and improvements"];
 const longest = 120;
+const wording: readonly (readonly [RegExp, string])[] = [
+  [/\bMira\b/, "Leave out the app's name"],
+  [/\byou(r|rs)?\b/i, 'Say what changed without "you"'],
+];
+const guide = `
+Write the notes to a file, then check them:
+  pnpm release publish <version> --notes <file> --dry-run
+
+### New
+- **Name of a feature that needs setup.** The shortest path to it, using the labels in the app.
+- Scripts can <what a script-only feature lets them do>.
+
+### Bugfixes and improvements
+- One sentence on what a player or script author notices, most noticed first.
+
+Merge commits that make one change into one note. Say what changed for the player, never how:
+Ruffle updates and perf work become a line like "Ruffle is updated for better performance."
+Leave out a section with nothing in it.`;
 
 export function checkNotes(notes: string): string {
   const lines = notes
@@ -115,6 +133,9 @@ export function checkNotes(notes: string): string {
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
+    for (const [pattern, problem] of wording) {
+      if (pattern.test(line)) throw new Error(`${problem}: ${line}`);
+    }
     out.push(line);
     items++;
   }
@@ -307,6 +328,7 @@ async function changes(): Promise<void> {
     console.log(`\n${change.sha.slice(0, 8)} ${change.subject}`);
     if (change.body) console.log(change.body.replace(/^/gm, "  "));
   }
+  console.log(guide);
 }
 
 async function prepare(versionText: string, notesPath: string) {

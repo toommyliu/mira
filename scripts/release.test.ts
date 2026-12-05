@@ -110,6 +110,13 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   assert.throws(() => checkNotes("### New\n- **Sidebar updates.** Click to download"));
   assert.throws(() => checkNotes(`### New\n- ${"a".repeat(117)}.`));
   assert.equal(checkNotes(`### New\n- ${"a".repeat(116)}.`).split("\n")[1]?.length, 119);
+  assert.throws(() => checkNotes("### New\n- Mira opens faster."), /app's name/);
+  assert.throws(
+    () => checkNotes("### New\n- The picker keeps the hue when you pick white."),
+    /you/,
+  );
+  assert.throws(() => checkNotes("### New\n- Your scripts start faster."), /you/);
+  assert.equal(checkNotes("### New\n- Admiral skins load."), "### New\n- Admiral skins load.");
 });
 
 test("a release adds its notes above the previous one in the docs changelog", () => {
