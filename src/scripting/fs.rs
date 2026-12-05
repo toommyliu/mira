@@ -329,6 +329,18 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
         Err(error) if missing(&error) => target,
         Err(error) => return Err(Failure::io("write", path, &error)),
     };
+    let kept = match fs::metadata(&target) {
+        Ok(replaced) if replaced.is_file() && replaced.permissions().readonly() => {
+            return Err(Failure::new(
+                Reason::Denied,
+                "write",
+                path,
+                "the file is read-only",
+            ));
+        }
+        Ok(replaced) if replaced.is_file() => Some(replaced.permissions()),
+        _ => None,
+    };
     let folder = target.parent().unwrap_or(root);
     let temporary = folder.join(format!(
         "{TEMPORARY_PREFIX}{}-{}{TEMPORARY_SUFFIX}",
@@ -337,6 +349,7 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
     ));
     let written = fs::create_dir_all(folder)
         .and_then(|()| fs::write(&temporary, text))
+        .and_then(|()| kept.map_or(Ok(()), |kept| fs::set_permissions(&temporary, kept)))
         .and_then(|()| fs::rename(&temporary, &target));
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -447,7 +460,11 @@ fn holds_only_finder_metadata(folder: &Path) -> bool {
 mod tests {
     use std::{
         ffi::CString,
-        os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _},
+        fs::Permissions,
+        os::unix::{
+            ffi::OsStrExt as _,
+            fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
+        },
         sync::mpsc,
         thread,
         time::{Instant, SystemTime},
@@ -558,8 +575,11 @@ mod tests {
         assert_eq!(folder.value(Request::List { path: None }), json!([]));
 
         folder.value(write("farm/save.json", "{\"runs\":1}"));
+        let saved = folder.data().join("farm/save.json");
+        fs::set_permissions(&saved, Permissions::from_mode(0o600)).unwrap();
         folder.value(write("farm/save.json", "{\"runs\":2}"));
         assert_eq!(folder.value(read("farm/save.json")), "{\"runs\":2}");
+        assert_eq!(fs::metadata(&saved).unwrap().mode() & 0o777, 0o600);
 
         folder.value(append("farm/logs/today.txt", "one\n"));
         folder.value(append("farm/logs/today.txt", "två\n"));
@@ -709,6 +729,13 @@ mod tests {
             folder.reason(append("farm/save.json/inner", "x")),
             "notFolder"
         );
+
+        let locked = folder.data().join("farm/locked.txt");
+        fs::write(&locked, "keep").unwrap();
+        fs::set_permissions(&locked, Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(folder.reason(write("farm/locked.txt", "x")), "denied");
+        assert_eq!(folder.reason(append("farm/locked.txt", "x")), "denied");
+        assert_eq!(folder.value(read("farm/locked.txt")), "keep");
 
         fs::write(
             folder.data().join("farm/latin1.txt"),
