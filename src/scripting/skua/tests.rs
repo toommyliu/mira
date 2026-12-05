@@ -1,4 +1,14 @@
-use std::{cell::RefCell, os::unix::net::UnixStream, path::PathBuf, rc::Rc, sync::mpsc, thread};
+use std::{
+    cell::RefCell,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
 use super::{worker::read, worker::write, *};
 use crate::scripting::calls::RunId;
@@ -183,11 +193,18 @@ fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
     let worker = Worker::connected(ours);
     let mut harness = harness(worker.clone(), Duration::from_millis(50));
     harness.session.log = Box::new(|_, _| thread::sleep(Duration::from_millis(1)));
-    let fake = thread::spawn(move || {
-        let _start = next(&mut theirs);
-        let started = Instant::now();
-        let log = json!({ "type": "log", "run": 7, "level": "info", "text": "still going" });
-        while started.elapsed() < Duration::from_secs(5) && write(&mut theirs, &log).is_ok() {}
+    let ended = Arc::new(AtomicBool::new(false));
+    let fake = thread::spawn({
+        let ended = ended.clone();
+        move || {
+            let _start = next(&mut theirs);
+            let started = Instant::now();
+            let log = json!({ "type": "log", "run": 7, "level": "info", "text": "still going" });
+            while !ended.load(Ordering::SeqCst)
+                && started.elapsed() < Duration::from_secs(5)
+                && write(&mut theirs, &log).is_ok()
+            {}
+        }
     });
     let clock = Clock::new();
     let inbox = harness.inbox.clone();
@@ -208,6 +225,7 @@ fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
     });
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(outcome, Outcome::Stopped);
+    ended.store(true, Ordering::SeqCst);
     fake.join().unwrap();
     let (other, _) = mpsc::channel();
     assert!(!worker.admit(RunId(8), &other));
