@@ -907,18 +907,6 @@ fn remote_access_section(
                         .on_click(|_, _, cx| cx.open_url(TAILSCALE_DNS)),
                 )
             })
-            .when(reach != remote::Reach::Off, |row| {
-                row.child(
-                    Button::new("tailscale-check", "Check again")
-                        .size(Size::Small)
-                        .disabled(reach == remote::Reach::Checking)
-                        .on_click(|_, _, cx| {
-                            if tailscale(cx) {
-                                remote::check_tailscale(cx);
-                            }
-                        }),
-                )
-            })
             .child(
                 Switch::new("tailscale", "Tailscale", tailscale(cx))
                     .hide_label()

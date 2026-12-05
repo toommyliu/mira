@@ -344,4 +344,4 @@ async fn probe(name: &str, instance: &str) -> Result<(), Problem> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

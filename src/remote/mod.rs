@@ -15,6 +15,7 @@ use std::{
     os::fd::AsRawFd as _,
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, SharedString, Task};
@@ -31,6 +32,7 @@ use crate::ruffle_view::{LogCursor, LogPage};
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
 const API: u32 = 1;
+const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
     Paired,
@@ -174,7 +176,7 @@ pub(crate) fn sync(cx: &mut App) {
     }
     let serving = reach(cx).map(|reach| reach != Reach::Off);
     match (crate::settings::tailscale(cx), serving) {
-        (true, Some(false)) => check_tailscale(cx),
+        (true, Some(false)) => keep_serving(tailscale::Cli::find, cx),
         (false, Some(true)) => {
             if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
                 running.connecting = None;
@@ -253,25 +255,35 @@ pub(crate) fn reach(cx: &App) -> Option<Reach> {
     Some(cx.try_global::<Remote>()?.running.as_ref()?.reach.clone())
 }
 
-pub(crate) fn check_tailscale(cx: &mut App) {
+fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'static, cx: &mut App) {
     let remote = cx.global_mut::<Remote>();
     let instance = remote.instance.clone();
     let Some(running) = remote.running.as_mut() else {
         return;
     };
-    running.connecting = None;
-    stop_serving(Reach::Checking, cx);
+    running.reach = Reach::Checking;
     let (stop, stopped) = watch::channel(());
-    let task = cx.spawn(async move |cx| connect(instance, stopped, cx).await);
+    let task = cx.spawn(async move |cx| {
+        loop {
+            let problem = connect(find.clone(), instance.clone(), stopped.clone(), cx).await;
+            cx.update(|cx| fail(problem, cx));
+            cx.background_executor().timer(RETRY).await;
+        }
+    });
     if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
         running.connecting = Some((stop, task));
     }
 }
 
-async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut AsyncApp) {
+async fn connect(
+    find: impl FnOnce() -> Option<tailscale::Cli> + Send + 'static,
+    instance: Arc<str>,
+    mut stopped: watch::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Problem {
     let found = cx
         .background_spawn(async move {
-            let cli = tailscale::Cli::find().ok_or(Problem::Missing)?;
+            let cli = find().ok_or(Problem::Missing)?;
             let name = block_on(async {
                 tokio::select! {
                     biased;
@@ -284,7 +296,7 @@ async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut 
         .await;
     let (cli, name) = match found {
         Ok(found) => found,
-        Err(problem) => return cx.update(|cx| fail(problem, cx)),
+        Err(problem) => return problem,
     };
     let host = format!("{name}:{}", tailscale::PORT);
     let origin = format!("https://{host}");
@@ -303,8 +315,7 @@ async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut 
             exited
         }
         Err(error) => {
-            let problem = Problem::Failed(format!("Couldn’t start Tailscale Serve: {error}"));
-            return cx.update(|cx| fail(problem, cx));
+            return Problem::Failed(format!("Couldn’t start Tailscale Serve: {error}"));
         }
     };
     let verified = {
@@ -320,7 +331,7 @@ async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut 
         .await
     };
     if let Err(problem) = verified {
-        return cx.update(|cx| fail(problem, cx));
+        return problem;
     }
     cx.update(|cx| {
         let remote = cx.global_mut::<Remote>();
@@ -340,8 +351,7 @@ async fn connect(instance: Arc<str>, mut stopped: watch::Receiver<()>, cx: &mut 
             save(devices, cx);
         }
     });
-    let said = exited.recv().await.unwrap_or_default();
-    cx.update(|cx| fail(Problem::Stopped(said), cx));
+    Problem::Stopped(exited.recv().await.unwrap_or_default())
 }
 
 fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
@@ -353,12 +363,20 @@ fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
 }
 
 fn fail(problem: Problem, cx: &mut App) {
-    tracing::warn!(?problem, "remote access isn't reachable through Tailscale");
-    let reach = Reach::Failed {
+    let failed = Reach::Failed {
         https: problem == Problem::NoHttps,
         problem: problem.message().into(),
     };
-    stop_serving(reach, cx);
+    let unchanged = cx
+        .global::<Remote>()
+        .running
+        .as_ref()
+        .is_some_and(|running| running.reach == failed && running.route.is_none());
+    if unchanged {
+        return;
+    }
+    tracing::warn!(?problem, "remote access isn't reachable through Tailscale");
+    stop_serving(failed, cx);
 }
 
 fn stop_serving(reach: Reach, cx: &mut App) {
@@ -619,21 +637,36 @@ mod tests {
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
 
-        for stop in [
-            |cx: &mut App| fail(Problem::Stopped(String::new()), cx),
-            check_tailscale,
-        ] {
-            reach(connected(), cx);
-            let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
-            assert!(cx.update(|cx| waiting(&link, cx)));
-            cx.update(stop);
-            reach(connected(), cx);
-            assert!(!cx.update(|cx| waiting(&link, cx)));
-        }
+        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        assert!(cx.update(|cx| waiting(&link, cx)));
+        cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
+        reach(connected(), cx);
+        assert!(!cx.update(|cx| waiting(&link, cx)));
 
         reach(Reach::Checking, cx);
         let local = cx.update(|cx| invite(Role::View, cx)).unwrap();
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         assert!(cx.update(|cx| waiting(&local, cx)));
+    }
+
+    #[gpui::test]
+    fn mira_asks_tailscale_again_on_its_own_after_a_failure(cx: &mut gpui::TestAppContext) {
+        let folder = crate::storyboard::scratch("remote-tailscale-retry");
+        cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
+        let problem = |cx: &mut gpui::TestAppContext| match cx.update(|cx| reach(cx)) {
+            Some(Reach::Failed { problem, .. }) => Some(problem.to_string()),
+            _ => None,
+        };
+        let https_off = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":null}"#;
+
+        let cli = tailscale::tests::answering("retry", r#"{"BackendState":"Stopped"}"#, "{}");
+        cx.update(|cx| keep_serving(move || Some(cli.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!(problem(cx), Some(Problem::NotRunning.message()));
+
+        tailscale::tests::answering("retry", https_off, "{}");
+        cx.executor().advance_clock(RETRY);
+        cx.run_until_parked();
+        assert_eq!(problem(cx), Some(Problem::NoHttps.message()));
     }
 }

@@ -25,7 +25,7 @@ fn stand_in(folder: &Path, body: &str) -> Cli {
     }
 }
 
-fn answering(name: &str, status: &str, serve: &str) -> Cli {
+pub(in crate::remote) fn answering(name: &str, status: &str, serve: &str) -> Cli {
     let folder = scratch(name);
     fs::write(folder.join("status.json"), status).unwrap();
     fs::write(folder.join("serve.json"), serve).unwrap();
