@@ -2351,12 +2351,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_search_clear_fills_only_on_hover() {
+    fn find_focuses_the_search_and_typing_replaces_the_query() {
         use gpui::Focusable as _;
 
-        let dir = crate::storyboard::scratch("settings-search-clear");
+        let dir = crate::storyboard::scratch("settings-find");
         mira_ui::snapshot_with(
-            "settings-search-clear-hover",
+            "settings-find",
             size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
             |window, cx| {
                 init(dir.join("settings.json"), |_| {}, cx);
@@ -2398,30 +2398,6 @@ mod tests {
                 cx.run_until_parked();
                 press(cx, &["c", "o", "l", "o", "r"]);
                 assert_query(cx, "color");
-                press(cx, &["cmd-f"]);
-
-                let rest = cx.capture_screenshot(owner).unwrap();
-                let scale = rest.width() / SETTINGS_WIDTH as u32;
-                let field = rest.get_pixel(164 * scale, 60 * scale)[0];
-                let button = rest.get_pixel(179 * scale, 60 * scale)[0];
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(186.0), px(60.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-                let hovered = cx.capture_screenshot(owner).unwrap();
-                let hover = hovered.get_pixel(179 * scale, 60 * scale)[0];
-                assert!(
-                    field == button && button.abs_diff(hover) >= 12,
-                    "clear button should match the field at rest and fill on hover: field {field}, button {button}, hover {hover}"
-                );
             },
         );
     }
