@@ -3103,7 +3103,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_wraps_the_facts_its_row_has_no_room_for() {
+    fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
         let folder = crate::storyboard::scratch("client-customize-tabs-wrapped");
         let crowded = |status: TabLine| {
             TabFact::ALL
