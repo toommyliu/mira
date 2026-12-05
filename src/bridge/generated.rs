@@ -211,6 +211,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "tempInventory.getItem",
     "tempInventory.getItems",
     "world.getAvailableMonsterMapIds",
+    "world.getAvailableMonstersHere",
     "world.getCellPads",
     "world.getCells",
     "world.getMapItem",
@@ -1937,6 +1938,12 @@ pub(crate) mod world {
         let call_args = vec![];
         let reply = loader.call("world.getAvailableMonsterMapIds", call_args)?;
         Ok(decode("world.getAvailableMonsterMapIds", reply)?)
+    }
+
+    pub(crate) fn get_available_monsters_here(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getAvailableMonstersHere", call_args)?;
+        Ok(decode("world.getAvailableMonstersHere", reply)?)
     }
 
     pub(crate) fn get_cell_pads(loader: &impl Loader) -> Result<Value, CallError> {

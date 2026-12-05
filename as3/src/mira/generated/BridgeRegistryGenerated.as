@@ -231,6 +231,7 @@ package mira.generated
       external.externalize("tempInventory.getItem", TempInventory.getItem);
       external.externalize("tempInventory.getItems", TempInventory.getItems);
       external.externalize("world.getAvailableMonsterMapIds", World.getAvailableMonsterMapIds);
+      external.externalize("world.getAvailableMonstersHere", World.getAvailableMonstersHere);
       external.externalize("world.getCellPads", World.getCellPads);
       external.externalize("world.getCells", World.getCells);
       external.externalize("world.getMapItem", World.getMapItem);
