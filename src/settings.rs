@@ -892,19 +892,13 @@ fn remote_access_section(
             .on_toggle(|on, _, cx| set_tailscale(on, cx))
             .into_any_element(),
     });
-    let (label, description) = match reach {
-        remote::Reach::Connected(_) => (
-            "Pair a device",
-            "Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes.",
-        ),
-        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed(_) => (
-            "Pair a browser",
-            "A link that pairs one browser on this Mac. It works once, for 5 minutes.",
-        ),
+    let label = match reach {
+        remote::Reach::Connected(_) => "Pair a device",
+        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed(_) => "Pair a browser",
     };
     section.row(Row::new(
         label,
-        Some(description),
+        None,
         Button::new("pair-device", "Pair…")
             .size(Size::Small)
             .on_click(pair),
@@ -1647,19 +1641,14 @@ impl SettingsWindow {
         let (title, description) = if code.is_some() {
             (
                 "Pair a device",
-                "Scan the code with your phone’s camera, or copy the link. It pairs one device and expires in 5 minutes.",
+                "Scan the code with your phone or copy the link.",
             )
         } else {
-            (
-                "Pair a browser",
-                "Open the link in a browser on this Mac. It pairs one browser and expires in 5 minutes.",
-            )
+            ("Pair a browser", "Open the link in a browser on this Mac.")
         };
         let access = match role {
             remote::Role::View => "Sees tabs and script logs.",
-            remote::Role::Control => {
-                "Also runs, replaces and stops scripts, starts and stops setups, and logs saved accounts back in."
-            }
+            remote::Role::Control => "Also controls scripts, setups and logins.",
         };
         Dialog::new("pair-device", open, title)
             .description(description)

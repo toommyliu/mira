@@ -92,7 +92,7 @@ export function App() {
 }
 
 const HOW_TO_PAIR =
-  "In Mira, open Settings → Remote access and turn on Web dashboard. Then press Pair… and open the link it shows.";
+  "In Mira, open Settings → Remote access, press Pair… and open the link it shows.";
 
 function Unpaired(props: { notice: string | null }) {
   return (
@@ -116,7 +116,7 @@ function Pair(props: {
       case "paired":
         return props.onPaired(result.session);
       case "expired":
-        return props.onRefused("That link expired. Links work for 5 minutes.");
+        return props.onRefused("That link expired.");
       case "refused":
         return props.onRefused("That link was already used or replaced by a newer one.");
       case "failed":
@@ -126,9 +126,8 @@ function Pair(props: {
   return (
     <main class="welcome">
       <h1>Pair this browser</h1>
-      <p>This browser gets the access you chose in Mira, View or Control. The link works once.</p>
       <Show when={failed()}>
-        <p class="notice">Mira didn't answer. Check that it's running, then try again.</p>
+        <p class="notice">Mira didn't answer. Check that it's open.</p>
       </Show>
       <Button class="primary" onClick={connect}>
         Connect
@@ -241,7 +240,7 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
       </header>
       <Show when={outdated()}>
         <div class="banner" role="status">
-          <span>Mira was updated. Reload this page to keep watching.</span>
+          <span>Mira was updated.</span>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
       </Show>

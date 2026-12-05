@@ -51,17 +51,13 @@ pub(super) enum Problem {
 impl Problem {
     pub(super) fn message(&self) -> String {
         match self {
-            Problem::Missing => {
-                "Install Tailscale to open the dashboard on your other devices.".into()
-            }
+            Problem::Missing => "Mira couldn’t find Tailscale.".into(),
             Problem::NotRunning => "Tailscale isn’t running or is signed out.".into(),
             Problem::NoHttps => {
                 "Turn on MagicDNS and HTTPS certificates at login.tailscale.com/admin/dns.".into()
             }
             Problem::PortTaken => format!("Another Tailscale Serve route uses port {PORT}."),
-            Problem::Funnel => format!(
-                "Funnel is on for port {PORT}. Turn it off to open the dashboard through Tailscale."
-            ),
+            Problem::Funnel => format!("Turn off Funnel for port {PORT}."),
             Problem::Stopped(said) if said.is_empty() => "Tailscale stopped serving Mira.".into(),
             Problem::Stopped(said) => format!("Tailscale stopped serving Mira: {said}"),
             Problem::Unreachable(why) => {
