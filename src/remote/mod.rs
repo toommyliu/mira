@@ -74,7 +74,7 @@ pub(crate) enum Reach {
     Off,
     Checking,
     Connected(SharedString),
-    Failed { problem: SharedString, https: bool },
+    Failed(SharedString),
 }
 
 enum Owner {
@@ -363,10 +363,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
 }
 
 fn fail(problem: Problem, cx: &mut App) {
-    let failed = Reach::Failed {
-        https: problem == Problem::NoHttps,
-        problem: problem.message().into(),
-    };
+    let failed = Reach::Failed(problem.message().into());
     let unchanged = cx
         .global::<Remote>()
         .running
@@ -433,7 +430,7 @@ impl Invite {
 pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
     let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
         Reach::Connected(origin) => origin.clone(),
-        Reach::Off | Reach::Checking | Reach::Failed { .. } => LOOPBACK.into(),
+        Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
     };
     invite_on(origin, role, cx)
 }
@@ -688,7 +685,7 @@ mod tests {
         let folder = crate::storyboard::scratch("remote-tailscale-retry");
         cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
         let problem = |cx: &mut gpui::TestAppContext| match cx.update(|cx| reach(cx)) {
-            Some(Reach::Failed { problem, .. }) => Some(problem.to_string()),
+            Some(Reach::Failed(problem)) => Some(problem.to_string()),
             _ => None,
         };
         let https_off = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":null}"#;

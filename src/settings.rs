@@ -878,37 +878,18 @@ fn remote_access_section(
     let Some(reach) = remote::reach(cx).filter(|_| status == remote::Status::On) else {
         return section;
     };
-    let theme = cx.theme();
-    let (reached, https) = match &reach {
-        remote::Reach::Off => (
-            "Open the dashboard from other devices on your tailnet.".into(),
-            false,
-        ),
-        remote::Reach::Checking => ("Checking…".into(), false),
-        remote::Reach::Connected(origin) => (
-            format!("Open {origin} on your other devices.").into(),
-            false,
-        ),
-        remote::Reach::Failed { problem, https } => (problem.clone(), *https),
+    let reached: SharedString = match &reach {
+        remote::Reach::Off => "Open the dashboard from other devices on your tailnet.".into(),
+        remote::Reach::Checking => "Checking…".into(),
+        remote::Reach::Connected(origin) => format!("Open {origin} on your other devices.").into(),
+        remote::Reach::Failed(problem) => problem.clone(),
     };
     let section = section.row(Row {
         label: "Tailscale".into(),
         description: Some(reached),
-        control: h_flex()
-            .gap(theme.space(2.0))
-            .when(https, |row| {
-                row.child(
-                    Button::new("tailscale-admin", "Open admin console")
-                        .size(Size::Small)
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(|_, _, cx| cx.open_url(TAILSCALE_DNS)),
-                )
-            })
-            .child(
-                Switch::new("tailscale", "Tailscale", tailscale(cx))
-                    .hide_label()
-                    .on_toggle(|on, _, cx| set_tailscale(on, cx)),
-            )
+        control: Switch::new("tailscale", "Tailscale", tailscale(cx))
+            .hide_label()
+            .on_toggle(|on, _, cx| set_tailscale(on, cx))
             .into_any_element(),
     });
     let (label, description) = match reach {
@@ -916,7 +897,7 @@ fn remote_access_section(
             "Pair a device",
             "Scan a code with your phone or copy a link. Each pairs one device and expires in 5 minutes.",
         ),
-        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed { .. } => (
+        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed(_) => (
             "Pair a browser",
             "A link that pairs one browser on this Mac. It works once, for 5 minutes.",
         ),
@@ -929,8 +910,6 @@ fn remote_access_section(
             .on_click(pair),
     ))
 }
-
-const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
 
 fn paired_devices_section(cx: &App) -> Option<Section> {
     let devices = remote::paired(cx);
@@ -2423,11 +2402,9 @@ mod tests {
             ("Safari on iPhone", tailscale, 0),
             ("Chrome on Mac", remote::LOOPBACK, 3),
         ];
-        let no_https = remote::Reach::Failed {
-            problem: "Turn on MagicDNS and HTTPS certificates for your tailnet.".into(),
-            https: true,
-        };
-        let no_https = Some(no_https);
+        let no_https = Some(remote::Reach::Failed(
+            "Turn on MagicDNS and HTTPS certificates at login.tailscale.com/admin/dns.".into(),
+        ));
         for (name, reach, paired, unsaved, pairing) in [
             (
                 "settings-remote-access-off",
