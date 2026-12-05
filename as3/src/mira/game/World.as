@@ -218,6 +218,34 @@ public class World
     }
 
     [BridgeExport]
+    public static function getAvailableMonstersHere():Array
+    {
+      var game:Object = Main.Game;
+      var monsters:Array = [];
+      if (!game || !game.world || !game.world.monsters)
+      {
+        return monsters;
+      }
+
+      var cell:String = String(game.world.strFrame || "").toLowerCase();
+      for each (var mon:Object in game.world.monsters)
+      {
+        if (!mon || !mon.objData || !mon.dataLeaf || !mon.pMC || !(mon.dataLeaf.intState > 0)
+            || String(mon.dataLeaf.strFrame || "").toLowerCase() != cell)
+        {
+          continue;
+        }
+
+        monsters.push({
+          monMapId: Number(mon.dataLeaf.MonMapID),
+          name: String(mon.objData.strMonName || "")
+        });
+      }
+
+      return monsters;
+    }
+
+    [BridgeExport]
     public static function requestMonsterDrops(monsterMapId:Number):Boolean
     {
       var game:Object = Main.Game;

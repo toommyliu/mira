@@ -722,6 +722,23 @@ mod tests {
                         })
                         .collect(),
                 ),
+                "world.getAvailableMonstersHere" => Value::List(
+                    fight
+                        .monsters
+                        .iter()
+                        .filter(|monster| {
+                            fight.cell == "r2"
+                                && monster.hp > 0
+                                && fight.unloaded_clip != Some(monster.id)
+                        })
+                        .map(|monster| {
+                            row(&[
+                                ("monMapId", number(monster.id)),
+                                ("name", Value::String(monster.name.into())),
+                            ])
+                        })
+                        .collect(),
+                ),
                 "combat.attackMonster" => {
                     let id = selected(&args[0]);
                     fight.attacked.push(id);
