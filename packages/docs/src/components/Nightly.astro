@@ -1,0 +1,34 @@
+---
+import { ChevronRight } from "lucide-static";
+
+import { renderNightlyMarkdown } from "../markdown.ts";
+import type { Notes } from "../nightly.ts";
+
+interface Props {
+  notes: Notes;
+  open: boolean;
+}
+
+const {
+  notes: { since, builds },
+  open,
+} = Astro.props;
+const bodies = await Promise.all(builds.map((build) => renderNightlyMarkdown(build.markdown)));
+---
+
+<h2 id="nightly">Nightly</h2>
+<p>Not in a release yet. To get these early, set Settings → Updates → Channel to Nightly.</p>
+<details class="nightly" open={open}>
+  <summary>
+    <Fragment set:html={ChevronRight} />
+    {builds.length} {builds.length === 1 ? "build" : "builds"} since {since}
+  </summary>
+  {
+    builds.map((build, index) => (
+      <>
+        <h3>{build.version}</h3>
+        <Fragment set:html={bodies[index]} />
+      </>
+    ))
+  }
+</details>
