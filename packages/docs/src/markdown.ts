@@ -1,6 +1,7 @@
 import { createSatteriMarkdownProcessor, satteriHighlightPlugin } from "@astrojs/markdown-satteri";
 import { codeToTokens, isSupportedLanguage } from "@pierre/highlights";
 import { codeActions as actions, icon, svgAttributes } from "./icons.ts";
+import { rawAsText } from "./nightly.ts";
 import { url } from "./version.ts";
 
 type Highlight = Parameters<typeof satteriHighlightPlugin>[0];
@@ -120,6 +121,16 @@ const comments = createSatteriMarkdownProcessor({
   features,
 });
 
+const nightly = createSatteriMarkdownProcessor({
+  syntaxHighlight: false,
+  hastPlugins: [linksPlugin, rawAsText],
+  features,
+});
+
 export async function renderMarkdown(source: string): Promise<string> {
   return (await (await comments).render(source)).code;
+}
+
+export async function renderNightlyMarkdown(source: string): Promise<string> {
+  return (await (await nightly).render(source)).code;
 }

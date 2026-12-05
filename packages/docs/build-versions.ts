@@ -11,7 +11,15 @@ import {
   parseVersion,
   releaseSubject,
 } from "../../scripts/release.ts";
-import { BUILD_ENV, type Build, type Version } from "./src/version.ts";
+import { nightlyTag } from "../../scripts/nightly.ts";
+import {
+  BUILD_ENV,
+  type Build,
+  nightlyBase,
+  type NightlyBuild,
+  type Unreleased,
+  type Version,
+} from "./src/version.ts";
 
 export type Release = { readonly tag: string; readonly ref: string };
 
@@ -35,7 +43,7 @@ export function plan(releases: readonly Release[]): Target[] {
     isNewer(parseVersion(a.tag.slice(1)), parseVersion(b.tag.slice(1))) ? -1 : 1,
   );
   return [
-    { label: "Nightly", base: "/nightly/", ref: null },
+    { label: "Nightly", base: nightlyBase, ref: null },
     ...stable.map((release, index) => ({
       label: release.tag,
       base: index === 0 ? "/" : `/${release.tag}/`,
@@ -70,6 +78,27 @@ async function releases(): Promise<Release[]> {
   return found;
 }
 
+export function nightlyBuilds(log: string): NightlyBuild[] {
+  const builds: { version: string; subjects: string[] }[] = [];
+  for (const line of log.split("\n")) {
+    const [subject = "", refs = ""] = line.split("\x1f");
+    const tag = refs
+      .split(", ")
+      .map((ref) => ref.replace(/^tag: /, ""))
+      .find((ref) => nightlyTag.test(ref));
+    if (tag !== undefined) builds.push({ version: tag.slice(1), subjects: [] });
+    builds.at(-1)?.subjects.push(subject);
+  }
+  return builds;
+}
+
+function unreleased(targets: readonly Target[]): Unreleased {
+  const latest = targets.find((target) => target.ref !== null);
+  if (latest === undefined || latest.ref === null) throw new Error("Missing the newest release");
+  const log = git("log", "--no-merges", "--format=%s%x1f%D", `${latest.ref}..HEAD`);
+  return { since: latest.label.slice(1), builds: nightlyBuilds(log) };
+}
+
 async function checkout(ref: string, scratch: string): Promise<string> {
   const dir = await mkdtemp(join(scratch, "source-"));
   const present = inputs.filter((path) => git("ls-tree", "--name-only", ref, "--", path) !== "");
@@ -93,7 +122,7 @@ const astro = join(docs, "node_modules", ".bin", "astro");
 
 async function buildAll(
   targets: readonly Target[],
-  versions: readonly Version[],
+  shared: Pick<Build, "versions" | "unreleased">,
   dist: string,
 ): Promise<void> {
   const scratch = await mkdtemp(join(tmpdir(), "mira-docs-"));
@@ -101,7 +130,7 @@ async function buildAll(
     await rm(dist, { recursive: true, force: true });
     for (const [index, target] of targets.entries()) {
       const source = target.ref === null ? root : await checkout(target.ref, scratch);
-      const build: Build = { source, base: target.base, versions };
+      const build: Build = { ...shared, source, base: target.base };
       const out = join(scratch, `out-${index}`);
       console.log(`Building ${target.label} at ${target.base}`);
       execFileSync(astro, ["build", "--force", "--outDir", out], {
@@ -125,12 +154,13 @@ async function main(): Promise<void> {
   const [mode, ...args] = process.argv.slice(2);
   const targets = plan(await releases());
   const versions = targets.map(({ label, base }) => ({ label, base }));
-  if (mode !== "dev") return buildAll(targets, versions, join(docs, "dist"));
+  const shared = { versions, unreleased: unreleased(targets) };
+  if (mode !== "dev") return buildAll(targets, shared, join(docs, "dist"));
   const [live, ...released] = targets;
   if (live === undefined) throw new Error("Missing the nightly version");
   const served = join(docs, "node_modules", ".cache", "mira-docs-releases");
-  await buildAll(released, versions, served);
-  const build: Build = { source: root, base: live.base, versions, releases: served };
+  await buildAll(released, shared, served);
+  const build: Build = { ...shared, source: root, base: live.base, releases: served };
   const server = spawn(astro, ["dev", ...args], {
     cwd: docs,
     env: { ...process.env, [BUILD_ENV]: JSON.stringify(build) },

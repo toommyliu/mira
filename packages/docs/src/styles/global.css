@@ -697,6 +697,40 @@ main:focus {
   vertical-align: -0.05em;
 }
 
+.prose .nightly {
+  margin: 0 0 16px;
+}
+
+.prose .nightly > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  margin-left: -2px;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+.prose .nightly > summary::-webkit-details-marker {
+  display: none;
+}
+
+.prose .nightly > summary:hover {
+  color: var(--foreground);
+}
+
+.prose .nightly > summary svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.prose .nightly[open] > summary svg {
+  rotate: 90deg;
+}
+
 .prose :not(pre, .shape-row dt) > code:not(.type) {
   padding: 1px 5px;
   border-radius: var(--radius-tag);
