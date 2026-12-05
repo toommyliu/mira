@@ -24,7 +24,7 @@ use tokio::sync::{oneshot, watch};
 
 use devices::Devices;
 pub(crate) use devices::now;
-pub(crate) use devices::{Device, DeviceId, Role};
+pub(crate) use devices::{Device, DeviceId};
 use tailscale::Problem;
 
 use crate::ruffle_view::{LogCursor, LogPage};
@@ -427,21 +427,21 @@ impl Invite {
     }
 }
 
-pub(crate) fn invite(role: Role, cx: &App) -> Option<Invite> {
+pub(crate) fn invite(cx: &App) -> Option<Invite> {
     let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
         Reach::Connected(origin) => origin.clone(),
         Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
     };
-    invite_on(origin, role, cx)
+    invite_on(origin, cx)
 }
 
-pub(crate) fn invite_here(role: Role, cx: &App) -> Option<Invite> {
+pub(crate) fn invite_here(cx: &App) -> Option<Invite> {
     cx.try_global::<Remote>()?.running.as_ref()?;
-    invite_on(LOOPBACK.into(), role, cx)
+    invite_on(LOOPBACK.into(), cx)
 }
 
-fn invite_on(origin: SharedString, role: Role, cx: &App) -> Option<Invite> {
-    let grant = devices(cx)?.grant(&origin, role, now());
+fn invite_on(origin: SharedString, cx: &App) -> Option<Invite> {
+    let grant = devices(cx)?.grant(&origin, now());
     let lifetime = Duration::from_secs(devices::GRANT_LIFETIME);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(lifetime).await;
@@ -523,7 +523,7 @@ pub(crate) fn fake(
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), now()).unwrap());
     for (label, origin, days) in paired {
         let used = now() - days * 24 * 60 * 60;
-        let grant = devices.grant(origin, Role::View, used);
+        let grant = devices.grant(origin, used);
         devices
             .redeem(&grant, origin, (*label).to_owned(), used)
             .unwrap();
@@ -579,12 +579,11 @@ pub(crate) fn watch(folder: &std::path::Path, cx: &mut App) {
 }
 
 #[cfg(test)]
-pub(crate) fn redeem(link: &str, cx: &App) -> Option<Role> {
-    let (origin, grant) = link.split_once("/pair#")?;
-    let (device, _) = devices(cx)?
-        .redeem(grant, origin, "Test".into(), now())
-        .ok()?;
-    Some(device.role)
+pub(crate) fn redeem(link: &str, cx: &App) -> bool {
+    link.split_once("/pair#").is_some_and(|(origin, grant)| {
+        devices(cx)
+            .is_some_and(|devices| devices.redeem(grant, origin, "Test".into(), now()).is_ok())
+    })
 }
 
 #[cfg(test)]
@@ -644,14 +643,14 @@ mod tests {
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
 
-        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        let link = cx.update(|cx| invite(cx)).unwrap();
         assert!(cx.update(|cx| waiting(&link, cx)));
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         reach(connected(), cx);
         assert!(!cx.update(|cx| waiting(&link, cx)));
 
         reach(Reach::Checking, cx);
-        let local = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        let local = cx.update(|cx| invite(cx)).unwrap();
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         assert!(cx.update(|cx| waiting(&local, cx)));
     }
@@ -664,9 +663,9 @@ mod tests {
         cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
 
-        cx.update(|cx| invite(Role::View, cx)).unwrap();
+        cx.update(|cx| invite(cx)).unwrap();
         cx.executor().advance_clock(minutes(4));
-        let link = cx.update(|cx| invite(Role::View, cx)).unwrap();
+        let link = cx.update(|cx| invite(cx)).unwrap();
         let shown = Rc::new(Cell::new(true));
         let _settings = cx.update(|cx| {
             let shown = shown.clone();

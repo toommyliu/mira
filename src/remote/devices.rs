@@ -33,13 +33,6 @@ fn digest(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Role {
-    View,
-    Control,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct DeviceId(String);
 
@@ -48,7 +41,6 @@ pub(crate) struct DeviceId(String);
 pub(crate) struct Device {
     pub(crate) id: DeviceId,
     pub(crate) label: String,
-    pub(crate) role: Role,
     pub(crate) origin: String,
     digest: String,
     pub(crate) created: u64,
@@ -69,7 +61,6 @@ struct Saved {
 struct Grant {
     digest: String,
     origin: String,
-    role: Role,
     expires: u64,
 }
 
@@ -83,7 +74,6 @@ struct State {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Signed {
     pub(crate) device: DeviceId,
-    pub(crate) role: Role,
     pub(crate) expires: u64,
 }
 
@@ -135,12 +125,11 @@ impl Devices {
             .collect()
     }
 
-    pub(crate) fn grant(&self, origin: &str, role: Role, now: u64) -> String {
+    pub(crate) fn grant(&self, origin: &str, now: u64) -> String {
         let grant = secret();
         self.state.lock().unwrap().grant = Some(Grant {
             digest: digest(&grant),
             origin: origin.to_owned(),
-            role,
             expires: now + GRANT_LIFETIME,
         });
         grant
@@ -194,7 +183,6 @@ impl Devices {
         let device = Device {
             id: DeviceId(digest[..16].to_owned()),
             label,
-            role: pending.role,
             origin: pending.origin,
             digest,
             created: now,
@@ -223,7 +211,6 @@ impl Devices {
         Some((
             Signed {
                 device: device.id.clone(),
-                role: device.role,
                 expires: now + LIFETIME,
             },
             stale,
@@ -369,7 +356,7 @@ mod tests {
     fn a_grant_pairs_one_device_on_its_own_origin_once() {
         let folder = scratch();
         let devices = devices(&folder);
-        let grant = devices.grant(ORIGIN, Role::View, NOW);
+        let grant = devices.grant(ORIGIN, NOW);
 
         assert_eq!(
             devices
@@ -389,7 +376,6 @@ mod tests {
 
         let (signed, _) = devices.sign_in(&token, ORIGIN, NOW + 3).unwrap();
         assert_eq!(signed.device, device.id);
-        assert_eq!(signed.role, Role::View);
         assert!(
             devices
                 .sign_in(&token, "https://mac.tail.ts.net:8443", NOW + 3)
@@ -402,8 +388,8 @@ mod tests {
     fn a_grant_expires_after_five_minutes_and_a_new_one_replaces_it() {
         let folder = scratch();
         let devices = devices(&folder);
-        let first = devices.grant(ORIGIN, Role::View, NOW);
-        let second = devices.grant(ORIGIN, Role::View, NOW);
+        let first = devices.grant(ORIGIN, NOW);
+        let second = devices.grant(ORIGIN, NOW);
         assert_eq!(
             devices
                 .redeem(&first, ORIGIN, "Safari".into(), NOW)
@@ -422,7 +408,7 @@ mod tests {
     fn a_device_expires_after_thirty_days_without_use() {
         let folder = scratch();
         let devices = devices(&folder);
-        let grant = devices.grant(ORIGIN, Role::View, NOW);
+        let grant = devices.grant(ORIGIN, NOW);
         let (_, token) = devices
             .redeem(&grant, ORIGIN, "Safari".into(), NOW)
             .unwrap();
@@ -441,7 +427,7 @@ mod tests {
     fn last_use_is_written_at_most_once_a_day() {
         let folder = scratch();
         let devices = devices(&folder);
-        let grant = devices.grant(ORIGIN, Role::View, NOW);
+        let grant = devices.grant(ORIGIN, NOW);
         let (_, token) = devices
             .redeem(&grant, ORIGIN, "Safari".into(), NOW)
             .unwrap();
@@ -459,7 +445,7 @@ mod tests {
         let first = devices(&folder);
         let mut tokens = Vec::new();
         for _ in 0..2 {
-            let grant = first.grant(ORIGIN, Role::View, NOW);
+            let grant = first.grant(ORIGIN, NOW);
             tokens.push(first.redeem(&grant, ORIGIN, "Safari".into(), NOW).unwrap());
         }
         first.revoke(&tokens[0].0.id);
@@ -483,7 +469,7 @@ mod tests {
     fn revoking_wakes_streams_and_revoke_all_clears_the_list() {
         let folder = scratch();
         let devices = devices(&folder);
-        let grant = devices.grant(ORIGIN, Role::View, NOW);
+        let grant = devices.grant(ORIGIN, NOW);
         let (device, token) = devices
             .redeem(&grant, ORIGIN, "Safari".into(), NOW)
             .unwrap();

@@ -10,7 +10,7 @@ use std::{
 use flate2::write::GzDecoder;
 
 use super::*;
-use crate::remote::{catalog, devices::Role, setups};
+use crate::remote::{catalog, setups};
 
 const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
 
@@ -159,11 +159,11 @@ fn get(port: u16, path: &str, headers: &[(&str, &str)]) -> Reply {
 }
 
 fn pair(harness: &Harness) -> String {
-    pair_on(harness, HOST, LOOPBACK, Role::View)
+    pair_on(harness, HOST, LOOPBACK)
 }
 
-fn pair_on(harness: &Harness, host: &str, origin: &str, role: Role) -> String {
-    let grant = harness.devices.grant(origin, role, now());
+fn pair_on(harness: &Harness, host: &str, origin: &str) -> String {
+    let grant = harness.devices.grant(origin, now());
     let reply = send(
         harness.port,
         "POST",
@@ -231,14 +231,14 @@ fn the_tailscale_address_answers_only_health_until_verified_and_keeps_its_own_de
     harness
         .serve
         .send_modify(|serve| serve.as_mut().unwrap().verified = true);
-    let remote = pair_on(&harness, host, origin, Role::View);
+    let remote = pair_on(&harness, host, origin);
     assert_eq!(at("/api/v1/tabs", host, &remote), 200);
     assert_eq!(at("/api/v1/tabs", HOST, &remote), 401);
     assert_eq!(at("/api/v1/tabs", HOST, &local), 200);
     assert_eq!(at("/api/v1/tabs", host, &local), 401);
     assert_eq!(at("/", host, ""), 200);
 
-    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    let grant = harness.devices.grant(LOOPBACK, now());
     let crossed = send(
         harness.port,
         "POST",
@@ -294,7 +294,7 @@ fn the_shell_loads_without_a_token_and_the_api_does_not() {
 #[test]
 fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let harness = harness();
-    let grant = harness.devices.grant(LOOPBACK, Role::View, now());
+    let grant = harness.devices.grant(LOOPBACK, now());
     let body = format!(r#"{{"grant":"{grant}"}}"#);
     let json = ("Content-Type", "application/json");
     let elsewhere = send(
@@ -323,7 +323,6 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(replayed.status, 403);
 
     let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
-    assert_eq!(token["role"], "view");
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
     assert_eq!(tabs.status, 200);
@@ -349,7 +348,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(decoded.finish().unwrap(), large.as_bytes());
 
     let repair = || {
-        let grant = harness.devices.grant(LOOPBACK, Role::Control, now());
+        let grant = harness.devices.grant(LOOPBACK, now());
         send(
             harness.port,
             "POST",
@@ -378,7 +377,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
 }
 
 #[test]
-fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
+fn a_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
     let mut revision = 5;
     let harness = harness_with(move |request, _| match request {
         Request::Command { command, reply } => {
@@ -397,8 +396,7 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
         }
         request => answer(request),
     });
-    let viewer = pair(&harness);
-    let controller = pair_on(&harness, HOST, LOOPBACK, Role::Control);
+    let controller = pair(&harness);
     let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
         send(
             harness.port,
@@ -417,7 +415,6 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
     };
     let stop = "/api/v1/tabs/abc-1/stop";
     let seen = r#"{"revision":5}"#;
-    assert_eq!(post(stop, &viewer, LOOPBACK, seen), 403);
     assert_eq!(post(stop, &controller, "https://evil.test", seen), 403);
     assert_eq!(post(stop, "Bearer forged", LOOPBACK, seen), 401);
     assert_eq!(
@@ -477,7 +474,6 @@ fn only_a_control_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw
             &[("Authorization", bearer)],
         )
     };
-    assert_eq!(listed(&viewer).status, 403);
     assert_eq!(listed(&controller).body, br#"{"scripts":[]}"#);
 }
 
@@ -550,7 +546,7 @@ impl Stream {
 }
 
 #[test]
-fn only_a_control_device_starts_or_stops_a_setup_and_hears_why_one_did_not_start() {
+fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_start() {
     let harness = harness_with(|request, _| match request {
         Request::Setup { command, reply } => {
             let _ = reply.send(match (command.setup.as_str(), command.order) {
@@ -569,8 +565,7 @@ fn only_a_control_device_starts_or_stops_a_setup_and_hears_why_one_did_not_start
         }
         request => answer(request),
     });
-    let viewer = pair(&harness);
-    let controller = pair_on(&harness, HOST, LOOPBACK, Role::Control);
+    let controller = pair(&harness);
     let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
         send(
             harness.port,
@@ -588,10 +583,6 @@ fn only_a_control_device_starts_or_stops_a_setup_and_hears_why_one_did_not_start
     let stop = |body: &str| send_as("/api/v1/setups/stop", &controller, LOOPBACK, body);
     let daily = r#"{"setup":"Daily","mode":"continue"}"#;
 
-    assert_eq!(
-        send_as("/api/v1/setups/start", &viewer, LOOPBACK, daily).status,
-        403
-    );
     assert_eq!(
         send_as(
             "/api/v1/setups/start",

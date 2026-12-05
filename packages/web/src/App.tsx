@@ -171,7 +171,7 @@ function apply(items: readonly Item[], event: LogEvent): readonly Item[] {
 }
 
 function Dashboard(props: { session: Session; onSignedOut: (token: string) => void }) {
-  if (props.session.role === "control") void Controls.preload();
+  void Controls.preload();
   const [snapshot, setSnapshot] = createSignal<Snapshot | null>(null);
   const [live, setLive] = createSignal(false);
   const [outdated, setOutdated] = createSignal(false);
@@ -182,7 +182,7 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
   const now = useNow(visible);
   let list: HTMLElement | undefined;
   let listScroll = 0;
-  const controlling = () => props.session.role === "control" && !outdated();
+  const controlling = () => !outdated();
 
   createEffect(
     () => ({ token: props.session.token, tab: selected(), visible: visible() }),
@@ -231,9 +231,6 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
     <div class="app" data-view={selected() === null ? "list" : "detail"}>
       <header class="bar">
         <span class="brand">Mira</span>
-        <Show when={props.session.role === "view"}>
-          <span class="access">View only</span>
-        </Show>
         <span class="connection" data-live={live() ? "" : undefined}>
           {live() ? "Live" : snapshot() === null ? "Connecting…" : "Mira unreachable"}
         </span>

@@ -442,14 +442,6 @@ ol {
   text-align: center;
 }
 
-.access {
-  margin-right: auto;
-  margin-left: 8px;
-  color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 16px;
-}
-
 .controls {
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);

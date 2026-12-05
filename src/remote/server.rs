@@ -37,7 +37,7 @@ use super::{
     LOOPBACK, Request,
     assets::{self, Accepted},
     commands::{Action, Command, Order, Refusal},
-    devices::{self, Devices, Refused, Role, Signed, now},
+    devices::{self, Devices, Refused, Signed, now},
     setups,
 };
 use crate::{
@@ -207,8 +207,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             Err(refused) => status(refused),
         },
         (&Method::GET, "/api/v1/scripts") => match sign_in(&state, request.headers(), &origin) {
-            Ok(signed) if signed.role == Role::Control => scripts(&state, accepted).await,
-            Ok(_) => status(StatusCode::FORBIDDEN),
+            Ok(_) => scripts(&state, accepted).await,
             Err(refused) => status(refused),
         },
         (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
@@ -359,7 +358,6 @@ struct Pairing {
 #[derive(Serialize)]
 struct Paired {
     token: String,
-    role: Role,
 }
 
 async fn pair(
@@ -404,14 +402,7 @@ async fn pair(
     match saved {
         Ok(Ok(())) => {
             let _ = state.shared.requests.try_send(Request::Paired);
-            json(
-                StatusCode::OK,
-                &Paired {
-                    token,
-                    role: device.role,
-                },
-                accepted,
-            )
+            json(StatusCode::OK, &Paired { token }, accepted)
         }
         Ok(Err(error)) => {
             tracing::error!(%error, "couldn't save a paired device");
@@ -587,11 +578,7 @@ fn control(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, S
     if text(headers, header::ORIGIN) != Some(origin) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let signed = sign_in(state, headers, origin)?;
-    if signed.role != Role::Control {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    Ok(signed)
+    sign_in(state, headers, origin)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {

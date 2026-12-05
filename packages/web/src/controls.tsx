@@ -47,8 +47,6 @@ function report(sent: Sent, action: Action): string | null {
       return action === "login" ? "Login queued." : null;
     case "signedOut":
       return null;
-    case "viewOnly":
-      return "This browser can only watch. Pair it again with Control access.";
     case "gone":
       return "This tab closed.";
     case "notNow":
@@ -286,8 +284,6 @@ function setupReport(sent: SetupSent): string {
     case "signedOut":
     case "conflicts":
       return "";
-    case "viewOnly":
-      return "This browser can only watch. Pair it again with Control access.";
     case "gone":
       return "This setup was renamed or deleted.";
     case "script":

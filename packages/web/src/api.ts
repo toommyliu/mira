@@ -25,9 +25,6 @@ export const Phase = Schema.Literals([
 export const Action = Schema.Literals(["run", "replace", "stop", "login"]);
 export type Action = typeof Action.Type;
 
-export const Role = Schema.Literals(["view", "control"]);
-export type Role = typeof Role.Type;
-
 const Text = Schema.optionalKey(Schema.String);
 
 export const Row = Schema.Struct({
@@ -107,7 +104,7 @@ export const Script = Schema.Struct({
 export type Script = typeof Script.Type;
 
 const Catalog = Schema.Struct({ scripts: Schema.Array(Script) });
-const Paired = Schema.Struct({ token: Schema.String, role: Role });
+const Paired = Schema.Struct({ token: Schema.String });
 const Problem = Schema.Struct({ error: Schema.Literals(["script", "broken", "inputs"]) });
 
 export const decodeSnapshot = Schema.decodeUnknownExit(Schema.fromJsonString(Snapshot));
@@ -168,7 +165,6 @@ export async function pair(grant: string): Promise<PairResult> {
 export type Sent =
   | "sent"
   | "signedOut"
-  | "viewOnly"
   | "gone"
   | "notNow"
   | "stale"
@@ -194,8 +190,6 @@ export async function command(
       return "sent";
     case 401:
       return "signedOut";
-    case 403:
-      return "viewOnly";
     case 404:
       return "gone";
     case 409:
@@ -236,7 +230,7 @@ export type SetupOrder =
   | { action: "stop" };
 
 export type SetupSent =
-  | { kind: "sent" | "signedOut" | "viewOnly" | "gone" | "failed" }
+  | { kind: "sent" | "signedOut" | "gone" | "failed" }
   | { kind: "script" | "inputs" | "window" | "accounts" }
   | { kind: "conflicts"; names: readonly string[] };
 
@@ -256,8 +250,6 @@ export async function setupCommand(
       return { kind: "sent" };
     case 401:
       return { kind: "signedOut" };
-    case 403:
-      return { kind: "viewOnly" };
     case 404:
       return { kind: "gone" };
     case 409:
