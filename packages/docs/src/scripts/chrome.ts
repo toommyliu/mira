@@ -1,3 +1,5 @@
+import { navigate } from "astro:transitions/client";
+
 const root = document.documentElement;
 const modes = ["system", "light", "dark"] as const;
 type Mode = (typeof modes)[number];
@@ -84,7 +86,35 @@ document.addEventListener("click", (event) => {
   void fetch(link.href, { method: "HEAD" })
     .then((response) => (response.ok ? samePlace : (link.dataset.versionHome ?? "/")))
     .catch(() => samePlace)
-    .then((href) => location.assign(href));
+    .then((href) => navigate(href));
+});
+
+function scriptKey(script: HTMLScriptElement): string {
+  return script.getAttribute("src") ?? script.text;
+}
+
+document.addEventListener("astro:before-preparation", (event) => {
+  const load = event.loader;
+  event.loader = async () => {
+    await load();
+    const incoming = event.newDocument;
+    if (incoming.documentElement.dataset.base === root.dataset.base) return;
+    const running = new Set([...document.scripts].map(scriptKey));
+    if ([...incoming.scripts].some((script) => !running.has(scriptKey(script)))) {
+      event.preventDefault();
+    }
+  };
+});
+
+document.addEventListener("astro:before-swap", (event) => {
+  const incoming = event.newDocument;
+  if (incoming.documentElement.dataset.base === root.dataset.base) return;
+  const sidebar = document.querySelector<HTMLElement>(".sidebar[data-astro-transition-persist]");
+  if (sidebar === null) return;
+  const replacement = incoming.querySelector(
+    `[data-astro-transition-persist="${sidebar.dataset.astroTransitionPersist}"]`,
+  );
+  if (replacement !== null) sidebar.replaceChildren(...replacement.childNodes);
 });
 
 document.addEventListener(

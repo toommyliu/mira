@@ -28,6 +28,7 @@ const contentTypes: Readonly<Record<string, string>> = {
 export default defineConfig({
   site: "https://usemira.pages.dev",
   base,
+  build: { assetsPrefix: "/" },
   server: { allowedHosts: [".ts.net"] },
   markdown: {
     syntaxHighlight: false,
