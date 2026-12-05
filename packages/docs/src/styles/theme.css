@@ -14,8 +14,8 @@
   --muted-foreground: light-dark(#5f6062, #a3a3a3);
   --accent: light-dark(#f0f0f0, #272727);
   --accent-foreground: light-dark(#1a1c1f, #dfdfdf);
-  --destructive: light-dark(#ba2623, #fa423e);
-  --warning: light-dark(#bb4d00, #ffb900);
+  --destructive: light-dark(#ba2623, #fb7475);
+  --warning: light-dark(#8f5d00, #edb24d);
   --border: light-dark(#e7e7e8, rgb(255 255 255 / 0.1));
   --input: light-dark(#e7e7e8, rgb(255 255 255 / 0.15));
   --ring: light-dark(#a8a9ab, #767676);
@@ -27,7 +27,7 @@
   --sidebar-ring: light-dark(#a8a9ab, #767676);
   --input-fill: light-dark(rgb(231 231 232 / 0.2), rgb(255 255 255 / 0.045));
   --ghost-hover: light-dark(#f0f0f0, rgb(223 223 223 / 0.05));
-  --warning-fill: light-dark(rgb(187 77 0 / 0.1), rgb(255 185 0 / 0.2));
+  --warning-fill: light-dark(rgb(242 177 0 / 0.16), rgb(215 118 0 / 0.2));
   --surface-edge: light-dark(rgb(26 28 31 / 0.1), rgb(223 223 223 / 0.1));
   --radius-xs: 2px;
   --radius-tag: 4px;

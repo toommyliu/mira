@@ -397,9 +397,7 @@ impl RenderOnce for Button {
                 ),
                 Variant::Danger => (
                     theme.destructive_fill(),
-                    theme
-                        .destructive
-                        .opacity(if theme.dark_mode { 0.3 } else { 0.2 }),
+                    theme.destructive_fill_hover(),
                     theme.destructive,
                     clear,
                 ),
