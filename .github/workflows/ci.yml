@@ -39,6 +39,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -47,11 +49,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pnpm check:gpui
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - name: Look for changes to what the GPUI and license checks read
+        id: dependencies
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^ HEAD -- \
+            .github/workflows/ci.yml Cargo.toml Cargo.lock 'crates/*/Cargo.toml' crates/platform \
+            crates/ui/assets/icons/lucide/LICENSE pnpm-lock.yaml rust-toolchain.toml \
+            scripts/licenses scripts/licenses.ts scripts/update-gpui.ts; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: github.event_name == 'push' || steps.dependencies.outputs.changed == 'true'
+        run: pnpm check:gpui
+      - if: github.event_name == 'push' || steps.dependencies.outputs.changed == 'true'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-about@0.9.3
-      - run: node scripts/licenses.ts "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md"
+      - if: github.event_name == 'push' || steps.dependencies.outputs.changed == 'true'
+        run: node scripts/licenses.ts "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md"
       - run: cargo clippy --locked --workspace --all-targets
       - name: Upload license notices for nightly releases
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
