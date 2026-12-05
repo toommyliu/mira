@@ -109,7 +109,12 @@ async function buildAll(
         env: { ...process.env, [BUILD_ENV]: JSON.stringify(build) },
         stdio: ["ignore", "inherit", "inherit"],
       });
-      await cp(out, join(dist, target.base), { recursive: true });
+      const assets = join(out, "_astro");
+      await cp(assets, join(dist, "_astro"), { recursive: true });
+      await cp(out, join(dist, target.base), {
+        recursive: true,
+        filter: (path) => path !== assets,
+      });
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });
