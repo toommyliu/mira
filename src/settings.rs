@@ -1682,7 +1682,7 @@ impl SettingsWindow {
         let access = match role {
             remote::Role::View => "Sees tabs and script logs.",
             remote::Role::Control => {
-                "Also runs, replaces and stops scripts, and logs saved accounts back in."
+                "Also runs, replaces and stops scripts, starts and stops setups, and logs saved accounts back in."
             }
         };
         Dialog::new("pair-device", open, title)

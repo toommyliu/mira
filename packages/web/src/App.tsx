@@ -126,7 +126,7 @@ function Pair(props: {
   return (
     <main class="welcome">
       <h1>Pair this browser</h1>
-      <p>This browser will see your open tabs and their script logs. The link works once.</p>
+      <p>This browser gets the access you chose in Mira, View or Control. The link works once.</p>
       <Show when={failed()}>
         <p class="notice">Mira didn't answer. Check that it's running, then try again.</p>
       </Show>
