@@ -349,7 +349,7 @@ impl Theme {
             input: if dark {
                 gray(1.0).opacity(0.15)
             } else {
-                border
+                gray(0.87)
             },
             ring,
             frame: pair(0.966, 0.18),
@@ -848,6 +848,16 @@ mod tests {
             let rows = [theme.warning_row(), theme.destructive_row()]
                 .map(|fill| hue(theme.background.blend(fill)));
             assert!((rows[0] - rows[1]).abs() >= 45.0, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn an_input_edge_shows_more_than_a_divider() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for surface in [theme.background, theme.card, theme.popover, theme.frame] {
+                let edge = |line: Hsla| contrast(surface.blend(line), surface);
+                assert!(edge(theme.input) > edge(theme.border));
+            }
         }
     }
 
