@@ -34,7 +34,7 @@ pub(super) struct Script {
     restart: Option<Restart>,
     next: Option<Next>,
     inputs: Option<Inputs>,
-    checking: Option<Task<()>>,
+    checking: Option<(Purpose, Task<()>)>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
 }
@@ -95,6 +95,19 @@ impl Script {
                     ..
                 })
             )
+    }
+
+    pub(super) fn can_stop(&self) -> bool {
+        let stopping = matches!(
+            self.loaded,
+            Some(Loaded {
+                phase: Phase::Running { stopping: true, .. },
+                ..
+            })
+        );
+        (self.stoppable() && !stopping)
+            || self.next.as_ref().is_some_and(|next| next.start)
+            || matches!(self.checking, Some((Purpose::Start, _)))
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -306,8 +319,12 @@ pub(super) fn failure(outcome: &Outcome) -> Option<String> {
     }
 }
 
+pub(crate) fn needs_inputs(read: &Read, saved: &Supplied) -> bool {
+    preflight(read, saved) == Preflight::Ask
+}
+
 impl RuffleView {
-    pub(super) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+    pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
         let inputs = script_inputs::saved(&entry, cx);
         self.stop_script(cx);
         self.script.load(
@@ -343,7 +360,7 @@ impl RuffleView {
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
         let issued = self.script.next_read();
         let read = inputs_form::read(entry.clone(), cx);
-        self.script.checking = Some(cx.spawn(async move |this, cx| {
+        let checking = cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.script.checking = None;
@@ -363,7 +380,8 @@ impl RuffleView {
                     _ => {}
                 }
             });
-        }));
+        });
+        self.script.checking = Some((purpose, checking));
     }
 
     fn ask_inputs(&mut self, entry: PathBuf, read: Read, purpose: Purpose, cx: &mut Context<Self>) {
@@ -683,13 +701,17 @@ impl RuffleView {
         })
     }
 
+    pub(crate) fn queued(&self) -> (usize, bool) {
+        (self.queue.ahead(), self.queue.playing())
+    }
+
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         edit(&mut self.queue);
         self.run_queued(cx);
         self.changed(cx);
     }
 
-    pub(super) fn stop_script(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
         self.script.checking = None;
         self.script.hold_next();
         self.queue.pause();
@@ -887,8 +909,24 @@ mod tests {
 
         let mut stopped = preparing(None);
         stopped.load(farm(), true);
-        stopped.hold_next();
         stopped.end(Outcome::Stopped, false);
+        assert!(
+            stopped.can_stop(),
+            "the file waiting to replace the run can be stopped"
+        );
+        stopped.hold_next();
+        assert!(!stopped.can_stop());
+
+        let mut reading = Script::default();
+        reading.load(farm(), true);
+        assert!(reading.take_next());
+        reading.checking = Some((Purpose::Start, Task::ready(())));
+        assert!(
+            reading.can_stop(),
+            "a start still reading its inputs can be stopped"
+        );
+        reading.checking = Some((Purpose::Fill, Task::ready(())));
+        assert!(!reading.can_stop());
         assert!(
             !stopped.take_next(),
             "Stop during the handoff keeps the file idle"
