@@ -137,6 +137,18 @@ function signature(sig: J.SignatureReflection): Signature {
   };
 }
 
+export function failure(signatures: readonly Signature[]): TypeNode | undefined {
+  const errors = new Map<string, TypeNode>();
+  for (const { result } of signatures) {
+    if (result.kind !== "yields" || result.error === undefined) continue;
+    for (const type of result.error.type === "union" ? result.error.types : [result.error]) {
+      errors.set(JSON.stringify(type), type);
+    }
+  }
+  const types = [...errors.values()];
+  return types.length > 1 ? { type: "union", types } : types[0];
+}
+
 function callSignatures(
   child: J.DeclarationReflection,
 ): readonly J.SignatureReflection[] | undefined {

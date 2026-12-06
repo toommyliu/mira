@@ -3,9 +3,9 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { commentText } from "../src/reference/comment.ts";
-import { reference } from "../src/reference/model.ts";
+import { failure, reference } from "../src/reference/model.ts";
 import { convert } from "../src/reference/project.ts";
-import { signatureTokens } from "../src/reference/tokens.ts";
+import { signatureTokens, typeTokens } from "../src/reference/tokens.ts";
 
 const fixture = (file: string) => fileURLToPath(new URL(`fixture/${file}`, import.meta.url));
 const modules = [
@@ -114,6 +114,21 @@ test("a member shows what yield* gives back and how it fails", () => {
     signature.result.error?.type === "reference" && signature.result.error.name,
     "KillError",
   );
+});
+
+test("a member names each way its overloads fail once", () => {
+  const fails = (path: string) => {
+    const member = page("combat").members.find((candidate) => candidate.path === path);
+    assert.ok(member?.body.kind === "call");
+    assert.equal(member.body.signatures.length, 2);
+    const error = failure(member.body.signatures);
+    assert.ok(error);
+    return typeTokens(error, links)
+      .map((token) => token.text)
+      .join("");
+  };
+  assert.equal(fails("retreat"), "KillError");
+  assert.equal(fails("surrender"), 'KillError | "refused" | "cornered"');
 });
 
 test("members of a nested object read as paths", () => {

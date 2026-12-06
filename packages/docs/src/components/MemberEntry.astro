@@ -1,5 +1,5 @@
 ---
-import type { Member } from "../reference/model.ts";
+import { failure, type Member } from "../reference/model.ts";
 import { signatureTokens, typeTokens, valueTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
 import Comment from "./Comment.astro";
@@ -13,14 +13,7 @@ interface Props {
 const { member, owner, links } = Astro.props;
 const path = owner === undefined ? member.path : `${owner}.${member.path}`;
 const body = member.body;
-const errors =
-  body.kind === "call"
-    ? body.signatures.flatMap((signature) =>
-        signature.result.kind === "yields" && signature.result.error !== undefined
-          ? [signature.result.error]
-          : [],
-      )
-    : [];
+const error = body.kind === "call" ? failure(body.signatures) : undefined;
 ---
 
 <section class="entry" id={member.anchor}>
@@ -37,10 +30,10 @@ const errors =
   }
   <Comment comment={member.comment} links={links} />
   {
-    errors.map((error) => (
+    error !== undefined && (
       <p class="fails">
         Fails with <Code inline tokens={typeTokens(error, links)} />.
       </p>
-    ))
+    )
   }
 </section>
