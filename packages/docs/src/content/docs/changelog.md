@@ -4,6 +4,24 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.3.2
+
+December 6, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.3.2)
+
+### New
+
+- **Sidebar tab rows.** Right-click the sidebar and pick Customize tabs… to choose what each row shows.
+- Scripts can read, write and list files in a shared data folder with mira/fs.
+- Scripts can end a Session subscription early with close.
+
+### Bugfixes and improvements
+
+- Session.watch is renamed to Session.subscribe, and a subscription's next is renamed to take.
+- Tabs and Skua scripts use less CPU.
+- Status colors, disabled buttons and the dialog backdrop are softer.
+- Walk speed and Frame rate share one row in the options form.
+- The docs have a changelog, switch versions without reloading and fit on phones.
+
 ## 0.3.1
 
 December 5, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.3.1)
