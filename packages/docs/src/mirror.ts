@@ -1,6 +1,12 @@
 import type { Route } from "./routes.ts";
 import { commentMarkdown } from "./reference/comment.ts";
-import type { Comment, Declaration, Member, Page } from "./reference/model.ts";
+import {
+  type Comment,
+  type Declaration,
+  failure,
+  type Member,
+  type Page,
+} from "./reference/model.ts";
 import { load } from "./reference/project.ts";
 import {
   previewTokens,
@@ -26,15 +32,9 @@ function member(entry: Member, owner: string | undefined, links: ReadonlyMap<num
     body.kind === "call"
       ? body.signatures.map((signature) => text(signatureTokens(path, signature, links))).join("\n")
       : text(valueTokens({ ...entry, path, body }, links));
-  const errors =
-    body.kind === "call"
-      ? body.signatures.flatMap((signature) =>
-          signature.result.kind === "yields" && signature.result.error !== undefined
-            ? [`Fails with \`${text(typeTokens(signature.result.error, links))}\`.`]
-            : [],
-        )
-      : [];
-  return [`### ${entry.path}`, fence(code), ...comment(entry.comment, links), ...errors];
+  const error = body.kind === "call" ? failure(body.signatures) : undefined;
+  const fails = error === undefined ? [] : [`Fails with \`${text(typeTokens(error, links))}\`.`];
+  return [`### ${entry.path}`, fence(code), ...comment(entry.comment, links), ...fails];
 }
 
 function fields(properties: readonly Member[], links: ReadonlyMap<number, string>): string[] {

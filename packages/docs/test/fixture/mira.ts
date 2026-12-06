@@ -20,10 +20,21 @@ export type Signal =
 /** @group World */
 export type SignalType = Signal["type"];
 
+declare const retreat: {
+  (): Effect.Effect<boolean, KillError>;
+  (query: Query): Effect.Effect<boolean, KillError>;
+};
+declare const surrender: {
+  (): Effect.Effect<boolean, KillError | "refused">;
+  (query: Query): Effect.Effect<boolean, "refused" | "cornered">;
+};
+
 export const Combat = {
   getTarget: () => run<Target | null>(),
   kill: (query: Query, { retries }: KillOptions = {}) => run<boolean, KillError>(retries === 0),
   waitFor: (type: SignalType) => run<Signal>(type),
+  retreat,
+  surrender,
 };
 
 export const World = {
