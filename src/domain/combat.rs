@@ -717,7 +717,7 @@ impl<L: Loader> Tally<'_, L> {
             added
                 .items
                 .iter()
-                .any(|item| self.ours(item.item_id, &item.name))
+                .any(|item| self.ours(item.item_id.or(item.key_id), &item.name))
         });
         let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
             reply.success

@@ -443,7 +443,7 @@ fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedIt
     Ok(wire::keyed::<_, AddedItem>(input)?
         .into_iter()
         .map(|(key, mut item)| {
-            item.item_id = item.item_id.or_else(|| key.trim().parse().ok());
+            item.key_id = key.trim().parse().ok();
             item
         })
         .collect())
@@ -464,6 +464,8 @@ pub(crate) struct AddedItem {
     pub(crate) quantity: Option<i32>,
     #[serde(rename = "bTemp", default, deserialize_with = "wire::flag")]
     pub(crate) temp: bool,
+    #[serde(skip)]
+    pub(crate) key_id: Option<i32>,
 }
 
 #[derive(Deserialize)]
