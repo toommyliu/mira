@@ -8,6 +8,7 @@ package mira.generated
   import mira.game.DropList;
   import mira.game.House;
   import mira.game.Inventory;
+  import mira.game.Items;
   import mira.game.Outfits;
   import mira.game.Player;
   import mira.game.Players;
@@ -95,6 +96,7 @@ package mira.generated
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
       external.externalize("inventory.wear", Inventory.wear);
+      external.externalize("items.locate", Items.locate);
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
       external.externalize("outfits.getAll", Outfits.getAll);

@@ -53,6 +53,9 @@ const bank = <A>(op: string, args: object = {}): Effect.Effect<A> =>
 const house = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "house", op, ...args });
 
+const items = <A>(op: string, args: object = {}): Effect.Effect<A> =>
+  call<A>({ domain: "items", op, ...args });
+
 const quests = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "quests", op, ...args });
 
@@ -667,6 +670,24 @@ export const House = {
   getSlots: () => house<number>("slots"),
   getUsedSlots: () => house<number>("usedSlots"),
   getAvailableSlots: () => house<number>("availableSlots"),
+};
+
+/** Items you own anywhere: temporary items, inventory, house inventory and bank. */
+export const Items = {
+  /** Whether you own at least `quantity` anywhere. Moves nothing. */
+  contains: (query: ItemQuery, quantity?: number) =>
+    items<boolean>("contains", { query, quantity }),
+  /** Whether you own at least `quantity`, withdrawing the stack first if it's in the bank. */
+  ensure: (query: ItemQuery, quantity?: number) =>
+    Effect.map(items<"held" | "missing" | "stuck">("ensure", { query, quantity }), (outcome) => {
+      if (outcome === "stuck") {
+        const name = typeof query === "string" ? query : `Item ${query.itemId}`;
+        console.warn(
+          `${name} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
+        );
+      }
+      return outcome === "held";
+    }),
 };
 
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";

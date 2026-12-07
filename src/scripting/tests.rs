@@ -22,6 +22,7 @@ use super::{
     house::Request as H,
     http::{Method as HM, Request as HR},
     inventory::{Request as I, TempRequest as T},
+    items::Request as IT,
     packets::Request as PK,
     player::Request as P,
     players::Request as PL,
@@ -3047,7 +3048,7 @@ fn item_requests_reach_the_player_typed() {
 
     let folder = Folder::new(&[(
         "main.ts",
-        r#"import { Bank, Drops, House, Inventory, Shops, TempInventory } from "mira";
+        r#"import { Bank, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
   yield* Inventory.getItems();
@@ -3091,6 +3092,9 @@ export default function* () {
   yield* House.getSlots();
   yield* House.getUsedSlots();
   yield* House.getAvailableSlots();
+  yield* Items.contains("Gem");
+  yield* Items.contains({ itemId: 3 }, 2);
+  yield* Items.ensure("Scale", 10);
   yield* Drops.getItems();
   yield* Drops.getItem({ itemId: 45230 });
   yield* Drops.contains("Gem", 2);
@@ -3240,6 +3244,23 @@ export default function* () {
     );
     expected.extend(
         [
+            IT::Contains {
+                query: name("Gem"),
+                quantity: None,
+            },
+            IT::Contains {
+                query: id(3),
+                quantity: Some(2),
+            },
+            IT::Ensure {
+                query: name("Scale"),
+                quantity: Some(10),
+            },
+        ]
+        .map(Request::Items),
+    );
+    expected.extend(
+        [
             D::Items,
             D::Item { query: id(45230) },
             D::Contains {
@@ -3292,6 +3313,47 @@ export default function* () {
         .map(Request::Shops),
     );
     assert_eq!(requests, expected);
+}
+
+#[test]
+fn ensure_warns_when_a_banked_stack_cant_be_withdrawn() {
+    use crate::domain::inventory::ItemQuery;
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Items } from "mira";
+
+export default function* () {
+  console.log(`${yield* Items.ensure("Gem")}`);
+  console.log(`${yield* Items.ensure({ itemId: 3 }, 2)}`);
+  console.log(`${yield* Items.ensure("Ore")}`);
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Items(IT::Ensure { query, .. }) => Some(Ok(match query {
+                ItemQuery::Name(name) if name == "Ore" => json!("missing"),
+                ItemQuery::Name(_) => json!("held"),
+                ItemQuery::ItemId { .. } => json!("stuck"),
+            })),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "true",
+            "warn: Item 3 is in the bank, but it couldn't be withdrawn. Check that there's room for it.",
+            "false",
+            "false",
+        ]
+    );
 }
 
 #[test]

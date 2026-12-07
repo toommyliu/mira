@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
     feeds::{self, Feeds},
-    flash, fs, house, http, inventory, packets, player, players, quests,
+    flash, fs, house, http, inventory, items, packets, player, players, quests,
     runtime::Command,
     script, session, shops, skua, world,
 };
@@ -48,6 +48,7 @@ pub(crate) enum Request {
     TempInventory(inventory::TempRequest),
     Bank(bank::Request),
     House(house::Request),
+    Items(items::Request),
     Quests(quests::Request),
     Drops(drops::Request),
     Shops(shops::Request),
@@ -272,6 +273,9 @@ async fn serve(
             bank::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
         Request::House(request) => house::serve(bridge, request),
+        Request::Items(request) => {
+            items::serve(bridge, |wants| bridge.subscribe(wants), request).await
+        }
         Request::Quests(request) => {
             quests::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
