@@ -1,5 +1,5 @@
 import type { Effect } from "effect";
-import { Bank, Combat, Drops, Inventory, Player, Quests, Script, TempInventory, Wait } from "mira";
+import { Bank, Combat, Drops, Inventory, Player, Quests, Script, Wait } from "mira";
 
 export type EldersBloodResult =
   | { readonly status: "completed"; readonly quantity: number; readonly maxStack: number | null }
@@ -50,12 +50,7 @@ export function* eldersBlood(): Generator<
   if (!(yield* Quests.accept(QUEST))) {
     throw new Error(`Couldn't accept quest ${QUEST}.`);
   }
-  while (!(yield* TempInventory.contains(SLAIN_GORILLAPHANT, need.quantity))) {
-    const target = yield* Combat.hunt(MONSTER);
-    if (target !== null) {
-      yield* Combat.kill({ monMapId: target.monMapId });
-      continue;
-    }
+  while (!(yield* Combat.farm(MONSTER, need))) {
     if ((yield* Player.getMap()) !== MAP) {
       yield* Player.joinMap(MAP, CELL);
     }

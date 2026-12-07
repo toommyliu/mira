@@ -75,6 +75,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
+    "items.held",
     "items.locate",
     "outfits.equip",
     "outfits.get",
@@ -837,6 +838,12 @@ pub(crate) mod inventory {
 
 pub(crate) mod items {
     use crate::bridge::{CallError, Loader, Value, decode};
+
+    pub(crate) fn held(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
+        let call_args = vec![selector];
+        let reply = loader.call("items.held", call_args)?;
+        Ok(decode("items.held", reply)?)
+    }
 
     pub(crate) fn locate(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
         let call_args = vec![selector];

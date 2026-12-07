@@ -96,6 +96,7 @@ package mira.generated
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
       external.externalize("inventory.wear", Inventory.wear);
+      external.externalize("items.held", Items.held);
       external.externalize("items.locate", Items.locate);
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);

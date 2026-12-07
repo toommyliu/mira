@@ -305,6 +305,33 @@ pub(crate) mod wire {
         })
     }
 
+    pub(crate) fn keyed<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        input: D,
+    ) -> Result<Vec<(String, T)>, D::Error> {
+        struct Keyed<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Keyed<T> {
+            type Value = Vec<(String, T)>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Vec<(String, T)>, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry::<String, T>()? {
+                    entries.push(entry);
+                }
+                Ok(entries)
+            }
+        }
+
+        input.deserialize_map(Keyed(PhantomData))
+    }
+
     pub(crate) fn values<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         input: D,
     ) -> Result<Vec<T>, D::Error> {

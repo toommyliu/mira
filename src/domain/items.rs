@@ -75,6 +75,22 @@ async fn find(loader: &impl Loader, query: &ItemQuery, wanted: i32) -> Result<Fo
     Ok(look()?.unwrap_or(Found::Missing))
 }
 
+pub(crate) struct Held {
+    pub(crate) item_id: Option<i32>,
+    pub(crate) quantity: i32,
+    pub(crate) max_stack: Option<i32>,
+}
+
+pub(crate) fn held(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Held>, CallError> {
+    Ok(
+        row(bridge::items::held(loader, query.selector())?).map(|row| Held {
+            item_id: row.positive("itemId"),
+            quantity: row.integer("quantity").unwrap_or(0),
+            max_stack: row.positive("maxStack"),
+        }),
+    )
+}
+
 pub(crate) async fn contains(
     loader: &impl Loader,
     query: &ItemQuery,

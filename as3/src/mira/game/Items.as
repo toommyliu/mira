@@ -3,8 +3,7 @@ package mira.game {
 
   [BridgeNamespace("items")]
   public class Items {
-    private static function quantity(items:Array, selector:Object):int {
-      var item:Object = ItemLookup.find(items, selector);
+    private static function quantity(item:Object):int {
       if (!item) {
         return 0;
       }
@@ -21,11 +20,28 @@ package mira.game {
       var world:Object = Main.Game.world;
       var avatar:Object = world.myAvatar;
       return {
-        temp: quantity(avatar.tempitems, selector),
-        inventory: quantity(avatar.items, selector),
-        house: quantity(avatar.houseitems, selector),
-        bank: Bank.isLoaded() ? quantity(world.bankinfo.BankArray, selector) : -1
+        temp: quantity(ItemLookup.find(avatar.tempitems, selector)),
+        inventory: quantity(ItemLookup.find(avatar.items, selector)),
+        house: quantity(ItemLookup.find(avatar.houseitems, selector)),
+        bank: Bank.isLoaded() ? quantity(ItemLookup.find(world.bankinfo.BankArray, selector)) : -1
       };
+    }
+
+    [BridgeExport]
+    public static function held(selector:Object):Object {
+      if (!Player.hasAvatar()) {
+        return null;
+      }
+
+      var avatar:Object = Main.Game.world.myAvatar;
+      var item:Object = ItemLookup.find(avatar.tempitems, selector)
+        || ItemLookup.find(avatar.items, selector)
+        || ItemLookup.find(avatar.houseitems, selector);
+      if (!item) {
+        return { itemId: 0, quantity: 0, maxStack: 0 };
+      }
+
+      return { itemId: int(item.ItemID), quantity: quantity(item), maxStack: int(item.iStk) };
     }
   }
 }

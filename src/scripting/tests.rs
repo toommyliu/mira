@@ -2836,7 +2836,8 @@ export default function* () {
 
 #[test]
 fn combat_player_and_aura_requests_reach_the_player_typed() {
-    use crate::domain::{profiles::ProfileChoice, world::MonsterQuery};
+    use super::combat::Farm;
+    use crate::domain::{inventory::ItemQuery, profiles::ProfileChoice, world::MonsterQuery};
 
     let folder = Folder::new(&[(
         "main.ts",
@@ -2866,6 +2867,12 @@ export default function* () {
   });
   yield* Combat.hunt("Frogzard");
   yield* Combat.hunt({ monMapId: 4 }, { preferMostMatches: true });
+  yield* Combat.farm("Frogzard", "Frogzard Tooth");
+  yield* Combat.farm("Frogzard", { name: "Frogzard Tooth", quantity: 5 }, { preferMostMatches: true });
+  yield* Combat.farm({ monMapId: 3 }, { itemId: 12, name: "Gem", quantity: 2 }, {
+    stayInCell: true,
+    profile: "Boss healer",
+  });
   yield* Player.getAuras();
   yield* Player.getAura("Spirit Power");
   yield* Player.hasAura("Spirit Power");
@@ -2967,6 +2974,39 @@ export default function* () {
             query: MonsterQuery::MonMapId { mon_map_id: 4.0 },
             prefer_most_matches: Some(true),
         },
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::Name("Frogzard".into()),
+            item: ItemQuery::Name("Frogzard Tooth".into()),
+            quantity: Some(1),
+            stay_in_cell: None,
+            prefer_most_matches: None,
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: None,
+        })),
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::Name("Frogzard".into()),
+            item: ItemQuery::Name("Frogzard Tooth".into()),
+            quantity: Some(5),
+            stay_in_cell: None,
+            prefer_most_matches: Some(true),
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: None,
+        })),
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::MonMapId { mon_map_id: 3.0 },
+            item: ItemQuery::ItemId { item_id: 12 },
+            quantity: Some(2),
+            stay_in_cell: Some(true),
+            prefer_most_matches: None,
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: Some(ProfileChoice::Named("Boss healer".into())),
+        })),
     ]
     .map(Request::Combat)
     .into();
