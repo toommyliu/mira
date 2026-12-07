@@ -11,8 +11,10 @@ use super::{
     auras::AuraChange,
     auth,
     counter_attack::CounterAttacks,
+    drops::{self, DropItemPacket, GetDropPacket},
     has_avatar,
-    inventory::{self, TurnInPacket},
+    inventory::{self, AddItemsPacket, ItemQuery, TurnInPacket},
+    items::{self, Ensured},
     player,
     players::{self, FightPlayer, RoomPlayer},
     poll,
@@ -21,8 +23,8 @@ use super::{
     world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Interruption, Loader, Packet, Packets, Subscription, Value,
-    packets::wire,
+    self, CallError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
+    Value, packets::wire,
 };
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
@@ -156,7 +158,7 @@ pub(crate) async fn hunt(
     query: &MonsterQuery,
     most_matches: bool,
 ) -> Result<Option<Monster>, CallError> {
-    let Some((here, prey)) = wait_for_target(
+    let Sought::Found { here, prey } = wait_for_target(
         loader,
         subscribe(target_changes),
         query,
@@ -171,7 +173,15 @@ pub(crate) async fn hunt(
     Ok(reached.then_some(prey))
 }
 
-enum TargetSearch {
+enum Sought {
+    Found { here: String, prey: Monster },
+    Absent,
+    Moved,
+    OutOfGame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetSearch {
     Cell,
     Map { most_matches: bool },
 }
@@ -189,12 +199,12 @@ async fn wait_for_target(
     changes: Subscription,
     query: &MonsterQuery,
     search: TargetSearch,
-) -> Result<Option<(String, Monster)>, CallError> {
+) -> Result<Sought, CallError> {
     if !auth::in_game(loader)? {
-        return Ok(None);
+        return Ok(Sought::OutOfGame);
     }
     let Some(here) = bridge::player::get_cell(loader)? else {
-        return Ok(None);
+        return Ok(Sought::OutOfGame);
     };
     let cell = match search {
         TargetSearch::Cell => Some(here.as_str()),
@@ -204,7 +214,7 @@ async fn wait_for_target(
         let mut matches = world::monsters(loader, cell)?;
         matches.retain(|monster| !monster.cell.is_empty() && query.matches(monster));
         if matches.is_empty() {
-            return Ok(None);
+            return Ok(Sought::Absent);
         }
         let mut alive = matches.iter().filter(|monster| {
             if monster.cell.eq_ignore_ascii_case(&here) {
@@ -218,7 +228,10 @@ async fn wait_for_target(
             TargetSearch::Map { most_matches } => world::hunt_target(alive, &here, most_matches),
         };
         if let Some(prey) = prey {
-            return Ok(Some((here, prey.clone())));
+            return Ok(Sought::Found {
+                here,
+                prey: prey.clone(),
+            });
         }
         let rescan = matches
             .iter()
@@ -240,7 +253,7 @@ async fn wait_for_target(
             for event in batch.events {
                 if world::moves(&event) {
                     if world::left_cell(loader, event, &here) {
-                        return Ok(None);
+                        return Ok(Sought::Moved);
                     }
                 } else if !recheck {
                     recheck = monster_returned(&event, &matches);
@@ -250,11 +263,11 @@ async fn wait_for_target(
                 break;
             }
         }
-        if !auth::in_game(loader)?
-            || !bridge::player::get_cell(loader)?
-                .is_some_and(|cell| cell.eq_ignore_ascii_case(&here))
-        {
-            return Ok(None);
+        if !auth::in_game(loader)? {
+            return Ok(Sought::OutOfGame);
+        }
+        if !bridge::player::get_cell(loader)?.is_some_and(|cell| cell.eq_ignore_ascii_case(&here)) {
+            return Ok(Sought::Moved);
         }
     }
 }
@@ -510,7 +523,7 @@ pub(crate) async fn kill(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, CallError> {
-    let Some((_, prey)) =
+    let Sought::Found { prey, .. } =
         wait_for_target(loader, subscribe(target_changes), query, TargetSearch::Cell).await?
     else {
         return Ok(false);
@@ -530,6 +543,265 @@ pub(crate) async fn kill(
     .await;
     std::mem::forget(engaged);
     killed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Farmed {
+    Held,
+    Gone,
+    NoRoom,
+    Capped,
+    Interrupted,
+}
+
+pub(crate) struct Goal<'a> {
+    pub(crate) monster: &'a MonsterQuery,
+    pub(crate) item: &'a ItemQuery,
+    pub(crate) quantity: i32,
+    pub(crate) search: TargetSearch,
+}
+
+pub(crate) async fn farm(
+    loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    counter_attacks: &CounterAttacks,
+    goal: Goal<'_>,
+    fighter: Fighter,
+    interval: Duration,
+    priority: &[MonsterQuery],
+) -> Result<Farmed, CallError> {
+    let Some(start) = bridge::player::get_cell(loader)? else {
+        return Ok(Farmed::Interrupted);
+    };
+    match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
+        Ensured::Held => return Ok(Farmed::Held),
+        Ensured::Stuck => return Ok(Farmed::NoRoom),
+        Ensured::Missing => {}
+    }
+    let news = subscribe(item_news);
+    let mut tally = Tally {
+        loader,
+        item: goal.item,
+        item_id: match goal.item {
+            ItemQuery::ItemId { item_id } => Some(*item_id),
+            ItemQuery::Name(_) => None,
+        },
+        wanted: goal.quantity,
+        held: 0,
+    };
+    if let Some(done) = tally.recount()? {
+        return Ok(done);
+    }
+    if drops::item(loader, goal.item)?.is_some()
+        && let Some(done) = tally.take(&subscribe).await?
+    {
+        return Ok(done);
+    }
+    let mut fighter = fighter.listening(subscribe(super::rotation::wants));
+    let farming = Farming {
+        loader,
+        subscribe: &subscribe,
+        counter_attacks,
+        goal: &goal,
+        start: &start,
+        interval,
+        priority,
+    };
+    let _engaged = Engaged(loader);
+    loop {
+        let round = farming.round(&mut fighter);
+        pin!(round);
+        let finished = loop {
+            select! {
+                biased;
+                event = news.next() => if let Some(done) = tally.hear(event, &subscribe).await? {
+                    return Ok(done);
+                },
+                finished = &mut round => break finished?,
+            }
+        };
+        if let Some(done) = finished {
+            return Ok(done);
+        }
+    }
+}
+
+fn item_news(event: &Event) -> bool {
+    Packets::<DropItemPacket>::wants(event)
+        || Packets::<AddItemsPacket>::wants(event)
+        || Packets::<GetDropPacket>::wants(event)
+}
+
+struct Tally<'a, L> {
+    loader: &'a L,
+    item: &'a ItemQuery,
+    item_id: Option<i32>,
+    wanted: i32,
+    held: i32,
+}
+
+impl<L: Loader> Tally<'_, L> {
+    fn ours(&mut self, item_id: Option<i32>, name: &str) -> bool {
+        if let Some(known) = self.item_id {
+            return item_id == Some(known);
+        }
+        if name.is_empty() {
+            return true;
+        }
+        let ours = self.item.picks(item_id, name);
+        if ours {
+            self.item_id = item_id;
+        }
+        ours
+    }
+
+    fn recount(&mut self) -> Result<Option<Farmed>, CallError> {
+        let Some(held) = items::held(self.loader, self.item)? else {
+            return Ok(Some(Farmed::Interrupted));
+        };
+        self.held = held.quantity;
+        self.item_id = self.item_id.or(held.item_id);
+        Ok(if held.quantity >= self.wanted {
+            Some(Farmed::Held)
+        } else if held.max_stack.is_some_and(|max| max < self.wanted) {
+            Some(Farmed::Capped)
+        } else {
+            None
+        })
+    }
+
+    async fn take(
+        &mut self,
+        subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    ) -> Result<Option<Farmed>, CallError> {
+        if drops::accept(self.loader, subscribe, self.item).await? {
+            return Ok(None);
+        }
+        let before = self.held;
+        if let Some(done) = self.recount()? {
+            return Ok(Some(done));
+        }
+        let refused = self.held <= before && drops::item(self.loader, self.item)?.is_some();
+        Ok(refused.then_some(Farmed::NoRoom))
+    }
+
+    async fn hear(
+        &mut self,
+        event: Result<Event, Lagged>,
+        subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    ) -> Result<Option<Farmed>, CallError> {
+        let Ok(Event::ExtensionResponse { packet }) = event else {
+            if event.is_err() {
+                if let Some(done) = self.recount()? {
+                    return Ok(Some(done));
+                }
+                if drops::item(self.loader, self.item)?.is_some() {
+                    return self.take(subscribe).await;
+                }
+            }
+            return Ok(None);
+        };
+        if let Some(dropped) = packet.read::<DropItemPacket>() {
+            let ours = dropped
+                .items
+                .iter()
+                .any(|item| self.ours(item.item_id, &item.name));
+            return if ours {
+                self.take(subscribe).await
+            } else {
+                Ok(None)
+            };
+        }
+        let added = packet.read::<AddItemsPacket>().is_some_and(|added| {
+            added
+                .items
+                .iter()
+                .any(|item| self.ours(item.item_id, &item.name))
+        });
+        let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
+            reply.success
+                && self
+                    .item_id
+                    .is_none_or(|known| reply.item_id == Some(known))
+        });
+        if added || picked_up {
+            self.recount()
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+struct Farming<'a, L, S> {
+    loader: &'a L,
+    subscribe: &'a S,
+    counter_attacks: &'a CounterAttacks,
+    goal: &'a Goal<'a>,
+    start: &'a str,
+    interval: Duration,
+    priority: &'a [MonsterQuery],
+}
+
+impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
+    async fn round(&self, fighter: &mut Fighter) -> Result<Option<Farmed>, CallError> {
+        let (loader, goal) = (self.loader, self.goal);
+        if goal.search == TargetSearch::Cell && !self.at_start()? {
+            return self.recover().await;
+        }
+        let changes = || (self.subscribe)(target_changes);
+        let prey = match wait_for_target(loader, changes(), goal.monster, goal.search).await? {
+            Sought::Found { here, prey } if prey.cell.eq_ignore_ascii_case(&here) => prey,
+            Sought::Found { prey, .. } => {
+                if !player::jump(loader, &prey.cell, None, true).await? {
+                    return Ok(Some(Farmed::Interrupted));
+                }
+                match wait_for_target(loader, changes(), goal.monster, TargetSearch::Cell).await? {
+                    Sought::Found { prey, .. } => prey,
+                    Sought::Absent | Sought::Moved => return Ok(None),
+                    Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
+                }
+            }
+            Sought::Absent => return Ok(Some(Farmed::Gone)),
+            Sought::Moved => return self.recover().await,
+            Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
+        };
+        let fights = Packets::subscribe(self.subscribe);
+        let killed = fight(
+            loader,
+            &fights,
+            self.counter_attacks,
+            prey.mon_map_id,
+            fighter,
+            self.interval,
+            self.priority,
+        )
+        .await?;
+        if killed {
+            Ok(None)
+        } else {
+            self.recover().await
+        }
+    }
+
+    async fn recover(&self) -> Result<Option<Farmed>, CallError> {
+        let loader = self.loader;
+        if !auth::in_game(loader)? || !player::respawned(loader).await? {
+            return Ok(Some(Farmed::Interrupted));
+        }
+        let back = match self.goal.search {
+            TargetSearch::Map { .. } => true,
+            TargetSearch::Cell => {
+                self.at_start()? || player::jump(loader, self.start, None, false).await?
+            }
+        };
+        Ok((!back).then_some(Farmed::Interrupted))
+    }
+
+    fn at_start(&self) -> Result<bool, CallError> {
+        Ok(bridge::player::get_cell(self.loader)?
+            .is_some_and(|cell| cell.eq_ignore_ascii_case(self.start)))
+    }
 }
 
 fn wanted(
@@ -637,6 +909,12 @@ mod tests {
         taken_on_cast: Option<&'static str>,
         cast: Vec<i32>,
         attacked: Vec<f64>,
+        held: i32,
+        max_stack: i32,
+        dropped_by: Vec<f64>,
+        temp: bool,
+        waiting: bool,
+        bag_full: bool,
     }
 
     impl Fight {
@@ -683,6 +961,25 @@ mod tests {
         }
     }
 
+    fn json_packet(data: serde_json::Value) -> Event {
+        Event::ExtensionResponse {
+            packet: serde_json::json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
+        }
+    }
+
+    fn tooth(cmd: &str, temp: bool) -> Event {
+        json_packet(serde_json::json!({
+            "cmd": cmd,
+            "items": { "7": { "ItemID": 7, "sName": "Frog Tooth", "iQty": 1, "bTemp": u8::from(temp) } },
+        }))
+    }
+
+    fn another_tooth() -> Event {
+        json_packet(serde_json::json!({ "cmd": "addItems", "items": { "7": { "iQty": 1 } } }))
+    }
+
     fn respawned(id: u32) -> Event {
         Event::ExtensionResponse {
             packet: format!(r#"{{"type":"str","dataObj":["respawnMon","-1","{id}"]}}"#).into(),
@@ -697,10 +994,50 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut fight = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => {
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
                     Value::Bool(fight.in_game())
                 }
                 "player.getCell" => Value::String(fight.cell.into()),
+                "player.getHp" => number(100.0),
+                "player.getState" => number(1.0),
+                "world.getCells" => Value::List(vec![
+                    Value::String("Enter".into()),
+                    Value::String("r2".into()),
+                ]),
+                "player.jump" => {
+                    fight.cell = if args[0] == Value::String("r2".into()) {
+                        "r2"
+                    } else {
+                        "Enter"
+                    };
+                    Value::Null
+                }
+                "world.isCellReady" => Value::Bool(args[0] == Value::String(fight.cell.into())),
+                "items.locate" => row(&[
+                    ("temp", number(0.0)),
+                    ("inventory", number(f64::from(fight.held))),
+                    ("house", number(0.0)),
+                    ("bank", number(0.0)),
+                ]),
+                "items.held" => row(&[
+                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
+                    ("quantity", number(f64::from(fight.held))),
+                    ("maxStack", number(f64::from(fight.max_stack))),
+                ]),
+                "drops.getItem" if fight.waiting => row(&[
+                    ("itemId", number(7.0)),
+                    ("name", Value::String("Frog Tooth".into())),
+                ]),
+                "drops.getItem" => Value::Null,
+                "drops.accept" if fight.waiting && !fight.bag_full => {
+                    fight.waiting = false;
+                    fight.held += 1;
+                    publisher.publish(&json_packet(
+                        serde_json::json!({ "cmd": "getDrop", "ItemID": 7, "bSuccess": 1 }),
+                    ));
+                    number(7.0)
+                }
+                "drops.accept" => number(0.0),
                 "world.getMonsters" => Value::List(
                     fight
                         .monsters
@@ -803,6 +1140,18 @@ mod tests {
                         monster.hp = monster.hp.saturating_sub(1);
                         let (id, dead) = (monster.id, monster.hp == 0);
                         publisher.publish(&struck(id, u8::from(!dead)));
+                        if dead && fight.dropped_by.contains(&id) {
+                            if !fight.temp {
+                                fight.waiting = true;
+                                publisher.publish(&tooth("dropItem", false));
+                            } else if fight.held > 0 {
+                                fight.held += 1;
+                                publisher.publish(&another_tooth());
+                            } else {
+                                fight.held += 1;
+                                publisher.publish(&tooth("addItems", true));
+                            }
+                        }
                         if dead && fight.flood_after_death {
                             for _ in 0..300 {
                                 publisher.publish(&struck(3.0, 1));
@@ -1651,5 +2000,177 @@ mod tests {
     fn only_slots_zero_to_five_are_skills() {
         assert_eq!(serde_json::from_str::<Skill>("5").ok(), Some(Skill(5)));
         assert!(serde_json::from_str::<Skill>("6").is_err());
+    }
+
+    fn frogzard_pack() -> Vec<Monster> {
+        let frogzard = |id| Monster {
+            id,
+            name: "Frogzard",
+            hp: 1,
+        };
+        vec![frogzard(1.0), frogzard(2.0), frogzard(3.0)]
+    }
+
+    async fn farm_teeth(
+        loader: &FakeLoader,
+        events: &Events,
+        quantity: i32,
+        search: TargetSearch,
+    ) -> Result<Farmed, CallError> {
+        let (monster, item) = (named("Frogzard"), ItemQuery::Name("frog tooth".into()));
+        let counter_attacks = CounterAttacks::default();
+        let farmed = farm(
+            loader,
+            |wants| events.subscribe(wants),
+            &counter_attacks,
+            Goal {
+                monster: &monster,
+                item: &item,
+                quantity,
+                search,
+            },
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        timeout(Duration::from_secs(60), farmed)
+            .await
+            .expect("the farm should end")
+    }
+
+    const ROAM: TargetSearch = TargetSearch::Map {
+        most_matches: false,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_counts_the_item_only_when_one_arrives() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: frogzard_pack(),
+            dropped_by: vec![2.0, 3.0],
+            temp: true,
+            ..Fight::default()
+        });
+        assert_eq!(
+            farm_teeth(&loader, &events, 2, ROAM).await,
+            Ok(Farmed::Held)
+        );
+        let fight = fight.borrow();
+        assert_eq!(fight.held, 2);
+        assert!(fight.monsters.iter().all(|monster| monster.hp == 0));
+        assert_eq!(loader.count("items.held"), 3);
+        assert_eq!(loader.count("drops.accept"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_stops_before_another_kill_once_the_goal_is_met() {
+        for temp in [true, false] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "r2",
+                monsters: frogzard_pack(),
+                dropped_by: vec![1.0],
+                temp,
+                ..Fight::default()
+            });
+            assert_eq!(
+                farm_teeth(&loader, &events, 1, ROAM).await,
+                Ok(Farmed::Held),
+                "temp {temp}"
+            );
+            let fight = fight.borrow();
+            assert_eq!(fight.held, 1);
+            assert_eq!(fight.attacked, [1.0], "temp {temp}");
+            assert_eq!(loader.count("drops.accept"), usize::from(!temp));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_ends_without_a_fight_when_it_cant_or_neednt_start() {
+        let only_slimes = || {
+            vec![Monster {
+                id: 4.0,
+                name: "Slime",
+                hp: 1,
+            }]
+        };
+        for (fight, quantity, outcome) in [
+            (
+                Fight {
+                    held: 3,
+                    ..Fight::default()
+                },
+                2,
+                Farmed::Held,
+            ),
+            (
+                Fight {
+                    held: 1,
+                    max_stack: 1,
+                    ..Fight::default()
+                },
+                5,
+                Farmed::Capped,
+            ),
+            (
+                Fight {
+                    waiting: true,
+                    bag_full: true,
+                    ..Fight::default()
+                },
+                1,
+                Farmed::NoRoom,
+            ),
+            (
+                Fight {
+                    monsters: only_slimes(),
+                    ..Fight::default()
+                },
+                1,
+                Farmed::Gone,
+            ),
+        ] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "r2",
+                monsters: if fight.monsters.is_empty() {
+                    frogzard_pack()
+                } else {
+                    fight.monsters
+                },
+                ..fight
+            });
+            assert_eq!(
+                farm_teeth(&loader, &events, quantity, ROAM).await,
+                Ok(outcome)
+            );
+            assert!(fight.borrow().attacked.is_empty(), "{outcome:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_in_one_cell_returns_to_it_after_being_moved() {
+        let frogzard = |id, hp| Monster {
+            id,
+            name: "Frogzard",
+            hp,
+        };
+        for monsters in [
+            vec![frogzard(2.0, 2)],
+            vec![frogzard(1.0, 1), frogzard(2.0, 1)],
+        ] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "r2",
+                monsters,
+                dropped_by: vec![2.0],
+                temp: true,
+                leave_after_first_cast: true,
+                ..Fight::default()
+            });
+            assert_eq!(
+                farm_teeth(&loader, &events, 1, TargetSearch::Cell).await,
+                Ok(Farmed::Held)
+            );
+            assert_eq!(fight.borrow().cell, "r2");
+            assert_eq!(loader.count("player.jump"), 1);
+        }
     }
 }

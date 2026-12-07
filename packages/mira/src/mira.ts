@@ -411,6 +411,20 @@ export type HuntOptions = {
   readonly preferMostMatches?: boolean;
 };
 
+export type FarmOptions = KillOptions &
+  (
+    | {
+        readonly stayInCell?: false;
+        /** Picks the cell with the most live matches. Ties go to your own cell. */
+        readonly preferMostMatches?: boolean;
+      }
+    | {
+        /** Fights only in the cell you start in, returning to it after you respawn. */
+        readonly stayInCell: true;
+        readonly preferMostMatches?: never;
+      }
+  );
+
 /** Look up players in your room. */
 export const Players = {
   getAll: () => players<readonly RoomPlayer[]>("all"),
@@ -447,9 +461,52 @@ export const Combat = {
    */
   hunt: (query: MonsterQuery, options: HuntOptions = {}) =>
     combat<Monster | null>("hunt", { query, ...options }),
+  /** Kills matching monsters until you hold the item. Returns `false` if it stops short. */
+  farm: (
+    monster: MonsterQuery,
+    item: ItemAmount,
+    { skillInterval, profile, ...options }: FarmOptions = {},
+  ) => {
+    const { query, quantity } = itemAmount(item);
+    return Effect.map(
+      combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">("farm", {
+        monster,
+        item: query,
+        quantity,
+        ...options,
+        skillIntervalMs: millis(skillInterval),
+        profile: typeof profile === "object" ? wireProfile(profile) : profile,
+      }),
+      (outcome) => {
+        if (outcome === "gone") {
+          const prey = typeof monster === "string" ? monster : `Monster #${monster.monMapId}`;
+          console.warn(`No ${prey} left ${options.stayInCell ? "in this cell" : "on this map"}.`);
+        } else if (outcome === "noRoom") {
+          console.warn(`${itemName(query)} couldn't be picked up. Check that there's room for it.`);
+        } else if (outcome === "capped") {
+          console.warn(`${itemName(query)} doesn't stack to ${quantity}.`);
+        }
+        return outcome === "held";
+      },
+    );
+  },
 };
 
+const itemAmount = (item: ItemAmount): { query: ItemQuery; quantity: number } =>
+  typeof item === "string"
+    ? { query: item, quantity: 1 }
+    : "itemId" in item
+      ? { query: { itemId: item.itemId }, quantity: item.quantity ?? 1 }
+      : { query: item.name, quantity: item.quantity ?? 1 };
+
+const itemName = (query: ItemQuery) => (typeof query === "string" ? query : `Item ${query.itemId}`);
+
 export type ItemQuery = string | { readonly itemId: number };
+/** A bare name means one. */
+export type ItemAmount =
+  | string
+  | { readonly itemId: number; readonly quantity?: number }
+  | { readonly name: string; readonly quantity?: number };
 export type InventoryPool = "bag" | "misc";
 export type ItemPool = InventoryPool | "class" | "house";
 export type Enhancement = {
@@ -681,9 +738,8 @@ export const Items = {
   ensure: (query: ItemQuery, quantity?: number) =>
     Effect.map(items<"held" | "missing" | "stuck">("ensure", { query, quantity }), (outcome) => {
       if (outcome === "stuck") {
-        const name = typeof query === "string" ? query : `Item ${query.itemId}`;
         console.warn(
-          `${name} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
+          `${itemName(query)} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
         );
       }
       return outcome === "held";

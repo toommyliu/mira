@@ -310,6 +310,9 @@ impl Kind {
             Kind::ItemAdded => {
                 if let Some(added) = packet.read::<AddItemsPacket>() {
                     events.extend(added.items.iter().filter_map(|item| {
+                        if item.name.is_empty() {
+                            return None;
+                        }
                         Some(GameEvent::ItemAdded {
                             item_id: item.item_id.filter(|id| *id > 0)?,
                             name: item.name.clone(),
