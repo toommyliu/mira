@@ -9,6 +9,7 @@ pub(crate) mod events;
 pub(crate) mod grabber;
 pub(crate) mod house;
 pub(crate) mod inventory;
+pub(crate) mod items;
 pub(crate) mod packets;
 pub(crate) mod player;
 pub(crate) mod players;
