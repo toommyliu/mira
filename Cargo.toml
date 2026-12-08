@@ -49,7 +49,7 @@ objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "C
 raw-window-handle = "0.6"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls", "stream"] }
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "9e44ad1fa9a52adcf11e5421246530d5594a8215", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
 ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "9e44ad1fa9a52adcf11e5421246530d5594a8215", default-features = false, features = ["cpal", "fs"] }
 ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "9e44ad1fa9a52adcf11e5421246530d5594a8215" }

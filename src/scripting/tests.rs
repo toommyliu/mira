@@ -1193,6 +1193,25 @@ fn a_turn_that_never_yields_is_killed_at_the_limit() {
 }
 
 #[test]
+fn a_script_killed_while_searching_an_array_is_torn_down_cleanly() {
+    let folder = Folder::new(&[(
+        "main.js",
+        "export default function* () {\n  const items = Array.from({ length: 20000 }, (_, i) => ({ i }));\n  while (true) items.find(Array.isArray);\n}\n",
+    )]);
+    let limits = Limits {
+        turn: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    // About half of the kills land between two `find` iterations rather than inside the callback.
+    for _ in 0..8 {
+        assert_eq!(
+            run_in(&folder, "main.js", limits, None).outcome,
+            Outcome::Killed(Limit::Turn)
+        );
+    }
+}
+
+#[test]
 fn a_script_that_waits_is_not_a_hang() {
     let folder = Folder::new(&[(
         "main.ts",
