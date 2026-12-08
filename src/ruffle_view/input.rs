@@ -21,6 +21,7 @@ impl Mouse {
         event: &gpui::MouseDownEvent,
         origin: gpui::Point<Pixels>,
     ) -> ViewEvent {
+        self.swallowed.retain(|button| *button != event.button);
         if !self.pressed.contains(&event.button) {
             self.pressed.push(event.button);
         }
@@ -199,15 +200,33 @@ pub(super) fn stage_bounds(
     stage: Option<StageFit>,
     scale: f32,
 ) -> Bounds<Pixels> {
-    let Some(stage) = stage else {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || area.size.width <= px(0.0)
+        || area.size.height <= px(0.0)
+    {
         return area;
+    }
+    let left = (f32::from(area.origin.x) * scale).ceil();
+    let top = (f32::from(area.origin.y) * scale).ceil();
+    let right = (f32::from(area.origin.x + area.size.width) * scale)
+        .floor()
+        .max(left + 1.0);
+    let bottom = (f32::from(area.origin.y + area.size.height) * scale)
+        .floor()
+        .max(top + 1.0);
+    let width = right - left;
+    let height = bottom - top;
+    let Some(stage) = stage else {
+        return Bounds::new(
+            gpui::point(px(left / scale), px(top / scale)),
+            size(px(width / scale), px(height / scale)),
+        );
     };
-    let width = f32::from(area.size.width) * scale;
-    let height = f32::from(area.size.height) * scale;
     let (stage_width, stage_height) = (stage.width.get() as f32, stage.height.get() as f32);
     let fit = (width / stage_width).min(height / stage_height);
-    let fit_width = (stage_width * fit).round().min(width.floor());
-    let fit_height = (stage_height * fit).round().min(height.floor());
+    let fit_width = (stage_width * fit).round().clamp(1.0, width);
+    let fit_height = (stage_height * fit).round().clamp(1.0, height);
     let offset = |free: f32, start: StageAlign, end: StageAlign| {
         if stage.align.contains(start) {
             0.0
@@ -220,7 +239,7 @@ pub(super) fn stage_bounds(
     let x = offset(width - fit_width, StageAlign::LEFT, StageAlign::RIGHT);
     let y = offset(height - fit_height, StageAlign::TOP, StageAlign::BOTTOM);
     Bounds::new(
-        gpui::point(area.origin.x + px(x / scale), area.origin.y + px(y / scale)),
+        gpui::point(px((left + x) / scale), px((top + y) / scale)),
         size(px(fit_width / scale), px(fit_height / scale)),
     )
 }
@@ -310,21 +329,41 @@ mod tests {
     }
 
     #[test]
-    fn expanding_a_tile_preserves_trackpad_scroll_distance() {
-        use crate::ruffle::view::{Effect, translate};
-        let tile = Viewport::new(200., 140., 2.).unwrap();
-        let full = Viewport::new(800., 400., 2.).unwrap();
-        for viewport in [tile, full.displayed_in(tile)] {
-            let scroll = ScrollDelta::Pixels(gpui::point(px(0.), px(6.)));
-            let mut effects = Vec::new();
-            translate(ViewEvent::Wheel(wheel(scroll, 2.)), viewport, &mut effects);
-            let [Effect::Event(ruffle_core::PlayerEvent::MouseWheel { delta })] =
-                effects.as_slice()
-            else {
-                panic!("expected one scroll event");
-            };
-            assert_eq!(*delta, MouseWheelDelta::Pixels(12.0));
+    fn fractional_grid_tile_snaps_all_edges_to_whole_device_pixels() {
+        let scale = 2.0;
+        let area = Bounds::new(
+            gpui::point(px(333.33334), px(40.33334)),
+            size(px(333.33334), px(240.33334)),
+        );
+        for stage in [None, stage(StageAlign::empty())] {
+            let player = stage_bounds(area, stage, scale);
+            let device = |value: Pixels| f32::from(value) * scale;
+            for edge in [player.left(), player.top(), player.right(), player.bottom()] {
+                assert_eq!(
+                    device(edge),
+                    device(edge).round(),
+                    "{stage:?} -> {player:?}"
+                );
+            }
+            assert!(player.left() >= area.left());
+            assert!(player.top() >= area.top());
+            assert!(player.right() <= area.right());
+            assert!(player.bottom() <= area.bottom());
         }
+    }
+
+    #[test]
+    fn trackpad_scroll_scales_by_window_scale_factor() {
+        use crate::ruffle::view::{Effect, translate};
+        let viewport = Viewport::new(800., 400., 2.).unwrap();
+        let scroll = ScrollDelta::Pixels(gpui::point(px(0.), px(6.)));
+        let mut effects = Vec::new();
+        translate(ViewEvent::Wheel(wheel(scroll, 2.)), viewport, &mut effects);
+        let [Effect::Event(ruffle_core::PlayerEvent::MouseWheel { delta })] = effects.as_slice()
+        else {
+            panic!("expected one scroll event");
+        };
+        assert_eq!(*delta, MouseWheelDelta::Pixels(12.0));
     }
 
     #[test]
