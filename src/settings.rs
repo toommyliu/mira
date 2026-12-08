@@ -373,7 +373,6 @@ pub(crate) struct CollapsedSources {
 pub(crate) struct Player {
     pub(crate) smooth_motion: bool,
     pub(crate) performance_stats: bool,
-    pub(crate) null_renderer: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1233,33 +1232,19 @@ impl SettingsWindow {
                         .hide_label()
                         .on_toggle(|on, _, cx| set_shop_warning(on, cx)),
                 )),
-            Section::titled("Client")
-                .row(Row::new(
+            Section::titled("Client").row(Row::new(
+                "Separate AQW settings",
+                Some("Each account keeps its own in-game options and keybinds."),
+                Switch::new(
+                    "separate-aqw-settings",
                     "Separate AQW settings",
-                    Some("Each account keeps its own in-game options and keybinds."),
-                    Switch::new(
-                        "separate-aqw-settings",
-                        "Separate AQW settings",
-                        settings.separate_aqw_settings,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| {
-                        change(cx, |settings| settings.separate_aqw_settings = on);
-                    }),
-                ))
-                .row(Row::new(
-                    "Headless tabs",
-                    Some("New tabs skip drawing the game to save resources."),
-                    Switch::new(
-                        "headless-tabs",
-                        "Headless tabs",
-                        settings.player.null_renderer,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| {
-                        change(cx, |settings| settings.player.null_renderer = on);
-                    }),
-                )),
+                    settings.separate_aqw_settings,
+                )
+                .hide_label()
+                .on_toggle(|on, _, cx| {
+                    change(cx, |settings| settings.separate_aqw_settings = on);
+                }),
+            )),
             Section::titled("Updates")
                 .row(Row::new(
                     "Check automatically",
@@ -1792,7 +1777,6 @@ mod tests {
         assert!(!Settings::default().hide_sidebar);
         assert!(!Settings::default().skip_update_checks);
         assert!(!Settings::default().separate_aqw_settings);
-        assert!(!Settings::default().player.null_renderer);
         let chosen = Settings {
             start: Start::Manager,
             quit_shortcut: QuitShortcut::DoublePress,
@@ -1827,7 +1811,6 @@ mod tests {
             player: Player {
                 smooth_motion: true,
                 performance_stats: false,
-                null_renderer: true,
             },
             extras: Extras::default().toggled(crate::ruffle::extras::Extra::ChatRecall),
             shortcuts: Overrides::from([(Shortcut::Bank, None)]),
@@ -1841,7 +1824,6 @@ mod tests {
         assert_eq!(saved["separateAqwSettings"], true);
         assert_eq!(saved["collapsedSources"]["folders"], true);
         assert_eq!(saved["player"]["smoothMotion"], true);
-        assert_eq!(saved["player"]["nullRenderer"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
         assert_eq!(saved["extras"]["copyMenus"], false);
         assert_eq!(saved["updateChannel"], "nightly");

@@ -3,7 +3,7 @@ use std::{borrow::Cow, num::NonZeroU32};
 use ruffle_render::{
     backend::{
         BitmapCacheEntry, Context3D, Context3DProfile, PixelBenderOutput, PixelBenderTarget,
-        RenderBackend, ShapeHandle, ViewportDimensions, null::NullRenderer,
+        RenderBackend, RendererId, ShapeHandle, ViewportDimensions, null::NullRenderer,
     },
     bitmap::{Bitmap, BitmapHandle, BitmapSource, PixelRegion, RgbaBufRead, SyncHandle},
     commands::CommandList,
@@ -47,6 +47,10 @@ impl RenderBackend for Headless {
         _with_rgba: RgbaBufRead,
     ) -> Result<(), Error> {
         Ok(())
+    }
+
+    fn id(&self) -> RendererId {
+        self.0.id()
     }
 
     fn viewport_dimensions(&self) -> ViewportDimensions {
