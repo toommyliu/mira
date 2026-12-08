@@ -8,7 +8,6 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
-    cell::Cell,
     num::NonZeroU32,
     path::PathBuf,
     rc::Rc,
@@ -29,7 +28,7 @@ use crate::{
         anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
         packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
     },
-    bridge::{Bridge, CallError, Event, Packets},
+    bridge::{self, Bridge, CallError, Event, Packets},
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins},
@@ -287,13 +286,9 @@ fn run(
         None,
     )?;
     let bridge = Bridge::default();
-    let renderer: Box<dyn RenderBackend> = if preferences.null_renderer {
-        Box::new(Headless::new(viewport.dimensions()))
-    } else {
-        surface.renderer(viewport)?
-    };
+    pacing.minimal = automation.minimal_rendering();
     let player = PlayerBuilder::new()
-        .with_boxed_renderer(renderer)
+        .with_boxed_renderer(renderer(&surface, pacing.minimal, viewport)?)
         .with_navigator(Navigator::new(
             net,
             inbox.clone(),
@@ -480,7 +475,6 @@ fn run(
             },
         ),
     );
-    let minimal = Rc::new(Cell::new(false));
     spawn_local(
         &inbox,
         &tasks,
@@ -500,13 +494,7 @@ fn run(
             automation.watch_presentation(),
             {
                 let automation = automation.clone();
-                let minimal = minimal.clone();
-                move |active, fps| {
-                    minimal.set(active);
-                    if let Some(fps) = fps {
-                        automation.settle_frame_rate(fps);
-                    }
-                }
+                move |fps| automation.settle_frame_rate(fps)
             },
         ),
     );
@@ -717,6 +705,15 @@ fn run(
             }
         }
         let now = Instant::now();
+        let minimal = automation.minimal_rendering();
+        if minimal != pacing.minimal {
+            let next = renderer(&surface, minimal, applied_viewport)?;
+            drop(player.lock().unwrap().replace_renderer(next));
+            pacing.minimal = minimal;
+            if !minimal {
+                let _ = bridge::flash::call_game_function0(&commands_bridge, "world.applySmoothBG");
+            }
+        }
         let mut player = player.lock().unwrap();
         if let Some(request) = resized_request {
             let resized = viewport != applied_viewport;
@@ -730,7 +727,6 @@ fn run(
                 pacing.resized = true;
             }
         }
-        pacing.minimal = preferences.null_renderer || minimal.get();
         stats.configure(&mut player, stats.enabled(), pacing.minimal);
         if !pacing.minimal
             && pacing.visible
@@ -792,6 +788,18 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn renderer(
+    surface: &Surface,
+    minimal: bool,
+    viewport: Viewport,
+) -> anyhow::Result<Box<dyn RenderBackend>> {
+    if minimal {
+        Ok(Box::new(Headless::new(viewport.dimensions())))
+    } else {
+        surface.renderer(viewport)
+    }
 }
 
 async fn run_command(

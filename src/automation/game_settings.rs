@@ -119,7 +119,6 @@ pub(crate) struct Presentation {
     pub(crate) online: bool,
     pub(crate) unfocused_tab: bool,
     pub(crate) occluded_window: bool,
-    pub(crate) headless: bool,
 }
 
 impl Presentation {
@@ -202,7 +201,7 @@ pub(crate) async fn run(
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
     mut presentation: watch::Receiver<Presentation>,
-    present: impl Fn(bool, Option<u32>),
+    settle: impl Fn(u32),
 ) {
     let mut desired = settings.borrow_and_update().clone();
     let mut applied = Settings::default();
@@ -215,7 +214,7 @@ pub(crate) async fn run(
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         let display = *presentation.borrow_and_update();
-        let minimal = display.online && (display.headless || desired.rendering.minimal());
+        let minimal = display.online && desired.rendering.minimal();
         if frame_rate_requests.has_changed().unwrap_or(false) {
             request = *frame_rate_requests.borrow_and_update();
         }
@@ -227,7 +226,9 @@ pub(crate) async fn run(
         }
         stage.limit = display.frame_rate_limit(minimal);
         stage.apply(&loader);
-        present(minimal, stage.settled());
+        if let Some(fps) = stage.settled() {
+            settle(fps);
+        }
         let ticking = stage.pending() || desired.needs_tick(&applied, display.online);
         next_tick = ticking.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
         tokio::select! {
@@ -454,10 +455,8 @@ mod tests {
             reports,
             requested,
             presentation,
-            move |_, fps| {
-                if let Some(fps) = fps {
-                    applied.send_if_modified(|current| current.replace(fps) != Some(fps));
-                }
+            move |fps| {
+                applied.send_if_modified(|current| current.replace(fps) != Some(fps));
             },
         );
         tokio::task::spawn_local(async move {
@@ -505,11 +504,7 @@ mod tests {
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_presentation(),
-            move |_, fps| {
-                if let Some(fps) = fps {
-                    stage.settle_frame_rate(fps);
-                }
-            },
+            move |fps| stage.settle_frame_rate(fps),
         ));
         (sent, automation)
     }
@@ -904,28 +899,6 @@ mod tests {
                     ticks(1).await;
                     assert_eq!(automation.frame_rate(), Some(saved));
                 }
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_headless_tab_holds_two_fps_once_the_world_is_ready() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.set_headless(true);
-                automation.set_online(false);
-                automation.observe_frame_rate(24.0);
-                ticks(1).await;
-                assert!(drain(&sent).is_empty(), "headless throttled sign-in");
-                automation.set_online(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(2.0)]);
-                automation.observe_frame_rate(2.0);
-                assert_eq!(automation.set_frame_rate(30), Some(2));
-                ticks(1).await;
-                assert!(drain(&sent).is_empty(), "a headless tab took a new rate");
-                assert_eq!(automation.frame_rate(), Some(2));
             })
             .await;
     }
