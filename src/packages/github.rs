@@ -681,6 +681,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rejected_token_is_sent_once_and_then_left_off() {
+        let api = Fake::start();
+        api.reject("revoked");
+        api.route(
+            "/repos/o/public",
+            Reply::json(
+                r#"{"id":7,"name":"public","owner":{"login":"o"},"default_branch":"main"}"#,
+            ),
+        );
+        let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
+        assert_eq!(github.repository("o", "public").await.unwrap().id, 7);
+        assert!(matches!(
+            github.repository("o", "private").await,
+            Err(GitHubError::NotFound)
+        ));
+        let authorized: Vec<bool> = api
+            .requests()
+            .iter()
+            .map(|request| request.contains("authorization:"))
+            .collect();
+        assert_eq!(authorized, [true, false, false]);
+    }
+
+    #[tokio::test]
     async fn the_token_goes_to_github_but_not_to_the_archive_host() {
         let archive = Fake::start();
         archive.route("/archive.zip", Reply::bytes(b"zip bytes".to_vec()));

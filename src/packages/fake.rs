@@ -47,6 +47,7 @@ impl Reply {
 struct Shared {
     routes: HashMap<String, Reply>,
     requests: Vec<String>,
+    rejected: Option<String>,
 }
 
 pub(crate) struct Fake {
@@ -81,6 +82,10 @@ impl Fake {
             .insert(target.to_owned(), reply);
     }
 
+    pub(crate) fn reject(&self, token: &str) {
+        self.shared.lock().unwrap().rejected = Some(format!("authorization: Bearer {token}\r\n"));
+    }
+
     pub(crate) fn requests(&self) -> Vec<String> {
         self.shared.lock().unwrap().requests.clone()
     }
@@ -104,12 +109,20 @@ fn answer(mut stream: TcpStream, shared: &Mutex<Shared>) {
         .to_owned();
     let reply = {
         let mut shared = shared.lock().unwrap();
+        let rejected = shared
+            .rejected
+            .as_ref()
+            .is_some_and(|header| head.contains(header.as_str()));
         shared.requests.push(head);
-        shared
-            .routes
-            .get(&target)
-            .cloned()
-            .unwrap_or_else(|| Reply::status(404))
+        if rejected {
+            Reply::status(401)
+        } else {
+            shared
+                .routes
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| Reply::status(404))
+        }
     };
     let mut response = format!("HTTP/1.1 {} Fake\r\n", reply.status);
     for (name, value) in &reply.headers {

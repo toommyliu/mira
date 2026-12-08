@@ -615,6 +615,28 @@ mod tests {
                     .into()
             ))
         );
+        world.fake.reject("revoked");
+        assert_eq!(
+            install(&world.github(Some("revoked")), &world.store, &missing).await,
+            Err(Failure::Other(
+                "Couldn't find o/private. Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
+                    .into()
+            ))
+        );
+        world.fake.route(
+            "/repos/o/limited",
+            Reply::status(403)
+                .header("x-ratelimit-remaining", "0")
+                .header("x-ratelimit-reset", "0"),
+        );
+        let limited = Locator::parse("github.com/o/limited", "").unwrap();
+        assert_eq!(
+            install(&world.github(Some("revoked")), &world.store, &limited).await,
+            Err(Failure::Other(
+                "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in 1 minute."
+                    .into()
+            ))
+        );
         let branch = Locator::parse("github.com/o/r", "gone").unwrap();
         assert_eq!(
             install(&world.github(None), &world.store, &branch).await,
