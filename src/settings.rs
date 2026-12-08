@@ -781,10 +781,10 @@ fn reset_button(
     .on_click(move |_, window, cx| on_click(window, cx))
 }
 
-fn with_reset(reset: Option<Button>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
+fn with_action(action: Option<Button>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
     h_flex()
         .gap(theme.space(1.0))
-        .children(reset)
+        .children(action)
         .child(control)
 }
 
@@ -1030,13 +1030,20 @@ fn remote_access_section(
         remote::Status::On => format!("Open {} on this Mac.", remote::LOOPBACK).into(),
         remote::Status::Failed(problem) => problem.clone(),
     };
+    let theme = cx.theme();
+    let open_here =
+        (status == remote::Status::On).then(|| open_button("open-dashboard", remote::LOOPBACK));
     let section = Section::default().row(Row {
         label: "Web dashboard".into(),
         description: Some(description),
-        control: Switch::new("remote-access", "Web dashboard", on)
-            .hide_label()
-            .on_toggle(|on, _, cx| set_remote_access(on, cx))
-            .into_any_element(),
+        control: with_action(
+            open_here,
+            Switch::new("remote-access", "Web dashboard", on)
+                .hide_label()
+                .on_toggle(|on, _, cx| set_remote_access(on, cx)),
+            theme,
+        )
+        .into_any_element(),
     });
     let Some(reach) = remote::reach(cx).filter(|_| status == remote::Status::On) else {
         return section;
@@ -1047,13 +1054,21 @@ fn remote_access_section(
         remote::Reach::Connected(origin) => format!("Open {origin} on your other devices.").into(),
         remote::Reach::Failed(problem) => problem.clone(),
     };
+    let open_tailnet = match &reach {
+        remote::Reach::Connected(origin) => Some(open_button("open-tailnet", origin.clone())),
+        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed(_) => None,
+    };
     let section = section.row(Row {
         label: "Tailscale".into(),
         description: Some(reached),
-        control: Switch::new("tailscale", "Tailscale", tailscale(cx))
-            .hide_label()
-            .on_toggle(|on, _, cx| set_tailscale(on, cx))
-            .into_any_element(),
+        control: with_action(
+            open_tailnet,
+            Switch::new("tailscale", "Tailscale", tailscale(cx))
+                .hide_label()
+                .on_toggle(|on, _, cx| set_tailscale(on, cx)),
+            theme,
+        )
+        .into_any_element(),
     });
     let label = match reach {
         remote::Reach::Connected(_) => "Pair a device",
@@ -1066,6 +1081,14 @@ fn remote_access_section(
             .size(Size::Small)
             .on_click(pair),
     ))
+}
+
+fn open_button(id: &'static str, url: impl Into<SharedString>) -> Button {
+    let url = url.into();
+    Button::icon(id, Icon::ArrowUpRight, "Open in browser")
+        .size(Size::Small)
+        .tooltip("Open in browser")
+        .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
 fn paired_devices_section(cx: &App) -> Option<Section> {
@@ -1520,7 +1543,7 @@ impl SettingsWindow {
                 .row(Row::new(
                     "Interface font",
                     None,
-                    with_reset(
+                    with_action(
                         settings.font.is_some().then(|| {
                             reset_button("font", "Interface font", |_, cx| {
                                 change(cx, |settings| settings.font = None)
@@ -1540,7 +1563,7 @@ impl SettingsWindow {
                 .row(Row::new(
                     "Interface font size",
                     None,
-                    with_reset(
+                    with_action(
                         (settings.text_size != TextSize::default()).then(|| {
                             reset_button(
                                 "text-size",
@@ -1566,7 +1589,7 @@ impl SettingsWindow {
                     .row(Row::new(
                         "Code font",
                         None,
-                        with_reset(
+                        with_action(
                             settings.mono_font.is_some().then(|| {
                                 reset_button("mono-font", "Code font", |_, cx| {
                                     change(cx, |settings| settings.mono_font = None)
@@ -1586,7 +1609,7 @@ impl SettingsWindow {
                     .row(Row::new(
                         "Code font size",
                         None,
-                        with_reset(
+                        with_action(
                             (settings.mono_size != MonoSize::default()).then(|| {
                                 reset_button(
                                     "mono-size",
