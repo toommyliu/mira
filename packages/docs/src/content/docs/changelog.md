@@ -4,6 +4,21 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.3.3
+
+December 8, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.3.3)
+
+### New
+
+- Scripts can farm a monster until they hold a set quantity of a drop with Combat.farm.
+- Scripts can check for items anywhere with Items.contains and withdraw bank items with Items.ensure.
+
+### Bugfixes and improvements
+
+- Stopping or killing a script no longer crashes the app.
+- The game stays sharp while resizing.
+- Updates and public script packages work when a GitHub token expires or is revoked.
+
 ## 0.3.2
 
 December 6, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.3.2)
