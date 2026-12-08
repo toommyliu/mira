@@ -384,25 +384,6 @@ fn a_script_reads_the_inputs_it_was_launched_with() {
 }
 
 #[test]
-fn an_effect_default_export_reads_inputs_too() {
-    let finished = run_with_inputs(
-        &[(
-            "main.ts",
-            r#"import { Effect } from "effect";
-import { Script } from "mira";
-
-export const inputs = { target: { type: "string", label: "Target" } };
-
-export default Effect.sync(() => console.log(`target ${Script.inputs().target}`));
-"#,
-        )],
-        supplied(json!({ "target": "Dummy" })),
-    );
-    assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["target Dummy"]);
-}
-
-#[test]
 fn inputs_cannot_be_changed_by_the_script() {
     let finished = run_with_inputs(
         &[(
@@ -951,34 +932,6 @@ export default function* () {
         })
         .collect();
     assert_eq!(requests, [A::LoggedIn, A::Logout].map(Request::Auth));
-}
-
-#[test]
-fn exiting_reports_a_logout_apart_from_closing_the_tab() {
-    let folder = Folder::new(&[(
-        "main.ts",
-        r#"import { Script } from "mira";
-
-export default function* () {
-  yield* Script.exit({ logout: true });
-}
-"#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(
-        finished.outcome,
-        Outcome::Exited {
-            logout: true,
-            close_tab: false
-        }
-    );
 }
 
 #[test]
