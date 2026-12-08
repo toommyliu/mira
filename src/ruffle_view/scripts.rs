@@ -4008,7 +4008,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_sources() {
+    fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -4525,7 +4525,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_script_selection_after_visiting_log() {
+    fn the_script_selection_survives_a_visit_to_the_log() {
         snapshot_window_with(
             "scripts-selection-after-log",
             (WIDTH, HEIGHT),
@@ -4767,7 +4767,7 @@ export default function* () {}"#,
     }
 
     #[test]
-    fn snapshot_inputs_scroll_under_a_pinned_heading() {
+    fn inputs_scroll_under_a_pinned_heading() {
         let mut files = INPUTS.to_vec();
         files.extend([
             ("packages/alt/package.json", r#"{"name":"Alt","mira":{}}"#),

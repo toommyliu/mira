@@ -103,9 +103,9 @@ impl Clock {
         let grace = limits.stop_grace.as_nanos() as u64;
         let busy = BUSY_AT_STOP.as_nanos() as u64;
         Box::new(move || {
-            let now = clock.now();
             let started = clock.turn_started.load(Ordering::SeqCst);
             let requested = clock.stop_requested.load(Ordering::SeqCst);
+            let now = clock.now();
             let stopping = requested != 0
                 && (now.saturating_sub(requested) > grace
                     || (started != 0 && started < requested && now - requested > busy));
