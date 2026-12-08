@@ -220,7 +220,7 @@ fn execute(
         return failed("couldn't start the script runtime".into());
     };
     let outcome = run(
-        &runtime, &context, &modules, &entry, &values, limits, clock, commands, log, link,
+        &context, &modules, &entry, &values, limits, clock, commands, log, link,
     );
     match outcome {
         Outcome::Failed { .. } if refused.get() => Outcome::Killed(Limit::Memory),
@@ -230,7 +230,6 @@ fn execute(
 
 #[allow(clippy::too_many_arguments)]
 fn run(
-    runtime: &Runtime,
     context: &Context,
     modules: &Modules,
     entry: &str,
@@ -254,24 +253,16 @@ fn run(
     let mut phase = Phase::Importing(import);
     let mut stopping: Option<Instant> = None;
     loop {
-        let drained = clock.turn(|| {
-            loop {
-                match runtime.execute_pending_job() {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(()),
-                    Err(error) => return Err(error),
-                }
-            }
-        });
+        let drained = context.with(|ctx| clock.turn(|| ctx.drain_jobs()));
         if let Err(error) = drained {
             if let Some(outcome) = clock_outcome(clock) {
                 return outcome;
             }
-            let outcome = error.0.with(|ctx| {
-                describe(
-                    CaughtError::from_error(&ctx, rquickjs::Error::Exception),
-                    modules,
-                )
+            let outcome = context.with(|ctx| {
+                let error = error
+                    .into_value(&ctx)
+                    .map_or_else(|error| error, |value| ctx.throw(value));
+                describe(CaughtError::from_error(&ctx, error), modules)
             });
             return finalize(outcome, stopping.is_some());
         }
