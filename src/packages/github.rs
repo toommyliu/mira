@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::Write as _,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -136,8 +137,6 @@ pub(crate) enum GitHubError {
     NoBranch,
     #[error("the folder doesn't exist on that branch")]
     NoFolder,
-    #[error("the GitHub token expired or was revoked")]
-    Unauthorized,
     #[error("GitHub's rate limit was reached")]
     RateLimited { retry_at: SystemTime },
     #[error("it's larger than {} MB", .0 / 1_000_000)]
@@ -166,11 +165,22 @@ impl From<std::io::Error> for GitHubError {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Auth {
+    Anonymous,
+    Token,
+    Rejected,
+}
+
+struct Token {
+    secret: String,
+    rejected: AtomicBool,
+}
+
 pub(crate) struct GitHub {
     client: reqwest::Client,
     api: Url,
-    token: Option<String>,
+    token: Option<Token>,
 }
 
 impl GitHub {
@@ -181,11 +191,19 @@ impl GitHub {
             .timeout(Duration::from_secs(300))
             .build()?;
         let api = Url::parse(api).map_err(|_| GitHubError::Unexpected)?;
+        let token = token.map(|secret| Token {
+            secret,
+            rejected: AtomicBool::new(false),
+        });
         Ok(Self { client, api, token })
     }
 
-    pub(crate) fn has_token(&self) -> bool {
-        self.token.is_some()
+    pub(crate) fn auth(&self) -> Auth {
+        match &self.token {
+            None => Auth::Anonymous,
+            Some(token) if token.rejected.load(Ordering::Relaxed) => Auth::Rejected,
+            Some(_) => Auth::Token,
+        }
     }
 
     pub(crate) async fn repository(
@@ -426,19 +444,31 @@ impl GitHub {
         if let Some((key, value)) = query {
             url.query_pairs_mut().append_pair(key, value);
         }
-        let mut request = self
-            .client
-            .get(url)
-            .header(header::ACCEPT, accept)
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
+        let request = |token: Option<&Token>| {
+            let request = self
+                .client
+                .get(url.clone())
+                .header(header::ACCEPT, accept)
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            match token {
+                Some(token) => request.bearer_auth(&token.secret),
+                None => request,
+            }
+        };
+        let token = self
+            .token
+            .as_ref()
+            .filter(|token| !token.rejected.load(Ordering::Relaxed));
+        let mut response = request(token).send().await?;
+        if let Some(token) = token
+            && response.status() == StatusCode::UNAUTHORIZED
+        {
+            token.rejected.store(true, Ordering::Relaxed);
+            response = request(None).send().await?;
         }
-        let response = request.send().await?;
         match response.status() {
             status if status.is_success() => Ok(response),
             StatusCode::NOT_FOUND => Err(GitHubError::NotFound),
-            StatusCode::UNAUTHORIZED => Err(GitHubError::Unauthorized),
             status @ (StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) => {
                 match retry_at(response.headers(), SystemTime::now()) {
                     Some(retry_at) => Err(GitHubError::RateLimited { retry_at }),
@@ -602,7 +632,7 @@ mod tests {
         );
         let github = GitHub::at(&fake.url(), None).unwrap();
         let head = |path: &str| {
-            let github = github.clone();
+            let github = &github;
             let path = PackagePath::parse(path).unwrap();
             async move { github.head("o", "r", "feat/x", &path).await }
         };
@@ -639,7 +669,6 @@ mod tests {
     async fn github_failures_say_what_went_wrong() {
         let fake = Fake::start();
         fake.route("/repos/o/private", Reply::status(404));
-        fake.route("/repos/o/expired", Reply::status(401));
         fake.route(
             "/repos/o/limited",
             Reply::status(403)
@@ -656,10 +685,6 @@ mod tests {
         assert!(matches!(
             github.repository("o", "private").await,
             Err(GitHubError::NotFound)
-        ));
-        assert!(matches!(
-            github.repository("o", "expired").await,
-            Err(GitHubError::Unauthorized)
         ));
         assert!(matches!(
             github.repository("o", "limited").await,
