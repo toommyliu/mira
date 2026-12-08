@@ -49,7 +49,7 @@ use crate::{
     },
     characters::{self, Options},
     ruffle::{
-        Msg, Output, Runtime,
+        FrameWaiter, Msg, Output, PreparedDrawable, Runtime,
         context_menu::MenuSelection,
         extras,
         view::{Edit, StageFit, ViewEvent, Viewport},
@@ -136,6 +136,16 @@ enum TabRequest {
 
 impl gpui::EventEmitter<TabRequest> for RuffleView {}
 
+enum SyncFrame {
+    Idle,
+    Pending {
+        viewport: Viewport,
+        waiter: Rc<FrameWaiter>,
+        wake: Option<gpui::Task<()>>,
+    },
+    Ready(PreparedDrawable),
+}
+
 pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
@@ -147,8 +157,10 @@ pub struct RuffleView {
     stats: Option<crate::ruffle::stats::Report>,
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
-    layout_pending: bool,
-    expansion: Option<(Viewport, async_channel::Receiver<()>)>,
+    desired: Option<(Bounds<Pixels>, f32, Viewport)>,
+    sync_frame: SyncFrame,
+    was_drawn: bool,
+    covering_minimal: bool,
     stage: Option<StageFit>,
     native: NativeView,
     focus: FocusHandle,
@@ -223,7 +235,7 @@ impl RuffleView {
             inbox.post(Msg::View(ViewEvent::Visible(visible)));
         });
         let relogin_changes = automation.watch_auto_relogin();
-        let game_changes = automation.watch_game_settings();
+        let mut game_changes = automation.watch_game_settings();
         let frame_rate_changes = automation.watch_frame_rate();
         let quest_changes = automation.watch_quests();
         let drop_changes = automation.watch_drops();
@@ -234,7 +246,20 @@ impl RuffleView {
             notify_on_change(drop_changes, cx);
             notify_on_change(boost_changes, cx);
             notify_on_change(relogin_changes, cx);
-            notify_on_change(game_changes, cx);
+            cx.spawn(async move |this, cx| {
+                while game_changes.changed().await.is_ok() {
+                    if this
+                        .update(cx, |this: &mut Self, cx| {
+                            this.sync_drawn_state();
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
             notify_on_change(frame_rate_changes, cx);
             cx.spawn(async move |this, cx| {
                 while script_option_changes.changed().await.is_ok() {
@@ -325,15 +350,22 @@ impl RuffleView {
                             continue;
                         }
                         Output::Loading(_) | Output::Loaded => {
+                            let loaded = matches!(output, Output::Loaded);
                             let loading = match output {
                                 Output::Loading(percent) => Loading::Percent(percent),
                                 _ => Loading::Done,
                             };
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.loading = loading;
-                                    this.changed(cx);
+                            if cx
+                                .update(|window, cx| {
+                                    if loaded {
+                                        native::present_next_frame_with_players(window);
+                                    }
+                                    this.update(cx, |this: &mut Self, cx| {
+                                        this.loading = loading;
+                                        this.changed(cx);
+                                    })
                                 })
+                                .and_then(|updated| updated)
                                 .is_err()
                             {
                                 break;
@@ -416,11 +448,15 @@ impl RuffleView {
                             continue;
                         }
                         Output::Stage(stage) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.stage = stage;
-                                    cx.notify();
+                            if cx
+                                .update(|window, cx| {
+                                    native::present_next_frame_with_players(window);
+                                    this.update(cx, |this: &mut Self, cx| {
+                                        this.stage = stage;
+                                        cx.notify();
+                                    })
                                 })
+                                .and_then(|updated| updated)
                                 .is_err()
                             {
                                 break;
@@ -531,8 +567,10 @@ impl RuffleView {
                 stats: None,
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
-                layout_pending: false,
-                expansion: None,
+                desired: None,
+                sync_frame: SyncFrame::Idle,
+                was_drawn: !preferences.null_renderer,
+                covering_minimal: false,
                 stage: None,
                 native,
                 focus,
@@ -567,24 +605,13 @@ impl RuffleView {
     }
 
     fn present(&mut self, tiled: bool, active: bool, window: &Window, cx: &mut Context<Self>) {
-        self.end_expansion();
-        self.layout_pending = true;
         self.tiled = tiled;
         self.selected = active;
+        if !(self.tiled || self.selected) {
+            self.sync_frame = SyncFrame::Idle;
+        }
         self.throttle(window);
         cx.notify();
-    }
-
-    fn present_layout(&mut self, window: &Window) {
-        self.layout_pending = false;
-        let shown = self.selected || self.tiled;
-        if shown {
-            self.native
-                .set_frame(self.player_bounds, window.scale_factor());
-        } else if std::mem::take(&mut self.hovered) {
-            self.session.send(ViewEvent::MouseLeave);
-        }
-        self.native.set_shown(shown);
     }
 
     fn throttle(&self, window: &Window) {
@@ -599,39 +626,6 @@ impl RuffleView {
         ));
     }
 
-    fn single_viewport(&self, area: Bounds<Pixels>, scale: f32) -> Option<Viewport> {
-        input::viewport(input::stage_bounds(area, self.stage, scale), scale)
-    }
-
-    fn prepare_expansion(
-        &mut self,
-        area: Bounds<Pixels>,
-        scale: f32,
-    ) -> Option<async_channel::Receiver<()>> {
-        let tile = input::viewport(self.player_bounds, scale)?;
-        let target = self.single_viewport(area, scale)?;
-        if self
-            .expansion
-            .as_ref()
-            .is_some_and(|(ready, _)| *ready == target)
-            || (target == tile && self.expansion.is_none())
-            || self.error.is_some()
-            || !self.drawn()
-            || !matches!(self.loading, Loading::Done)
-        {
-            return None;
-        }
-        let frame = self.session.prepare_frame(target.displayed_in(tile));
-        self.expansion = Some((target, frame.clone()));
-        Some(frame)
-    }
-
-    fn end_expansion(&mut self) {
-        if let Some((_, frame)) = self.expansion.take() {
-            frame.close();
-        }
-    }
-
     fn minimal(&self) -> bool {
         self.online() && self.automation.game_settings().rendering.minimal()
     }
@@ -640,20 +634,197 @@ impl RuffleView {
         !self.null_renderer && !self.minimal()
     }
 
+    fn can_sync_frame(&self) -> bool {
+        self.drawn() && matches!(self.loading, Loading::Done) && self.error.is_none()
+    }
+
+    fn sync_drawn_state(&mut self) {
+        let drawn = self.drawn();
+        if drawn != self.was_drawn {
+            self.was_drawn = drawn;
+            if !drawn {
+                self.covering_minimal = self.minimal();
+                self.sync_frame = SyncFrame::Idle;
+                self.native.invalidate_presented();
+            }
+        }
+        if self.error.is_some() || (!self.minimal() && !matches!(self.loading, Loading::Done)) {
+            self.covering_minimal = false;
+            if self.error.is_some() {
+                self.sync_frame = SyncFrame::Idle;
+            }
+        }
+    }
+
+    fn pointer_ready(&self) -> bool {
+        !matches!(self.sync_frame, SyncFrame::Pending { .. }) && !self.covering_minimal
+    }
+
+    fn is_synced(&self, viewport: Viewport) -> bool {
+        let has_ready =
+            matches!(&self.sync_frame, SyncFrame::Ready(frame) if frame.matches(viewport));
+        has_ready
+            || !self.can_sync_frame()
+            || (!self.covering_minimal && self.native.presented() == Some(viewport))
+    }
+
+    fn prepare_native_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<FrameWaiter>> {
+        if !(self.selected || self.tiled) {
+            self.sync_frame = SyncFrame::Idle;
+            return None;
+        }
+        let (_, _, viewport) = self.desired?;
+        if !self.can_sync_frame() {
+            self.sync_frame = SyncFrame::Idle;
+            self.session.resize(viewport);
+            return None;
+        }
+        if matches!(&self.sync_frame, SyncFrame::Ready(frame) if frame.matches(viewport)) {
+            return None;
+        }
+        if !self.covering_minimal && self.native.presented() == Some(viewport) {
+            self.sync_frame = SyncFrame::Idle;
+            self.session.resize(viewport);
+            return None;
+        }
+        if let SyncFrame::Pending {
+            viewport: pending,
+            waiter,
+            ..
+        } = &self.sync_frame
+            && *pending == viewport
+        {
+            if let Some(prepared) = waiter.try_take() {
+                self.accept_prepared(prepared, window, cx);
+            }
+            return None;
+        }
+        self.sync_frame = SyncFrame::Idle;
+        self.native.begin_sync();
+        let waiter = Rc::new(self.session.prepare_frame(viewport));
+        self.sync_frame = SyncFrame::Pending {
+            viewport,
+            waiter: Rc::clone(&waiter),
+            wake: None,
+        };
+        Some(waiter)
+    }
+
+    fn accept_prepared(
+        &mut self,
+        prepared: PreparedDrawable,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_frame = SyncFrame::Ready(prepared);
+        if self.covering_minimal {
+            self.covering_minimal = false;
+            let view = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                native::present_next_frame_with_players(window);
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+
+    fn ensure_frame_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SyncFrame::Pending { waiter, wake, .. } = &mut self.sync_frame else {
+            return;
+        };
+        if wake.is_some() {
+            return;
+        }
+        let rx = waiter.wake_receiver();
+        *wake = Some(cx.spawn_in(window, async move |this, cx| {
+            if rx.recv().await.is_ok() {
+                let _ = cx.update(|window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if let SyncFrame::Pending { waiter, .. } = &this.sync_frame
+                            && let Some(prepared) = waiter.try_take()
+                        {
+                            this.accept_prepared(prepared, window, cx);
+                        }
+                        native::present_next_frame_with_players(window);
+                        cx.notify();
+                    });
+                });
+            }
+        }));
+    }
+
+    fn native_target(&self) -> (Option<(Bounds<Pixels>, f32)>, bool) {
+        if !(self.selected || self.tiled) {
+            return (None, false);
+        }
+        let Some((bounds, scale, viewport)) = self.desired else {
+            return (None, false);
+        };
+        if self.is_synced(viewport) {
+            (Some((bounds, scale)), true)
+        } else {
+            (None, false)
+        }
+    }
+
+    fn pending_commit_release(&self) -> Option<native::LayerCommit> {
+        if !(self.selected || self.tiled) {
+            return self
+                .native
+                .needs_commit(None)
+                .then(|| self.native.commit_release(None));
+        }
+        let (_, _, viewport) = self.desired?;
+        if self.is_synced(viewport) && self.native.needs_commit(Some(viewport)) {
+            return Some(self.native.commit_release(Some(viewport)));
+        }
+        None
+    }
+
+    fn needs_native_apply(&self) -> bool {
+        let (bounds, shown) = self.native_target();
+        let has_ready = shown && matches!(self.sync_frame, SyncFrame::Ready(_));
+        (!shown && self.hovered)
+            || self.native.needs_apply(bounds, shown, has_ready)
+            || self.pending_commit_release().is_some()
+    }
+
+    fn apply_native_layout(&mut self) -> Option<native::LayerCommit> {
+        let (bounds, shown) = self.native_target();
+        let release = self.pending_commit_release();
+        if !shown && std::mem::take(&mut self.hovered) {
+            self.session.send(ViewEvent::MouseLeave);
+        }
+        let prepared = if shown {
+            match std::mem::replace(&mut self.sync_frame, SyncFrame::Idle) {
+                SyncFrame::Ready(frame) => Some(frame),
+                other => {
+                    self.sync_frame = other;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.native.apply(bounds, shown, prepared);
+        release
+    }
+
+    fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
+        self.layout(area, window);
+        if let Some((_, _, viewport)) = self.desired {
+            self.session.resize(viewport);
+        }
+    }
+
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
         let scale = window.scale_factor();
         let bounds = input::stage_bounds(area, self.stage, scale);
         self.player_bounds = bounds;
-        if !self.layout_pending {
-            self.native.set_frame(bounds, scale);
-        }
-        if let Some(viewport) = input::viewport(bounds, scale) {
-            self.session.resize(
-                self.expansion
-                    .as_ref()
-                    .map_or(viewport, |(target, _)| target.displayed_in(viewport)),
-            );
-        }
+        self.desired = input::viewport(bounds, scale).map(|viewport| (bounds, scale, viewport));
         bounds
     }
 
@@ -803,6 +974,10 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     let down_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+            if !down_view.read(cx).pointer_ready() {
+                down_view.update(cx, |this, _| this.mouse.swallow(event.button));
+                return;
+            }
             if event.button != gpui::MouseButton::Right {
                 window.capture_pointer(down_hitbox.id);
             }
@@ -819,7 +994,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble {
             up_view.update(cx, |this, _| {
-                let over_game = up_hitbox.is_hovered(window);
+                let over_game = up_hitbox.is_hovered(window) && this.pointer_ready();
                 if let Some(event) = this.mouse.up(event, up_hitbox.origin, over_game) {
                     this.session.send(event);
                 }
@@ -835,6 +1010,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
         let hovered = move_hitbox.is_hovered(window);
         move_view.update(cx, |this, _| {
             let captured = this.mouse.dragging(event.pressed_button);
+            let hovered = hovered && this.pointer_ready();
             if hovered || captured {
                 this.session.send(ViewEvent::MouseMove(input::point(
                     event.position,
@@ -849,10 +1025,12 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
             this.update(cx, |this, _| {
-                this.session.send(ViewEvent::Wheel(input::wheel(
-                    event.delta,
-                    window.scale_factor(),
-                )))
+                if this.pointer_ready() {
+                    this.session.send(ViewEvent::Wheel(input::wheel(
+                        event.delta,
+                        window.scale_factor(),
+                    )));
+                }
             });
         }
     });
@@ -981,10 +1159,9 @@ impl Render for RuffleView {
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
+        self.sync_drawn_state();
         let drawn = self.drawn();
-        if !drawn || self.error.is_some() {
-            self.end_expansion();
-        }
+        let cover_minimal = !drawn || self.covering_minimal;
         let inactive_tile = self.tiled && !self.selected;
         let player = div()
             .id("game")
@@ -1019,7 +1196,7 @@ impl Render for RuffleView {
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
                 |view| view.child(loading(cx.theme(), self.loading)),
             )
-            .when_some(self.stats.filter(|_| drawn), |view, stats| {
+            .when_some(self.stats.filter(|_| !cover_minimal), |view, stats| {
                 view.child(stats::overlay(
                     stats,
                     &self.stats_placement,
@@ -1028,15 +1205,16 @@ impl Render for RuffleView {
                     cx.theme(),
                 ))
             })
-            .when(!drawn || inactive_tile, |view| {
+            .when(cover_minimal || inactive_tile, |view| {
                 let panel = if self.null_renderer {
                     (matches!(self.loading, Loading::Done) && self.error.is_none())
                         .then(|| null_renderer(cx.theme()))
                 } else {
-                    (!drawn).then(|| {
+                    cover_minimal.then(|| {
                         minimal_rendering(
                             cx.theme(),
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
+                                native::present_next_frame_with_players(window);
                                 this.change_game_settings(
                                     |settings| settings.rendering.resume(),
                                     cx,

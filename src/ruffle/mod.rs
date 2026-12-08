@@ -45,11 +45,11 @@ use crate::{
 };
 use backends::{Headless, Navigator, Storage, Tasks, Ui, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
-pub(crate) use surface::{PlayerLayer, Surface};
+pub(crate) use surface::{FrameRequest, FrameWaiter, PlayerLayer, PreparedDrawable, Surface};
 use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
-    Resize(Viewport, Option<async_channel::Sender<()>>),
+    Resize(Viewport, Option<FrameRequest>),
     View(ViewEvent),
     MenuClosed(Option<MenuSelection>),
     ReleaseKeys,
@@ -197,11 +197,11 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> async_channel::Receiver<()> {
-        let (presented, frame) = async_channel::bounded(1);
+    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> FrameWaiter {
+        let (request, waiter) = surface::frame_channel();
         self.viewport = Some(viewport);
-        self.inbox.post(Msg::Resize(viewport, Some(presented)));
-        frame
+        self.inbox.post(Msg::Resize(viewport, Some(request)));
+        waiter
     }
 
     pub(crate) fn inbox(&self) -> Inbox {
@@ -570,6 +570,7 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
+    let mut applied_viewport = viewport;
     let mut waiting_for_frame = first_frame;
     pacing.resized = waiting_for_frame.is_some();
     let mut wait = Duration::ZERO;
@@ -580,6 +581,8 @@ fn run(
     let mut signing_in = None;
     'running: loop {
         let mut frame_shown_at = None;
+        let mut resized_request: Option<Option<FrameRequest>> = None;
+        let mut viewport_changed = false;
         let deadline = Instant::now() + wait;
         let message = match rx.recv_timeout(wait) {
             Ok(msg) => Some(msg),
@@ -639,19 +642,13 @@ fn run(
                     ),
                 ),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
-                Some(Msg::Resize(next, presented)) => {
-                    let resized = !next.same_render_size(viewport);
-                    if resized {
-                        player
-                            .lock()
-                            .unwrap()
-                            .set_viewport_dimensions(next.dimensions());
-                    }
-                    if resized || presented.is_some() {
-                        waiting_for_frame = presented;
-                        pacing.resized = true;
-                    }
+                Some(Msg::Resize(next, request)) => {
+                    let same = next == viewport;
                     viewport = next;
+                    match (&mut resized_request, request) {
+                        (Some(existing), None) if same && existing.is_some() => {}
+                        (_, request) => resized_request = Some(request),
+                    }
                 }
                 Some(Msg::Frame) => frame_shown_at = inbox.shown_at.lock().unwrap().take(),
                 Some(Msg::View(event))
@@ -661,8 +658,19 @@ fn run(
                             ViewEvent::Focus(_) | ViewEvent::Visible(_) | ViewEvent::Throttle(_)
                         ) => {}
                 Some(Msg::View(event)) => {
-                    view::translate(event, viewport, &mut effects);
+                    let needs_matrix = matches!(
+                        event,
+                        ViewEvent::MouseMove(_)
+                            | ViewEvent::MouseDown { .. }
+                            | ViewEvent::MouseUp { .. }
+                    );
                     let mut player = player.lock().unwrap();
+                    if needs_matrix && viewport != applied_viewport {
+                        player.set_viewport_dimensions(viewport.dimensions());
+                        applied_viewport = viewport;
+                        viewport_changed = true;
+                    }
+                    view::translate(event, viewport, &mut effects);
                     for effect in effects.drain(..) {
                         match effect {
                             Effect::Event(event) => {
@@ -710,8 +718,38 @@ fn run(
         }
         let now = Instant::now();
         let mut player = player.lock().unwrap();
+        if let Some(request) = resized_request {
+            let resized = viewport != applied_viewport;
+            if resized {
+                player.set_viewport_dimensions(viewport.dimensions());
+                applied_viewport = viewport;
+                viewport_changed = true;
+            }
+            if viewport_changed || request.is_some() {
+                waiting_for_frame = request;
+                pacing.resized = true;
+            }
+        }
         pacing.minimal = preferences.null_renderer || minimal.get();
         stats.configure(&mut player, stats.enabled(), pacing.minimal);
+        if !pacing.minimal
+            && pacing.visible
+            && let Some(request) = waiting_for_frame
+                .take()
+                .filter(|request| !request.is_cancelled())
+        {
+            if let Some(prepared) = surface.capture_frame(applied_viewport, || player.render()) {
+                pacing.resized = false;
+                let fit = stage_fit(&mut player);
+                if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
+                    stage = fit;
+                }
+                request.complete(prepared);
+            } else {
+                waiting_for_frame = Some(request);
+                pacing.resized = true;
+            }
+        }
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
@@ -723,29 +761,28 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        if pacing.draw(
-            now,
-            player.needs_render(),
-            interpolating,
-            frame_shown_at.is_some(),
-        ) {
+        if waiting_for_frame.is_none()
+            && surface.can_present_async(applied_viewport)
+            && pacing.draw(
+                now,
+                player.needs_render(),
+                interpolating,
+                frame_shown_at.is_some(),
+            )
+        {
             let fit = stage_fit(&mut player);
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if let Some(ready) = waiting_for_frame.take().filter(|ready| !ready.is_closed()) {
-                if surface.commit_frame(|| player.render()) {
-                    let _ = ready.try_send(());
-                } else {
-                    waiting_for_frame = Some(ready);
-                    pacing.resized = true;
-                }
-            } else {
-                player.render();
+            if !surface.render_frame(applied_viewport, || player.render()) {
+                pacing.resized = true;
             }
         }
-        stats.sample(&mut player, viewport.dimensions());
+        stats.sample(&mut player, applied_viewport.dimensions());
         wait = player.time_til_next_frame();
+        if !pacing.minimal && pacing.visible && waiting_for_frame.is_some() {
+            wait = wait.min(Duration::from_millis(8));
+        }
     }
     drop(scripts);
     tasks.borrow_mut().clear();
@@ -862,6 +899,34 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [first, scaled, resized]);
+    }
+
+    #[test]
+    fn prepare_frame_always_requests_a_frame_even_when_viewport_is_unchanged() {
+        let (messages, received) = mpsc::channel();
+        let mut runtime = Runtime {
+            inbox: Inbox {
+                messages,
+                shown_at: Arc::default(),
+            },
+            thread: None,
+            viewport: None,
+        };
+        let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
+        runtime.resize(viewport);
+        let _first = runtime.prepare_frame(viewport);
+        let _second = runtime.prepare_frame(viewport);
+        let requests: Vec<_> = received
+            .try_iter()
+            .map(|message| match message {
+                Msg::Resize(v, req) => (v, req.is_some()),
+                _ => panic!("unexpected player message"),
+            })
+            .collect();
+        assert_eq!(
+            requests,
+            [(viewport, false), (viewport, true), (viewport, true)]
+        );
     }
 
     #[test]
