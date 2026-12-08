@@ -59,11 +59,11 @@ use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
     Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement as _,
+    ParentElement as _, Pixels, Render, Role, ScrollEvent, Size, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, Theme,
+    ActiveTheme as _, StyledExt as _, Theme,
     primitives::{Button, Spinner, button::Variant, text_field},
 };
 use native::NativeView;
@@ -155,6 +155,7 @@ pub struct RuffleView {
     stats: Option<crate::ruffle::stats::Report>,
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
+    game_size: Size<Pixels>,
     desired: Option<(Bounds<Pixels>, f32, Viewport)>,
     sync_frame: SyncFrame,
     was_minimal: bool,
@@ -563,6 +564,7 @@ impl RuffleView {
                 stats: None,
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
+                game_size: Size::default(),
                 desired: None,
                 sync_frame: SyncFrame::Idle,
                 was_minimal: false,
@@ -815,6 +817,7 @@ impl RuffleView {
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
         let scale = window.scale_factor();
         let bounds = input::stage_bounds(area, self.stage, scale);
+        self.game_size = area.size;
         self.player_bounds = bounds;
         self.desired = input::viewport(bounds, scale).map(|viewport| (bounds, scale, viewport));
         bounds
@@ -1035,33 +1038,60 @@ enum Loading {
     Done,
 }
 
-fn loading(theme: &Theme, loading: Loading) -> impl IntoElement {
+const LOADING_SPINNER: Pixels = px(24.0);
+
+fn loading(
+    loading: Loading,
+    area: Size<Pixels>,
+    window: &Window,
+    theme: &Theme,
+) -> impl IntoElement {
     let typography = theme.typography;
+    let gap = theme.space(4.0);
     let label: gpui::SharedString = match loading {
         Loading::Percent(percent) => format!("Loading {percent}%").into(),
         Loading::Started | Loading::Done => "Loading".into(),
+    };
+    let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height && {
+        let run = gpui::TextRun {
+            len: label.len(),
+            font: gpui::font(theme.font_family.clone()),
+            color: gpui::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(label.clone(), typography.secondary, &[run], None)
+            .width
+            <= area.width
     };
     div()
         .id("loading")
         .absolute()
         .inset_0()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(theme.space(4.0))
+        .gap(gap)
         .bg(theme.background)
         .child(
             Spinner::new("loading-spinner")
                 .label(label.clone())
-                .size(px(24.0)),
+                .size(LOADING_SPINNER),
         )
-        .child(
-            div()
-                .text_size(typography.secondary)
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
+        .when(labeled, |overlay| {
+            overlay.child(
+                div()
+                    .debug_selector(|| "loading-label".into())
+                    .text_caption(typography)
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+        })
 }
 
 fn minimal_rendering(
@@ -1126,12 +1156,17 @@ fn player_cover(
 }
 
 impl Render for RuffleView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let prepaint = {
             let this = this.clone();
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                let player = this.update(cx, |this, _| this.layout(bounds, window));
+                let player = this.update(cx, |this, _| {
+                    if this.game_size != bounds.size && !matches!(this.loading, Loading::Done) {
+                        window.request_animation_frame();
+                    }
+                    this.layout(bounds, window)
+                });
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
@@ -1169,7 +1204,7 @@ impl Render for RuffleView {
             )
             .when(
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
-                |view| view.child(loading(cx.theme(), self.loading)),
+                |view| view.child(loading(self.loading, self.game_size, window, cx.theme())),
             )
             .when_some(self.stats.filter(|_| !cover_minimal), |view, stats| {
                 view.child(stats::overlay(
@@ -1247,14 +1282,19 @@ mod tests {
     }
 
     impl Render for Grid {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             mira_ui::h_flex().size_full().children((0..2).map(|i| {
                 let minimal = i == 1 && !self.resumed;
                 let inactive = i != self.active;
                 let mut game = div()
                     .size_full()
                     .on_any_mouse_down(cx.listener(|grid, _, _, _| grid.presses += 1))
-                    .child(loading(cx.theme(), Loading::Percent(36)));
+                    .child(loading(
+                        Loading::Percent(36),
+                        size(px(420.0), px(240.0)),
+                        window,
+                        cx.theme(),
+                    ));
                 game.interactivity()
                     .on_any_mouse_up(cx.listener(|grid, _, _, _| grid.releases += 1));
                 div()
@@ -1327,5 +1367,45 @@ mod tests {
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 2, 2));
             },
         );
+    }
+
+    #[gpui::test]
+    fn the_loading_label_shows_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        struct Tile(Size<Pixels>);
+        impl Render for Tile {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .w(self.0.width)
+                    .h(self.0.height)
+                    .child(loading(Loading::Percent(100), self.0, window, cx.theme()))
+            }
+        }
+        cx.update(mira_ui::init);
+        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
+        let mut label_in = |area: Size<Pixels>| {
+            tile.update(cx, |tile, cx| {
+                tile.0 = area;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("loading-label")
+        };
+        let whole = label_in(size(px(420.0), px(240.0))).expect("room for the label");
+        assert_eq!(label_in(size(px(68.0), px(48.0))), None);
+        for side in (8..=160).step_by(4).map(|side| px(side as f32)) {
+            for area in [size(side, px(240.0)), size(px(420.0), side)] {
+                if let Some(label) = label_in(area) {
+                    assert_eq!(label.size, whole.size, "squeezed in {area:?}");
+                    assert!(
+                        label.origin.x >= px(0.0)
+                            && label.origin.y >= px(0.0)
+                            && label.right() <= area.width
+                            && label.bottom() <= area.height,
+                        "{label:?} spills out of {area:?}"
+                    );
+                }
+            }
+        }
     }
 }
