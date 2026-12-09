@@ -105,10 +105,9 @@ impl Store {
 
     pub(crate) fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
         let (old, new) = (self.folder(from)?, self.folder(to)?);
-        if !old.try_exists()? {
+        if !old.try_exists()? || new.try_exists()? {
             return Ok(());
         }
-        remove(&new)?;
         fs::rename(old, &new)?;
         if let Some(settings) = self.settings.remove(from) {
             self.settings.insert(to.clone(), settings);
