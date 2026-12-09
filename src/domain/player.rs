@@ -211,13 +211,15 @@ pub(crate) async fn join(
     if !moved {
         return Ok(false);
     }
+    let mut known = None;
     let landed = arrive(loader, deadline - Instant::now(), || {
         let loaded = bridge::world::is_loaded(loader)?
             && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
         if !loaded {
             return Ok(None);
         }
-        if !world::has_cell(loader, cell)? {
+        known = known_cell(&world::cells(loader)?, cell, true).map(str::to_owned);
+        if known.is_none() {
             return Ok(Some(false));
         }
         let Some(here) = bridge::player::get_cell(loader)? else {
@@ -228,7 +230,7 @@ pub(crate) async fn join(
         .then_some(true))
     })
     .await?;
-    if !landed || bridge::player::get_cell(loader)?.is_some_and(|here| here == cell) {
+    if !landed || bridge::player::get_cell(loader)? == known {
         return Ok(landed);
     }
     jump(loader, cell, Some(pad), true).await
@@ -979,6 +981,21 @@ mod tests {
         let place = place.borrow();
         assert_eq!(place.cell, "Room");
         assert_eq!(place.jumps, [vec!["Room".into(), "Left".into()]]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_another_map_corrects_the_case_of_the_cell() {
+        for landing in ["room", "Enter"] {
+            let (loader, place) = traveller(in_map("battleon", "Enter"));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, "yulgar-1234", Some("room"), None),
+                transfer_later(&place, &events, "yulgar", landing, 0),
+            );
+            assert_eq!(joined, Ok(true), "{landing}");
+            assert_eq!(place.borrow().cell, "Room", "{landing}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
