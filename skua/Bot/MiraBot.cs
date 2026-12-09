@@ -11,6 +11,7 @@ public sealed class MiraBot : IScriptInterface
     private readonly Game game;
     private readonly Status status;
     private readonly Dialogs dialogs;
+    private readonly AsyncLocal<CancellationToken?> stopHandlers = new();
 
     public MiraBot(Game game, Status status, ScriptOptions options, Dialogs dialogs)
     {
@@ -115,11 +116,27 @@ public sealed class MiraBot : IScriptInterface
 
     public void Sleep(int ms)
     {
-        if (game.Stopping.WaitHandle.WaitOne(Math.Max(ms, 0)))
-            throw new OperationCanceledException(game.Stopping);
+        var token = Sleeps;
+        if (token.WaitHandle.WaitOne(Math.Max(ms, 0)))
+            throw new OperationCanceledException(token);
     }
 
-    public Task SleepAsync(int ms) => Task.Delay(Math.Max(ms, 0), game.Stopping);
+    public Task SleepAsync(int ms) => Task.Delay(Math.Max(ms, 0), Sleeps);
+
+    private CancellationToken Sleeps => stopHandlers.Value ?? game.Stopping;
+
+    internal void Stopping(Exception? failure, CancellationToken cleanup)
+    {
+        stopHandlers.Value = cleanup;
+        try
+        {
+            EventSource.Stopping(failure);
+        }
+        finally
+        {
+            stopHandlers.Value = null;
+        }
+    }
 
     public void Stop(bool runScriptStoppingEvent = true) => status.StopScript(runScriptStoppingEvent);
 
