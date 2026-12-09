@@ -325,6 +325,12 @@ impl RuffleView {
         }
     }
 
+    pub(super) fn title(&self) -> SharedString {
+        self.account_name()
+            .or_else(|| self.character())
+            .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
+    }
+
     pub(super) fn character(&self) -> Option<&str> {
         self.bar.character()
     }

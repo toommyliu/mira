@@ -172,10 +172,7 @@ struct Session {
 
 impl Session {
     fn title(&self, cx: &App) -> SharedString {
-        let view = self.view.read(cx);
-        view.account_name()
-            .or_else(|| view.character())
-            .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
+        self.view.read(cx).title()
     }
 }
 
@@ -2344,7 +2341,7 @@ fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
     Voice { mark, state, about }
 }
 
-fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
+pub(super) fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
     let voice = voice(theme, glance, unseen);
     h_flex()
         .flex_none()

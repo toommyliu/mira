@@ -39,6 +39,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
 use crate::{
@@ -55,16 +56,23 @@ use crate::{
         view::{Edit, StageFit, ViewEvent, Viewport},
     },
 };
+use account_card::Glance;
 use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
     Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, Role, ScrollEvent, Size, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, StyledExt as _, Theme,
-    primitives::{Button, Spinner, button::Variant, text_field},
+    ActiveTheme as _, StyledExt as _, Theme, h_flex,
+    primitives::{
+        Button, Spinner,
+        button::{self, Variant},
+        text_field,
+    },
+    v_flex,
 };
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
@@ -1052,21 +1060,14 @@ fn loading(
         Loading::Percent(percent) => format!("Loading {percent}%").into(),
         Loading::Started | Loading::Done => "Loading".into(),
     };
-    let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height && {
-        let run = gpui::TextRun {
-            len: label.len(),
-            font: gpui::font(theme.font_family.clone()),
-            color: gpui::Hsla::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        window
-            .text_system()
-            .shape_line(label.clone(), typography.secondary, &[run], None)
-            .width
-            <= area.width
-    };
+    let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height
+        && text_width(
+            &label,
+            typography.secondary,
+            gpui::FontWeight::NORMAL,
+            window,
+            theme,
+        ) <= area.width;
     div()
         .id("loading")
         .absolute()
@@ -1094,39 +1095,90 @@ fn loading(
         })
 }
 
+fn text_width(
+    text: &SharedString,
+    size: Pixels,
+    weight: gpui::FontWeight,
+    window: &Window,
+    theme: &Theme,
+) -> Pixels {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight,
+            ..gpui::font(theme.font_family.clone())
+        },
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.clone(), size, &[run], None)
+        .width
+}
+
 fn minimal_rendering(
+    title: SharedString,
+    glance: &Glance,
+    area: Size<Pixels>,
+    window: &Window,
     theme: &Theme,
     resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
-    let layout = theme.layout;
     let typography = theme.typography;
-    div()
+    let label: SharedString = "Show game".into();
+    let button_gap = theme.space(3.0);
+    let lines = typography.body_line + typography.secondary_line;
+    let shows_status = lines <= area.height;
+    let shows_button = lines + button_gap + theme.layout.control_xs <= area.height
+        && text_width(
+            &label,
+            typography.secondary,
+            gpui::FontWeight::MEDIUM,
+            window,
+            theme,
+        ) + theme.space(4.0)
+            <= area.width;
+    v_flex()
         .size_full()
-        .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap(layout.space(1.5))
+        .overflow_hidden()
         .bg(theme.background)
-        .text_size(typography.body)
-        .text_color(theme.foreground)
         .child(
             div()
-                .text_size(typography.body)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child("Minimal rendering"),
+                .w_full()
+                .px(theme.space(2.0))
+                .text_center()
+                .truncate()
+                .text_title(typography)
+                .text_color(theme.foreground)
+                .child(title),
         )
-        .child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child("The game and scripts keep running while using fewer resources."),
-        )
-        .child(
-            Button::new("resume-rendering", "Resume rendering")
-                .variant(Variant::Outline)
-                .mt(layout.space(2.0))
-                .on_click(resume),
-        )
+        .when(shows_status, |panel| {
+            panel.child(
+                h_flex()
+                    .w_full()
+                    .px(theme.space(2.0))
+                    .justify_center()
+                    .child(client::tab_state(theme, glance, false)),
+            )
+        })
+        .when(shows_button, |panel| {
+            panel.child(
+                div()
+                    .debug_selector(|| "show-game".into())
+                    .mt(button_gap)
+                    .child(
+                        Button::new("resume-rendering", label)
+                            .variant(Variant::Secondary)
+                            .size(button::Size::XSmall)
+                            .on_click(resume),
+                    ),
+            )
+        })
 }
 
 fn player_cover(
@@ -1162,7 +1214,11 @@ impl Render for RuffleView {
             let this = this.clone();
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
                 let player = this.update(cx, |this, _| {
-                    if this.game_size != bounds.size && !matches!(this.loading, Loading::Done) {
+                    if this.game_size != bounds.size
+                        && (!matches!(this.loading, Loading::Done)
+                            || this.minimal()
+                            || this.covering_minimal)
+                    {
                         window.request_animation_frame();
                     }
                     this.layout(bounds, window)
@@ -1221,6 +1277,10 @@ impl Render for RuffleView {
                     && self.error.is_none())
                 .then(|| {
                     minimal_rendering(
+                        self.title(),
+                        &self.glance(Instant::now(), cx),
+                        self.game_size,
+                        window,
                         cx.theme(),
                         cx.listener(|this, _, window, cx| {
                             native::present_next_frame_with_players(window);
@@ -1306,6 +1366,10 @@ mod tests {
                     .when(minimal || inactive, |tile| {
                         let panel = minimal.then(|| {
                             minimal_rendering(
+                                "Artix".into(),
+                                &Glance::quiet("Online"),
+                                size(px(420.0), px(240.0)),
+                                window,
                                 cx.theme(),
                                 cx.listener(|grid, _, _, cx| {
                                     grid.resumed = true;
@@ -1323,6 +1387,65 @@ mod tests {
                     })
             }))
         }
+    }
+
+    struct MinimalTiles;
+
+    impl Render for MinimalTiles {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme().clone();
+            let running = Glance {
+                status: account_card::Status::Running,
+                ..Glance::quiet("Running")
+            };
+            let waiting = Glance {
+                status: account_card::Status::NeedsYou,
+                ..Glance::quiet("Needs input")
+            };
+            let tiles = [
+                (376.0, 275.0),
+                (188.0, 137.0),
+                (125.0, 91.0),
+                (94.0, 69.0),
+                (80.0, 53.0),
+                (60.0, 40.0),
+                (48.0, 32.0),
+            ];
+            div()
+                .size_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.0))
+                .bg(theme.border)
+                .children(tiles.into_iter().flat_map(|(width, height)| {
+                    let area = size(px(width), px(height));
+                    [("Artix", &running), ("Legion Revenant Farmer 02", &waiting)]
+                        .map(|(title, glance)| {
+                            minimal_rendering(
+                                title.into(),
+                                glance,
+                                area,
+                                window,
+                                &theme,
+                                |_, _, _| {},
+                            )
+                        })
+                        .map(|panel| {
+                            div()
+                                .relative()
+                                .w(px(width))
+                                .h(px(height))
+                                .child(player_cover(false, Some(panel), |_, _, _| {}))
+                        })
+                }))
+        }
+    }
+
+    #[test]
+    fn snapshot_minimal_tiles() {
+        mira_ui::snapshot("minimal-tiles", size(px(840.0), px(500.0)), |_, cx| {
+            cx.new(|_| MinimalTiles)
+        });
     }
 
     #[test]
@@ -1362,11 +1485,58 @@ mod tests {
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, false, 0, 0));
                 assert_eq!(click(40.0, 24.0, MouseButton::Right), (0, false, 0, 0));
                 assert_eq!(click(40.0, 24.0, MouseButton::Left), (0, false, 1, 1));
-                assert_eq!(click(630.0, 155.0, MouseButton::Left), (0, true, 1, 1));
+                assert_eq!(click(630.0, 144.0, MouseButton::Left), (0, true, 1, 1));
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 1, 1));
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 2, 2));
             },
         );
+    }
+
+    #[gpui::test]
+    fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        struct Tile(Size<Pixels>);
+        impl Render for Tile {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .w(self.0.width)
+                    .h(self.0.height)
+                    .child(minimal_rendering(
+                        "Artix".into(),
+                        &Glance::quiet("Online"),
+                        self.0,
+                        window,
+                        cx.theme(),
+                        |_, _, _| {},
+                    ))
+            }
+        }
+        cx.update(mira_ui::init);
+        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
+        let mut button_in = |area: Size<Pixels>| {
+            tile.update(cx, |tile, cx| {
+                tile.0 = area;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("show-game")
+        };
+        let whole = button_in(size(px(420.0), px(240.0))).expect("room for the button");
+        assert_eq!(button_in(size(px(80.0), px(53.0))), None);
+        for side in (8..=160).step_by(2).map(|side| px(side as f32)) {
+            for area in [size(side, px(240.0)), size(px(420.0), side)] {
+                if let Some(button) = button_in(area) {
+                    assert_eq!(button.size, whole.size, "squeezed in {area:?}");
+                    assert!(
+                        button.origin.x >= px(0.0)
+                            && button.origin.y >= px(0.0)
+                            && button.right() <= area.width
+                            && button.bottom() <= area.height,
+                        "{button:?} spills out of {area:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[gpui::test]

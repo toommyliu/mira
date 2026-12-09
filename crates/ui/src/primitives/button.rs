@@ -408,12 +408,10 @@ impl RenderOnce for Button {
         } else {
             (bg, hover)
         };
-        let radius = if self.swatch {
-            self.size.height(theme.layout)
-        } else if self.size == Size::XSmall {
-            theme.radius.small
-        } else {
-            theme.radius.control
+        let radius = match self.style.corner_radii.top_left {
+            Some(radius) => radius.to_pixels(window.rem_size()),
+            None if self.size == Size::XSmall => theme.radius.small,
+            None => theme.radius.control,
         };
         let destructive = self.variant == Variant::Danger;
         let focus_border = if destructive {

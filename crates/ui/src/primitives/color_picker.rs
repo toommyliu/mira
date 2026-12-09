@@ -246,6 +246,7 @@ impl RenderOnce for ColorPicker {
         .variant(super::button::Variant::Ghost)
         .size(Size::XSmall)
         .swatch()
+        .rounded_full()
         .w(SWATCH)
         .h(SWATCH)
         .p_0()
