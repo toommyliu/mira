@@ -17,13 +17,16 @@ use crate::ruffle::{Inbox, Msg, Output};
 
 pub(crate) type Tasks = Rc<RefCell<Vec<async_task::Task<()>>>>;
 
+pub(crate) fn schedule(inbox: &Inbox) -> impl Fn(async_task::Runnable) + Send + Sync + 'static {
+    let inbox = inbox.clone();
+    move |runnable| inbox.post(Msg::Poll(runnable))
+}
+
 pub(crate) fn spawn(
     inbox: &Inbox,
     future: impl Future<Output = ()> + 'static,
 ) -> async_task::Task<()> {
-    let inbox = inbox.clone();
-    let (runnable, task) =
-        async_task::spawn_local(future, move |runnable| inbox.post(Msg::Poll(runnable)));
+    let (runnable, task) = async_task::spawn_local(future, schedule(inbox));
     runnable.schedule();
     task
 }

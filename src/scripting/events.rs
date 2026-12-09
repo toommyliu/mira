@@ -6,7 +6,7 @@ use super::{
     feeds::{Feed, FeedId, Feeds},
 };
 use crate::{
-    bridge::{Event, Loader, Subscription, packets::disconnected},
+    bridge::{Event, Loader, UnboundedSubscription, packets::disconnected},
     domain::events::{Kind, Myself},
 };
 
@@ -60,7 +60,7 @@ impl Field {
 
 pub(super) fn serve(
     loader: &(impl Loader + Clone + 'static),
-    subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> Subscription,
+    subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
 ) -> Reply {
@@ -92,7 +92,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{CallError, Events, Value as Flash},
-        scripting::feeds,
+        scripting::feeds::{self, Tab},
     };
 
     #[derive(Clone)]
@@ -107,7 +107,8 @@ mod tests {
     #[tokio::test]
     async fn a_filtered_aura_feed_batches_exact_matches_in_packet_order() {
         let events = Events::default();
-        let feeds = Feeds::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
         let request = serde_json::from_value(json!({
             "op": "subscribe", "id": 1, "filter": {
                 "type": "auraAdded",
@@ -117,9 +118,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            serve(&Offline, |wants| events.subscribe(wants), &feeds, request),
+            serve(
+                &Offline,
+                |wants| events.subscribe_unbounded(wants),
+                &feeds,
+                request
+            ),
             Ok(Value::Null)
         );
+        tab.turn();
         events.publish(&Event::ExtensionResponse {
             packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "a": [{
                 "cmd": "aura+", "tInf": "m:4", "auras": [
@@ -132,6 +139,7 @@ mod tests {
             .to_string()
             .into(),
         });
+        tab.turn();
         let request = feeds::Request::Next { id: FeedId(1) };
         let reply = tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -160,24 +168,39 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
-        let events = Events::default();
-        let feeds = Feeds::default();
+    fn watch_deaths(events: &Events, tab: &Tab, feeds: &Feeds, fields: Value) {
         let request = serde_json::from_value(json!({
-            "op": "subscribe", "id": 1, "filter": {
-                "type": "monsterDeath", "fields": [["monMapId", { "number": "4" }]],
-            }
+            "op": "subscribe", "id": 1, "filter": { "type": "monsterDeath", "fields": fields }
         }))
         .unwrap();
         assert_eq!(
-            serve(&Offline, |wants| events.subscribe(wants), &feeds, request),
+            serve(
+                &Offline,
+                |wants| events.subscribe_unbounded(wants),
+                feeds,
+                request
+            ),
             Ok(Value::Null)
+        );
+        tab.turn();
+    }
+
+    #[tokio::test]
+    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        watch_deaths(
+            &events,
+            &tab,
+            &feeds,
+            json!([["monMapId", { "number": "4" }]]),
         );
         events.publish(&ct(json!({ "4": { "intState": 0, "intHP": 0 } })));
         for _ in 0..256 {
             events.publish(&ct(json!({ "2": { "intState": 2, "intHP": 500 } })));
         }
+        tab.turn();
         let request = feeds::Request::Next { id: FeedId(1) };
         assert_eq!(
             feeds::serve(&feeds, request).await,
@@ -186,9 +209,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn matches_that_pile_up_past_the_limit_report_that_the_feed_fell_behind() {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        watch_deaths(&events, &tab, &feeds, json!([]));
+        for id in 0..=256 {
+            events.publish(&ct(json!({ id.to_string(): { "intState": 0 } })));
+        }
+        events.publish(&ct(json!({ "9999": { "intState": 0 } })));
+        tab.turn();
+        let request = feeds::Request::Next { id: FeedId(1) };
+        assert_eq!(
+            feeds::serve(&feeds, request).await,
+            Ok(json!({ "lagged": true, "items": [{ "type": "monsterDeath", "monMapId": 9999 }] }))
+        );
+    }
+
+    #[tokio::test]
     async fn losing_the_connection_is_the_logout_event_and_ends_every_other_kind() {
         let events = Events::default();
-        let feeds = Feeds::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
         for (id, filter) in [
             (1, json!({ "type": "logout", "fields": [] })),
             (2, json!({ "type": "zone", "fields": [["zone", "left"]] })),
@@ -197,13 +239,20 @@ mod tests {
                 serde_json::from_value(json!({ "op": "subscribe", "id": id, "filter": filter }))
                     .unwrap();
             assert_eq!(
-                serve(&Offline, |wants| events.subscribe(wants), &feeds, request),
+                serve(
+                    &Offline,
+                    |wants| events.subscribe_unbounded(wants),
+                    &feeds,
+                    request
+                ),
                 Ok(Value::Null)
             );
         }
+        tab.turn();
         events.publish(&Event::Connection {
             status: "OnConnectionLost".into(),
         });
+        tab.turn();
         let next = |id: u64| {
             let request = serde_json::from_value(json!({ "op": "next", "id": id })).unwrap();
             feeds::serve(&feeds, request)

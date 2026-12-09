@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     bridge::{
-        Event, Loader, Subscription,
+        Event, Loader, UnboundedSubscription,
         packets::{Sender, disconnected, raw},
     },
     domain::packets,
@@ -36,7 +36,7 @@ pub(crate) enum Request {
 
 pub(super) fn serve(
     loader: &impl Loader,
-    subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> Subscription,
+    subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
 ) -> Reply {
@@ -92,7 +92,11 @@ fn read(event: Event) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bridge::Events, domain::testing::FakeLoader, scripting::feeds};
+    use crate::{
+        bridge::Events,
+        domain::testing::FakeLoader,
+        scripting::feeds::{self, Tab},
+    };
 
     fn subscribe(events: &Events, feeds: &Feeds, id: u64, request: Value) {
         let mut request = request;
@@ -101,7 +105,12 @@ mod tests {
         let request = serde_json::from_value(request).unwrap();
         let loader = FakeLoader::new(|callback, _| panic!("{callback} was called"));
         assert_eq!(
-            serve(&loader, |wants| events.subscribe(wants), feeds, request),
+            serve(
+                &loader,
+                |wants| events.subscribe_unbounded(wants),
+                feeds,
+                request
+            ),
             Ok(Value::Null)
         );
     }
@@ -114,7 +123,8 @@ mod tests {
     #[tokio::test]
     async fn a_feed_delivers_the_packets_its_filter_names_in_order() {
         let events = Events::default();
-        let feeds = Feeds::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
         subscribe(
             &events,
             &feeds,
@@ -128,6 +138,7 @@ mod tests {
             json!({ "from": "client", "cmds": ["afk"] }),
         );
         subscribe(&events, &feeds, 3, json!({}));
+        tab.turn();
         let ct = r#"{"type":"json","dataObj":{"cmd":"ct","m":{}}}"#;
         let respawn = r#"{"type":"str","dataObj":["respawnMon","-1","2"]}"#;
         for event in [
@@ -153,6 +164,7 @@ mod tests {
         ] {
             events.publish(&event);
         }
+        tab.turn();
         assert_eq!(
             next(&feeds, 1).await,
             json!({ "lagged": false, "items": [
@@ -175,8 +187,10 @@ mod tests {
     #[tokio::test]
     async fn a_closed_feed_reports_that_it_is_closed() {
         let events = Events::default();
-        let feeds = Feeds::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
         subscribe(&events, &feeds, 1, json!({}));
+        tab.turn();
         let close = serde_json::from_value(json!({ "op": "close", "id": 1 })).unwrap();
         assert_eq!(feeds::serve(&feeds, close).await, Ok(Value::Null));
         let request = serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();

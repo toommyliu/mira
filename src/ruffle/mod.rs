@@ -42,7 +42,7 @@ use crate::{
     roster::Viewer,
     scripting::{self, Calls, ToPlayer},
 };
-use backends::{Headless, Navigator, Storage, Tasks, Ui, spawn, spawn_local};
+use backends::{Headless, Navigator, Storage, Tasks, Ui, schedule, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
 pub(crate) use surface::{FrameRequest, FrameWaiter, PlayerLayer, PreparedDrawable, Surface};
 use view::{Effect, ViewEvent, Viewport};
@@ -550,7 +550,7 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
-    let mut scripts = Calls::default();
+    let mut scripts = Calls::new(Arc::new(schedule(&inbox)));
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
