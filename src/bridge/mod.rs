@@ -135,6 +135,13 @@ impl Bridge {
     pub(crate) fn subscribe(&self, wants: impl Fn(&Event) -> bool + 'static) -> Subscription {
         self.0.events.subscribe(wants)
     }
+
+    pub(crate) fn subscribe_unbounded(
+        &self,
+        wants: impl Fn(&Event) -> bool + 'static,
+    ) -> UnboundedSubscription {
+        self.0.events.subscribe_unbounded(wants)
+    }
 }
 
 #[derive(Default)]
@@ -142,12 +149,23 @@ pub(crate) struct Events(RefCell<Vec<Weak<Mailbox>>>);
 
 impl Events {
     pub(crate) fn subscribe(&self, wants: impl Fn(&Event) -> bool + 'static) -> Subscription {
+        Subscription(self.open(wants, MAILBOX_CAPACITY))
+    }
+
+    pub(crate) fn subscribe_unbounded(
+        &self,
+        wants: impl Fn(&Event) -> bool + 'static,
+    ) -> UnboundedSubscription {
+        UnboundedSubscription(self.open(wants, usize::MAX))
+    }
+
+    fn open(&self, wants: impl Fn(&Event) -> bool + 'static, capacity: usize) -> Rc<Mailbox> {
         let mailbox = Rc::new(Mailbox {
             wants: Box::new(wants),
-            state: RefCell::default(),
+            queue: Queue::new(capacity),
         });
         self.0.borrow_mut().push(Rc::downgrade(&mailbox));
-        Subscription(mailbox)
+        mailbox
     }
 
     pub(crate) fn publish(&self, event: &Event) {
@@ -219,13 +237,85 @@ pub(crate) struct Subscription(Rc<Mailbox>);
 
 impl Subscription {
     pub(crate) async fn next(&self) -> Result<Event, Lagged> {
+        self.0.queue.next().await
+    }
+
+    pub(crate) async fn drain(&self) -> Drained {
+        self.0.queue.drain().await
+    }
+
+    pub(crate) fn try_drain(&self) -> Option<Drained> {
+        self.0.queue.try_drain()
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.queue.clear();
+    }
+}
+
+pub(crate) struct UnboundedSubscription(Rc<Mailbox>);
+
+impl UnboundedSubscription {
+    pub(crate) async fn drain(&self) -> Vec<Event> {
+        self.0.queue.drain().await.events
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Drained<T = Event> {
+    pub(crate) events: Vec<T>,
+    pub(crate) lagged: bool,
+}
+
+pub(crate) struct Queue<T>(RefCell<Queued<T>>);
+
+struct Queued<T> {
+    capacity: usize,
+    items: VecDeque<T>,
+    lagged: bool,
+    waker: Option<Waker>,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self::new(MAILBOX_CAPACITY)
+    }
+}
+
+impl<T> Queue<T> {
+    fn new(capacity: usize) -> Self {
+        Self(RefCell::new(Queued {
+            capacity,
+            items: VecDeque::new(),
+            lagged: false,
+            waker: None,
+        }))
+    }
+
+    pub(crate) fn push(&self, item: T) {
+        let waker = {
+            let mut state = self.0.borrow_mut();
+            if state.items.len() == state.capacity {
+                state.items.clear();
+                state.lagged = true;
+            } else {
+                state.items.push_back(item);
+            }
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub(crate) async fn next(&self) -> Result<T, Lagged> {
         poll_fn(|cx| {
-            let mut state = self.0.state.borrow_mut();
+            let mut state = self.0.borrow_mut();
             if std::mem::take(&mut state.lagged) {
                 return Poll::Ready(Err(Lagged));
             }
-            if let Some(event) = state.events.pop_front() {
-                return Poll::Ready(Ok(event));
+            if let Some(item) = state.items.pop_front() {
+                return Poll::Ready(Ok(item));
             }
             state.waker = Some(cx.waker().clone());
             Poll::Pending
@@ -233,69 +323,46 @@ impl Subscription {
         .await
     }
 
-    pub(crate) async fn drain(&self) -> Drained {
+    pub(crate) async fn drain(&self) -> Drained<T> {
         poll_fn(|cx| match self.try_drain() {
             Some(drained) => Poll::Ready(drained),
             None => {
-                self.0.state.borrow_mut().waker = Some(cx.waker().clone());
+                self.0.borrow_mut().waker = Some(cx.waker().clone());
                 Poll::Pending
             }
         })
         .await
     }
 
-    pub(crate) fn try_drain(&self) -> Option<Drained> {
-        let mut state = self.0.state.borrow_mut();
+    pub(crate) fn try_drain(&self) -> Option<Drained<T>> {
+        let mut state = self.0.borrow_mut();
         let lagged = std::mem::take(&mut state.lagged);
-        (lagged || !state.events.is_empty()).then(|| Drained {
-            events: state.events.drain(..).collect(),
+        (lagged || !state.items.is_empty()).then(|| Drained {
+            events: state.items.drain(..).collect(),
             lagged,
         })
     }
 
     pub(crate) fn clear(&self) {
-        let mut state = self.0.state.borrow_mut();
-        state.events.clear();
+        let mut state = self.0.borrow_mut();
+        state.items.clear();
         state.lagged = false;
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Drained {
-    pub(crate) events: Vec<Event>,
-    pub(crate) lagged: bool,
-}
-
 struct Mailbox {
     wants: Box<dyn Fn(&Event) -> bool>,
-    state: RefCell<MailboxState>,
-}
-
-#[derive(Default)]
-struct MailboxState {
-    events: VecDeque<Event>,
-    lagged: bool,
-    waker: Option<Waker>,
+    queue: Queue<Event>,
 }
 
 impl Mailbox {
     fn deliver(&self, event: &Event) {
-        if !(self.wants)(event) {
-            return;
-        }
-        let mut state = self.state.borrow_mut();
-        if state.events.len() == MAILBOX_CAPACITY {
-            state.events.clear();
-            state.lagged = true;
-        } else {
-            state.events.push_back(event.clone());
-        }
-        if let Some(waker) = state.waker.take() {
-            drop(state);
-            waker.wake();
+        if (self.wants)(event) {
+            self.queue.push(event.clone());
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::{

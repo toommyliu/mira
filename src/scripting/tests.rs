@@ -1620,7 +1620,8 @@ export default function* () {
     );
     let receive = || calls.recv_timeout(Duration::from_secs(5)).unwrap();
     let events = Events::default();
-    let feeds = super::feeds::Feeds::default();
+    let tab = super::feeds::Tab::default();
+    let feeds = tab.feeds();
     let loader = std::rc::Rc::new(FakeLoader::new(|callback, _| {
         panic!("{callback} was called")
     }));
@@ -1634,10 +1635,11 @@ export default function* () {
     };
     subscribe.reply.send(super::events::serve(
         &loader,
-        |wants| events.subscribe(wants),
+        |wants| events.subscribe_unbounded(wants),
         &feeds,
         request,
     ));
+    tab.turn();
     let trigger = receive();
     assert_eq!(
         trigger.request,
@@ -1659,6 +1661,7 @@ export default function* () {
                 .to_string()
                 .into(),
         });
+        tab.turn();
     };
     assert!(next.as_mut().poll(&mut cx).is_pending());
     fight(json!({ "4": { "intState": 2, "intHP": 50 } }));

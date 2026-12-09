@@ -15,7 +15,11 @@ use crate::scripting::calls::RunId;
 use crate::{
     bridge::{Events, Value as Flash},
     domain::testing::FakeLoader,
-    scripting::{feeds, inputs::Definition, limits::Clock},
+    scripting::{
+        feeds::{self, Tab},
+        inputs::Definition,
+        limits::Clock,
+    },
 };
 
 fn compiled() -> Compiled {
@@ -383,8 +387,9 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
         Ok(Flash::String("{}".into()))
     });
     let events = Events::default();
-    let feeds = Feeds::default();
-    let subscribe = |wants| events.subscribe(wants);
+    let tab = Tab::default();
+    let feeds = tab.feeds();
+    let subscribe = |wants| events.subscribe_unbounded(wants);
     assert_eq!(
         serve(
             &loader,
@@ -402,7 +407,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
         serve(
             &loader,
             true,
-            |wants| events.subscribe(wants),
+            |wants| events.subscribe_unbounded(wants),
             &feeds,
             Request::Call {
                 function: "flash.getGameObject".into(),
@@ -416,7 +421,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
             serve(
                 &loader,
                 true,
-                |wants| events.subscribe(wants),
+                |wants| events.subscribe_unbounded(wants),
                 &feeds,
                 Request::Call {
                     function: refused.into(),
@@ -430,7 +435,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
         serve(
             &loader,
             true,
-            |wants| events.subscribe(wants),
+            |wants| events.subscribe_unbounded(wants),
             &feeds,
             Request::Call {
                 function: "world.jumpToCell".into(),
@@ -444,12 +449,13 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
         serve(
             &loader,
             true,
-            |wants| events.subscribe(wants),
+            |wants| events.subscribe_unbounded(wants),
             &feeds,
             Request::Events { id }
         ),
         Ok(Json::Null)
     );
+    tab.turn();
     events.publish(&LoaderEvent::Progress { percent: 40 });
     events.publish(&LoaderEvent::ExtensionResponse {
         packet: r#"{"cmd":"ct"}"#.into(),
@@ -457,14 +463,12 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     events.publish(&LoaderEvent::SmartFoxDebug {
         line: "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%".into(),
     });
+    tab.turn();
     let next = || serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();
     assert_eq!(
         feeds::serve(&feeds, next()).await,
-        Ok(json!({ "lagged": false, "items": [{ "event": "loaded" }] }))
-    );
-    assert_eq!(
-        feeds::serve(&feeds, next()).await,
         Ok(json!({ "lagged": false, "items": [
+            { "event": "loaded" },
             { "event": "extensionResponse", "packet": r#"{"cmd":"ct"}"# },
             { "event": "smartFoxDebug", "line": "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%" },
         ]}))
