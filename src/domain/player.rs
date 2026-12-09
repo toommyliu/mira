@@ -982,6 +982,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn joining_another_map_corrects_the_case_of_the_cell() {
+        for landing in ["room", "Enter"] {
+            let (loader, place) = traveller(in_map("battleon", "Enter"));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, "yulgar-1234", Some("room"), None),
+                transfer_later(&place, &events, "yulgar", landing, 0),
+            );
+            assert_eq!(joined, Ok(true), "{landing}");
+            assert_eq!(place.borrow().cell, "Room", "{landing}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn joining_another_room_of_the_current_map_waits_for_the_transfer() {
         let (loader, place) = traveller(in_map("battleon", "Enter"));
         let events = Events::default();
