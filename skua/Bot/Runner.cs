@@ -70,9 +70,9 @@ public sealed class Runner : IRunner
         handlers.Join(Cleanup);
         if (failure is not null || (stopped && status.RunStopping))
         {
-            using var cleanup = new CancellationTokenSource(Cleanup);
+            var cleanup = new CancellationTokenSource(Cleanup);
             game.Calls = cleanup.Token;
-            bot.EventSource.Stopping(failure);
+            bot.Stopping(failure, cleanup.Token);
             cleanup.Cancel();
         }
         using (var teardown = new CancellationTokenSource(Cleanup))
