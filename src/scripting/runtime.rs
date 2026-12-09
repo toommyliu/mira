@@ -324,9 +324,7 @@ fn run(
                 .ok()
                 .and_then(|next: Function| clock.turn(|| next.call::<_, f64>(())).ok())
         });
-        let mut wait = next_timer
-            .filter(|ms| *ms >= 0.0)
-            .map(|ms| Duration::from_secs_f64(ms / 1000.0));
+        let mut wait = next_timer.and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
         if let Some(since) = stopping {
             let left = limits.stop_grace.saturating_sub(since.elapsed());
             if left.is_zero() {
