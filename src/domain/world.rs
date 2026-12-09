@@ -122,10 +122,6 @@ pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, CallError> {
     Ok(texts(bridge::world::get_cells(loader)?))
 }
 
-pub(crate) fn has_cell(loader: &impl Loader, cell: &str) -> Result<bool, CallError> {
-    Ok(cells(loader)?.iter().any(|known| known == cell))
-}
-
 pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, CallError> {
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }

@@ -211,13 +211,15 @@ pub(crate) async fn join(
     if !moved {
         return Ok(false);
     }
+    let mut known = None;
     let landed = arrive(loader, deadline - Instant::now(), || {
         let loaded = bridge::world::is_loaded(loader)?
             && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
         if !loaded {
             return Ok(None);
         }
-        if !world::has_cell(loader, cell)? {
+        known = known_cell(&world::cells(loader)?, cell, true).map(str::to_owned);
+        if known.is_none() {
             return Ok(Some(false));
         }
         let Some(here) = bridge::player::get_cell(loader)? else {
@@ -228,7 +230,7 @@ pub(crate) async fn join(
         .then_some(true))
     })
     .await?;
-    if !landed || bridge::player::get_cell(loader)?.is_some_and(|here| here == cell) {
+    if !landed || bridge::player::get_cell(loader)? == known {
         return Ok(landed);
     }
     jump(loader, cell, Some(pad), true).await
