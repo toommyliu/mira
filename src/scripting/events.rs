@@ -152,6 +152,39 @@ mod tests {
         );
     }
 
+    fn ct(monsters: Value) -> Event {
+        Event::ExtensionResponse {
+            packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "m": monsters } })
+                .to_string()
+                .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
+        let events = Events::default();
+        let feeds = Feeds::default();
+        let request = serde_json::from_value(json!({
+            "op": "subscribe", "id": 1, "filter": {
+                "type": "monsterDeath", "fields": [["monMapId", { "number": "4" }]],
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            serve(&Offline, |wants| events.subscribe(wants), &feeds, request),
+            Ok(Value::Null)
+        );
+        events.publish(&ct(json!({ "4": { "intState": 0, "intHP": 0 } })));
+        for _ in 0..256 {
+            events.publish(&ct(json!({ "2": { "intState": 2, "intHP": 500 } })));
+        }
+        let request = feeds::Request::Next { id: FeedId(1) };
+        assert_eq!(
+            feeds::serve(&feeds, request).await,
+            Ok(json!({ "lagged": false, "items": [{ "type": "monsterDeath", "monMapId": 4 }] }))
+        );
+    }
+
     #[tokio::test]
     async fn losing_the_connection_is_the_logout_event_and_ends_every_other_kind() {
         let events = Events::default();
