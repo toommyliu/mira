@@ -379,6 +379,28 @@ mod tests {
     }
 
     #[test]
+    fn a_username_change_keeps_settings_already_under_the_new_name() {
+        let folder = temporary_folder();
+        fs::create_dir_all(folder.join("bob")).unwrap();
+        fs::write(
+            folder.join("bob").join(SETTINGS),
+            r#"{"options": {"frameRate": 12}}"#,
+        )
+        .unwrap();
+        let mut store = Store::open(folder.clone());
+        let (alice, bob) = (AccountId::of("alice"), AccountId::of("bob"));
+        store
+            .change(&alice, |settings| settings.options.frame_rate = Some(30))
+            .unwrap();
+        store.rename(&alice, &bob).unwrap();
+        assert_eq!(store.get(&bob).options.frame_rate, Some(12));
+        let reopened = Store::open(folder.clone());
+        assert_eq!(reopened.get(&bob).options.frame_rate, Some(12));
+        assert_eq!(reopened.get(&alice).options.frame_rate, Some(30));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn auto_relogin_stays_off_and_keeps_its_server_when_an_account_loads() {
         let automation = Automation::default();
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
