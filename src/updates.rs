@@ -430,7 +430,7 @@ impl Updates {
                         error: None,
                     },
                     Ok(None) => Self::Current(cx.background_executor().now()),
-                    Err(error) if manual => Self::Failed(message(&error)),
+                    Err(error) if manual && !offered => Self::Failed(message(&error)),
                     Err(error) => {
                         tracing::info!(
                             error = format!("{error:#}"),
