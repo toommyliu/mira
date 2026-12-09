@@ -434,6 +434,7 @@ export const Players = {
 /** Fight monsters and automate skill use. */
 export const Combat = {
   getTarget: () => combat<Target | null>("target"),
+  /** Whether you target a live enemy. In PvP that is a player on another team or a monster hostile to yours. */
   hasTarget: () => combat<boolean>("hasTarget"),
   attack: (query: MonsterQuery) => combat<boolean>("attack", { query }),
   useSkill: (skill: Skill, options: SkillOptions = {}) =>
