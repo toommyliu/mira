@@ -39,15 +39,24 @@ package mira.game {
       return Math.max(globalCooldown, remaining);
     }
 
-    [BridgeExport]
-    public static function hasTarget():Boolean {
-      var game:Object = Main.Game;
-      var target:Object = game.world.myAvatar.target;
-      if (target != null && target.dataLeaf != null) {
-        return target.dataLeaf.intHP > 0;
+    // Mirrors the hostility rule in the client's World.testAction.
+    private static function isEnemy(world:Object, target:Object):Boolean {
+      if (target == null || target.dataLeaf == null || !(target.dataLeaf.intHP > 0)) {
+        return false;
       }
 
-      return false;
+      var team:* = world.myAvatar.dataLeaf.pvpTeam;
+      if (target.npcType == "player") {
+        return world.bPvP && target.dataLeaf.pvpTeam != team;
+      }
+
+      return !world.bPvP || target.dataLeaf.react == null || target.dataLeaf.react[team] != 1;
+    }
+
+    [BridgeExport]
+    public static function hasTarget():Boolean {
+      var world:Object = Main.Game.world;
+      return isEnemy(world, world.myAvatar.target);
     }
 
     [BridgeExport]
@@ -246,7 +255,7 @@ package mira.game {
       }
 
       var target:Object = self.target;
-      if (target == null || target == self || target.dataLeaf == null || target.dataLeaf.intHP <= 0) {
+      if (!isEnemy(world, target)) {
         return false;
       }
 
