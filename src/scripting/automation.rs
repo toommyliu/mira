@@ -26,7 +26,9 @@ pub(crate) enum SettingsRequest {
         animations: Option<bool>,
         collisions: Option<bool>,
         ads: Option<bool>,
+        #[serde(default, deserialize_with = "rounded")]
         walk_speed: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         frame_rate: Option<u32>,
         #[serde(default, deserialize_with = "present")]
         custom_name: Option<Option<String>>,
@@ -51,9 +53,13 @@ pub(crate) enum ReloginRequest {
         enabled: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         server: Option<Option<String>>,
+        #[serde(default, deserialize_with = "rounded")]
         delay_seconds: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         retries: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         backoff_seconds: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         backoff_cap_seconds: Option<u32>,
     },
 }
@@ -72,6 +78,10 @@ pub(crate) enum ScriptOptionsRequest {
         restart_after_reconnect: Option<bool>,
         rooms: Option<Rooms>,
     },
+}
+
+fn rounded<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.map(|number| number.round() as u32))
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -281,6 +291,44 @@ mod tests {
             json!(null)
         );
         assert!(automation.game_settings().hide_players);
+    }
+
+    #[test]
+    fn negative_fractional_and_huge_numbers_come_back_rounded_and_clamped() {
+        let automation = Automation::default();
+        let settings = |value| serve_settings(&automation, serde_json::from_value(value).unwrap());
+        let reply =
+            settings(json!({ "op": "update", "walkSpeed": -1, "frameRate": 29.6 })).unwrap();
+        assert_eq!(
+            (&reply["walkSpeed"], &reply["frameRate"]),
+            (&json!(1), &json!(30))
+        );
+        let reply =
+            settings(json!({ "op": "update", "walkSpeed": 1e10, "frameRate": -5 })).unwrap();
+        assert_eq!(
+            (&reply["walkSpeed"], &reply["frameRate"]),
+            (&json!(99), &json!(1))
+        );
+        assert_eq!(
+            settings(json!({ "op": "update", "walkSpeed": 12.4 })).unwrap()["walkSpeed"],
+            json!(12)
+        );
+
+        let reply = serve_relogin(
+            &automation,
+            relogin_request(json!({
+                "op": "update",
+                "delaySeconds": -3,
+                "retries": 2.5,
+                "backoffSeconds": 0.4,
+                "backoffCapSeconds": 5e9,
+            })),
+        )
+        .unwrap();
+        assert_eq!(reply["delaySeconds"], json!(0));
+        assert_eq!(reply["retries"], json!(3));
+        assert_eq!(reply["backoffSeconds"], json!(1));
+        assert_eq!(reply["backoffCapSeconds"], json!(600));
     }
 
     #[test]

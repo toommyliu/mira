@@ -162,7 +162,7 @@ export type AutoReloginSettings = {
 /** Set up automatic login after a disconnect. */
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with out-of-range values clamped. */
+  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
@@ -970,7 +970,7 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 /** Read and change client settings. */
 export const Settings = {
   get: () => settings<GameSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with out-of-range values clamped. */
+  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
   update: (patch: SettingsPatch) => settings<GameSettings>("update", patch),
 };
 
