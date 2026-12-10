@@ -1289,6 +1289,20 @@ struct Scheduled {
     warlord: PathBuf,
 }
 
+impl Scheduled {
+    fn saved(&self, setup: &str, field: &str) -> serde_json::Value {
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&self.schedules).unwrap()).unwrap();
+        saved[setup][field].clone()
+    }
+
+    fn tick_until_taken(&self, cx: &mut gpui::TestAppContext) {
+        while self.saved("Warlord farm", "through") != "2026-12-10T05:30:00Z" {
+            assert!(cx.executor().tick());
+        }
+    }
+}
+
 fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1421,16 +1435,9 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
 
 #[gpui::test]
 fn a_schedule_removed_while_its_start_is_pending_starts_nothing(cx: &mut gpui::TestAppContext) {
-    let Scheduled { dir, schedules, .. } = open_with_due_schedules("unscheduled", cx);
-    let through = || {
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&schedules).unwrap()).unwrap();
-        saved["Warlord farm"]["through"].clone()
-    };
+    let scheduled = open_with_due_schedules("unscheduled", cx);
 
-    while through() != "2026-12-10T05:30:00Z" {
-        assert!(cx.executor().tick());
-    }
+    scheduled.tick_until_taken(cx);
     cx.update(|cx| crate::schedules::forget("Warlord farm", cx));
     cx.run_until_parked();
 
@@ -1438,7 +1445,29 @@ fn a_schedule_removed_while_its_start_is_pending_starts_nothing(cx: &mut gpui::T
     assert_eq!(queued("alt2", cx), None);
     let home = cx.read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
     assert_eq!(home, None);
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_schedule_renamed_onto_a_removed_one_does_not_revive_its_pending_start(
+    cx: &mut gpui::TestAppContext,
+) {
+    let scheduled = open_with_due_schedules("swapped", cx);
+
+    scheduled.tick_until_taken(cx);
+    cx.update(|cx| {
+        crate::schedules::forget("Warlord farm", cx);
+        crate::schedules::rename("Retired farm", "Warlord farm", cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(queued("main", cx), None);
+    assert_eq!(queued("alt2", cx), None);
+    assert_eq!(
+        scheduled.saved("Warlord farm", "last"),
+        serde_json::Value::Null
+    );
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
 }
 
 #[test]

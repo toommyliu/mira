@@ -1,6 +1,12 @@
 mod schedule;
 
-use std::{collections::BTreeMap, future, path::PathBuf, ptr::NonNull, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future,
+    path::PathBuf,
+    ptr::NonNull,
+    time::Duration,
+};
 
 use block2::RcBlock;
 use chrono::{DateTime, Local, Utc};
@@ -23,6 +29,7 @@ use crate::{
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<String, Schedule>,
+    starting: HashMap<String, DateTime<Utc>>,
     unsaved: bool,
 }
 
@@ -32,6 +39,7 @@ impl Store {
         Self {
             path,
             schedules,
+            starting: HashMap::new(),
             unsaved: false,
         }
     }
@@ -45,6 +53,7 @@ impl Store {
     }
 
     fn rename(&mut self, old: &str, name: &str) {
+        self.starting.remove(old);
         if let Some(schedule) = self.schedules.remove(old) {
             self.schedules.insert(name.to_owned(), schedule);
             self.save();
@@ -52,6 +61,7 @@ impl Store {
     }
 
     fn forget(&mut self, setup: &str) -> bool {
+        self.starting.remove(setup);
         let forgotten = self.schedules.remove(setup).is_some();
         if forgotten {
             self.save();
@@ -59,16 +69,15 @@ impl Store {
         forgotten
     }
 
-    fn awaits(&self, due: &Due) -> bool {
-        self.schedules
-            .get(&due.setup)
-            .is_some_and(|schedule| schedule.through == due.at)
+    fn starting(&self, due: &Due) -> bool {
+        self.starting.get(&due.setup) == Some(&due.at)
     }
 
     fn record(&mut self, due: &Due, result: RunResult) {
-        if !self.awaits(due) {
+        if !self.starting(due) {
             return;
         }
+        self.starting.remove(&due.setup);
         if let Some(schedule) = self.schedules.get_mut(&due.setup) {
             schedule.last = Some(Outcome { at: due.at, result });
             self.save();
@@ -165,6 +174,9 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
+    for due in &step.due {
+        scheduler.store.starting.insert(due.setup.clone(), due.at);
+    }
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
     }
@@ -208,7 +220,7 @@ async fn start(
         .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
         .await;
     let reached = cx.update(|cx| {
-        if !cx.global::<Scheduler>().store.awaits(due) {
+        if !cx.global::<Scheduler>().store.starting(due) {
             return Err(RunResult::NoSetup);
         }
         ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)).map_err(
