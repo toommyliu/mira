@@ -213,6 +213,7 @@ export const Player = {
   isAlive: () => player<boolean>("alive"),
   getLevel: () => player<number>("level"),
   getGold: () => player<number>("gold"),
+  getAcs: () => player<number>("acs"),
   getClassName: () => player<string | null>("className"),
   getUserId: () => player<number>("userId"),
   getCharId: () => player<number>("charId"),

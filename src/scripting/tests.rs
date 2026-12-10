@@ -1802,6 +1802,7 @@ fn a_script_drives_the_game_through_the_mira_module() {
 export default function* () {
   yield* Player.joinMap("battleon", { cell: "r2" });
   console.log(`${yield* Player.getMap()} ${yield* Player.getHp()} ${yield* Player.getState()}`);
+  console.log(`${yield* Player.getAcs()} ACs`);
 }
 "#,
     )]);
@@ -1816,13 +1817,14 @@ export default function* () {
                 Request::Player(P::Map) => json!("battleon"),
                 Request::Player(P::Hp) => json!(1200),
                 Request::Player(P::State) => json!("idle"),
+                Request::Player(P::Acs) => json!(1250),
                 other => panic!("unexpected {other:?}"),
             }))
         }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["battleon 1200 idle"]);
+    assert_eq!(finished.logs, ["battleon 1200 idle", "1250 ACs"]);
     assert_eq!(
         player.seen(),
         [
@@ -1838,6 +1840,7 @@ export default function* () {
             Seen::Call(2, Request::Player(P::Map)),
             Seen::Call(3, Request::Player(P::Hp)),
             Seen::Call(4, Request::Player(P::State)),
+            Seen::Call(5, Request::Player(P::Acs)),
             Seen::Ended,
         ]
     );
