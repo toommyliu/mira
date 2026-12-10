@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "Lanes moves a chip between containers, which Sortable can't"
-)]
-
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
@@ -406,7 +401,7 @@ impl RenderOnce for Lanes {
                                 let weak = state.downgrade();
                                 let select = state.clone();
                                 let focus = focus.clone();
-                                div()
+                                let chip = div()
                                     .id(("chip", item))
                                     .debug_selector(move || format!("lane-chip-{item}"))
                                     .role(Role::ListBoxOption)
@@ -450,8 +445,12 @@ impl RenderOnce for Lanes {
                                             cx.notify();
                                         });
                                         window.focus(&focus, cx);
-                                    })
-                                    .on_drag(Dragged, move |_, grab, _, cx| {
+                                    });
+                                #[expect(
+                                    clippy::disallowed_methods,
+                                    reason = "Lanes moves a chip between containers, which Sortable can't"
+                                )]
+                                let chip = chip.on_drag(Dragged, move |_, grab, _, cx| {
                                         let escape = cx.intercept_keystrokes({
                                             let weak = weak.clone();
                                             move |event, window, cx| {
@@ -481,8 +480,8 @@ impl RenderOnce for Lanes {
                                         })
                                         .ok();
                                         cx.new(|_| Hidden)
-                                    })
-                                    .into_any_element()
+                                    });
+                                chip.into_any_element()
                             })
                             .collect();
                         let hint = lane
