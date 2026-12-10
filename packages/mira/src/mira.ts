@@ -252,7 +252,7 @@ export const Player = {
    * be followed on your server, and not into a locked zone or a full room. When the player can't be
    * reached, it logs why once and keeps trying. Fights stand down while it moves the tab.
    *
-   * Call `stop` before moving the tab yourself, which `Combat.hunt` and `Combat.farm` also do.
+   * Call `stop` before anything else moves the tab, including `Combat.hunt` and `Combat.farm`.
    * `stop` returns once following can no longer move the tab, after any move in flight finishes.
    *
    * Fails the script when this tab isn't logged in, `username` is this tab's character, or this
