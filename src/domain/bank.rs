@@ -3,8 +3,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    arrive,
-    inventory::{self, Item, ItemQuery, by_id, item_from, ready_item, reply, rows},
+    arrive, house,
+    inventory::{self, Item, ItemQuery, by_id, item_from, reply, rows},
     wait_until_ready,
 };
 use crate::bridge::{
@@ -101,7 +101,14 @@ pub(crate) async fn deposit(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
 ) -> Result<bool, CallError> {
-    let Some(stored) = ready_item(loader, query).await? else {
+    if !wait_until_ready(loader).await? {
+        return Ok(false);
+    }
+    let held = match inventory::item(loader, query)? {
+        Some(item) => Some(item),
+        None => house::item(loader, query)?,
+    };
+    let Some(stored) = held else {
         return Ok(false);
     };
     let replies = Packets::<BankFromInvPacket>::subscribe(subscribe);
@@ -186,6 +193,7 @@ mod tests {
 
     struct Account {
         bag: Vec<(f64, &'static str)>,
+        house: Vec<(f64, &'static str)>,
         bank: Vec<(f64, &'static str)>,
         loaded: bool,
         replies: Vec<serde_json::Value>,
@@ -193,12 +201,14 @@ mod tests {
 
     fn account(
         bag: Vec<(f64, &'static str)>,
+        house: Vec<(f64, &'static str)>,
         bank: Vec<(f64, &'static str)>,
         replies: Vec<serde_json::Value>,
     ) -> (FakeLoader, Rc<Events>) {
         let events = Rc::new(Events::default());
         let state = Rc::new(RefCell::new(Account {
             bag,
+            house,
             bank,
             loaded: false,
             replies,
@@ -234,6 +244,7 @@ mod tests {
                 ),
                 "bank.getItem" => find(&account.bank, &args[0]),
                 "inventory.getItem" => find(&account.bag, &args[0]),
+                "house.getItem" => find(&account.house, &args[0]),
                 "bank.deposit" | "bank.withdraw" | "bank.swap" => {
                     for reply in std::mem::take(&mut account.replies) {
                         publisher.publish(&packet(reply));
@@ -252,7 +263,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn reads_load_the_bank_once() {
-        let (loader, _) = account(Vec::new(), vec![(1.0, "Gem"), (2.0, "Ore")], Vec::new());
+        let (loader, _) = account(
+            Vec::new(),
+            Vec::new(),
+            vec![(1.0, "Gem"), (2.0, "Ore")],
+            Vec::new(),
+        );
         let names: Vec<_> = items(&loader)
             .await
             .unwrap()
@@ -270,8 +286,12 @@ mod tests {
         let other = json!({ "cmd": "bankFromInv", "ItemID": 9, "bSuccess": 1 });
         for (answer, expected) in [(1, true), (0, false)] {
             let ours = json!({ "cmd": "bankFromInv", "ItemID": 5, "bSuccess": answer, "msg": "" });
-            let (loader, events) =
-                account(vec![(5.0, "Gem")], Vec::new(), vec![other.clone(), ours]);
+            let (loader, events) = account(
+                vec![(5.0, "Gem")],
+                Vec::new(),
+                Vec::new(),
+                vec![other.clone(), ours],
+            );
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
                 deposit(&loader, subscribe, &by_name("Gem")).await,
@@ -280,7 +300,7 @@ mod tests {
             );
         }
 
-        let (loader, events) = account(vec![(5.0, "Gem")], Vec::new(), vec![other]);
+        let (loader, events) = account(vec![(5.0, "Gem")], Vec::new(), Vec::new(), vec![other]);
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             deposit(&loader, subscribe, &by_name("Gem")).await,
@@ -289,23 +309,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn depositing_takes_from_the_house_what_the_bag_lacks() {
+        let banked = json!({ "cmd": "bankFromInv", "ItemID": 7, "bSuccess": 1 });
+        let (loader, events) = account(Vec::new(), vec![(7.0, "Toy")], Vec::new(), vec![banked]);
+        let subscribe = |wants| events.subscribe(wants);
+        assert_eq!(deposit(&loader, subscribe, &by_name("Toy")).await, Ok(true));
+
+        let (loader, events) = account(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let subscribe = |wants| events.subscribe(wants);
+        assert_eq!(
+            deposit(&loader, subscribe, &by_name("Toy")).await,
+            Ok(false)
+        );
+        assert_eq!(loader.count("bank.deposit"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn withdrawing_finishes_when_the_server_moves_that_item() {
         let moved = |id: u32| json!({ "cmd": "bankToInv", "ItemID": id.to_string() });
-        let (loader, events) = account(Vec::new(), vec![(5.0, "Gem")], vec![moved(9), moved(5)]);
+        let (loader, events) = account(
+            Vec::new(),
+            Vec::new(),
+            vec![(5.0, "Gem")],
+            vec![moved(9), moved(5)],
+        );
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             withdraw(&loader, subscribe, &by_name("Gem")).await,
             Ok(true)
         );
 
-        let (loader, events) = account(Vec::new(), vec![(5.0, "Gem")], vec![moved(9)]);
+        let (loader, events) = account(Vec::new(), Vec::new(), vec![(5.0, "Gem")], vec![moved(9)]);
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             withdraw(&loader, subscribe, &by_name("Gem")).await,
             Ok(false)
         );
 
-        let (loader, events) = account(Vec::new(), Vec::new(), Vec::new());
+        let (loader, events) = account(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             withdraw(&loader, subscribe, &by_name("Gem")).await,
@@ -319,6 +360,7 @@ mod tests {
         let swapped = |inv: u32, bank: u32| json!({ "cmd": "bankSwapInv", "invItemID": inv, "bankItemID": bank.to_string() });
         let (loader, events) = account(
             vec![(5.0, "Gem")],
+            Vec::new(),
             vec![(6.0, "Ore")],
             vec![swapped(6, 5), swapped(5, 6)],
         );
@@ -328,7 +370,12 @@ mod tests {
             Ok(true)
         );
 
-        let (loader, events) = account(vec![(5.0, "Gem")], vec![(6.0, "Ore")], vec![swapped(6, 5)]);
+        let (loader, events) = account(
+            vec![(5.0, "Gem")],
+            Vec::new(),
+            vec![(6.0, "Ore")],
+            vec![swapped(6, 5)],
+        );
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             swap(&loader, subscribe, &by_name("Gem"), &by_name("Ore")).await,
