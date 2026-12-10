@@ -137,7 +137,10 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut scripts::Settings),
     ) -> scripts::Settings {
-        update(&self.scripts, change)
+        update(&self.scripts, |settings| {
+            change(settings);
+            *settings = settings.normalized();
+        })
     }
 
     pub(crate) fn capturing(&self) -> bool {

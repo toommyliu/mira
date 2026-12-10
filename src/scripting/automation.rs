@@ -346,6 +346,8 @@ mod tests {
                 "safeStartStop": false,
                 "restartAfterReconnect": false,
                 "rooms": { "kind": "private", "room": 4242 },
+                "stalled": { "action": null, "minutes": 15 },
+                "every": { "action": null, "minutes": 120 },
             }))
         );
         let public =
