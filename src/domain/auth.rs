@@ -54,6 +54,36 @@ pub(crate) enum ConnectError {
     Call(#[from] CallError),
 }
 
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub(crate) enum SwitchError {
+    #[error("this tab has no saved login")]
+    NoLogin,
+    #[error(transparent)]
+    Login(LoginError),
+    #[error(transparent)]
+    Connect(ConnectError),
+    #[error(transparent)]
+    Call(#[from] CallError),
+}
+
+impl From<LoginError> for SwitchError {
+    fn from(error: LoginError) -> Self {
+        match error {
+            LoginError::Call(error) => Self::Call(error),
+            error => Self::Login(error),
+        }
+    }
+}
+
+impl From<ConnectError> for SwitchError {
+    fn from(error: ConnectError) -> Self {
+        match error {
+            ConnectError::Call(error) => Self::Call(error),
+            error => Self::Connect(error),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Refusal {
@@ -287,6 +317,10 @@ impl Logins {
 
     pub(crate) async fn log_out(&self, loader: &impl Loader) -> Result<(), CallError> {
         let _turn = self.turn().await;
+        self.log_out_now(loader)
+    }
+
+    fn log_out_now(&self, loader: &impl Loader) -> Result<(), CallError> {
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         bridge::auth::logout(loader)?;
         if connected {
@@ -324,6 +358,31 @@ impl Logins {
     ) -> Result<(), ConnectError> {
         let _turn = self.turn().await;
         connect(loader, server).await
+    }
+
+    pub(crate) async fn switch(
+        &self,
+        loader: &impl Loader,
+        server: &str,
+    ) -> Result<bool, SwitchError> {
+        let _turn = self.turn().await;
+        let connected = bridge::auth::is_logged_in(loader)?;
+        if connected
+            && current_server(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))
+        {
+            return Ok(false);
+        }
+        if connected || !server_selection_shown(loader)? {
+            let last = self.last().ok_or(SwitchError::NoLogin)?;
+            self.space_out().await;
+            if connected {
+                self.log_out_now(loader)?;
+            }
+            login(loader, &last.credentials).await?;
+        }
+        connect(loader, server).await?;
+        self.connected(loader);
+        Ok(true)
     }
 }
 
