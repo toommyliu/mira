@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::client::Attention;
 use crate::{accounts::AccountId, roster::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
@@ -16,6 +17,7 @@ pub(super) struct Launch {
     pub(super) script: Option<PathBuf>,
     pub(super) replace: bool,
     pub(super) tab: Option<TabId>,
+    pub(super) attention: Attention,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +54,9 @@ impl Launches {
         }
         if launch.tab.is_none() {
             waiting.tab = None;
+        }
+        if launch.attention == Attention::Front {
+            waiting.attention = Attention::Front;
         }
     }
 
@@ -123,6 +128,7 @@ mod tests {
             script,
             replace,
             tab: None,
+            attention: Attention::Front,
         }
     }
 
@@ -183,6 +189,33 @@ mod tests {
         launches.add(queued("alt1", None, false));
         assert_eq!(names(&mut launches, start + GAP / 4), None);
         assert_eq!(names(&mut launches, start + GAP).as_deref(), Some("alt1"));
+    }
+
+    #[test]
+    fn a_launch_asked_for_in_front_keeps_a_waiting_background_one_in_front() {
+        let background = |name| Launch {
+            attention: Attention::Background,
+            ..queued(name, None, false)
+        };
+        let mut launches = Launches::default();
+        launches.add(background("main"));
+        launches.add(queued("main", None, false));
+        launches.add(queued("alt1", None, false));
+        launches.add(background("alt1"));
+        launches.add(background("alt2"));
+        let start = Instant::now();
+        let attention: Vec<_> = (0..3)
+            .map(|step| {
+                launches
+                    .take_due(start + GAP * step, Duration::ZERO)
+                    .unwrap()
+                    .attention
+            })
+            .collect();
+        assert_eq!(
+            attention,
+            [Attention::Front, Attention::Front, Attention::Background]
+        );
     }
 
     #[test]

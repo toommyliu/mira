@@ -442,10 +442,15 @@ fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
         attention,
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
-                Some(&replace) => client.run_script(account, script.clone(), replace, window, cx),
-                None => client.launch(account, window, cx),
+                Some(&replace) => {
+                    client.run_script(account, script.clone(), replace, attention, window, cx)
+                }
+                None => client.launch(account, attention, window, cx),
             }
-            if grid {
+            if grid
+                && (attention == Attention::Front
+                    || !client::was_shown(window.window_handle().window_id(), cx))
+            {
                 client.set_layout(Layout::Grid, window, cx);
             }
         },
@@ -889,7 +894,7 @@ impl Manager {
             targets,
             Some(Home::Shared),
             cx,
-            |client, account, window, cx| client.launch(account, window, cx),
+            |client, account, window, cx| client.launch(account, Attention::Front, window, cx),
         );
     }
 
@@ -939,7 +944,7 @@ impl Manager {
             Some(Home::Shared),
             cx,
             move |client, account, window, cx| {
-                client.run_script(account, script.clone(), true, window, cx)
+                client.run_script(account, script.clone(), true, Attention::Front, window, cx)
             },
         );
     }
