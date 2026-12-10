@@ -768,6 +768,14 @@ pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
+    let front = live(cx).next().map(|(game, _)| game.handle);
+    let none_shown = live(cx).all(|(game, _)| !game.shown);
+    if let Some(front) = front.filter(|_| none_shown) {
+        front
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return Task::ready(true);
+    }
     if !cx.windows().is_empty() {
         return Task::ready(true);
     }

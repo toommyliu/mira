@@ -1596,6 +1596,25 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::TestAppContext) {
+    let Scheduled { dir, .. } = open_with_due_schedules("reopen-hidden", cx);
+    while queued("alt2", cx).is_none() {
+        assert!(cx.executor().tick());
+    }
+    cx.run_until_parked();
+    let home = cx
+        .read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .unwrap();
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+    let reopened = cx.update(client::open_launch_window);
+    assert!(cx.foreground_executor().block_test(reopened));
+    assert_eq!(cx.windows(), [home.into()]);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(home.into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_setup_deleted_before_its_scheduled_start_never_starts() {
     edited_at_each_moment_before_its_scheduled_start(
