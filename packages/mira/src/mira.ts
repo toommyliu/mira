@@ -432,7 +432,10 @@ export const Players = {
   get: (username: string) => players<RoomPlayer | null>("get", { username }),
 };
 
-/** Fight monsters and automate skill use. */
+/**
+ * Fight monsters and automate skill use. While you move to another cell or map, these calls wait for
+ * you to arrive before they attack or use a skill.
+ */
 export const Combat = {
   getTarget: () => combat<Target | null>("target"),
   /** Whether you target a live enemy. In PvP that is a player on another team or a monster hostile to yours. */
@@ -445,10 +448,11 @@ export const Combat = {
   getSkillCooldown: (skill: Skill) => combat<number>("skillCooldown", { skill }),
   cancelTarget: () => combat<void>("cancelTarget"),
   cancelAutoAttack: () => combat<void>("cancelAutoAttack"),
+  /** Jumps between cells until you are out of combat. Returns `false` if you die, log out, or are still in combat after 10 seconds. */
   exit: () => combat<boolean>("exit"),
   /**
    * Waits for a matching monster in the current cell to become attackable, then fights until it dies.
-   * Returns `true` on the kill and `false` if the cell has no match, you leave the cell or map, or you are out of game.
+   * Returns `true` on the kill and `false` if the cell has no match, you start moving to another cell or map, you leave the cell or map, or you are out of game.
    */
   kill: (query: MonsterQuery, { skillInterval, profile, ...options }: KillOptions = {}) =>
     combat<boolean>("kill", {
@@ -459,7 +463,7 @@ export const Combat = {
     }),
   /**
    * Finds a live match on the map and moves to its cell. Waits for a respawn when all matches are dead.
-   * Returns `null` if the map has no match, you leave the cell or map during the wait, you are out of game, or the move fails.
+   * Returns `null` if the map has no match, you start moving to another cell or map or leave the cell or map during the wait, you are out of game, or the move fails.
    */
   hunt: (query: MonsterQuery, options: HuntOptions = {}) =>
     combat<Monster | null>("hunt", { query, ...options }),
@@ -1976,8 +1980,8 @@ export const Army = {
    * Keeps targets taunted with Scroll of Enrage, which each listed player needs equipped. Every
    * player calls it with the same plan, and it starts once they all have. Turns run in the
    * background until `stop`, the end of the script, or this player leaving the map. A player that
-   * is dead, cooling down, or skipping passes the turn on, and a respawned target starts again
-   * with its first player.
+   * is dead, cooling down, skipping, or moving to another cell or map passes the turn on, and a
+   * respawned target starts again with its first player.
    */
   loopTaunt,
 };

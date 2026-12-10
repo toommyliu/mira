@@ -2,13 +2,14 @@ use std::cell::RefCell;
 
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-use crate::bridge::{CallError, Loader, Value};
+use crate::bridge::{CallError, Loader, Moves, Value};
 
 type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, CallError>>;
 
 pub(crate) struct FakeLoader {
     handler: RefCell<Handler>,
     calls: RefCell<Vec<&'static str>>,
+    moves: Moves,
 }
 
 impl FakeLoader {
@@ -18,6 +19,7 @@ impl FakeLoader {
         Self {
             handler: RefCell::new(Box::new(handler)),
             calls: RefCell::default(),
+            moves: Moves::default(),
         }
     }
 
@@ -32,6 +34,10 @@ impl FakeLoader {
     pub(crate) fn total_calls(&self) -> usize {
         self.calls.borrow().len()
     }
+
+    pub(crate) fn calls(&self) -> Vec<&'static str> {
+        self.calls.borrow().clone()
+    }
 }
 
 pub(crate) use crate::bridge::from_json as value;
@@ -40,12 +46,20 @@ impl<L: Loader> Loader for std::rc::Rc<L> {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
         (**self).call(callback, args)
     }
+
+    fn moves(&self) -> &Moves {
+        (**self).moves()
+    }
 }
 
 impl Loader for FakeLoader {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
         self.calls.borrow_mut().push(callback);
         (self.handler.borrow_mut())(callback, &args)
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.moves
     }
 }
 

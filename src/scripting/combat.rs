@@ -188,7 +188,7 @@ pub(super) async fn serve(
         Request::Exit => json!(combat::exit(loader).await?),
         Request::Target => json!(combat::target(loader)?),
         Request::HasTarget => json!(bridge::combat::has_target(loader)?),
-        Request::Attack { query } => json!(combat::attack(loader, counter_attacks, &query)?),
+        Request::Attack { query } => json!(combat::attack(loader, counter_attacks, &query).await?),
         Request::CanUseSkill { skill } => {
             json!(bridge::combat::can_use_skill(loader, skill.index())?)
         }

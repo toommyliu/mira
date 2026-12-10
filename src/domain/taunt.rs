@@ -53,7 +53,7 @@ pub(crate) enum Readiness {
 }
 
 pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, CallError> {
-    if !has_avatar(loader)? || !player::alive(loader)? {
+    if loader.moves().moving() || !has_avatar(loader)? || !player::alive(loader)? {
         return Ok(Readiness::Unable);
     }
     let Some(slot) = inventory::row(bridge::combat::get_consumable_skill_item(loader)?) else {
@@ -77,6 +77,9 @@ pub(crate) async fn cast(
     actions: Packets<CtPacket>,
     mon_map_id: i32,
 ) -> Result<bool, CallError> {
+    let Some(calm) = loader.moves().calm_now() else {
+        return Ok(false);
+    };
     let me = bridge::player::get_user_id(loader)?;
     let before = combat::target(loader)?;
     let target = f64::from(mon_map_id);
@@ -97,6 +100,7 @@ pub(crate) async fn cast(
         .unwrap_or(false);
     if let Some(Target::Monster(previous)) = before
         && previous.mon_map_id != target
+        && !calm.broken()
         && combat::targeting(loader, target)?
     {
         combat::attack_id(loader, previous.mon_map_id)?;
@@ -171,9 +175,13 @@ fn caster(reference: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio::{pin, time::timeout};
 
     use super::*;
-    use crate::bridge::Response;
+    use crate::{
+        bridge::{Event, Events, Response},
+        domain::testing::{FakeLoader, value},
+    };
 
     fn landed(packet: serde_json::Value, action: i64) -> Option<bool> {
         Response::from(json!({ "type": "json", "dataObj": packet }).to_string())
@@ -197,6 +205,64 @@ mod tests {
             { "actID": "9", "cInf": "p:28552", "iRes": 1, "a": [{ "tInf": "m:7" }] },
         ] });
         assert_eq!(landed(applied, 9), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_moving_player_cannot_taunt() {
+        let loader = FakeLoader::new(|_, _| Ok(Value::Null));
+        let events = Events::default();
+        let _moving = loader.moves().begin();
+        assert_eq!(readiness(&loader), Ok(Readiness::Unable));
+        let actions = Packets::subscribe(|wants| events.subscribe(wants));
+        assert_eq!(cast(&loader, actions, 7).await, Ok(false));
+        assert_eq!(loader.total_calls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cast_goes_back_to_its_old_target_unless_a_move_began() {
+        for (moves, finishes) in [(false, false), (true, false), (true, true)] {
+            let mut taunted = false;
+            let loader = FakeLoader::new(move |callback, _| {
+                Ok(match callback {
+                    "player.getUserId" => Value::Number(28552.0),
+                    "combat.getTarget" => {
+                        let id = if taunted { 7 } else { 3 };
+                        value(json!({ "type": "monster", "monMapId": id }))
+                    }
+                    "combat.castConsumableOnMonster" => {
+                        taunted = true;
+                        value(json!({ "actionId": 9 }))
+                    }
+                    _ => Value::Bool(true),
+                })
+            });
+            let events = Events::default();
+            let cast = cast(
+                &loader,
+                Packets::subscribe(|wants| events.subscribe(wants)),
+                7,
+            );
+            pin!(cast);
+            assert!(timeout(Duration::from_secs(1), &mut cast).await.is_err());
+
+            let mut moving = moves.then(|| loader.moves().begin());
+            if finishes {
+                moving.take();
+            }
+            events.publish(&Event::ExtensionResponse {
+                packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "sara": [
+                    { "actionResult": { "actID": 9, "cInf": "p:28552", "tInf": "m:7" }, "iRes": 1 },
+                ] } })
+                .to_string()
+                .into(),
+            });
+            assert_eq!(cast.await, Ok(true));
+            assert_eq!(
+                loader.count("combat.attackMonster"),
+                usize::from(!moves),
+                "moves {moves}, finishes {finishes}"
+            );
+        }
     }
 
     #[test]

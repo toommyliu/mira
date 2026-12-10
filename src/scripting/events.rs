@@ -89,18 +89,24 @@ pub(super) fn serve(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::{
-        bridge::{CallError, Events, Value as Flash},
+        bridge::{CallError, Events, Moves, Value as Flash},
         scripting::feeds::{self, Tab},
     };
 
-    #[derive(Clone)]
-    struct Offline;
+    #[derive(Clone, Default)]
+    struct Offline(Rc<Moves>);
 
     impl Loader for Offline {
         fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, CallError> {
             panic!("{callback} was called");
+        }
+
+        fn moves(&self) -> &Moves {
+            &self.0
         }
     }
 
@@ -119,7 +125,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             serve(
-                &Offline,
+                &Offline::default(),
                 |wants| events.subscribe_unbounded(wants),
                 &feeds,
                 request
@@ -175,7 +181,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             serve(
-                &Offline,
+                &Offline::default(),
                 |wants| events.subscribe_unbounded(wants),
                 feeds,
                 request
@@ -240,7 +246,7 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 serve(
-                    &Offline,
+                    &Offline::default(),
                     |wants| events.subscribe_unbounded(wants),
                     &feeds,
                     request
