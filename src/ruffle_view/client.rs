@@ -848,12 +848,17 @@ pub(crate) fn was_shown(window: gpui::WindowId, cx: &App) -> bool {
 }
 
 pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
-    let hidden = live(cx).any(|(game, _)| game.handle == handle && !game.shown);
-    if hidden {
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
-    }
+    let windows = &mut cx.global_mut::<Game>().windows;
+    let Some(game) = windows
+        .iter_mut()
+        .find(|game| game.handle == handle && !game.shown)
+    else {
+        return;
+    };
+    game.shown = true;
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .ok();
 }
 
 pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {

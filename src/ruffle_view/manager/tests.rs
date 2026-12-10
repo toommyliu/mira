@@ -1134,10 +1134,16 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
         for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
             let main = accounts(manager, &["main"]);
             let calls = calls.clone();
-            manager.act(main, Some(home), cx, move |client, account, window, cx| {
-                calls.borrow_mut().push(window.window_handle().window_id());
-                client.launch(account, Attention::Front, window, cx);
-            });
+            manager.act(
+                main,
+                Some(home),
+                Attention::Front,
+                cx,
+                move |client, account, window, cx| {
+                    calls.borrow_mut().push(window.window_handle().window_id());
+                    client.launch(account, Attention::Front, window, cx);
+                },
+            );
         }
     });
     cx.run_until_parked();
@@ -1287,6 +1293,72 @@ fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::T
         manager,
         "a window the user has seen stays where they left it"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_an_account_leaves_the_hidden_window_that_holds_it_hidden(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("close-hidden", View::All, cx);
+    init_client(&dir, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let active = cx.update(|_, cx| cx.active_window());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    manager.update(cx, |manager, cx| {
+        let alt2 = accounts(manager, &["alt2"]);
+        manager.close_now(alt2, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| client::holding(&id("alt2"), cx)), None);
+    assert_eq!(cx.update(|_, cx| cx.active_window()), active);
+    assert!(!cx.update(|_, cx| client::was_shown(farm.window_id(), cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("reveal-holder", View::All, cx);
+    init_client(&dir, cx);
+    let path = dir.join("accounts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["setups"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "Hunt",
+            "script": script("hunt.ts"),
+            "members": [{ "username": "alt2" }],
+        }));
+    std::fs::write(&path, saved.to_string()).unwrap();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let manager = cx.update(|_, cx| cx.active_window());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    assert_eq!(cx.update(|_, cx| cx.active_window()), manager);
+    let saved = Accounts::open(path).unwrap();
+    let Ok(started) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            saved.setup("Hunt").unwrap(),
+            saved.list(),
+            Start::Fresh,
+            Some(true),
+            Attention::Front,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    assert!(cx.foreground_executor().block_test(started));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| client::holding(&id("alt2"), cx)),
+        Some(farm),
+        "the account stays in the window that holds it"
+    );
+    assert_eq!(cx.update(|_, cx| cx.active_window()), Some(farm.into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
