@@ -7,7 +7,10 @@ use std::{
 use chrono::{DateTime, Local};
 use gpui::{Context, SharedString, Task};
 
-use crate::scripting::{Level, Limit, Outcome};
+use crate::{
+    automation::watchdog::{Action, Fired, Trigger},
+    scripting::{Level, Limit, Outcome},
+};
 
 const MAX_ENTRIES: usize = 5_000;
 const MAX_BYTES: usize = 4 << 20;
@@ -101,6 +104,10 @@ pub(super) enum Event<'a> {
     NotRestarted,
     CharacterChanged,
     RetreatFailed(&'a str),
+    Watchdog {
+        fired: Fired,
+        action: Action,
+    },
 }
 
 impl Event<'_> {
@@ -140,6 +147,24 @@ impl Event<'_> {
             Event::NotRestarted => warn("didn't restart because a different account signed in"),
             Event::CharacterChanged => warn("is stopping because a different character signed in"),
             Event::RetreatFailed(error) => warn(&format!("couldn't move somewhere safe: {error}")),
+            Event::Watchdog { fired, action } => {
+                let minutes = match fired.minutes {
+                    1 => "1 minute".to_owned(),
+                    minutes => format!("{minutes} minutes"),
+                };
+                let why = match fired.trigger {
+                    Trigger::Stalled => format!("made no progress for {minutes}"),
+                    Trigger::Elapsed => format!("ran for {minutes}"),
+                };
+                let then = match (fired.action, action) {
+                    (_, Action::Relogin) => "relogs and restarts",
+                    (Action::Restart, Action::Restart) => "restarts",
+                    (Action::Relogin, Action::Restart) => {
+                        "restarts without relogging because no login was captured"
+                    }
+                };
+                warn(&format!("{why} and {then}"))
+            }
         }
     }
 }

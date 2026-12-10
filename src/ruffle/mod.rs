@@ -27,6 +27,7 @@ use crate::{
     automation::{
         anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
         packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
+        watchdog,
     },
     bridge::{self, Bridge, CallError, Event, Packets},
     domain::{
@@ -61,6 +62,7 @@ pub(crate) enum Msg {
         credentials: Credentials,
         server: Option<String>,
     },
+    Relog,
     Wake,
     Stop,
 }
@@ -79,6 +81,7 @@ pub(crate) enum Output {
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
+    Watchdog(watchdog::Fired),
 }
 
 #[derive(Clone)]
@@ -228,6 +231,10 @@ impl Runtime {
             credentials,
             server,
         });
+    }
+
+    pub(crate) fn relog(&self) {
+        self.inbox.post(Msg::Relog);
     }
 }
 
@@ -454,6 +461,20 @@ fn run(
             automation.watch_boosts(),
         ),
     );
+    let subscriber = bridge.clone();
+    let fired = outputs.clone();
+    spawn_local(
+        &inbox,
+        &tasks,
+        watchdog::run(
+            move |wants| subscriber.subscribe(wants),
+            automation.watch_scripts(),
+            automation.watch_script_run(),
+            move |fire| {
+                let _ = fired.try_send(Output::Watchdog(fire));
+            },
+        ),
+    );
     let located = outputs.clone();
     let identified = bridge.clone();
     spawn_local(
@@ -619,6 +640,18 @@ fn run(
                         attempt.await
                     })));
                 }
+                Some(Msg::Relog) => match logins.last() {
+                    Some(last) => {
+                        if let Err(error) = bridge::auth::logout(&commands_bridge) {
+                            tracing::warn!(%error, "couldn't log out to relog");
+                        }
+                        inbox.post(Msg::SignIn {
+                            credentials: last.credentials,
+                            server: Some(last.server),
+                        });
+                    }
+                    None => tracing::warn!("couldn't relog without a captured login"),
+                },
                 Some(Msg::Command(command)) => spawn_local(
                     &inbox,
                     &tasks,

@@ -428,6 +428,15 @@ impl RuffleView {
                             }
                             continue;
                         }
+                        Output::Watchdog(fired) => {
+                            if this
+                                .update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         Output::Cursor(cursor) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| {

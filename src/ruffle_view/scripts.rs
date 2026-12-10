@@ -27,8 +27,8 @@ use mira_ui::{
     h_flex,
     primitives::{
         Activity, Alert, Align, Button, DropdownMenu, HoverCard, Icon, Input, InputEvent, List,
-        ListItem, Marquee, MenuItem, Placement, Popover, Scrollbar, Side, Switch, Tab, Tabs,
-        Toaster, VirtualList, VirtualListState,
+        ListItem, Marquee, MenuItem, Numeric, Placement, Popover, Scrollbar, Side, Switch, Tab,
+        Tabs, Toaster, ToggleGroup, VirtualList, VirtualListState,
         button::{Size, Variant},
         icon, small_icon,
         text_field::Find,
@@ -60,7 +60,10 @@ use super::{
 };
 use crate::{
     accounts::AccountId,
-    automation::scripts::Settings as ScriptOptions,
+    automation::{
+        scripts::Settings as ScriptOptions,
+        watchdog::{Action, Rule},
+    },
     domain::rooms::{PrivateRoom, Rooms},
     packages::{self, Manifest, ManifestError, Origin, Status},
     scripting::{self, Declared, Launch, Outcome, Supplied, Values},
@@ -679,6 +682,8 @@ pub(super) struct ScriptsWindow {
     search: Entity<Input>,
     room: Entity<Input>,
     shown_rooms: Option<Rooms>,
+    minutes: [Entity<Input>; 2],
+    shown_minutes: Option<[u32; 2]>,
     picks: HashMap<PathBuf, u64>,
     pick_order: u64,
     page: Page,
@@ -704,7 +709,7 @@ pub(super) struct ScriptsWindow {
     log: Entity<LogPage>,
     toasts: Entity<Toaster>,
     _view_changes: Option<Vec<Subscription>>,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 12],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -860,6 +865,7 @@ impl ScriptsWindow {
                 .search()
         });
         let room = cx.new(|cx| Input::new("Room", cx).placeholder("Random"));
+        let minutes = WatchdogRule::ALL.map(|rule| cx.new(|cx| rule.minutes_input(cx)));
         let toasts = Toaster::new(window, cx);
         let package_dialogs = cx.new(|cx| PackageDialogs::new(toasts.clone(), cx));
         let skua = packages::packages(cx).read(cx).skua_scripts();
@@ -905,6 +911,24 @@ impl ScriptsWindow {
             cx.on_blur(&room.focus_handle(cx), window, |this, _, cx| {
                 this.show_saved_room(cx);
             }),
+            cx.subscribe_in(&minutes[0], window, |this, _, event, window, cx| {
+                if let InputEvent::Submitted = event {
+                    this.commit_minutes(WatchdogRule::Stalled, cx);
+                    window.blur(cx);
+                }
+            }),
+            cx.on_blur(&minutes[0].focus_handle(cx), window, |this, _, cx| {
+                this.commit_minutes(WatchdogRule::Stalled, cx);
+            }),
+            cx.subscribe_in(&minutes[1], window, |this, _, event, window, cx| {
+                if let InputEvent::Submitted = event {
+                    this.commit_minutes(WatchdogRule::Every, cx);
+                    window.blur(cx);
+                }
+            }),
+            cx.on_blur(&minutes[1].focus_handle(cx), window, |this, _, cx| {
+                this.commit_minutes(WatchdogRule::Every, cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.rescan(cx);
@@ -926,6 +950,8 @@ impl ScriptsWindow {
             search,
             room,
             shown_rooms: None,
+            minutes,
+            shown_minutes: None,
             picks: HashMap::new(),
             pick_order: 0,
             page: Page::Library(None),
@@ -982,6 +1008,7 @@ impl ScriptsWindow {
             vec![
                 cx.subscribe(&view, |this, _, _: &Changed, cx| {
                     this.follow_saved_room(cx);
+                    this.follow_saved_minutes(cx);
                     this.refresh_core_bots(cx);
                     cx.notify();
                 }),
@@ -991,6 +1018,7 @@ impl ScriptsWindow {
         let log = self.view().map(|view| view.read(cx).script_log.clone());
         self.log.update(cx, |page, cx| page.show(log, cx));
         self.show_saved_room(cx);
+        self.show_saved_minutes(cx);
         if self.page == Page::CoreBots {
             self.show_core_bots(cx);
         }
@@ -1087,6 +1115,38 @@ impl ScriptsWindow {
             input.set_invalid(false, cx);
         });
         cx.notify();
+    }
+
+    fn saved_minutes(&self, cx: &App) -> Option<[u32; 2]> {
+        let options = self.options(cx)?;
+        Some(WatchdogRule::ALL.map(|rule| rule.saved(options).minutes))
+    }
+
+    fn follow_saved_minutes(&mut self, cx: &mut Context<Self>) {
+        if self.saved_minutes(cx) != self.shown_minutes {
+            self.show_saved_minutes(cx);
+        }
+    }
+
+    fn show_saved_minutes(&mut self, cx: &mut Context<Self>) {
+        self.shown_minutes = self.saved_minutes(cx);
+        let defaults = ScriptOptions::default();
+        for rule in WatchdogRule::ALL {
+            let minutes = self
+                .shown_minutes
+                .map_or(rule.saved(defaults).minutes, |shown| shown[rule as usize]);
+            self.minutes[rule as usize].update(cx, |input, cx| {
+                input.set_text(minutes.to_string(), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn commit_minutes(&mut self, rule: WatchdogRule, cx: &mut Context<Self>) {
+        if let Ok(minutes) = self.minutes[rule as usize].read(cx).text().trim().parse() {
+            self.change_options(cx, |options| rule.rule(options).minutes = minutes);
+        }
+        self.show_saved_minutes(cx);
     }
 
     fn options(&self, cx: &App) -> Option<ScriptOptions> {
@@ -2388,6 +2448,7 @@ impl ScriptsWindow {
                     this.clone(),
                     scripts.options(cx),
                     scripts.room.clone(),
+                    scripts.minutes.clone(),
                     scripts.skua_selected(cx),
                     cx,
                 )
@@ -2960,6 +3021,11 @@ impl Render for ScriptsWindow {
         let skua = self.skua_selected(cx);
         self.room
             .update(cx, |room, cx| room.set_disabled(!private || skua, cx));
+        let options = self.options(cx);
+        for rule in WatchdogRule::ALL {
+            let off = options.is_none_or(|options| rule.saved(options).action.is_none());
+            self.minutes[rule as usize].update(cx, |input, cx| input.set_disabled(off, cx));
+        }
         let header = shown_tab::header(
             "Scripts",
             &self.client,
@@ -3354,10 +3420,115 @@ fn ended(outcome: &Outcome) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WatchdogRule {
+    Stalled,
+    Every,
+}
+
+impl WatchdogRule {
+    const ALL: [Self; 2] = [Self::Stalled, Self::Every];
+    const ACTIONS: [Option<Action>; 3] = [None, Some(Action::Restart), Some(Action::Relogin)];
+
+    fn rule(self, options: &mut ScriptOptions) -> &mut Rule {
+        match self {
+            Self::Stalled => &mut options.stalled,
+            Self::Every => &mut options.every,
+        }
+    }
+
+    fn saved(self, mut options: ScriptOptions) -> Rule {
+        *self.rule(&mut options)
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Stalled => "stalled",
+            Self::Every => "every",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stalled => "When stalled",
+            Self::Every => "On a timer",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Stalled => "No kills, drops, quests or map changes for this long.",
+            Self::Every => "After the script has run this long.",
+        }
+    }
+
+    fn minutes_input(self, cx: &mut Context<Input>) -> Input {
+        let label = match self {
+            Self::Stalled => "Minutes without progress",
+            Self::Every => "Minutes before a restart",
+        };
+        Input::new(label, cx)
+            .small()
+            .numeric(Numeric {
+                min: 1,
+                max: Rule::MAX_MINUTES.into(),
+                step: 1,
+            })
+            .suffix("min")
+    }
+}
+
+fn watchdog_row(
+    this: WeakEntity<ScriptsWindow>,
+    rule: WatchdogRule,
+    saved: Rule,
+    minutes: Entity<Input>,
+    editable: bool,
+    theme: &Theme,
+) -> impl IntoElement {
+    let layout = theme.layout;
+    let selected = WatchdogRule::ACTIONS
+        .iter()
+        .position(|action| *action == saved.action)
+        .unwrap_or_default();
+    let actions = ToggleGroup::new(
+        rule.id(),
+        rule.label(),
+        ["Off", "Restart", "Relog"],
+        selected,
+    )
+    .small()
+    .disabled(!editable)
+    .on_select(move |index, _, cx| {
+        let action = WatchdogRule::ACTIONS[index];
+        let _ = this.update(cx, |this, cx| {
+            this.change_options(cx, |options| rule.rule(options).action = action);
+        });
+    });
+    v_flex()
+        .gap(layout.space(1.0))
+        .child(
+            h_flex()
+                .justify_between()
+                .gap(layout.space(3.0))
+                .min_h(layout.control)
+                .child(row_label(rule.label(), editable))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(layout.space(2.0))
+                        .child(actions)
+                        .child(div().flex_none().w(px(84.0)).child(minutes)),
+                ),
+        )
+        .child(note(rule.description(), editable, theme))
+}
+
 fn options_panel(
     this: WeakEntity<ScriptsWindow>,
     options: Option<ScriptOptions>,
     room_input: Entity<Input>,
+    minutes: [Entity<Input>; 2],
     skua: bool,
     cx: &App,
 ) -> AnyElement {
@@ -3403,6 +3574,21 @@ fn options_panel(
             .description("Restart the script when the same account reconnects.")
             .disabled(!editable)
             .on_toggle(toggle(|options, on| options.restart_after_reconnect = on)),
+        )
+        .children(
+            WatchdogRule::ALL
+                .into_iter()
+                .zip(minutes)
+                .map(|(rule, minutes)| {
+                    watchdog_row(
+                        this.clone(),
+                        rule,
+                        rule.saved(options),
+                        minutes,
+                        editable,
+                        &theme,
+                    )
+                }),
         )
         .child(div().h(px(1.0)).my(layout.space(1.0)).bg(theme.border))
         .child(
@@ -4382,44 +4568,57 @@ mod tests {
 
     struct OptionsPanels {
         scripts: Entity<ScriptsWindow>,
-        rooms: [Entity<Input>; 4],
+        rooms: [Entity<Input>; 5],
+        minutes: [[Entity<Input>; 2]; 5],
+        options: [(Option<ScriptOptions>, bool); 5],
+    }
+
+    fn watching() -> ScriptOptions {
+        ScriptOptions {
+            rooms: Rooms::Private {
+                room: PrivateRoom::parse("4242"),
+            },
+            stalled: Rule {
+                action: Some(Action::Relogin),
+                minutes: 20,
+            },
+            every: Rule {
+                action: Some(Action::Restart),
+                minutes: 1440,
+            },
+            ..ScriptOptions::default()
+        }
     }
 
     impl Render for OptionsPanels {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let layout = cx.theme().layout;
             let this = self.scripts.downgrade();
-            let panel =
-                |options: Option<ScriptOptions>, room: &Entity<Input>, skua: bool, cx: &App| {
-                    div()
-                        .w(px(376.0))
-                        .p(layout.space(3.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().popover)
-                        .child(options_panel(this.clone(), options, room.clone(), skua, cx))
-                };
-            let pinned = ScriptOptions {
-                rooms: Rooms::Private {
-                    room: PrivateRoom::parse("4242"),
-                },
-                ..ScriptOptions::default()
-            };
-            let public = ScriptOptions {
-                rooms: Rooms::Public,
-                ..ScriptOptions::default()
-            };
+            let panels = (0..self.options.len()).map(|at| {
+                let (options, skua) = self.options[at];
+                div()
+                    .w(px(376.0))
+                    .p(layout.space(3.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .child(options_panel(
+                        this.clone(),
+                        options,
+                        self.rooms[at].clone(),
+                        self.minutes[at].clone(),
+                        skua,
+                        cx,
+                    ))
+            });
             h_flex()
                 .size_full()
                 .items_start()
                 .gap(layout.space(4.0))
                 .p(layout.space(4.0))
                 .window_surface(cx.theme())
-                .child(panel(Some(pinned), &self.rooms[0], false, cx))
-                .child(panel(Some(public), &self.rooms[1], false, cx))
-                .child(panel(None, &self.rooms[2], false, cx))
-                .child(panel(Some(pinned), &self.rooms[3], true, cx))
+                .children(panels)
         }
     }
 
@@ -4429,7 +4628,7 @@ mod tests {
         getrandom::getrandom(&mut random).unwrap();
         let temp =
             std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
-        let size = gpui::size(px(1616.0), px(420.0));
+        let size = gpui::size(px(2008.0), px(540.0));
         for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
             let temp = temp.clone();
             crate::settings::init(temp.join("settings.json"), |_| {}, cx);
@@ -4450,17 +4649,55 @@ mod tests {
                     cx,
                 )
             });
-            let rooms = [("4242", false), ("", true), ("", true), ("4242", true)].map(
-                |(text, disabled)| {
-                    cx.new(|cx| {
-                        let mut room = Input::new("Room", cx).placeholder("Random");
-                        room.set_text(text, cx);
-                        room.set_disabled(disabled, cx);
-                        room
-                    })
+            let pinned = ScriptOptions {
+                rooms: Rooms::Private {
+                    room: PrivateRoom::parse("4242"),
                 },
-            );
-            cx.new(|_| OptionsPanels { scripts, rooms })
+                ..ScriptOptions::default()
+            };
+            let public = ScriptOptions {
+                rooms: Rooms::Public,
+                ..ScriptOptions::default()
+            };
+            let options = [
+                (Some(pinned), false),
+                (Some(public), false),
+                (None, false),
+                (Some(pinned), true),
+                (Some(watching()), false),
+            ];
+            let rooms = [
+                ("4242", false),
+                ("", true),
+                ("", true),
+                ("4242", true),
+                ("4242", false),
+            ]
+            .map(|(text, disabled)| {
+                cx.new(|cx| {
+                    let mut room = Input::new("Room", cx).placeholder("Random");
+                    room.set_text(text, cx);
+                    room.set_disabled(disabled, cx);
+                    room
+                })
+            });
+            let minutes = options.map(|(options, _)| {
+                WatchdogRule::ALL.map(|rule| {
+                    let saved = rule.saved(options.unwrap_or_default());
+                    cx.new(|cx| {
+                        let mut input = rule.minutes_input(cx);
+                        input.set_text(saved.minutes.to_string(), cx);
+                        input.set_disabled(options.is_none() || saved.action.is_none(), cx);
+                        input
+                    })
+                })
+            });
+            cx.new(|_| OptionsPanels {
+                scripts,
+                rooms,
+                minutes,
+                options,
+            })
         }) {
             assert!(written.exists(), "{} was not written", written.display());
         }

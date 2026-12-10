@@ -10,7 +10,9 @@ use serde_json::json;
 use super::{
     Launch, Level, Limit, Limits, Outcome, Run, Supplied, ToPlayer, Values,
     auth::Request as A,
-    automation::{ReloginRequest as AR, ScriptOptionsRequest as SO, SettingsRequest as GS},
+    automation::{
+        ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
+    },
     bank::Request as B,
     calls::{Call, Reply, Request, RunId},
     combat::Request as C,
@@ -33,6 +35,7 @@ use super::{
     world::Request as W,
 };
 use crate::{
+    automation::watchdog::Action,
     bridge::{CallError, Event, Events, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
 };
@@ -2236,6 +2239,7 @@ fn automation_requests_reach_the_player_typed() {
 export default function* () {
   yield* Script.options.get();
   yield* Script.options.update({ safeStartStop: false, rooms: { kind: "private", room: 4242 } });
+  yield* Script.options.update({ stalled: { action: "relogin" }, every: { action: null, minutes: 30 } });
   yield* AutoRelogin.get();
   yield* AutoRelogin.update({ enabled: true, server: null, delaySeconds: 10 });
   yield* Settings.get();
@@ -2269,6 +2273,21 @@ export default function* () {
                 restart_after_reconnect: None,
                 rooms: Some(Rooms::Private {
                     room: Some(4242.try_into().unwrap()),
+                }),
+                stalled: None,
+                every: None,
+            }),
+            Request::ScriptOptions(SO::Update {
+                safe_start_stop: None,
+                restart_after_reconnect: None,
+                rooms: None,
+                stalled: Some(RulePatch {
+                    action: Some(Some(Action::Relogin)),
+                    minutes: None,
+                }),
+                every: Some(RulePatch {
+                    action: Some(None),
+                    minutes: Some(30),
                 }),
             }),
             Request::AutoRelogin(AR::Get),
