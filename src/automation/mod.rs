@@ -12,6 +12,7 @@ pub(crate) mod scripts;
 pub(crate) mod settings;
 pub(crate) mod sign_in;
 pub(crate) mod spammer;
+pub(crate) mod watchdog;
 
 use crate::domain::inventory::ItemQuery;
 

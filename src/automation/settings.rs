@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use tokio::sync::watch;
 
 use super::{auto_attack, auto_relogin, boosts, drops, game_settings, quests, scripts, spammer};
@@ -19,6 +21,7 @@ pub(crate) struct Automation {
     spammer: watch::Sender<spammer::Settings>,
     spammer_status: watch::Sender<spammer::Status>,
     scripts: watch::Sender<scripts::Settings>,
+    script_run: watch::Sender<Option<Instant>>,
 }
 
 impl Automation {
@@ -137,7 +140,19 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut scripts::Settings),
     ) -> scripts::Settings {
-        update(&self.scripts, change)
+        update(&self.scripts, |settings| {
+            change(settings);
+            *settings = settings.normalized();
+        })
+    }
+
+    pub(crate) fn watch_script_run(&self) -> watch::Receiver<Option<Instant>> {
+        self.script_run.subscribe()
+    }
+
+    pub(crate) fn set_script_run(&self, started: Option<Instant>) {
+        self.script_run
+            .send_if_modified(|current| std::mem::replace(current, started) != started);
     }
 
     pub(crate) fn capturing(&self) -> bool {

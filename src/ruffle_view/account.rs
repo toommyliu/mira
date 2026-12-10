@@ -164,6 +164,9 @@ impl RuffleView {
 
     pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
         let lost = matches!(status, Status::Offline);
+        if !matches!(status, Status::Online(_)) {
+            self.script.went_offline();
+        }
         self.status = Some(status);
         if lost {
             self.connection_lost(cx);
@@ -179,6 +182,10 @@ impl RuffleView {
 
     pub(super) fn online(&self) -> bool {
         matches!(self.status, Some(Status::Online(_)))
+    }
+
+    pub(super) fn watched_run(&self) -> Option<Instant> {
+        self.script.watched().filter(|_| self.online())
     }
 
     pub(super) fn queue_script(
@@ -204,7 +211,7 @@ impl RuffleView {
     }
 
     pub(super) fn run_next(&mut self, continuing: bool, cx: &mut Context<Self>) {
-        if !self.online() || self.script.running() {
+        if !self.online() || self.script.running() || self.script.restarting() {
             return;
         }
         if let Some(launch) = self.queue.start_next(Instant::now()) {
@@ -220,6 +227,7 @@ impl RuffleView {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
         cx.emit(Changed);
         cx.notify();

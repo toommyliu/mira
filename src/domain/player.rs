@@ -166,6 +166,14 @@ impl Packet for MoveToAreaPacket {
     const CMD: &'static str = "moveToArea";
 }
 
+#[derive(Deserialize)]
+pub(crate) struct GoldExpPacket {}
+
+impl Packet for GoldExpPacket {
+    const FORMAT: Format = Format::Json;
+    const CMD: &'static str = "addGoldExp";
+}
+
 pub(crate) async fn join(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
