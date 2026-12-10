@@ -20,9 +20,9 @@ type Package = {
   readonly manifestPath: string;
 };
 
-type Checkout = { readonly gpui: string; readonly gpuiApple: string; readonly zed: string };
+type Checkout = { readonly gpui: string; readonly apple: string; readonly repo: string };
 
-const zedUrl = "https://github.com/zed-industries/zed";
+const gpuiUrl = "https://github.com/zed-industries/gpui";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
 const platformDir = join(root, "crates", "platform");
@@ -167,12 +167,12 @@ const short = (rev: Rev) => rev.slice(0, 8);
 
 async function pinnedRev(): Promise<Rev> {
   const manifest = await readFile(manifestPath, "utf8");
-  const pins = /git = "https:\/\/github\.com\/zed-industries\/zed", rev = "(\w+)"/g;
+  const pins = /git = "https:\/\/github\.com\/zed-industries\/gpui", rev = "(\w+)"/g;
   const revs = new Set([...manifest.matchAll(pins)].flatMap((match) => match[1] ?? []));
   const [rev, ...others] = revs;
   if (rev === undefined || others.length > 0 || !isRev(rev)) {
     throw new Error(
-      `Cargo.toml should pin one Zed revision, found ${[...revs].join(", ") || "none"}`,
+      `Cargo.toml should pin one GPUI revision, found ${[...revs].join(", ") || "none"}`,
     );
   }
   return rev;
@@ -181,7 +181,7 @@ async function pinnedRev(): Promise<Rev> {
 function resolveRev(ref: string): Rev {
   if (isRev(ref)) return ref;
   const names = ref.startsWith("refs/") ? [ref] : [`refs/heads/${ref}`, `refs/tags/${ref}`];
-  const listing = execFileSync("git", ["ls-remote", zedUrl, ...names], { encoding: "utf8" });
+  const listing = execFileSync("git", ["ls-remote", gpuiUrl, ...names], { encoding: "utf8" });
   const refs = new Map(
     listing.split("\n").flatMap((line): [string, string][] => {
       const [rev, name] = line.split("\t");
@@ -192,7 +192,7 @@ function resolveRev(ref: string): Rev {
     const rev = refs.get(name);
     if (rev !== undefined && isRev(rev)) return rev;
   }
-  throw new Error(`${ref} isn't a commit, branch or tag in ${zedUrl}`);
+  throw new Error(`${ref} isn't a commit, branch or tag in ${gpuiUrl}`);
 }
 
 function parsePackages(json: string): Package[] {
@@ -218,7 +218,7 @@ function parsePackages(json: string): Package[] {
   });
 }
 
-function zedCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
+function gpuiCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
   const json = execFileSync("cargo", ["metadata", "--format-version", "1", ...cargoFlags], {
     cwd: root,
     encoding: "utf8",
@@ -230,8 +230,8 @@ function zedCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
     if (found === undefined) throw new Error(`cargo metadata has no ${name} at ${short(rev)}`);
     return dirname(found.manifestPath);
   };
-  const gpuiApple = crateDir("gpui_apple");
-  return { gpui: crateDir("gpui"), gpuiApple, zed: join(gpuiApple, "..", "..") };
+  const apple = crateDir("gpui_platform_apple");
+  return { gpui: crateDir("gpui"), apple, repo: join(apple, "..", "..") };
 }
 
 function rustfmt(source: string): string {
@@ -289,16 +289,16 @@ async function syncPlatformDependencies(
   checkout: Checkout,
   methods: readonly Method[],
 ): Promise<string[]> {
-  const zedManifest = await readFile(join(checkout.zed, "Cargo.toml"), "utf8");
-  const fontKitRev = fontKitPin.exec(zedManifest)?.[2];
+  const gpuiManifest = await readFile(join(checkout.repo, "Cargo.toml"), "utf8");
+  const fontKitRev = fontKitPin.exec(gpuiManifest)?.[2];
   if (fontKitRev === undefined)
-    throw new Error("Zed's Cargo.toml no longer pins font-kit by git rev");
+    throw new Error("GPUI's Cargo.toml no longer pins font-kit by git rev");
   const path = join(platformDir, "Cargo.toml");
   let ours = await readFile(path, "utf8");
   if (!fontKitPin.test(ours))
     throw new Error("crates/platform/Cargo.toml no longer pins font-kit by git rev");
   ours = ours.replace(fontKitPin, `$1${fontKitRev}$3`);
-  const zedDependencies = section(zedManifest, "[workspace.dependencies]");
+  const gpuiDependencies = section(gpuiManifest, "[workspace.dependencies]");
   const declared = new Set(
     [...section(ours, "[dependencies]").matchAll(/^([\w-]+)(?:\.workspace)?\s*=/gm)].flatMap(
       (match) => match[1]?.replaceAll("-", "_") ?? [],
@@ -307,16 +307,16 @@ async function syncPlatformDependencies(
   const unresolved: string[] = [];
   for (const name of referencedCrates(methods)) {
     if (declared.has(name)) continue;
-    const spec = new RegExp(`^${name.replaceAll("_", "[-_]")} = (.+)$`, "m").exec(zedDependencies);
+    const spec = new RegExp(`^${name.replaceAll("_", "[-_]")} = (.+)$`, "m").exec(gpuiDependencies);
     if (spec === null || /\b(path|git) =|\{[^}]*$/.test(spec[0])) unresolved.push(name);
     else ours = addDependency(ours, spec[0]);
   }
   await writeFile(path, ours);
-  const wanted = versions(zedDependencies);
+  const wanted = versions(gpuiDependencies);
   for (const [name, version] of versions(section(ours, "[dependencies]"))) {
-    const zed = wanted.get(name);
-    if (zed !== undefined && zed !== version) {
-      console.warn(`${name}: Zed uses ${zed}, crates/platform/Cargo.toml has ${version}`);
+    const gpui = wanted.get(name);
+    if (gpui !== undefined && gpui !== version) {
+      console.warn(`${name}: GPUI uses ${gpui}, crates/platform/Cargo.toml has ${version}`);
     }
   }
   return unresolved;
@@ -345,7 +345,7 @@ async function update(target: Rev): Promise<void> {
     await Promise.all(saved.map(([path, text]) => writeFile(path, text)));
     throw error;
   }
-  console.log(`Zed ${short(pinned)} -> ${short(target)}`);
+  console.log(`GPUI ${short(pinned)} -> ${short(target)}`);
   if (left.conflicts.length > 0) {
     console.error(`Resolve the conflict markers in:\n${left.conflicts.join("\n")}`);
     process.exitCode = 1;
@@ -364,10 +364,10 @@ type Leftovers = {
 };
 
 async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
-  const before = zedCheckout(pinned, ["--locked"]);
+  const before = gpuiCheckout(pinned, ["--locked"]);
   const manifest = await readFile(manifestPath, "utf8");
   await writeFile(manifestPath, manifest.replaceAll(pinned, target));
-  const after = zedCheckout(target, []);
+  const after = gpuiCheckout(target, []);
   const conflicts: string[] = [];
   for (const file of copiedSources) {
     const ours = join(platformDir, "src", file);
@@ -384,8 +384,8 @@ async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
         "-L",
         short(target),
         ours,
-        join(before.gpuiApple, "src", file),
-        join(after.gpuiApple, "src", file),
+        join(before.apple, "src", file),
+        join(after.apple, "src", file),
       ],
       { encoding: "utf8" },
     );
@@ -397,7 +397,7 @@ async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
   const methods = await platformMethods(after);
   const dependencies = await syncPlatformDependencies(after, methods);
   await writeFile(forwardingPath, rustfmt(renderPlatform(methods)));
-  zedCheckout(target, []);
+  gpuiCheckout(target, []);
   return { conflicts, dependencies };
 }
 
@@ -408,10 +408,10 @@ async function main(): Promise<void> {
   });
   const [ref, ...extra] = positionals;
   if (extra.length > 0 || (values.check && ref !== undefined)) {
-    throw new Error("Usage: node scripts/update-gpui.ts [<zed commit, branch or tag> | --check]");
+    throw new Error("Usage: node scripts/update-gpui.ts [<gpui commit, branch or tag> | --check]");
   }
   if (ref !== undefined) return update(resolveRev(ref));
-  const methods = await platformMethods(zedCheckout(await pinnedRev(), ["--locked"]));
+  const methods = await platformMethods(gpuiCheckout(await pinnedRev(), ["--locked"]));
   const expected = rustfmt(renderPlatform(methods));
   const existing = await readFile(forwardingPath, "utf8").catch(() => null);
   if (existing === expected) return;

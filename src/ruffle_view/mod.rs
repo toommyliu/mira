@@ -79,9 +79,9 @@ use ruffle_core::backend::ui::MouseCursor;
 
 pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, Summary, Updated};
 pub(crate) use client::{
-    Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys,
-    current as current_client, drag_area, init as init_client, open_launch_window, open_tabs,
-    refocus_root_when_lost, window_bar,
+    Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys, drag_area,
+    init as init_client, open_launch_window, open_tabs, refocus_root_when_lost,
+    show as show_client, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{

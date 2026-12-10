@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, TitlebarOptions, Window, WindowAppearance, WindowBounds,
-    WindowHandle, WindowOptions, actions, div, linear_color_stop, linear_gradient, point,
+    WindowOptions, actions, div, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -37,6 +37,7 @@ use crate::{
     ruffle::extras::Extras,
     ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
+    single_window,
     updates::Channel,
 };
 
@@ -505,10 +506,6 @@ const SETTINGS_HEIGHT: f32 = 600.0;
 const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
 
-struct Open(WindowHandle<SettingsWindow>);
-
-impl Global for Open {}
-
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
     let settings = Settings::open(&path);
     cx.set_global(Store {
@@ -913,7 +910,7 @@ fn colors(
 }
 
 fn open(cx: &mut App) {
-    if let Some(window) = cx.try_global::<Open>().map(|open| open.0)
+    if let Some(window) = single_window::shown::<SettingsWindow>(cx)
         && window
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
@@ -935,20 +932,23 @@ fn open(cx: &mut App) {
         window_min_size: Some(size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT))),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| {
-            let settings = SettingsWindow::new(cx);
-            settings.load_fonts(cx);
-            settings
-        });
-        let root = view.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&view, root, window, cx);
-        view
-    }) {
-        Ok(window) => cx.set_global(Open(window)),
-        Err(error) => tracing::error!(%error, "couldn't open settings"),
-    }
+    single_window::open(
+        "settings",
+        options,
+        move |window, cx| {
+            let view = cx.new(|cx| {
+                let settings = SettingsWindow::new(cx);
+                settings.load_fonts(cx);
+                settings
+            });
+            let root = view.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&view, root, window, cx);
+            view
+        },
+        cx,
+    )
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -18,7 +18,7 @@ use gpui::{
     Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextRun, TitlebarOptions,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, linear_color_stop,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -37,7 +37,10 @@ use mira_ui::{
     v_flex,
 };
 
-use crate::file_panel::{self, Pick};
+use crate::{
+    file_panel::{self, Pick},
+    single_window,
+};
 
 use super::{
     Changed, Client, RuffleView, ScriptPhase, Updated,
@@ -591,13 +594,8 @@ fn source_mark(theme: &Theme, state: &SourceState) -> Option<impl IntoElement> {
     )
 }
 
-struct Open(WindowHandle<ScriptsWindow>);
-
-impl gpui::Global for Open {}
-
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
-    shown_tab::close(open, client, |scripts: &ScriptsWindow| &scripts.client, cx);
+    shown_tab::close(client, |scripts: &ScriptsWindow| &scripts.client, cx);
 }
 
 pub(crate) fn open(
@@ -607,7 +605,7 @@ pub(crate) fn open(
     target: Target,
     cx: &mut App,
 ) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<ScriptsWindow>(cx);
     if shown_tab::reuse(
         open,
         &client,
@@ -636,21 +634,25 @@ pub(crate) fn open(
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let scripts = cx.new(|cx| ScriptsWindow::new(client, folder, types, target, window, cx));
-        let search = scripts.read(cx).search.focus_handle(cx);
-        window.focus(&search, cx);
-        let root = scripts.read(cx).focus.clone();
-        refocus_root_when_lost(&scripts, root, window, cx);
-        scripts
-    }) {
-        Ok(handle) => cx.set_global(Open(handle)),
-        Err(error) => tracing::error!(%error, "couldn't open scripts"),
-    }
+    single_window::open(
+        "scripts",
+        options,
+        move |window, cx| {
+            let scripts =
+                cx.new(|cx| ScriptsWindow::new(client, folder, types, target, window, cx));
+            let search = scripts.read(cx).search.focus_handle(cx);
+            window.focus(&search, cx);
+            let root = scripts.read(cx).focus.clone();
+            refocus_root_when_lost(&scripts, root, window, cx);
+            scripts
+        },
+        cx,
+    )
+    .detach();
 }
 
 pub(super) fn load(cx: &mut App) {
-    let scripts = cx.try_global::<Open>().map(|open| open.0);
+    let scripts = single_window::shown::<ScriptsWindow>(cx);
     match scripts.filter(|scripts| cx.active_window() == Some((*scripts).into())) {
         Some(scripts) => {
             let _ = scripts.update(cx, |scripts, window, cx| {

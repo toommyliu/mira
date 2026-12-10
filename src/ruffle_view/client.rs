@@ -1,3 +1,4 @@
+use futures::FutureExt as _;
 use mira_ui::StyledExt as _;
 use std::{
     collections::HashMap,
@@ -609,9 +610,12 @@ struct Shared {
     pace: Pace,
 }
 
+type Opening = futures::future::Shared<Task<Option<WindowHandle<Client>>>>;
+
 struct Game {
     shared: Shared,
     windows: Vec<GameWindow>,
+    opening: Vec<(Home, Opening)>,
     finished: HashMap<(AccountId, PathBuf), Instant>,
 }
 
@@ -636,6 +640,7 @@ pub(crate) fn init(
             pace: Pace::default(),
         },
         windows: Vec::new(),
+        opening: Vec::new(),
         finished: HashMap::new(),
     });
     cx.on_window_closed(|cx, closed| {
@@ -682,21 +687,22 @@ pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option
         .copied()
 }
 
-pub(crate) fn open_launch_window(cx: &mut App) {
+pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     if !cx.windows().is_empty() {
-        return;
+        return Task::ready(true);
     }
     let Some(game) = cx.try_global::<Game>() else {
-        return;
+        return Task::ready(false);
     };
+    let (accounts, device) = (game.shared.accounts.clone(), game.shared.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
-            if let Err(error) = open(Home::Shared, true, cx) {
-                tracing::error!(%error, "couldn't open Mira");
-            }
+            let opening = open(Home::Shared, true, cx);
+            cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
-            super::open_manager(game.shared.accounts.clone(), game.shared.device.clone(), cx);
+            let opening = super::open_manager(accounts, device, cx);
+            cx.spawn(async move |_| opening.await.is_some())
         }
     }
 }
@@ -705,11 +711,15 @@ pub(super) fn frontmost(cx: &App) -> Option<Entity<Client>> {
     live(cx).next().map(|(_, client)| client)
 }
 
-pub(crate) fn current(cx: &mut App) -> anyhow::Result<WindowHandle<Client>> {
+pub(crate) fn show(cx: &mut App) {
     let frontmost = live(cx).next().map(|(game, _)| game.handle);
     match frontmost {
-        Some(handle) => Ok(handle),
-        None => open(Home::Shared, true, cx),
+        Some(handle) => {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+        None => open(Home::Shared, true, cx).detach(),
     }
 }
 
@@ -743,19 +753,38 @@ fn activated(window: gpui::WindowId, cx: &mut App) {
     }
 }
 
+pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
+    live(cx)
+        .find(|(game, _)| &game.home == home)
+        .map(|(game, _)| game.handle)
+}
+
 pub(crate) fn open(
     home: Home,
     blank_tab: bool,
     cx: &mut App,
-) -> anyhow::Result<WindowHandle<Client>> {
-    if let Some((game, _)) = live(cx).find(|(game, _)| game.home == home) {
-        return Ok(game.handle);
+) -> Task<Option<WindowHandle<Client>>> {
+    if let Some(handle) = home_window(&home, cx) {
+        return Task::ready(Some(handle));
     }
-    let shared = cx
-        .try_global::<Game>()
-        .ok_or_else(|| anyhow::anyhow!("The client isn't set up"))?
-        .shared
-        .clone();
+    let Some(game) = cx.try_global::<Game>() else {
+        tracing::error!("couldn't open the client: it isn't set up");
+        return Task::ready(None);
+    };
+    let opening = match game.opening.iter().find(|(pending, _)| *pending == home) {
+        Some((_, opening)) => opening.clone(),
+        None => {
+            let opening = open_new(home.clone(), blank_tab, game.shared.clone(), cx);
+            cx.global_mut::<Game>()
+                .opening
+                .push((home, opening.clone()));
+            opening
+        }
+    };
+    cx.spawn(async move |_| opening.await)
+}
+
+fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Opening {
     let chrome = cx.theme().layout.chrome;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -773,22 +802,39 @@ pub(crate) fn open(
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    let window = cx.open_window(options, |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
         window.focus(&view.read(cx).focus_handle(cx), cx);
         view
-    })?;
-    let client = window.entity(cx)?.downgrade();
-    cx.global_mut::<Game>().windows.insert(
-        0,
-        GameWindow {
-            home,
-            handle: window,
-            client,
-        },
-    );
-    Ok(window)
+    });
+    cx.spawn(async move |cx| {
+        let window = window.await;
+        cx.update(|cx| {
+            cx.global_mut::<Game>()
+                .opening
+                .retain(|(pending, _)| *pending != home);
+            let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
+            match opened {
+                Ok((handle, client)) => {
+                    cx.global_mut::<Game>().windows.insert(
+                        0,
+                        GameWindow {
+                            home,
+                            handle,
+                            client,
+                        },
+                    );
+                    Some(handle)
+                }
+                Err(error) => {
+                    tracing::error!(%error, "couldn't open the client");
+                    None
+                }
+            }
+        })
+    })
+    .shared()
 }
 
 impl Client {
@@ -2681,7 +2727,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cmd_w_closes_an_empty_client_and_preserves_finished_scripts(cx: &mut gpui::TestAppContext) {
+    async fn cmd_w_closes_an_empty_client_and_preserves_finished_scripts(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let folder = std::env::temp_dir().join(format!("mira-finished-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -2699,6 +2747,7 @@ mod tests {
         let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         window
             .update(cx, |client, _, cx| {
@@ -2713,7 +2762,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(cx: &mut gpui::TestAppContext) {
+    async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let folder = std::env::temp_dir().join(format!("mira-tab-menu-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -2732,6 +2783,7 @@ mod tests {
         });
         let window = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, _| window.refresh());
@@ -2756,7 +2808,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
+    async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
         use crate::ruffle_view::{
             LoadScript, OpenEnvironment, OpenLoaderGrabber, OpenPackets, OpenScripts, init_tools,
         };
@@ -2788,6 +2840,7 @@ mod tests {
         }
         let client = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
         cx.run_until_parked();

@@ -1,4 +1,4 @@
-// From zed-industries/zed crates/gpui_apple at 985bbf42, unchanged.
+// From zed-industries/gpui crates/gpui_platform_apple at 1ff0c269, unchanged.
 
 use core_foundation::{
     array::{

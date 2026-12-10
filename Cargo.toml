@@ -14,11 +14,11 @@ disallowed_methods = "deny"
 
 [workspace.dependencies]
 anyhow = "1"
-collections = { git = "https://github.com/zed-industries/zed", rev = "985bbf42e684ef5b5a9312a6abf075aeafbaf5b9" }
-gpui = { git = "https://github.com/zed-industries/zed", rev = "985bbf42e684ef5b5a9312a6abf075aeafbaf5b9", default-features = false }
-gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "985bbf42e684ef5b5a9312a6abf075aeafbaf5b9" }
-gpui_macos = { git = "https://github.com/zed-industries/zed", rev = "985bbf42e684ef5b5a9312a6abf075aeafbaf5b9", default-features = false }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "985bbf42e684ef5b5a9312a6abf075aeafbaf5b9", features = ["font-kit"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", features = ["font-kit"] }
+gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
+gpui_platform_macos = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
+gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
 mira-platform = { path = "crates/platform" }
 mira-ui = { path = "crates/ui" }
 unicode-segmentation = "1"
@@ -33,6 +33,7 @@ cpal = "0.16"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 encoding_rs = "0.8.35"
+futures = "0.3"
 getrandom = "0.2"
 hex = "0.4"
 gpui.workspace = true

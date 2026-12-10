@@ -78,8 +78,9 @@ pub(crate) fn run() -> anyhow::Result<()> {
             globals(cx);
             crate::ruffle_view::bind_keys(cx);
             crate::quit::init(cx);
-            match live::open(cx) {
-                Ok(index) => {
+            let opening = live::open(cx);
+            cx.spawn(async move |cx| match opening.await {
+                Ok(index) => cx.update(|cx| {
                     cx.on_window_closed(move |cx, closed| {
                         if closed == index {
                             cx.quit();
@@ -87,12 +88,13 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     })
                     .detach();
                     cx.activate(true);
-                }
+                }),
                 Err(error) => {
                     eprintln!("couldn't open the storyboard: {error:#}");
-                    cx.quit();
+                    cx.update(|cx| cx.quit());
                 }
-            }
+            })
+            .detach();
         });
     Ok(())
 }
@@ -103,7 +105,7 @@ mod live {
 
     use gpui::{
         App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, SharedString, Styled as _, TitlebarOptions, Window,
+        ParentElement as _, Render, SharedString, Styled as _, Task, TitlebarOptions, Window,
         WindowAppearance, WindowBounds, WindowHandle, WindowId, WindowOptions, point, px, size,
     };
     use mira_ui::{
@@ -128,11 +130,12 @@ mod live {
         rows: Vec<Row>,
         selected: Option<usize>,
         preview: Option<(usize, WindowHandle<Stage>)>,
+        opening: Option<Task<()>>,
         dark: bool,
         focus: FocusHandle,
     }
 
-    pub(super) fn open(cx: &mut App) -> anyhow::Result<WindowId> {
+    pub(super) fn open(cx: &mut App) -> Task<anyhow::Result<WindowId>> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(24.0), px(48.0)),
@@ -151,8 +154,8 @@ mod live {
             let focus = index.read(cx).focus.clone();
             window.focus(&focus, cx);
             index
-        })?;
-        Ok(window.window_id())
+        });
+        cx.spawn(async move |_| Ok(window.await?.window_id()))
     }
 
     impl Index {
@@ -172,6 +175,7 @@ mod live {
                 rows,
                 selected: None,
                 preview: None,
+                opening: None,
                 dark: matches!(
                     cx.window_appearance(),
                     WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -219,16 +223,23 @@ mod live {
                 window_min_size: Some(min_size),
                 ..Default::default()
             };
-            match cx.open_window(options, |window, cx| {
+            let opening = cx.open_window(options, move |window, cx| {
                 let view = build(window, cx);
                 cx.new(|_| Stage(view))
-            }) {
-                Ok(preview) => {
-                    self.preview = Some((board, preview));
-                    window.activate_window();
-                }
-                Err(error) => eprintln!("couldn't open the story: {error:#}"),
-            }
+            });
+            self.opening = Some(
+                cx.spawn_in(window, async move |this, cx| match opening.await {
+                    Ok(preview) => {
+                        cx.update(|window, cx| {
+                            this.update(cx, |this, _| this.preview = Some((board, preview)))
+                                .ok();
+                            window.activate_window();
+                        })
+                        .ok();
+                    }
+                    Err(error) => eprintln!("couldn't open the story: {error:#}"),
+                }),
+            );
         }
 
         fn toggle_theme(&mut self, cx: &mut Context<Self>) {
