@@ -1039,6 +1039,9 @@ mod tests {
                 "flash.isNull" => Value::Bool(false),
                 "player.goToPlayer" => {
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
+                    publisher.publish(&json_packet(
+                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                    ));
                     Value::Null
                 }
                 "players.get" => row(&[
