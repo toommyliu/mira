@@ -364,10 +364,6 @@ impl RuffleView {
         self.script.can_stop()
     }
 
-    pub(crate) fn can_log_in(&self) -> bool {
-        self.signed_out() && matches!(self.auto_relogin, Phase::Off | Phase::Failed(_))
-    }
-
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
         &self.script_log
     }
@@ -384,7 +380,7 @@ impl RuffleView {
         self.account.as_ref().map(Link::id)
     }
 
-    pub(super) fn signed_out(&self) -> bool {
+    pub(crate) fn signed_out(&self) -> bool {
         self.account.is_some() && signed_out(self.status.as_ref(), &self.auto_relogin)
     }
 

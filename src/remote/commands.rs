@@ -30,7 +30,7 @@ impl Action {
             Action::Run => view.can_run(),
             Action::Replace => view.can_replace(),
             Action::Stop => view.can_stop(),
-            Action::Login => view.can_log_in(),
+            Action::Login => view.signed_out(),
         }
     }
 }
