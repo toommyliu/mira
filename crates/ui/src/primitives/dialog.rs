@@ -224,7 +224,7 @@ impl RenderOnce for Dialog {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(gpui::black().opacity(0.8))
+                        .bg(theme.scrim())
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             if let Some(close) = &backdrop_close {
                                 close(window, cx);

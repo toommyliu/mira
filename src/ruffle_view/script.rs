@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     accounts::AccountId,
+    automation::watchdog::{Action, Fired},
     packages,
     ruffle::{Command, Msg},
     script_inputs,
@@ -50,8 +51,23 @@ struct Next {
 }
 
 struct Restart {
-    account: AccountId,
+    account: Option<AccountId>,
     queued: bool,
+    resume: Resume,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    Reconnected,
+    Now,
+    Relog,
+    Relogging,
+}
+
+impl Resume {
+    fn ready(self) -> bool {
+        matches!(self, Resume::Reconnected | Resume::Now)
+    }
 }
 
 struct Loaded {
@@ -84,6 +100,86 @@ impl Script {
                 ..
             })
         )
+    }
+
+    fn live(&self) -> bool {
+        matches!(
+            self.loaded,
+            Some(Loaded {
+                phase: Phase::Running {
+                    stopping: false,
+                    ..
+                },
+                ..
+            })
+        )
+    }
+
+    pub(super) fn watched(&self) -> Option<Instant> {
+        let waiting = self.dialogs.as_ref().is_some_and(|dialogs| dialogs.waiting);
+        self.loaded
+            .as_ref()
+            .filter(|_| self.live() && !waiting)
+            .map(|loaded| loaded.since)
+    }
+
+    pub(super) fn restarting(&self) -> bool {
+        self.restart.is_some()
+    }
+
+    fn plan_restart(&mut self, account: Option<AccountId>, resume: Resume) {
+        self.restart = Some(Restart {
+            account,
+            queued: false,
+            resume,
+        });
+    }
+
+    fn watchdog_restart(
+        &mut self,
+        run: Instant,
+        account: Option<AccountId>,
+        action: Action,
+    ) -> bool {
+        if self.watched() != Some(run) {
+            return false;
+        }
+        let resume = match action {
+            Action::Restart => Resume::Now,
+            Action::Relogin => Resume::Relog,
+        };
+        self.plan_restart(account, resume);
+        true
+    }
+
+    fn hold_restart(&mut self, mut restart: Restart, queued: bool) -> bool {
+        restart.queued = queued;
+        let relog = restart.resume == Resume::Relog;
+        if relog {
+            restart.resume = Resume::Relogging;
+        }
+        self.restart = Some(restart);
+        relog
+    }
+
+    fn ready_restart(&mut self) -> Option<Restart> {
+        self.restart.take_if(|restart| restart.resume.ready())
+    }
+
+    fn ran_as(&self, character: Option<&AccountId>) -> bool {
+        let bound = self
+            .loaded
+            .as_ref()
+            .and_then(|loaded| loaded.character.as_ref());
+        bound.is_none() || bound == character
+    }
+
+    pub(super) fn went_offline(&mut self) {
+        if let Some(restart) = &mut self.restart
+            && restart.resume == Resume::Relogging
+        {
+            restart.resume = Resume::Now;
+        }
     }
 
     pub(super) fn stoppable(&self) -> bool {
@@ -635,19 +731,23 @@ impl RuffleView {
         let restart = self.script.restart.take().filter(|_| !logout);
         let interrupted = restart.is_some();
         if let Some(loaded) = &self.script.loaded {
-            let event = if interrupted {
-                Event::Interrupted
-            } else {
-                Event::Ended {
+            let event = match restart.as_ref().map(|restart| restart.resume) {
+                None => Some(Event::Ended {
                     outcome: &outcome,
                     took: loaded.since.elapsed(),
-                }
+                }),
+                Some(Resume::Reconnected) => Some(Event::Interrupted),
+                Some(Resume::Now | Resume::Relog | Resume::Relogging) => None,
             };
-            self.log_run(&loaded.launch.entry, event, cx);
+            if let Some(event) = event {
+                self.log_run(&loaded.launch.entry, event, cx);
+            }
         }
-        if let Some(mut restart) = restart {
-            restart.queued = self.queue.running().is_some();
-            self.script.restart = Some(restart);
+        if let Some(restart) = restart {
+            let queued = self.queue.running().is_some();
+            if self.script.hold_restart(restart, queued) {
+                self.session.relog();
+            }
         } else {
             self.queue.ended(&outcome, Instant::now());
         }
@@ -672,6 +772,7 @@ impl RuffleView {
                 && !logout
                 && self.online()
                 && !self.script.running()
+                && !self.script.restarting()
                 && self.automation.scripts().safe_start_stop
             {
                 self.script.leaving = Some(self.retreat(cx, |this, cx| {
@@ -760,10 +861,25 @@ impl RuffleView {
         let Some(account) = self.linked_account().filter(|_| running && restarts) else {
             return;
         };
-        self.script.restart = Some(Restart {
-            account,
-            queued: false,
-        });
+        self.script.plan_restart(Some(account), Resume::Reconnected);
+        self.end_run(cx);
+    }
+
+    pub(super) fn watchdog_fired(&mut self, fired: Fired, cx: &mut Context<Self>) {
+        let action = match fired.action {
+            Action::Relogin if !self.login_captured => Action::Restart,
+            action => action,
+        };
+        if !self.online()
+            || !self
+                .script
+                .watchdog_restart(fired.run, self.linked_account(), action)
+        {
+            return;
+        }
+        if let Some(entry) = self.script.entry() {
+            self.log_run(entry, Event::Watchdog { fired, action }, cx);
+        }
         self.end_run(cx);
     }
 
@@ -796,16 +912,20 @@ impl RuffleView {
         if !self.online() || self.script.running() {
             return;
         }
-        let Some(restart) = self.script.restart.take() else {
+        let Some(restart) = self.script.ready_restart() else {
             return;
         };
+        let account = self.linked_account();
+        let character = self.character().map(AccountId::of);
+        let same = account == restart.account
+            && (account.is_some() || self.script.ran_as(character.as_ref()));
         let Some(loaded) = &mut self.script.loaded else {
             return;
         };
         let launch = loaded.launch.clone();
         loaded.phase = Phase::Finished(Outcome::Stopped);
         loaded.since = Instant::now();
-        if self.linked_account() != Some(restart.account) {
+        if !same {
             self.log_run(&launch.entry, Event::NotRestarted, cx);
             if restart.queued {
                 self.queue.ended(&Outcome::Stopped, Instant::now());
@@ -841,6 +961,145 @@ mod tests {
             }),
             ..Script::default()
         }
+    }
+
+    fn running(character: &str, stopping: bool) -> Script {
+        let launch = Launch {
+            entry: PathBuf::from("missing-hunt.ts"),
+            inputs: Supplied::Values(Default::default()),
+        };
+        let run = Run::start(
+            launch.clone(),
+            std::env::temp_dir(),
+            Limits::default(),
+            Box::new(|_, _| {}),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            |_| {},
+        )
+        .unwrap();
+        Script {
+            loaded: Some(Loaded {
+                launch,
+                character: Some(AccountId::of(character)),
+                phase: Phase::Running { run, stopping },
+                since: Instant::now(),
+            }),
+            ..Script::default()
+        }
+    }
+
+    fn end_with_restart(script: &mut Script, queued: bool) -> bool {
+        let restart = script.restart.take().expect("a restart was planned");
+        script.end(Outcome::Stopped, true);
+        script.hold_restart(restart, queued)
+    }
+
+    fn live_run(script: &Script) -> Instant {
+        script.watched().expect("a live run")
+    }
+
+    #[test]
+    fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
+        let mut script = running("main", false);
+        let earlier = live_run(&script) - Duration::from_secs(1);
+        assert!(!script.watchdog_restart(earlier, Some(AccountId::of("main")), Action::Restart));
+        assert!(!script.restarting());
+    }
+
+    #[test]
+    fn a_watchdog_restart_resumes_as_soon_as_the_run_ends() {
+        let main = AccountId::of("main");
+        let mut script = running("main", false);
+        assert!(script.watchdog_restart(live_run(&script), Some(main.clone()), Action::Restart));
+        assert!(!end_with_restart(&mut script, false), "no relog");
+        let restart = script.ready_restart().expect("ready to start again");
+        assert_eq!(restart.account, Some(main));
+        assert!(!script.restarting());
+    }
+
+    #[test]
+    fn a_watchdog_relog_resumes_only_after_the_tab_has_gone_offline() {
+        let main = AccountId::of("main");
+        let mut script = running("main", false);
+        assert!(script.watchdog_restart(live_run(&script), Some(main.clone()), Action::Relogin));
+        assert!(
+            end_with_restart(&mut script, true),
+            "asks the player to relog"
+        );
+        assert!(
+            script.ready_restart().is_none(),
+            "the old connection is still up"
+        );
+        assert!(script.restarting());
+        script.went_offline();
+        let restart = script.ready_restart().expect("ready once back online");
+        assert_eq!(restart.account, Some(main));
+        assert!(restart.queued);
+    }
+
+    #[test]
+    fn a_lost_connection_restart_does_not_wait_for_a_relog() {
+        let mut script = running("main", false);
+        script.plan_restart(Some(AccountId::of("main")), Resume::Reconnected);
+        assert!(!end_with_restart(&mut script, false));
+        assert!(script.ready_restart().is_some());
+    }
+
+    #[test]
+    fn a_watchdog_fire_without_a_live_run_is_ignored() {
+        let main = || Some(AccountId::of("main"));
+        for mut script in [
+            Script::default(),
+            preparing(Some("main")),
+            running("main", true),
+        ] {
+            assert!(!script.watchdog_restart(Instant::now(), main(), Action::Restart));
+            assert!(!script.restarting());
+        }
+    }
+
+    #[test]
+    fn a_tab_without_a_saved_account_restarts_only_for_the_character_that_ran() {
+        let (main, alt) = (AccountId::of("main"), AccountId::of("alt"));
+        let mut script = running("main", false);
+        assert!(script.watchdog_restart(live_run(&script), None, Action::Relogin));
+        assert!(end_with_restart(&mut script, false));
+        script.went_offline();
+        assert!(
+            script.bind(&alt),
+            "an interrupted script holds no character"
+        );
+        assert!(script.ran_as(Some(&main)));
+        assert!(!script.ran_as(Some(&alt)));
+        assert!(!script.ran_as(None));
+    }
+
+    #[test]
+    fn a_watchdog_restart_works_on_a_tab_without_a_saved_account() {
+        let mut script = running("main", false);
+        assert!(script.watchdog_restart(live_run(&script), None, Action::Restart));
+        assert!(!end_with_restart(&mut script, false));
+        let restart = script.ready_restart().expect("ready to start again");
+        assert_eq!(restart.account, None);
+    }
+
+    #[gpui::test]
+    fn a_watchdog_fire_is_ignored_while_a_script_dialog_waits(cx: &mut gpui::TestAppContext) {
+        let mut script = running("main", false);
+        let run = live_run(&script);
+        cx.update(|cx| {
+            let view = cx.new(|cx| ScriptDialogs::new(|_| {}, cx));
+            let changes = cx.observe(&view, |_, _| {});
+            script.dialogs = Some(Dialogs {
+                view,
+                waiting: true,
+                _changes: changes,
+            });
+        });
+        assert!(script.watched().is_none());
+        assert!(!script.watchdog_restart(run, Some(AccountId::of("main")), Action::Restart));
+        assert!(!script.restarting());
     }
 
     #[test]

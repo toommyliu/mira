@@ -8,7 +8,6 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
-    cell::Cell,
     num::NonZeroU32,
     path::PathBuf,
     rc::Rc,
@@ -28,8 +27,9 @@ use crate::{
     automation::{
         anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
         packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
+        watchdog,
     },
-    bridge::{Bridge, CallError, Event, Packets},
+    bridge::{self, Bridge, CallError, Event, Packets},
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins},
@@ -43,13 +43,13 @@ use crate::{
     roster::Viewer,
     scripting::{self, Calls, ToPlayer},
 };
-use backends::{Headless, Navigator, Storage, Tasks, Ui, spawn, spawn_local};
+use backends::{Headless, Navigator, Storage, Tasks, Ui, schedule, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
-pub(crate) use surface::{PlayerLayer, Surface};
+pub(crate) use surface::{FrameRequest, FrameWaiter, PlayerLayer, PreparedDrawable, Surface};
 use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
-    Resize(Viewport, Option<async_channel::Sender<()>>),
+    Resize(Viewport, Option<FrameRequest>),
     View(ViewEvent),
     MenuClosed(Option<MenuSelection>),
     ReleaseKeys,
@@ -62,6 +62,7 @@ pub(crate) enum Msg {
         credentials: Credentials,
         server: Option<String>,
     },
+    Relog,
     Wake,
     Stop,
 }
@@ -80,6 +81,7 @@ pub(crate) enum Output {
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
+    Watchdog(watchdog::Fired),
 }
 
 #[derive(Clone)]
@@ -197,11 +199,11 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> async_channel::Receiver<()> {
-        let (presented, frame) = async_channel::bounded(1);
+    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> FrameWaiter {
+        let (request, waiter) = surface::frame_channel();
         self.viewport = Some(viewport);
-        self.inbox.post(Msg::Resize(viewport, Some(presented)));
-        frame
+        self.inbox.post(Msg::Resize(viewport, Some(request)));
+        waiter
     }
 
     pub(crate) fn inbox(&self) -> Inbox {
@@ -229,6 +231,10 @@ impl Runtime {
             credentials,
             server,
         });
+    }
+
+    pub(crate) fn relog(&self) {
+        self.inbox.post(Msg::Relog);
     }
 }
 
@@ -287,13 +293,9 @@ fn run(
         None,
     )?;
     let bridge = Bridge::default();
-    let renderer: Box<dyn RenderBackend> = if preferences.null_renderer {
-        Box::new(Headless::new(viewport.dimensions()))
-    } else {
-        surface.renderer(viewport)?
-    };
+    pacing.minimal = automation.minimal_rendering();
     let player = PlayerBuilder::new()
-        .with_boxed_renderer(renderer)
+        .with_boxed_renderer(renderer(&surface, pacing.minimal, viewport)?)
         .with_navigator(Navigator::new(
             net,
             inbox.clone(),
@@ -459,6 +461,20 @@ fn run(
             automation.watch_boosts(),
         ),
     );
+    let subscriber = bridge.clone();
+    let fired = outputs.clone();
+    spawn_local(
+        &inbox,
+        &tasks,
+        watchdog::run(
+            move |wants| subscriber.subscribe(wants),
+            automation.watch_scripts(),
+            automation.watch_script_run(),
+            move |fire| {
+                let _ = fired.try_send(Output::Watchdog(fire));
+            },
+        ),
+    );
     let located = outputs.clone();
     let identified = bridge.clone();
     spawn_local(
@@ -480,7 +496,6 @@ fn run(
             },
         ),
     );
-    let minimal = Rc::new(Cell::new(false));
     spawn_local(
         &inbox,
         &tasks,
@@ -500,13 +515,7 @@ fn run(
             automation.watch_presentation(),
             {
                 let automation = automation.clone();
-                let minimal = minimal.clone();
-                move |active, fps| {
-                    minimal.set(active);
-                    if let Some(fps) = fps {
-                        automation.settle_frame_rate(fps);
-                    }
-                }
+                move |fps| automation.settle_frame_rate(fps)
             },
         ),
     );
@@ -562,7 +571,7 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
-    let mut scripts = Calls::default();
+    let mut scripts = Calls::new(Arc::new(schedule(&inbox)));
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
@@ -570,6 +579,7 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
+    let mut applied_viewport = viewport;
     let mut waiting_for_frame = first_frame;
     pacing.resized = waiting_for_frame.is_some();
     let mut wait = Duration::ZERO;
@@ -580,6 +590,8 @@ fn run(
     let mut signing_in = None;
     'running: loop {
         let mut frame_shown_at = None;
+        let mut resized_request: Option<Option<FrameRequest>> = None;
+        let mut viewport_changed = false;
         let deadline = Instant::now() + wait;
         let message = match rx.recv_timeout(wait) {
             Ok(msg) => Some(msg),
@@ -628,6 +640,18 @@ fn run(
                         attempt.await
                     })));
                 }
+                Some(Msg::Relog) => match logins.last() {
+                    Some(last) => {
+                        if let Err(error) = bridge::auth::logout(&commands_bridge) {
+                            tracing::warn!(%error, "couldn't log out to relog");
+                        }
+                        inbox.post(Msg::SignIn {
+                            credentials: last.credentials,
+                            server: Some(last.server),
+                        });
+                    }
+                    None => tracing::warn!("couldn't relog without a captured login"),
+                },
                 Some(Msg::Command(command)) => spawn_local(
                     &inbox,
                     &tasks,
@@ -639,19 +663,13 @@ fn run(
                     ),
                 ),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
-                Some(Msg::Resize(next, presented)) => {
-                    let resized = !next.same_render_size(viewport);
-                    if resized {
-                        player
-                            .lock()
-                            .unwrap()
-                            .set_viewport_dimensions(next.dimensions());
-                    }
-                    if resized || presented.is_some() {
-                        waiting_for_frame = presented;
-                        pacing.resized = true;
-                    }
+                Some(Msg::Resize(next, request)) => {
+                    let same = next == viewport;
                     viewport = next;
+                    match (&mut resized_request, request) {
+                        (Some(existing), None) if same && existing.is_some() => {}
+                        (_, request) => resized_request = Some(request),
+                    }
                 }
                 Some(Msg::Frame) => frame_shown_at = inbox.shown_at.lock().unwrap().take(),
                 Some(Msg::View(event))
@@ -661,8 +679,19 @@ fn run(
                             ViewEvent::Focus(_) | ViewEvent::Visible(_) | ViewEvent::Throttle(_)
                         ) => {}
                 Some(Msg::View(event)) => {
-                    view::translate(event, viewport, &mut effects);
+                    let needs_matrix = matches!(
+                        event,
+                        ViewEvent::MouseMove(_)
+                            | ViewEvent::MouseDown { .. }
+                            | ViewEvent::MouseUp { .. }
+                    );
                     let mut player = player.lock().unwrap();
+                    if needs_matrix && viewport != applied_viewport {
+                        player.set_viewport_dimensions(viewport.dimensions());
+                        applied_viewport = viewport;
+                        viewport_changed = true;
+                    }
+                    view::translate(event, viewport, &mut effects);
                     for effect in effects.drain(..) {
                         match effect {
                             Effect::Event(event) => {
@@ -709,9 +738,47 @@ fn run(
             }
         }
         let now = Instant::now();
+        let minimal = automation.minimal_rendering();
+        if minimal != pacing.minimal {
+            let next = renderer(&surface, minimal, applied_viewport)?;
+            drop(player.lock().unwrap().replace_renderer(next));
+            pacing.minimal = minimal;
+            if !minimal {
+                let _ = bridge::flash::call_game_function0(&commands_bridge, "world.applySmoothBG");
+            }
+        }
         let mut player = player.lock().unwrap();
-        pacing.minimal = preferences.null_renderer || minimal.get();
+        if let Some(request) = resized_request {
+            let resized = viewport != applied_viewport;
+            if resized {
+                player.set_viewport_dimensions(viewport.dimensions());
+                applied_viewport = viewport;
+                viewport_changed = true;
+            }
+            if viewport_changed || request.is_some() {
+                waiting_for_frame = request;
+                pacing.resized = true;
+            }
+        }
         stats.configure(&mut player, stats.enabled(), pacing.minimal);
+        if !pacing.minimal
+            && pacing.visible
+            && let Some(request) = waiting_for_frame
+                .take()
+                .filter(|request| !request.is_cancelled())
+        {
+            if let Some(prepared) = surface.capture_frame(applied_viewport, || player.render()) {
+                pacing.resized = false;
+                let fit = stage_fit(&mut player);
+                if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
+                    stage = fit;
+                }
+                request.complete(prepared);
+            } else {
+                waiting_for_frame = Some(request);
+                pacing.resized = true;
+            }
+        }
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
@@ -723,29 +790,28 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        if pacing.draw(
-            now,
-            player.needs_render(),
-            interpolating,
-            frame_shown_at.is_some(),
-        ) {
+        if waiting_for_frame.is_none()
+            && surface.can_present_async(applied_viewport)
+            && pacing.draw(
+                now,
+                player.needs_render(),
+                interpolating,
+                frame_shown_at.is_some(),
+            )
+        {
             let fit = stage_fit(&mut player);
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if let Some(ready) = waiting_for_frame.take().filter(|ready| !ready.is_closed()) {
-                if surface.commit_frame(|| player.render()) {
-                    let _ = ready.try_send(());
-                } else {
-                    waiting_for_frame = Some(ready);
-                    pacing.resized = true;
-                }
-            } else {
-                player.render();
+            if !surface.render_frame(applied_viewport, || player.render()) {
+                pacing.resized = true;
             }
         }
-        stats.sample(&mut player, viewport.dimensions());
+        stats.sample(&mut player, applied_viewport.dimensions());
         wait = player.time_til_next_frame();
+        if !pacing.minimal && pacing.visible && waiting_for_frame.is_some() {
+            wait = wait.min(Duration::from_millis(8));
+        }
     }
     drop(scripts);
     tasks.borrow_mut().clear();
@@ -755,6 +821,18 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn renderer(
+    surface: &Surface,
+    minimal: bool,
+    viewport: Viewport,
+) -> anyhow::Result<Box<dyn RenderBackend>> {
+    if minimal {
+        Ok(Box::new(Headless::new(viewport.dimensions())))
+    } else {
+        surface.renderer(viewport)
+    }
 }
 
 async fn run_command(
@@ -862,6 +940,34 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [first, scaled, resized]);
+    }
+
+    #[test]
+    fn prepare_frame_always_requests_a_frame_even_when_viewport_is_unchanged() {
+        let (messages, received) = mpsc::channel();
+        let mut runtime = Runtime {
+            inbox: Inbox {
+                messages,
+                shown_at: Arc::default(),
+            },
+            thread: None,
+            viewport: None,
+        };
+        let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
+        runtime.resize(viewport);
+        let _first = runtime.prepare_frame(viewport);
+        let _second = runtime.prepare_frame(viewport);
+        let requests: Vec<_> = received
+            .try_iter()
+            .map(|message| match message {
+                Msg::Resize(v, req) => (v, req.is_some()),
+                _ => panic!("unexpected player message"),
+            })
+            .collect();
+        assert_eq!(
+            requests,
+            [(viewport, false), (viewport, true), (viewport, true)]
+        );
     }
 
     #[test]

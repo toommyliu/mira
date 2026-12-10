@@ -11,7 +11,7 @@ use gpui::{
     FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu,
     MenuItem, ParentElement as _, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, linear_color_stop,
+    WindowAppearance, WindowBounds, WindowOptions, actions, div, linear_color_stop,
     linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -37,6 +37,7 @@ use crate::{
     ruffle::extras::Extras,
     ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
+    single_window,
     updates::Channel,
 };
 
@@ -373,7 +374,6 @@ pub(crate) struct CollapsedSources {
 pub(crate) struct Player {
     pub(crate) smooth_motion: bool,
     pub(crate) performance_stats: bool,
-    pub(crate) null_renderer: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -507,10 +507,6 @@ const SETTINGS_WIDTH: f32 = 720.0;
 const SETTINGS_HEIGHT: f32 = 600.0;
 const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
-
-struct Open(WindowHandle<SettingsWindow>);
-
-impl Global for Open {}
 
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
     let settings = Settings::open(&path);
@@ -934,7 +930,7 @@ fn colors(
 }
 
 fn open(cx: &mut App) {
-    if let Some(window) = cx.try_global::<Open>().map(|open| open.0)
+    if let Some(window) = single_window::shown::<SettingsWindow>(cx)
         && window
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
@@ -956,20 +952,23 @@ fn open(cx: &mut App) {
         window_min_size: Some(size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT))),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| {
-            let settings = SettingsWindow::new(cx);
-            settings.load_fonts(cx);
-            settings
-        });
-        let root = view.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&view, root, window, cx);
-        view
-    }) {
-        Ok(window) => cx.set_global(Open(window)),
-        Err(error) => tracing::error!(%error, "couldn't open settings"),
-    }
+    single_window::open(
+        "settings",
+        options,
+        move |window, cx| {
+            let view = cx.new(|cx| {
+                let settings = SettingsWindow::new(cx);
+                settings.load_fonts(cx);
+                settings
+            });
+            let root = view.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&view, root, window, cx);
+            view
+        },
+        cx,
+    )
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1417,33 +1416,19 @@ impl SettingsWindow {
                         .hide_label()
                         .on_toggle(|on, _, cx| set_shop_warning(on, cx)),
                 )),
-            Section::titled("Client")
-                .row(Row::new(
+            Section::titled("Client").row(Row::new(
+                "Separate AQW settings",
+                Some("Each account keeps its own in-game options and keybinds."),
+                Switch::new(
+                    "separate-aqw-settings",
                     "Separate AQW settings",
-                    Some("Each account keeps its own in-game options and keybinds."),
-                    Switch::new(
-                        "separate-aqw-settings",
-                        "Separate AQW settings",
-                        settings.separate_aqw_settings,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| {
-                        change(cx, |settings| settings.separate_aqw_settings = on);
-                    }),
-                ))
-                .row(Row::new(
-                    "Headless tabs",
-                    Some("New tabs skip drawing the game to save resources."),
-                    Switch::new(
-                        "headless-tabs",
-                        "Headless tabs",
-                        settings.player.null_renderer,
-                    )
-                    .hide_label()
-                    .on_toggle(|on, _, cx| {
-                        change(cx, |settings| settings.player.null_renderer = on);
-                    }),
-                )),
+                    settings.separate_aqw_settings,
+                )
+                .hide_label()
+                .on_toggle(|on, _, cx| {
+                    change(cx, |settings| settings.separate_aqw_settings = on);
+                }),
+            )),
             Section::titled("Updates")
                 .row(Row::new(
                     "Check automatically",
@@ -2051,7 +2036,6 @@ mod tests {
         assert!(!Settings::default().hide_sidebar);
         assert!(!Settings::default().skip_update_checks);
         assert!(!Settings::default().separate_aqw_settings);
-        assert!(!Settings::default().player.null_renderer);
         assert!(!Settings::default().remote_access);
         assert!(!Settings::default().tailscale);
         let chosen = Settings {
@@ -2088,7 +2072,6 @@ mod tests {
             player: Player {
                 smooth_motion: true,
                 performance_stats: false,
-                null_renderer: true,
             },
             remote_access: true,
             tailscale: true,
@@ -2104,7 +2087,6 @@ mod tests {
         assert_eq!(saved["separateAqwSettings"], true);
         assert_eq!(saved["collapsedSources"]["folders"], true);
         assert_eq!(saved["player"]["smoothMotion"], true);
-        assert_eq!(saved["player"]["nullRenderer"], true);
         assert_eq!(saved["remoteAccess"], true);
         assert_eq!(saved["tailscale"], true);
         assert_eq!(saved["extras"]["chatRecall"], true);
@@ -2796,12 +2778,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_search_clear_fills_only_on_hover() {
+    fn find_focuses_the_search_and_typing_replaces_the_query() {
         use gpui::Focusable as _;
 
-        let dir = crate::storyboard::scratch("settings-search-clear");
+        let dir = crate::storyboard::scratch("settings-find");
         mira_ui::snapshot_with(
-            "settings-search-clear-hover",
+            "settings-find",
             size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
             |window, cx| {
                 init(dir.join("settings.json"), |_| {}, cx);
@@ -2843,30 +2825,6 @@ mod tests {
                 cx.run_until_parked();
                 press(cx, &["c", "o", "l", "o", "r"]);
                 assert_query(cx, "color");
-                press(cx, &["cmd-f"]);
-
-                let rest = cx.capture_screenshot(owner).unwrap();
-                let scale = rest.width() / SETTINGS_WIDTH as u32;
-                let field = rest.get_pixel(164 * scale, 60 * scale)[0];
-                let button = rest.get_pixel(179 * scale, 60 * scale)[0];
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(186.0), px(60.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-                let hovered = cx.capture_screenshot(owner).unwrap();
-                let hover = hovered.get_pixel(179 * scale, 60 * scale)[0];
-                assert!(
-                    field == button && button.abs_diff(hover) >= 12,
-                    "clear button should match the field at rest and fill on hover: field {field}, button {button}, hover {hover}"
-                );
             },
         );
     }

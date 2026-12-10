@@ -3,7 +3,12 @@ use serde_json::json;
 
 use super::calls::Reply;
 use crate::{
-    automation::{auto_relogin, game_settings::RenderingMode, settings::Automation},
+    automation::{
+        auto_relogin,
+        game_settings::RenderingMode,
+        settings::Automation,
+        watchdog::{Action, Rule},
+    },
     domain::rooms::Rooms,
 };
 
@@ -26,7 +31,9 @@ pub(crate) enum SettingsRequest {
         animations: Option<bool>,
         collisions: Option<bool>,
         ads: Option<bool>,
+        #[serde(default, deserialize_with = "rounded")]
         walk_speed: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         frame_rate: Option<u32>,
         #[serde(default, deserialize_with = "present")]
         custom_name: Option<Option<String>>,
@@ -51,9 +58,13 @@ pub(crate) enum ReloginRequest {
         enabled: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         server: Option<Option<String>>,
+        #[serde(default, deserialize_with = "rounded")]
         delay_seconds: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         retries: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         backoff_seconds: Option<u32>,
+        #[serde(default, deserialize_with = "rounded")]
         backoff_cap_seconds: Option<u32>,
     },
 }
@@ -71,7 +82,29 @@ pub(crate) enum ScriptOptionsRequest {
         safe_start_stop: Option<bool>,
         restart_after_reconnect: Option<bool>,
         rooms: Option<Rooms>,
+        stalled: Option<RulePatch>,
+        every: Option<RulePatch>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RulePatch {
+    #[serde(default, deserialize_with = "present")]
+    pub(crate) action: Option<Option<Action>>,
+    #[serde(default, deserialize_with = "rounded")]
+    pub(crate) minutes: Option<u32>,
+}
+
+impl RulePatch {
+    fn apply(self, rule: &mut Rule) {
+        apply(&mut rule.action, self.action);
+        apply(&mut rule.minutes, self.minutes);
+    }
+}
+
+fn rounded<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.map(|number| number.round() as u32))
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -112,6 +145,8 @@ pub(super) fn serve_script_options(
             safe_start_stop,
             restart_after_reconnect,
             rooms,
+            stalled,
+            every,
         } => automation.update_scripts(|options| {
             apply(&mut options.safe_start_stop, safe_start_stop);
             apply(
@@ -119,6 +154,12 @@ pub(super) fn serve_script_options(
                 restart_after_reconnect,
             );
             apply(&mut options.rooms, rooms);
+            if let Some(stalled) = stalled {
+                stalled.apply(&mut options.stalled);
+            }
+            if let Some(every) = every {
+                every.apply(&mut options.every);
+            }
         }),
     };
     Ok(json!(options))
@@ -284,6 +325,44 @@ mod tests {
     }
 
     #[test]
+    fn negative_fractional_and_huge_numbers_come_back_rounded_and_clamped() {
+        let automation = Automation::default();
+        let settings = |value| serve_settings(&automation, serde_json::from_value(value).unwrap());
+        let reply =
+            settings(json!({ "op": "update", "walkSpeed": -1, "frameRate": 29.6 })).unwrap();
+        assert_eq!(
+            (&reply["walkSpeed"], &reply["frameRate"]),
+            (&json!(1), &json!(30))
+        );
+        let reply =
+            settings(json!({ "op": "update", "walkSpeed": 1e10, "frameRate": -5 })).unwrap();
+        assert_eq!(
+            (&reply["walkSpeed"], &reply["frameRate"]),
+            (&json!(99), &json!(1))
+        );
+        assert_eq!(
+            settings(json!({ "op": "update", "walkSpeed": 12.4 })).unwrap()["walkSpeed"],
+            json!(12)
+        );
+
+        let reply = serve_relogin(
+            &automation,
+            relogin_request(json!({
+                "op": "update",
+                "delaySeconds": -3,
+                "retries": 2.5,
+                "backoffSeconds": 0.4,
+                "backoffCapSeconds": 5e9,
+            })),
+        )
+        .unwrap();
+        assert_eq!(reply["delaySeconds"], json!(0));
+        assert_eq!(reply["retries"], json!(3));
+        assert_eq!(reply["backoffSeconds"], json!(1));
+        assert_eq!(reply["backoffCapSeconds"], json!(600));
+    }
+
+    #[test]
     fn a_script_options_update_changes_only_the_fields_it_names() {
         let automation = Automation::default();
         let update = serde_json::from_value(json!({
@@ -298,6 +377,8 @@ mod tests {
                 "safeStartStop": false,
                 "restartAfterReconnect": false,
                 "rooms": { "kind": "private", "room": 4242 },
+                "stalled": { "action": null, "minutes": 15 },
+                "every": { "action": null, "minutes": 120 },
             }))
         );
         let public =
@@ -306,6 +387,54 @@ mod tests {
         serve_script_options(&automation, public).unwrap();
         assert_eq!(automation.scripts().rooms, Rooms::Public);
         assert!(!automation.scripts().safe_start_stop);
+    }
+
+    #[test]
+    fn a_watchdog_rule_update_changes_only_what_it_names_and_clamps_minutes() {
+        let automation = Automation::default();
+        let update = |patch: serde_json::Value| {
+            let mut request = json!({ "op": "update" });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            serve_script_options(&automation, serde_json::from_value(request).unwrap()).unwrap()
+        };
+        let reply = update(json!({ "stalled": { "action": "relogin" } }));
+        assert_eq!(
+            reply["stalled"],
+            json!({ "action": "relogin", "minutes": 15 })
+        );
+        assert_eq!(reply["every"], json!({ "action": null, "minutes": 120 }));
+
+        let reply = update(json!({
+            "stalled": { "minutes": 29.6 },
+            "every": { "action": "restart", "minutes": 5e9 },
+        }));
+        assert_eq!(
+            reply["stalled"],
+            json!({ "action": "relogin", "minutes": 30 })
+        );
+        assert_eq!(
+            reply["every"],
+            json!({ "action": "restart", "minutes": 1440 })
+        );
+
+        let reply = update(json!({ "stalled": { "action": null, "minutes": -4 } }));
+        assert_eq!(reply["stalled"], json!({ "action": null, "minutes": 1 }));
+        assert_eq!(automation.scripts().stalled, Rule::off(1));
+    }
+
+    #[test]
+    fn a_watchdog_rule_with_an_unknown_action_or_field_is_rejected() {
+        for stalled in [json!({ "action": "reboot" }), json!({ "enabled": true })] {
+            assert!(
+                serde_json::from_value::<ScriptOptionsRequest>(
+                    json!({ "op": "update", "stalled": stalled })
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

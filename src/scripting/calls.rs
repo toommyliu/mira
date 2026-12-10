@@ -9,8 +9,8 @@ use serde_json::json;
 
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
-    feeds::{self, Feeds},
-    flash, fs, house, http, inventory, packets, player, players, quests,
+    feeds::{self, Feeds, Schedule},
+    flash, fs, house, http, inventory, items, packets, player, players, quests,
     runtime::Command,
     script, session, shops, skua, world,
 };
@@ -48,6 +48,7 @@ pub(crate) enum Request {
     TempInventory(inventory::TempRequest),
     Bank(bank::Request),
     House(house::Request),
+    Items(items::Request),
     Quests(quests::Request),
     Drops(drops::Request),
     Shops(shops::Request),
@@ -108,16 +109,16 @@ impl Drop for Replier {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Calls(HashMap<RunId, RunCalls>);
+pub(crate) struct Calls {
+    schedule: Schedule,
+    runs: HashMap<RunId, RunCalls>,
+}
 
-#[derive(Default)]
 struct RunCalls {
     tasks: HashMap<CallId, async_task::Task<()>>,
     state: Rc<RunState>,
 }
 
-#[derive(Default)]
 pub(crate) struct RunState {
     feeds: Feeds,
     army: army::Membership,
@@ -126,6 +127,13 @@ pub(crate) struct RunState {
 }
 
 impl Calls {
+    pub(crate) fn new(schedule: Schedule) -> Self {
+        Self {
+            schedule,
+            runs: HashMap::new(),
+        }
+    }
+
     pub(crate) fn handle(
         &mut self,
         message: ToPlayer,
@@ -133,19 +141,27 @@ impl Calls {
     ) {
         match message {
             ToPlayer::Call(call) => {
-                let run = self.0.entry(call.run).or_default();
+                let run = self.runs.entry(call.run).or_insert_with(|| RunCalls {
+                    tasks: HashMap::new(),
+                    state: Rc::new(RunState {
+                        feeds: Feeds::new(self.schedule.clone()),
+                        army: army::Membership::default(),
+                        files: fs::Queue::default(),
+                        http: http::Client::default(),
+                    }),
+                });
                 run.tasks.retain(|_, task| !task.is_finished());
                 let id = call.id;
                 let task = start(call, run.state.clone());
                 run.tasks.insert(id, task);
             }
             ToPlayer::Cancel { run, id } => {
-                if let Some(run) = self.0.get_mut(&run) {
+                if let Some(run) = self.runs.get_mut(&run) {
                     run.tasks.remove(&id);
                 }
             }
             ToPlayer::Ended(run) => {
-                self.0.remove(&run);
+                self.runs.remove(&run);
             }
         }
     }
@@ -221,12 +237,18 @@ async fn serve(
         Request::QuestRegistry(request) => environment::serve_quests(automation, request),
         Request::DropRegistry(request) => environment::serve_drops(automation, request),
         Request::BoostRegistry(request) => environment::serve_boosts(automation, request),
-        Request::Packets(request) => {
-            packets::serve(bridge, |wants| bridge.subscribe(wants), feeds, request)
-        }
-        Request::Events(request) => {
-            events::serve(bridge, |wants| bridge.subscribe(wants), feeds, request)
-        }
+        Request::Packets(request) => packets::serve(
+            bridge,
+            |wants| bridge.subscribe_unbounded(wants),
+            feeds,
+            request,
+        ),
+        Request::Events(request) => events::serve(
+            bridge,
+            |wants| bridge.subscribe_unbounded(wants),
+            feeds,
+            request,
+        ),
         Request::Feeds(request) => feeds::serve(feeds, request).await,
         Request::Flash(request) => flash::serve(bridge, request),
         Request::Fs(request) => Ok(fs::serve(&state.files, request).await),
@@ -236,7 +258,7 @@ async fn serve(
         Request::Skua(request) => skua::serve(
             bridge,
             bridge.loaded(),
-            |wants| bridge.subscribe(wants),
+            |wants| bridge.subscribe_unbounded(wants),
             feeds,
             request,
         ),
@@ -272,6 +294,9 @@ async fn serve(
             bank::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
         Request::House(request) => house::serve(bridge, request),
+        Request::Items(request) => {
+            items::serve(bridge, |wants| bridge.subscribe(wants), request).await
+        }
         Request::Quests(request) => {
             quests::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
@@ -337,7 +362,7 @@ mod tests {
 
     #[test]
     fn ending_a_run_cancels_only_that_runs_calls() {
-        let mut calls = Calls::default();
+        let mut calls = Calls::new(Arc::new(drop));
         let first = start(&mut calls, call(1, 1).0);
         let second = start(&mut calls, call(1, 2).0);
         let other = start(&mut calls, call(2, 1).0);

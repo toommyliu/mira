@@ -96,6 +96,12 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function getAcs():int {
+      var game:Object = Main.Game;
+      return game.world.myAvatar.objData.intCoins;
+    }
+
+    [BridgeExport]
     public static function isMember():Boolean {
       var game:Object = Main.Game;
       return game.world.myAvatar.isUpgraded();

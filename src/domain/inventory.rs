@@ -44,6 +44,13 @@ impl ItemQuery {
         }
     }
 
+    pub(crate) fn picks(&self, item_id: Option<i32>, name: &str) -> bool {
+        match self {
+            ItemQuery::Name(wanted) => same_name(wanted, name),
+            ItemQuery::ItemId { item_id: wanted } => item_id == Some(*wanted),
+        }
+    }
+
     pub(crate) fn same(&self, other: &ItemQuery) -> bool {
         match (self, other) {
             (ItemQuery::Name(a), ItemQuery::Name(b)) => same_name(a, b),
@@ -191,10 +198,7 @@ impl Item {
     }
 
     pub(crate) fn matches(&self, query: &ItemQuery) -> bool {
-        match query {
-            ItemQuery::Name(name) => same_name(&self.name, name),
-            ItemQuery::ItemId { item_id } => self.item_id == *item_id,
-        }
+        query.picks(Some(self.item_id), &self.name)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -431,8 +435,18 @@ pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, C
 
 #[derive(Deserialize)]
 pub(crate) struct AddItemsPacket {
-    #[serde(default, deserialize_with = "wire::values")]
+    #[serde(default, deserialize_with = "added_items")]
     pub(crate) items: Vec<AddedItem>,
+}
+
+fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedItem>, D::Error> {
+    Ok(wire::keyed::<_, AddedItem>(input)?
+        .into_iter()
+        .map(|(key, mut item)| {
+            item.key_id = key.trim().parse().ok();
+            item
+        })
+        .collect())
 }
 
 impl Packet for AddItemsPacket {
@@ -450,6 +464,8 @@ pub(crate) struct AddedItem {
     pub(crate) quantity: Option<i32>,
     #[serde(rename = "bTemp", default, deserialize_with = "wire::flag")]
     pub(crate) temp: bool,
+    #[serde(skip)]
+    pub(crate) key_id: Option<i32>,
 }
 
 #[derive(Deserialize)]

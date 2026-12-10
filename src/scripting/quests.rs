@@ -55,6 +55,14 @@ pub(crate) enum Request {
     Abandon {
         quest_id: i32,
     },
+    History {
+        quest_id: i32,
+        silent: Option<bool>,
+    },
+    FakeComplete {
+        quest_id: i32,
+        silent: Option<bool>,
+    },
 }
 
 impl Request {
@@ -100,6 +108,12 @@ pub(super) async fn serve(
             )
             .await?
         ),
+        Request::History { quest_id, silent } => {
+            json!(quests::history(loader, quest_id, silent.unwrap_or(false)).await?)
+        }
+        Request::FakeComplete { quest_id, silent } => {
+            json!(quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?)
+        }
         request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Get { quest_id } => json!(quests::quest(loader, quest_id)?),
         Request::Accepted => json!(quests::accepted(loader)?),
@@ -174,6 +188,20 @@ mod tests {
                 json!(false),
             ),
             (Request::Abandon { quest_id: 1 }, json!(false)),
+            (
+                Request::History {
+                    quest_id: 1,
+                    silent: None,
+                },
+                json!(null),
+            ),
+            (
+                Request::FakeComplete {
+                    quest_id: 1,
+                    silent: None,
+                },
+                json!(false),
+            ),
         ] {
             assert_eq!(
                 serve(&loader, |wants| events.subscribe(wants), request.clone()).await,

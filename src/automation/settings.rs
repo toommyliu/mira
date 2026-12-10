@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use tokio::sync::watch;
 
 use super::{auto_attack, auto_relogin, boosts, drops, game_settings, quests, scripts, spammer};
@@ -19,6 +21,7 @@ pub(crate) struct Automation {
     spammer: watch::Sender<spammer::Settings>,
     spammer_status: watch::Sender<spammer::Status>,
     scripts: watch::Sender<scripts::Settings>,
+    script_run: watch::Sender<Option<Instant>>,
 }
 
 impl Automation {
@@ -137,7 +140,19 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut scripts::Settings),
     ) -> scripts::Settings {
-        update(&self.scripts, change)
+        update(&self.scripts, |settings| {
+            change(settings);
+            *settings = settings.normalized();
+        })
+    }
+
+    pub(crate) fn watch_script_run(&self) -> watch::Receiver<Option<Instant>> {
+        self.script_run.subscribe()
+    }
+
+    pub(crate) fn set_script_run(&self, started: Option<Instant>) {
+        self.script_run
+            .send_if_modified(|current| std::mem::replace(current, started) != started);
     }
 
     pub(crate) fn capturing(&self) -> bool {
@@ -222,14 +237,14 @@ impl Automation {
     }
 
     pub(crate) fn set_frame_rate(&self, fps: u32) -> Option<u32> {
-        if self.frame_rate_held() {
+        if self.minimal_rendering() {
             return self.frame_rate();
         }
         Some(self.request_frame_rate(fps))
     }
 
-    pub(crate) fn frame_rate_held(&self) -> bool {
-        self.game.borrow().rendering.minimal() || self.presentation.borrow().headless
+    pub(crate) fn minimal_rendering(&self) -> bool {
+        self.game.borrow().rendering.minimal()
     }
 
     pub(crate) fn request_frame_rate(&self, fps: u32) -> u32 {
@@ -254,10 +269,6 @@ impl Automation {
 
     pub(crate) fn set_unfocused(&self, unfocused: bool) {
         update(&self.presentation, |state| state.unfocused_tab = unfocused);
-    }
-
-    pub(crate) fn set_headless(&self, headless: bool) {
-        update(&self.presentation, |state| state.headless = headless);
     }
 
     pub(crate) fn set_occluded(&self, occluded: bool) {

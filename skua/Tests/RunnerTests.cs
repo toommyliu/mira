@@ -204,6 +204,154 @@ public class RunnerTests
     }
 
     [Fact]
+    public void A_stop_handler_that_sleeps_runs_to_the_end()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Stopper.cs"), """
+                public class Stopper
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        bot.Events.ScriptStopping += _ =>
+                        {
+                            var slept = System.Diagnostics.Stopwatch.StartNew();
+                            bot.Sleep(100);
+                            bot.Log($"Slept {slept.ElapsedMilliseconds >= 90}");
+                            return true;
+                        };
+                        bot.Stop();
+                        bot.Sleep(5000);
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Stopper.cs");
+            var game = new Offline();
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Stopper.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.Contains(("info", "Slept True"), game.Logs);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_thread_from_the_run_cannot_sleep_while_stop_handlers_run()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Stopper.cs"), """
+                public class Stopper
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        var stopping = new TaskCompletionSource();
+                        var worker = Task.Run(async () =>
+                        {
+                            await stopping.Task;
+                            try
+                            {
+                                bot.Sleep(25);
+                                bot.Log("Sleep returned");
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                bot.Log("Sleep cancelled");
+                            }
+                            try
+                            {
+                                await bot.SleepAsync(25);
+                                bot.Log("SleepAsync returned");
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                bot.Log("SleepAsync cancelled");
+                            }
+                        });
+                        bot.Events.ScriptStopping += _ =>
+                        {
+                            stopping.SetResult();
+                            worker.Wait();
+                            return true;
+                        };
+                        bot.Stop();
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Stopper.cs");
+            var game = new Offline();
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Stopper.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.Equal(["Sleep cancelled", "SleepAsync cancelled"], game.Logs.Select(log => log.Text));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_sleep_after_the_stop_handlers_end_is_cancelled()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Stopper.cs"), """
+                public class Stopper
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        bot.Events.ScriptStopping += _ =>
+                        {
+                            Task.Run(() =>
+                            {
+                                Thread.Sleep(200);
+                                try
+                                {
+                                    bot.Sleep(5000);
+                                    bot.Log("Late sleep returned");
+                                }
+                                catch (Exception error)
+                                {
+                                    bot.Log($"Late sleep threw {error.GetType().Name}");
+                                }
+                            });
+                            return true;
+                        };
+                        bot.Stop();
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Stopper.cs");
+            var game = new Offline();
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Stopper.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.True(SpinWait.SpinUntil(() => !game.Logs.IsEmpty, 3000));
+            Assert.Equal(["Late sleep threw OperationCanceledException"], game.Logs.Select(log => log.Text));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void A_game_error_while_a_run_stops_its_skills_is_a_warning_not_a_crash()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-run-");

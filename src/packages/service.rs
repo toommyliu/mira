@@ -7,7 +7,7 @@ use std::{
 use super::{
     Kind, Manifest, PackagePath,
     archive::{self, Limits},
-    github::{GitHub, GitHubError, Head, Locator},
+    github::{Auth, GitHub, GitHubError, Head, Locator},
     skua,
     store::{Edits, Receipt, Staged, Store, StoreError},
 };
@@ -310,16 +310,17 @@ fn has_scripts(dir: &Path) -> bool {
 fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
     match error {
         GitHubError::NotFound | GitHubError::NoBranch | GitHubError::NoFolder => {
-            if github.has_token() {
-                format!(
+            match github.auth() {
+                Auth::Anonymous => format!(
+                    "Couldn't find {label}. If it's private, add a GitHub token in Settings."
+                ),
+                Auth::Token => format!(
                     "Couldn't find {label}. Check the link, and that your GitHub token can see it."
-                )
-            } else {
-                format!("Couldn't find {label}. If it's private, add a GitHub token in Settings.")
+                ),
+                Auth::Rejected => format!(
+                    "Couldn't find {label}. Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
+                ),
             }
-        }
-        GitHubError::Unauthorized => {
-            "Your GitHub token expired or was revoked. Update it in Settings.".into()
         }
         GitHubError::RateLimited { retry_at } => {
             let wait = retry_at
@@ -327,7 +328,14 @@ fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
                 .unwrap_or_default();
             let minutes = wait.as_secs().div_ceil(60).max(1);
             let unit = if minutes == 1 { "minute" } else { "minutes" };
-            format!("GitHub's rate limit was reached. Try again in {minutes} {unit}.")
+            match github.auth() {
+                Auth::Rejected => format!(
+                    "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in {minutes} {unit}."
+                ),
+                Auth::Anonymous | Auth::Token => {
+                    format!("GitHub's rate limit was reached. Try again in {minutes} {unit}.")
+                }
+            }
         }
         GitHubError::Network(message) => {
             let mut message = message;
@@ -612,6 +620,28 @@ mod tests {
             install(&world.github(Some("t")), &world.store, &missing).await,
             Err(Failure::Other(
                 "Couldn't find o/private. Check the link, and that your GitHub token can see it."
+                    .into()
+            ))
+        );
+        world.fake.reject("revoked");
+        assert_eq!(
+            install(&world.github(Some("revoked")), &world.store, &missing).await,
+            Err(Failure::Other(
+                "Couldn't find o/private. Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
+                    .into()
+            ))
+        );
+        world.fake.route(
+            "/repos/o/limited",
+            Reply::status(403)
+                .header("x-ratelimit-remaining", "0")
+                .header("x-ratelimit-reset", "0"),
+        );
+        let limited = Locator::parse("github.com/o/limited", "").unwrap();
+        assert_eq!(
+            install(&world.github(Some("revoked")), &world.store, &limited).await,
+            Err(Failure::Other(
+                "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in 1 minute."
                     .into()
             ))
         );

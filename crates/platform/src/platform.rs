@@ -99,6 +99,12 @@ impl Platform for MiraPlatform {
     fn button_layout(&self) -> Option<WindowButtonLayout> {
         self.mac.button_layout()
     }
+    fn text_scale_factor(&self) -> f32 {
+        self.mac.text_scale_factor()
+    }
+    fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+        self.mac.on_text_scale_factor_change(callback)
+    }
     fn open_url(&self, url: &str) {
         self.mac.open_url(url)
     }
@@ -182,6 +188,9 @@ impl Platform for MiraPlatform {
     fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
         self.mac.on_validate_app_menu_command(callback)
     }
+    fn debug_state(&self) -> serde_json::Value {
+        self.mac.debug_state()
+    }
     fn thermal_state(&self) -> ThermalState {
         self.mac.thermal_state()
     }
@@ -203,7 +212,7 @@ impl Platform for MiraPlatform {
     fn show_system_notification(&self, notification: SystemNotification) {
         self.mac.show_system_notification(notification)
     }
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         self.mac.dismiss_system_notification(tag)
     }
     fn on_system_notification_response(

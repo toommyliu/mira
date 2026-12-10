@@ -61,7 +61,7 @@ package mira.game {
     // Mirrors the refusals in the client's World.sendBankFromInvRequest, without its message boxes.
     [BridgeExport]
     public static function deposit(selector:Object):Boolean {
-      var item:Object = Inventory.find(selector);
+      var item:Object = Inventory.find(selector) || House.find(selector);
       if (!item || !canStore(item) || (item.bCoins == 0 && isFull())) {
         return false;
       }

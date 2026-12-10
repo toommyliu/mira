@@ -8,6 +8,7 @@ package mira.generated
   import mira.game.DropList;
   import mira.game.House;
   import mira.game.Inventory;
+  import mira.game.Items;
   import mira.game.Outfits;
   import mira.game.Player;
   import mira.game.Players;
@@ -95,10 +96,13 @@ package mira.generated
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
       external.externalize("inventory.wear", Inventory.wear);
+      external.externalize("items.held", Items.held);
+      external.externalize("items.locate", Items.locate);
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
       external.externalize("outfits.getAll", Outfits.getAll);
       external.externalize("outfits.wear", Outfits.wear);
+      external.externalize("player.getAcs", Player.getAcs);
       external.externalize("player.getAuras", Player.getAuras);
       external.externalize("player.getCell", Player.getCell);
       external.externalize("player.getCharId", Player.getCharId);
@@ -137,6 +141,7 @@ package mira.generated
       external.externalize("quests.get", Quests.get);
       external.externalize("quests.getAccepted", Quests.getAccepted);
       external.externalize("quests.getDropNames", Quests.getDropNames);
+      external.externalize("quests.getHistory", Quests.getHistory);
       external.externalize("quests.getLoaded", Quests.getLoaded);
       external.externalize("quests.getMaxTurnIns", Quests.getMaxTurnIns);
       external.externalize("quests.getPresence", Quests.getPresence);

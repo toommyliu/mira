@@ -92,10 +92,7 @@ impl State {
     }
 
     fn rings_for(&self, dropped: &DroppedItem, quest_items: &[String]) -> bool {
-        let matches = |query: &ItemQuery| match query {
-            ItemQuery::Name(name) => same_name(name, &dropped.name),
-            ItemQuery::ItemId { item_id } => dropped.item_id == Some(*item_id),
-        };
+        let matches = |query: &ItemQuery| query.picks(dropped.item_id, &dropped.name);
         let shown = self.items.iter().any(matches)
             || quest_items
                 .iter()

@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    arrive,
+    arrive, has_avatar,
     inventory::{ItemCount, Row, item_count, list, reply, row, rows},
     wait_for_action, wait_until_ready,
 };
@@ -43,6 +43,13 @@ pub(crate) struct QuestReward {
     pub(super) drop_chance: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct History {
+    completed: bool,
+    on_cooldown: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Quest {
@@ -50,6 +57,8 @@ pub(crate) struct Quest {
     pub(super) name: String,
     pub(super) cadence: Cadence,
     pub(super) once: bool,
+    slot: Option<i32>,
+    value: Option<i32>,
     pub(super) requirements: Vec<ItemCount>,
     pub(super) rewards: Vec<QuestReward>,
 }
@@ -100,6 +109,8 @@ fn quest_from(value: Value) -> Option<Quest> {
             _ => Cadence::None,
         },
         once: quest.flag("once"),
+        slot: quest.integer("slot"),
+        value: quest.integer("value"),
         requirements,
         rewards,
     })
@@ -149,11 +160,39 @@ pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<(Quest, QuestSta
     }))
 }
 
-pub(crate) async fn fake_complete(loader: &impl Loader, quest_id: i32) -> Result<bool, CallError> {
-    if !load(loader, quest_id, true).await? {
+pub(crate) async fn fake_complete(
+    loader: &impl Loader,
+    quest_id: i32,
+    silent: bool,
+) -> Result<bool, CallError> {
+    if !load(loader, quest_id, silent).await? {
         return Ok(false);
     }
     bridge::quests::fake_complete(loader, quest_id)
+}
+
+fn read_history(loader: &impl Loader, quest_id: i32) -> Result<Option<History>, CallError> {
+    let history = row(bridge::quests::get_history(loader, quest_id)?);
+    Ok(history.map(|history| History {
+        completed: history.flag("completed"),
+        on_cooldown: history.flag("onCooldown"),
+    }))
+}
+
+pub(crate) async fn history(
+    loader: &impl Loader,
+    quest_id: i32,
+    silent: bool,
+) -> Result<Option<History>, CallError> {
+    if has_avatar(loader)?
+        && let Some(history) = read_history(loader, quest_id)?
+    {
+        return Ok(Some(history));
+    }
+    if !load(loader, quest_id, silent).await? {
+        return Ok(None);
+    }
+    read_history(loader, quest_id)
 }
 
 fn id_list(quest_ids: &[i32]) -> Value {
@@ -362,6 +401,8 @@ mod tests {
         }
     }
 
+    const DONE_BEFORE: i32 = 7;
+
     struct Log {
         loaded: Vec<i32>,
         in_progress: Vec<i32>,
@@ -396,7 +437,13 @@ mod tests {
                 "auth.isLoggedIn"
                 | "world.isLoaded"
                 | "player.isLoaded"
+                | "player.hasAvatar"
                 | "world.isActionAvailable" => Value::Bool(true),
+                "quests.getHistory" if log.loaded.contains(&id) => object(&[
+                    ("completed", Value::Bool(id == DONE_BEFORE)),
+                    ("onCooldown", Value::Bool(false)),
+                ]),
+                "quests.getHistory" => Value::Null,
                 "quests.get" if log.loaded.contains(&id) => quest_row(id),
                 "quests.get" => Value::Null,
                 "quests.getPresence" => {
@@ -455,6 +502,8 @@ mod tests {
             ("name", text("Power UP!")),
             ("cadence", text("daily")),
             ("once", Value::Bool(false)),
+            ("slot", Value::Number(75.0)),
+            ("value", Value::Number(8.0)),
             (
                 "requirements",
                 Value::List(vec![object(&[
@@ -488,6 +537,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(quest_from(quest).unwrap()).unwrap(),
             json!({ "id": 6552, "name": "Power UP!", "cadence": "daily", "once": false,
+                    "slot": 75, "value": 8,
                     "requirements": [{ "itemId": 45277, "name": "Arcane Energy", "quantity": 6 }],
                     "rewards": [
                         { "itemId": 45230, "name": "Shadowscythe Templar", "quantity": 1,
@@ -495,6 +545,25 @@ mod tests {
                         { "itemId": 9, "name": "Gem", "quantity": 2,
                           "maxStack": 300, "kind": "random", "dropChance": 25.0 }
                     ] })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn history_reads_a_loaded_quest_in_two_game_calls_and_loads_a_missing_one() {
+        let (loader, _, log) = quest_log(vec![DONE_BEFORE], Vec::new(), Vec::new());
+        let done = history(&loader, DONE_BEFORE, false).await.unwrap().unwrap();
+        assert_eq!((done.completed, done.on_cooldown), (true, false));
+        assert_eq!(loader.total_calls(), 2);
+        assert!(log.borrow().sent.is_empty());
+
+        let fresh = history(&loader, 8, true).await.unwrap().unwrap();
+        assert!(!fresh.completed);
+        assert_eq!(
+            log.borrow().sent,
+            [(
+                "quests.load",
+                vec![Value::String("8".into()), Value::Bool(true)]
+            )]
         );
     }
 

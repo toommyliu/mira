@@ -233,7 +233,9 @@ pub struct Theme {
     pub accent: Hsla,
     pub accent_foreground: Hsla,
     pub destructive: Hsla,
+    pub destructive_wash: Hsla,
     pub warning: Hsla,
+    pub warning_wash: Hsla,
     pub border: Hsla,
     pub input: Hsla,
     pub ring: Hsla,
@@ -324,20 +326,30 @@ impl Theme {
             accent: secondary,
             accent_foreground: secondary_foreground,
             destructive: if dark {
-                gpui::rgb(0xfa423e).into()
+                oklch(0.72, 0.165, 22.0, 1.0)
             } else {
                 gpui::rgb(0xba2623).into()
             },
-            warning: if dark {
-                oklch(0.828, 0.189, 84.429, 1.0)
+            destructive_wash: if dark {
+                oklch(0.62, 0.24, 24.0, 1.0)
             } else {
-                oklch(0.555, 0.163, 48.998, 1.0)
+                oklch(0.63, 0.23, 26.0, 1.0)
+            },
+            warning: if dark {
+                oklch(0.80, 0.135, 78.0, 1.0)
+            } else {
+                oklch(0.52, 0.115, 75.0, 1.0)
+            },
+            warning_wash: if dark {
+                oklch(0.66, 0.16, 60.0, 1.0)
+            } else {
+                oklch(0.80, 0.165, 82.0, 1.0)
             },
             border,
             input: if dark {
                 gray(1.0).opacity(0.15)
             } else {
-                border
+                gray(0.87)
             },
             ring,
             frame: pair(0.966, 0.18),
@@ -480,7 +492,10 @@ impl Theme {
                 self.ring = color;
                 self.sidebar_ring = color;
             }
-            ColorToken::Destructive => self.destructive = color,
+            ColorToken::Destructive => {
+                self.destructive = color;
+                self.destructive_wash = color;
+            }
         }
     }
 
@@ -505,19 +520,23 @@ impl Theme {
         }
     }
     pub fn destructive_fill(&self) -> Hsla {
-        self.destructive
-            .opacity(if self.dark_mode { 0.2 } else { 0.1 })
+        self.destructive_wash
+            .opacity(if self.dark_mode { 0.22 } else { 0.12 })
+    }
+    pub fn destructive_fill_hover(&self) -> Hsla {
+        self.destructive_wash
+            .opacity(if self.dark_mode { 0.28 } else { 0.16 })
     }
     pub fn warning_fill(&self) -> Hsla {
-        self.warning.opacity(if self.dark_mode { 0.2 } else { 0.1 })
+        self.warning_wash
+            .opacity(if self.dark_mode { 0.2 } else { 0.16 })
     }
     pub fn warning_row(&self) -> Hsla {
-        self.warning
-            .opacity(if self.dark_mode { 0.07 } else { 0.06 })
+        self.warning_wash.opacity(0.1)
     }
     pub fn destructive_row(&self) -> Hsla {
-        self.destructive
-            .opacity(if self.dark_mode { 0.09 } else { 0.06 })
+        self.destructive_wash
+            .opacity(if self.dark_mode { 0.1 } else { 0.07 })
     }
     pub fn invalid_halo(&self) -> Hsla {
         self.destructive
@@ -569,12 +588,18 @@ impl Theme {
             .border_1()
             .border_color(self.surface_edge())
     }
+    pub fn scrim(&self) -> Hsla {
+        gpui::black().opacity(if self.dark_mode { 0.6 } else { 0.4 })
+    }
+    fn shadow_ink(&self) -> Hsla {
+        gpui::black().opacity(if self.dark_mode { 0.4 } else { 0.1 })
+    }
     pub fn popup_shadow(&self) -> Vec<BoxShadow> {
-        let black = gpui::black().opacity(0.1);
+        let black = self.shadow_ink();
         vec![shadow(black, 4.0, 6.0, -1.0), shadow(black, 2.0, 4.0, -2.0)]
     }
     pub fn large_shadow(&self) -> Vec<BoxShadow> {
-        let black = gpui::black().opacity(0.1);
+        let black = self.shadow_ink();
         vec![
             shadow(black, 10.0, 15.0, -3.0),
             shadow(black, 4.0, 6.0, -4.0),
@@ -614,16 +639,21 @@ pub fn oklch(l: f32, c: f32, h: f32, alpha: f32) -> Hsla {
     .into()
 }
 
-pub fn is_dark(color: Hsla) -> bool {
+fn linear(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn luminance(color: Hsla) -> f32 {
     let rgb = color.to_rgb();
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b) <= 0.179
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+pub fn is_dark(color: Hsla) -> bool {
+    luminance(color) <= 0.179
 }
 
 pub fn to_hex(color: Hsla) -> SharedString {
@@ -686,13 +716,6 @@ pub fn tabular() -> gpui::FontFeatures {
 
 fn polar(color: Hsla) -> (f32, f32, f32) {
     let rgb = color.to_rgb();
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
     let (r, g, b) = (linear(rgb.r), linear(rgb.g), linear(rgb.b));
     let l = (0.41222146 * r + 0.53633255 * g + 0.051445995 * b).cbrt();
     let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
@@ -786,6 +809,76 @@ mod tests {
         assert_eq!(theme.border, preset.border);
         let muted = lightness(theme.muted_foreground);
         assert!(lightness(navy) < muted && muted < lightness(theme.foreground));
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn status_ink_stays_readable_on_its_own_fills() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for surface in [theme.background, theme.card, theme.popover, theme.frame] {
+                for (ink, fill) in [
+                    (theme.destructive, theme.destructive_row()),
+                    (theme.destructive, theme.destructive_fill()),
+                    (theme.destructive, theme.destructive_fill_hover()),
+                    (theme.warning, theme.warning_row()),
+                    (theme.warning, theme.warning_fill()),
+                ] {
+                    let ratio = contrast(ink, surface.blend(fill));
+                    assert!(
+                        ratio >= 4.5,
+                        "{} on {} over {} is {ratio:.2}:1",
+                        to_hex(ink),
+                        to_hex(surface.blend(fill)),
+                        to_hex(surface),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_warning_never_reads_as_a_failure() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let hue = |color| polar(color).2;
+            assert!((hue(theme.warning) - hue(theme.destructive)).abs() >= 45.0);
+            let rows = [theme.warning_row(), theme.destructive_row()]
+                .map(|fill| hue(theme.background.blend(fill)));
+            assert!((rows[0] - rows[1]).abs() >= 45.0, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn an_input_edge_shows_more_than_a_divider() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for surface in [theme.background, theme.card, theme.popover, theme.frame] {
+                let edge = |line: Hsla| contrast(surface.blend(line), surface);
+                assert!(edge(theme.input) > edge(theme.border));
+            }
+        }
+    }
+
+    #[test]
+    fn a_scrim_leaves_the_window_under_it_legible() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let under = |color: Hsla| color.blend(theme.scrim());
+            let ratio = contrast(under(theme.foreground), under(theme.background));
+            assert!(ratio >= 2.5, "text under the scrim is {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn a_shadow_shows_on_the_page_under_it() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let page = theme.background;
+            for shadow in theme.popup_shadow().into_iter().chain(theme.large_shadow()) {
+                let step = lightness(page) - lightness(page.blend(shadow.color));
+                assert!(step >= 0.03, "a shadow darkens the page by {step:.3}");
+            }
+        }
     }
 
     #[test]

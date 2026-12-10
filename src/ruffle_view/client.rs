@@ -1,3 +1,4 @@
+use futures::FutureExt as _;
 use mira_ui::StyledExt as _;
 use std::{
     collections::HashMap,
@@ -76,6 +77,8 @@ const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
 const TAB_LINE_GAP: Pixels = px(2.0);
 const TABS_DIALOG_WIDTH: Pixels = px(620.0);
+const LIVE_RESIZE_BUDGET: Duration = Duration::from_millis(33);
+const LAYOUT_RESIZE_BUDGET: Duration = Duration::from_millis(100);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -107,9 +110,9 @@ pub struct Client {
     sessions: Vec<Session>,
     active: usize,
     layout: Layout,
-    layout_change: Option<LayoutChange>,
-    present_players: bool,
+    layout_change: Option<Layout>,
     sidebar: Sidebar,
+    sidebar_change: Option<Sidebar>,
     numbered: usize,
     focus: FocusHandle,
     tab_scroll: ScrollHandle,
@@ -170,10 +173,7 @@ struct Session {
 
 impl Session {
     fn title(&self, cx: &App) -> SharedString {
-        let view = self.view.read(cx);
-        view.account_name()
-            .or_else(|| view.character())
-            .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
+        self.view.read(cx).title()
     }
 }
 
@@ -558,11 +558,6 @@ pub(crate) enum Layout {
     Grid,
 }
 
-enum LayoutChange {
-    Preparing { _frame: Task<()> },
-    Ready(Layout),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sidebar {
     Hidden,
@@ -615,9 +610,12 @@ struct Shared {
     pace: Pace,
 }
 
+type Opening = futures::future::Shared<Task<Option<WindowHandle<Client>>>>;
+
 struct Game {
     shared: Shared,
     windows: Vec<GameWindow>,
+    opening: Vec<(Home, Opening)>,
     finished: HashMap<(AccountId, PathBuf), Instant>,
 }
 
@@ -642,6 +640,7 @@ pub(crate) fn init(
             pace: Pace::default(),
         },
         windows: Vec::new(),
+        opening: Vec::new(),
         finished: HashMap::new(),
     });
     cx.on_window_closed(|cx, closed| {
@@ -755,21 +754,22 @@ pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option
         .copied()
 }
 
-pub(crate) fn open_launch_window(cx: &mut App) {
+pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     if !cx.windows().is_empty() {
-        return;
+        return Task::ready(true);
     }
     let Some(game) = cx.try_global::<Game>() else {
-        return;
+        return Task::ready(false);
     };
+    let (accounts, device) = (game.shared.accounts.clone(), game.shared.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
-            if let Err(error) = open(Home::Shared, true, cx) {
-                tracing::error!(%error, "couldn't open Mira");
-            }
+            let opening = open(Home::Shared, true, cx);
+            cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
-            super::open_manager(game.shared.accounts.clone(), game.shared.device.clone(), cx);
+            let opening = super::open_manager(accounts, device, cx);
+            cx.spawn(async move |_| opening.await.is_some())
         }
     }
 }
@@ -778,11 +778,15 @@ pub(super) fn frontmost(cx: &App) -> Option<Entity<Client>> {
     live(cx).next().map(|(_, client)| client)
 }
 
-pub(crate) fn current(cx: &mut App) -> anyhow::Result<WindowHandle<Client>> {
+pub(crate) fn show(cx: &mut App) {
     let frontmost = live(cx).next().map(|(game, _)| game.handle);
     match frontmost {
-        Some(handle) => Ok(handle),
-        None => open(Home::Shared, true, cx),
+        Some(handle) => {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+        None => open(Home::Shared, true, cx).detach(),
     }
 }
 
@@ -817,19 +821,38 @@ fn activated(window: gpui::WindowId, cx: &mut App) {
     }
 }
 
+pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
+    live(cx)
+        .find(|(game, _)| &game.home == home)
+        .map(|(game, _)| game.handle)
+}
+
 pub(crate) fn open(
     home: Home,
     blank_tab: bool,
     cx: &mut App,
-) -> anyhow::Result<WindowHandle<Client>> {
-    if let Some((game, _)) = live(cx).find(|(game, _)| game.home == home) {
-        return Ok(game.handle);
+) -> Task<Option<WindowHandle<Client>>> {
+    if let Some(handle) = home_window(&home, cx) {
+        return Task::ready(Some(handle));
     }
-    let shared = cx
-        .try_global::<Game>()
-        .ok_or_else(|| anyhow::anyhow!("The client isn't set up"))?
-        .shared
-        .clone();
+    let Some(game) = cx.try_global::<Game>() else {
+        tracing::error!("couldn't open the client: it isn't set up");
+        return Task::ready(None);
+    };
+    let opening = match game.opening.iter().find(|(pending, _)| *pending == home) {
+        Some((_, opening)) => opening.clone(),
+        None => {
+            let opening = open_new(home.clone(), blank_tab, game.shared.clone(), cx);
+            cx.global_mut::<Game>()
+                .opening
+                .push((home, opening.clone()));
+            opening
+        }
+    };
+    cx.spawn(async move |_| opening.await)
+}
+
+fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Opening {
     let chrome = cx.theme().layout.chrome;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -847,22 +870,39 @@ pub(crate) fn open(
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    let window = cx.open_window(options, |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
         window.focus(&view.read(cx).focus_handle(cx), cx);
         view
-    })?;
-    let client = window.entity(cx)?.downgrade();
-    cx.global_mut::<Game>().windows.insert(
-        0,
-        GameWindow {
-            home,
-            handle: window,
-            client,
-        },
-    );
-    Ok(window)
+    });
+    cx.spawn(async move |cx| {
+        let window = window.await;
+        cx.update(|cx| {
+            cx.global_mut::<Game>()
+                .opening
+                .retain(|(pending, _)| *pending != home);
+            let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
+            match opened {
+                Ok((handle, client)) => {
+                    cx.global_mut::<Game>().windows.insert(
+                        0,
+                        GameWindow {
+                            home,
+                            handle,
+                            client,
+                        },
+                    );
+                    Some(handle)
+                }
+                Err(error) => {
+                    tracing::error!(%error, "couldn't open the client");
+                    None
+                }
+            }
+        })
+    })
+    .shared()
 }
 
 impl Client {
@@ -897,12 +937,12 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
-                present_players: false,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
                     Sidebar::Hidden
                 },
+                sidebar_change: None,
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
@@ -968,8 +1008,8 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
-                present_players: false,
                 sidebar: Sidebar::Hidden,
+                sidebar_change: None,
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
@@ -1017,7 +1057,7 @@ impl Client {
         let inset = bar_inset(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
             view.bar_inset = inset;
-            view.layout(player, window)
+            view.seed_layout(player, window);
         });
         let player = view.read(cx).session.inbox();
         self.numbered += 1;
@@ -1725,11 +1765,7 @@ impl Client {
     }
 
     fn requested_layout(&self) -> Layout {
-        match self.layout_change {
-            Some(LayoutChange::Preparing { .. }) => Layout::Single,
-            Some(LayoutChange::Ready(layout)) => layout,
-            None => self.layout,
-        }
+        self.layout_change.unwrap_or(self.layout)
     }
 
     pub(crate) fn set_layout(
@@ -1746,92 +1782,39 @@ impl Client {
             self.show(window, cx);
             return;
         }
-        if let Some(frame) = self.expansion_frame(layout, window, cx) {
-            self.expand_after_frame(frame, window, cx);
-        } else {
-            self.queue_layout_frame(layout, window, cx);
-        }
+        self.layout_change = Some(layout);
+        self.queue_view_presentation(window, cx);
     }
 
-    fn expansion_frame(
-        &self,
-        layout: Layout,
-        window: &Window,
-        cx: &mut App,
-    ) -> Option<async_channel::Receiver<()>> {
-        if layout != Layout::Single {
-            return None;
-        }
-        let session = self.sessions.get(self.active)?;
-        let area = self.single_area(window, cx);
-        session.view.update(cx, |view, _| {
-            view.prepare_expansion(area, window.scale_factor())
-        })
-    }
-
-    fn queue_layout_frame(&mut self, layout: Layout, window: &Window, cx: &Context<Self>) {
-        self.layout_change = Some(LayoutChange::Ready(layout));
+    fn queue_view_presentation(&mut self, window: &Window, cx: &Context<Self>) {
         super::native::present_next_frame_with_players(window);
         let client = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = client.update(cx, |client, cx| {
-                let Some(LayoutChange::Ready(layout)) = client.layout_change else {
+                if client.layout_change.is_none() && client.sidebar_change.is_none() {
                     return;
-                };
+                }
                 if !super::native::presents_with_players(window) {
-                    client.queue_layout_frame(layout, window, cx);
+                    client.queue_view_presentation(window, cx);
                     return;
                 }
-                if let Some(frame) = client.expansion_frame(layout, window, cx) {
-                    client.expand_after_frame(frame, window, cx);
-                    return;
+                if let Some(sidebar) = client.sidebar_change.take() {
+                    client.sidebar = sidebar;
                 }
-                client.layout_change = None;
-                client.layout = layout;
-                client.show(window, cx);
+                if let Some(layout) = client.layout_change.take() {
+                    client.layout = layout;
+                    client.show(window, cx);
+                } else {
+                    cx.notify();
+                }
             });
         });
-    }
-
-    fn expand_after_frame(
-        &mut self,
-        frame: async_channel::Receiver<()>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let presented = frame.recv().await.is_ok();
-            let _ = cx.update(|window, cx| {
-                this.update(cx, |client, cx| {
-                    client.layout_change = None;
-                    if !presented {
-                        let retry = client.sessions.get(client.active).is_some_and(|session| {
-                            session.view.update(cx, |view, _| {
-                                let retry = view.expansion.is_none()
-                                    || !view.drawn()
-                                    || view.error.is_some();
-                                view.end_expansion();
-                                retry
-                            })
-                        });
-                        if !retry {
-                            cx.notify();
-                            return;
-                        }
-                    }
-                    client.queue_layout_frame(Layout::Single, window, cx);
-                })
-            });
-        });
-        self.layout_change = Some(LayoutChange::Preparing { _frame: task });
-        cx.notify();
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let requested = self.requested_layout();
         self.layout_change = None;
         let tiled = self.layout == Layout::Grid;
-        self.present_players = true;
         for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
             if tiled || active {
@@ -1843,6 +1826,7 @@ impl Client {
         }
         if !self.sessions.is_empty() {
             reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
+            super::native::present_next_frame_with_players(window);
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -1851,16 +1835,57 @@ impl Client {
         }
     }
 
-    // All player elements have measured their destination in this GPUI frame.
-    fn present_native_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.present_players) {
-            super::native::apply_layout(|| {
-                for session in &self.sessions {
-                    session
-                        .view
-                        .update(cx, |view, _| view.present_layout(window));
+    fn present_native_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut waiting = Vec::new();
+        for session in &self.sessions {
+            if let Some(waiter) = session
+                .view
+                .update(cx, |view, cx| view.prepare_native_frame(window, cx))
+            {
+                waiting.push((session.view.clone(), waiter));
+            }
+        }
+        if !waiting.is_empty() {
+            let budget = if super::native::in_live_resize(window) {
+                LIVE_RESIZE_BUDGET
+            } else {
+                LAYOUT_RESIZE_BUDGET
+            };
+            let deadline = Instant::now() + budget;
+            for (view, waiter) in waiting {
+                if let Some(prepared) = waiter.wait_until(deadline) {
+                    view.update(cx, |view, cx| view.accept_prepared(prepared, window, cx));
+                } else {
+                    view.update(cx, |view, cx| view.ensure_frame_wake(window, cx));
                 }
+            }
+        }
+        let needs_apply = self
+            .sessions
+            .iter()
+            .any(|session| session.view.read(cx).needs_native_apply());
+        if needs_apply {
+            let flush = !super::native::presents_with_players(window);
+            let commits: Vec<_> = super::native::apply_layout(flush, || {
+                self.sessions
+                    .iter()
+                    .filter_map(|session| {
+                        session
+                            .view
+                            .update(cx, |view, _| view.apply_native_layout())
+                    })
+                    .collect()
             });
+            if !commits.is_empty() {
+                // Defer hold release to the next main-queue turn so AppKit's enclosing
+                // displayLayer: transaction commits before async player renders resume.
+                cx.spawn(async move |_, _| {
+                    for commit in commits {
+                        commit.finish();
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -1872,13 +1897,24 @@ impl Client {
     }
 
     fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.sidebar = match self.sidebar {
+        let current = self.sidebar_change.unwrap_or(self.sidebar);
+        let next = match current {
             Sidebar::Hidden => Sidebar::Full,
             Sidebar::Full => Sidebar::Hidden,
         };
-        settings::set_sidebar(self.sidebar == Sidebar::Full, cx);
-        super::native::present_next_frame_with_players(window);
-        cx.notify();
+        settings::set_sidebar(next == Sidebar::Full, cx);
+        if self.sessions.is_empty() || super::native::presents_with_players(window) {
+            self.sidebar_change = None;
+            self.sidebar = next;
+            cx.notify();
+            return;
+        }
+        if next == self.sidebar {
+            self.sidebar_change = None;
+            return;
+        }
+        self.sidebar_change = Some(next);
+        self.queue_view_presentation(window, cx);
     }
 
     fn move_session(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -2434,7 +2470,7 @@ fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
     Voice { mark, state, about }
 }
 
-fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
+pub(super) fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
     let voice = voice(theme, glance, unseen);
     h_flex()
         .flex_none()
@@ -2633,7 +2669,7 @@ impl Client {
         );
         let sidebar = shown.then(|| self.sidebar(glances, cx));
         div()
-            .when(self.present_players, |root| {
+            .when(!self.sessions.is_empty(), |root| {
                 let client = cx.weak_entity();
                 root.on_children_prepainted(move |_, window, cx| {
                     let _ =
@@ -2783,7 +2819,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cmd_w_closes_an_empty_client_and_preserves_finished_scripts(cx: &mut gpui::TestAppContext) {
+    async fn cmd_w_closes_an_empty_client_and_preserves_finished_scripts(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let folder = std::env::temp_dir().join(format!("mira-finished-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -2801,6 +2839,7 @@ mod tests {
         let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         window
             .update(cx, |client, _, cx| {
@@ -2815,7 +2854,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(cx: &mut gpui::TestAppContext) {
+    async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let folder = std::env::temp_dir().join(format!("mira-tab-menu-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -2834,6 +2875,7 @@ mod tests {
         });
         let window = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, _| window.refresh());
@@ -2858,7 +2900,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
+    async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
         use crate::ruffle_view::{
             LoadScript, OpenEnvironment, OpenLoaderGrabber, OpenPackets, OpenScripts, init_tools,
         };
@@ -2890,6 +2932,7 @@ mod tests {
         }
         let client = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
         cx.run_until_parked();
@@ -3202,7 +3245,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_wraps_the_facts_its_row_has_no_room_for() {
+    fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
         let folder = crate::storyboard::scratch("client-customize-tabs-wrapped");
         let crowded = |status: TabLine| {
             TabFact::ALL
@@ -3424,6 +3467,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "black stands in for the game beside the sidebar"
+    )]
     fn rows_in_a_sidebar(
         theme: &Theme,
         rows: Vec<SessionTab>,
@@ -3993,6 +4040,10 @@ mod tests {
     struct CollapsedBar(Entity<Client>, Option<Unsettled>);
 
     impl Render for CollapsedBar {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "black stands in for the game under the bar"
+        )]
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let unsettled = self.1;
             let (inset, start) = self.0.update(cx, |client, cx| {
@@ -4253,131 +4304,6 @@ mod tests {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
         assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
-    }
-
-    #[gpui::test]
-    fn toggling_back_to_grid_cancels_a_pending_expansion(cx: &mut gpui::TestAppContext) {
-        let (client, cx) = client_window(cx);
-        let (presented, frame) = async_channel::bounded(1);
-        cx.update(|window, cx| {
-            client.update(cx, |client, cx| {
-                client.set_layout(Layout::Grid, window, cx);
-            });
-            window.simulate_next_frame(cx);
-            client.update(cx, |client, cx| {
-                client.expand_after_frame(frame, window, cx);
-            });
-        });
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
-        let _ = presented.try_send(());
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        assert!(
-            client.read_with(cx, |client, _| client.layout == Layout::Grid
-                && client.requested_layout() == Layout::Grid)
-        );
-    }
-
-    #[gpui::test]
-    fn a_lost_frame_acknowledgment_keeps_the_grid_visible(cx: &mut gpui::TestAppContext) {
-        let (client, cx) = client_window(cx);
-        let (presented, frame) = async_channel::bounded(1);
-        cx.update(|window, cx| {
-            client.update(cx, |client, cx| client.set_layout(Layout::Grid, window, cx));
-            window.simulate_next_frame(cx);
-            client.update(cx, |client, cx| {
-                client.expand_after_frame(frame, window, cx)
-            });
-        });
-        drop(presented);
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
-    }
-
-    #[test]
-    fn grid_stays_on_screen_until_the_enlarged_frame_is_presented() {
-        struct Tiles(Entity<Client>);
-
-        impl Render for Tiles {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "each tile needs a color the test can tell apart"
-            )]
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let grid = self.0.read(cx).layout == Layout::Grid;
-                let tile = |label, color| {
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .bg(gpui::rgb(color))
-                        .text_color(gpui::white())
-                        .child(label)
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .child(tile("A", 0x284563))
-                            .when(grid, |row| row.child(tile("B", 0x4b5662))),
-                    )
-                    .when(grid, |root| {
-                        root.child(
-                            h_flex()
-                                .flex_1()
-                                .child(tile("C", 0x58685b))
-                                .child(tile("D", 0x665646)),
-                        )
-                    })
-            }
-        }
-
-        let recording = mira_ui::record(
-            "grid-to-single",
-            size(px(320.), px(184.)),
-            Duration::from_millis(250),
-            |_, cx| {
-                cx.new(|cx| {
-                    let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
-                    client.update(cx, |this, _| this.layout = Layout::Grid);
-                    cx.observe(&client, |_, _, cx| cx.notify()).detach();
-                    Tiles(client)
-                })
-            },
-            |cx, owner| {
-                cx.update_window(owner, |root, window, cx| {
-                    let client = root.downcast::<Tiles>().unwrap().read(cx).0.clone();
-                    let (presented, frame) = async_channel::bounded(1);
-                    client.update(cx, |this, cx| this.expand_after_frame(frame, window, cx));
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(100))
-                            .await;
-                        presented.send(()).await.ok();
-                    })
-                    .detach();
-                })
-                .unwrap();
-            },
-        );
-        let changes: Vec<_> = recording.frames.iter().filter(|f| f.changed > 0).collect();
-        assert_eq!(
-            changes.len(),
-            1,
-            "the entire grid gives way to one sharp frame"
-        );
-        assert!(
-            recording.settled_at() >= Duration::from_millis(100),
-            "the tile expanded before the full-size frame arrived at 100 ms"
-        );
     }
 
     #[test]

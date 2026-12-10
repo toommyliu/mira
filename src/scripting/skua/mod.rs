@@ -27,7 +27,9 @@ use super::{
     limits::Clock,
     runtime::{Command, Launch, Level, Link, Log, Outcome},
 };
-use crate::bridge::{self, CallError, EXPORTS, Event as LoaderEvent, Loader, Subscription};
+use crate::bridge::{
+    self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
+};
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const NO_DOTNET: &str = "Skua scripts need .NET 10 or later. Install it from dot.net.";
@@ -230,7 +232,7 @@ fn asked(mut request: Json) -> Result<calls::Request, serde_json::Error> {
 pub(super) fn serve(
     loader: &impl Loader,
     loaded: bool,
-    subscribe: impl FnOnce(Box<dyn Fn(&LoaderEvent) -> bool>) -> Subscription,
+    subscribe: impl FnOnce(Box<dyn Fn(&LoaderEvent) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
 ) -> Reply {

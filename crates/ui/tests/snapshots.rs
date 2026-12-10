@@ -275,6 +275,37 @@ fn hovered_switch_has_no_edge_line() {
     }
 }
 
+#[test]
+fn a_disabled_primary_button_is_no_louder_than_a_secondary_one() {
+    let loudness = |name: &str, button: fn() -> Button| {
+        let seen = std::cell::RefCell::new(Vec::new());
+        mira_ui::snapshot_with(
+            name,
+            size(px(160.0), px(64.0)),
+            move |window, cx| Scene::open(move |_, _| button().into_any_element(), window, cx),
+            |cx, owner| {
+                let image = cx.capture_screenshot(owner).unwrap();
+                let scale = image.width() / 160;
+                let gray = |x, y| i32::from(image.get_pixel(x * scale, y * scale)[0]);
+                seen.borrow_mut().push((gray(22, 30) - gray(4, 4)).abs());
+            },
+        );
+        seen.into_inner()
+    };
+    let disabled = loudness("button-disabled-primary", || {
+        Button::new("install", "Install")
+            .variant(Variant::Primary)
+            .disabled(true)
+    });
+    let secondary = loudness("button-secondary", || Button::new("cancel", "Cancel"));
+    for (disabled, secondary) in disabled.into_iter().zip(secondary) {
+        assert!(
+            0 < disabled && disabled <= secondary,
+            "{disabled} vs {secondary}"
+        );
+    }
+}
+
 fn click(cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle, x: f32, y: f32) {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
 

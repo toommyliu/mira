@@ -360,20 +360,20 @@ impl RenderOnce for Button {
                 theme.input,
             )
         } else {
-            match self.variant {
-                Variant::Primary => (
+            match (self.variant, self.disabled) {
+                (Variant::Primary, false) => (
                     theme.primary,
                     theme.primary.opacity(0.8),
                     theme.primary_foreground,
                     clear,
                 ),
-                Variant::Secondary => (
+                (Variant::Primary, true) | (Variant::Secondary, _) => (
                     theme.secondary,
                     crate::theme::perceptual_mix(theme.secondary, theme.foreground, 0.05),
                     theme.secondary_foreground,
                     clear,
                 ),
-                Variant::Outline => (
+                (Variant::Outline, _) => (
                     if lit {
                         theme.muted
                     } else {
@@ -383,23 +383,21 @@ impl RenderOnce for Button {
                     theme.foreground,
                     theme.border,
                 ),
-                Variant::Ghost => (
+                (Variant::Ghost, _) => (
                     if lit { theme.muted } else { clear },
                     theme.ghost_hover(),
                     theme.foreground,
                     clear,
                 ),
-                Variant::Inset => (
+                (Variant::Inset, _) => (
                     clear,
                     theme.foreground.opacity(0.08),
                     theme.muted_foreground,
                     clear,
                 ),
-                Variant::Danger => (
+                (Variant::Danger, _) => (
                     theme.destructive_fill(),
-                    theme
-                        .destructive
-                        .opacity(if theme.dark_mode { 0.3 } else { 0.2 }),
+                    theme.destructive_fill_hover(),
                     theme.destructive,
                     clear,
                 ),
@@ -410,12 +408,10 @@ impl RenderOnce for Button {
         } else {
             (bg, hover)
         };
-        let radius = if self.swatch {
-            self.size.height(theme.layout)
-        } else if self.size == Size::XSmall {
-            theme.radius.small
-        } else {
-            theme.radius.control
+        let radius = match self.style.corner_radii.top_left {
+            Some(radius) => radius.to_pixels(window.rem_size()),
+            None if self.size == Size::XSmall => theme.radius.small,
+            None => theme.radius.control,
         };
         let destructive = self.variant == Variant::Danger;
         let focus_border = if destructive {

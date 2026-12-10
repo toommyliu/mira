@@ -53,6 +53,9 @@ const bank = <A>(op: string, args: object = {}): Effect.Effect<A> =>
 const house = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "house", op, ...args });
 
+const items = <A>(op: string, args: object = {}): Effect.Effect<A> =>
+  call<A>({ domain: "items", op, ...args });
+
 const quests = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "quests", op, ...args });
 
@@ -159,7 +162,7 @@ export type AutoReloginSettings = {
 /** Set up automatic login after a disconnect. */
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with out-of-range values clamped. */
+  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
@@ -210,6 +213,7 @@ export const Player = {
   isAlive: () => player<boolean>("alive"),
   getLevel: () => player<number>("level"),
   getGold: () => player<number>("gold"),
+  getAcs: () => player<number>("acs"),
   getClassName: () => player<string | null>("className"),
   getUserId: () => player<number>("userId"),
   getCharId: () => player<number>("charId"),
@@ -408,6 +412,20 @@ export type HuntOptions = {
   readonly preferMostMatches?: boolean;
 };
 
+export type FarmOptions = KillOptions &
+  (
+    | {
+        readonly stayInCell?: false;
+        /** Picks the cell with the most live matches. Ties go to your own cell. */
+        readonly preferMostMatches?: boolean;
+      }
+    | {
+        /** Fights only in the cell you start in, returning to it after you respawn. */
+        readonly stayInCell: true;
+        readonly preferMostMatches?: never;
+      }
+  );
+
 /** Look up players in your room. */
 export const Players = {
   getAll: () => players<readonly RoomPlayer[]>("all"),
@@ -417,6 +435,7 @@ export const Players = {
 /** Fight monsters and automate skill use. */
 export const Combat = {
   getTarget: () => combat<Target | null>("target"),
+  /** Whether you target a live enemy. In PvP that is a player on another team or a monster hostile to yours. */
   hasTarget: () => combat<boolean>("hasTarget"),
   attack: (query: MonsterQuery) => combat<boolean>("attack", { query }),
   useSkill: (skill: Skill, options: SkillOptions = {}) =>
@@ -444,9 +463,52 @@ export const Combat = {
    */
   hunt: (query: MonsterQuery, options: HuntOptions = {}) =>
     combat<Monster | null>("hunt", { query, ...options }),
+  /** Kills matching monsters until you hold the item. Returns `false` if it stops short. */
+  farm: (
+    monster: MonsterQuery,
+    item: ItemAmount,
+    { skillInterval, profile, ...options }: FarmOptions = {},
+  ) => {
+    const { query, quantity } = itemAmount(item);
+    return Effect.map(
+      combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">("farm", {
+        monster,
+        item: query,
+        quantity,
+        ...options,
+        skillIntervalMs: millis(skillInterval),
+        profile: typeof profile === "object" ? wireProfile(profile) : profile,
+      }),
+      (outcome) => {
+        if (outcome === "gone") {
+          const prey = typeof monster === "string" ? monster : `Monster #${monster.monMapId}`;
+          console.warn(`No ${prey} left ${options.stayInCell ? "in this cell" : "on this map"}.`);
+        } else if (outcome === "noRoom") {
+          console.warn(`${itemName(query)} couldn't be picked up. Check that there's room for it.`);
+        } else if (outcome === "capped") {
+          console.warn(`${itemName(query)} doesn't stack to ${quantity}.`);
+        }
+        return outcome === "held";
+      },
+    );
+  },
 };
 
+const itemAmount = (item: ItemAmount): { query: ItemQuery; quantity: number } =>
+  typeof item === "string"
+    ? { query: item, quantity: 1 }
+    : "itemId" in item
+      ? { query: { itemId: item.itemId }, quantity: item.quantity ?? 1 }
+      : { query: item.name, quantity: item.quantity ?? 1 };
+
+const itemName = (query: ItemQuery) => (typeof query === "string" ? query : `Item ${query.itemId}`);
+
 export type ItemQuery = string | { readonly itemId: number };
+/** A bare name means one. */
+export type ItemAmount =
+  | string
+  | { readonly itemId: number; readonly quantity?: number }
+  | { readonly name: string; readonly quantity?: number };
 export type InventoryPool = "bag" | "misc";
 export type ItemPool = InventoryPool | "class" | "house";
 export type Enhancement = {
@@ -669,6 +731,23 @@ export const House = {
   getAvailableSlots: () => house<number>("availableSlots"),
 };
 
+/** Items you own anywhere: temporary items, inventory, house inventory and bank. */
+export const Items = {
+  /** Whether you own at least `quantity` anywhere. Moves nothing. */
+  contains: (query: ItemQuery, quantity?: number) =>
+    items<boolean>("contains", { query, quantity }),
+  /** Whether you own at least `quantity`, withdrawing the stack first if it's in the bank. */
+  ensure: (query: ItemQuery, quantity?: number) =>
+    Effect.map(items<"held" | "missing" | "stuck">("ensure", { query, quantity }), (outcome) => {
+      if (outcome === "stuck") {
+        console.warn(
+          `${itemName(query)} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
+        );
+      }
+      return outcome === "held";
+    }),
+};
+
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";
 export type ItemCount = {
   readonly itemId: number;
@@ -688,6 +767,8 @@ export type Quest = {
   readonly name: string;
   readonly cadence: QuestCadence;
   readonly once: boolean;
+  readonly slot: number | null;
+  readonly value: number | null;
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
@@ -706,6 +787,11 @@ export type QuestConfig = {
   /** Registered quests' requirements count as registered drops. */
   readonly acceptRequirements: boolean;
 };
+
+type QuestHistory = { readonly completed: boolean; readonly onCooldown: boolean };
+
+const questHistory = (questId: number, options: QuestLoadOptions) =>
+  quests<QuestHistory | null>("history", { questId, ...options });
 
 /** Manage quests and automate turn-ins. */
 export const Quests = {
@@ -730,6 +816,15 @@ export const Quests = {
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
+  /** Always false for a quest with no `slot`. */
+  hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
+    Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
+  /** True when a daily, weekly or monthly quest is done for now. */
+  isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
+    Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
+  /** Marks the quest done in this client only. False for a quest with no `slot`. */
+  fakeComplete: (questId: number, options: QuestLoadOptions = {}) =>
+    quests<boolean>("fakeComplete", { questId, ...options }),
   /**
    * Accepts each quest whenever it's available and completes it with as many turn-ins as the items
    * allow. Registering a quest again replaces its `rewardItemId`; a quest with `choice` rewards
@@ -892,7 +987,7 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 /** Read and change client settings. */
 export const Settings = {
   get: () => settings<GameSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with out-of-range values clamped. */
+  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
   update: (patch: SettingsPatch) => settings<GameSettings>("update", patch),
 };
 
@@ -979,6 +1074,16 @@ export type Rooms =
       readonly room: number | null;
     };
 
+/** `"relogin"` logs out and back in before restarting, or only restarts when Mira hasn't seen the login. */
+export type WatchdogAction = "restart" | "relogin";
+
+export type WatchdogRule = {
+  /** `null` while the rule is off. */
+  readonly action: WatchdogAction | null;
+  /** 1 to 1,440, rounded to whole minutes. */
+  readonly minutes: number;
+};
+
 /** The options in the Scripts window, saved for the logged-in character. */
 export type ScriptOptions = {
   /** Best effort attempt to start or stop the script at your house. */
@@ -986,6 +1091,17 @@ export type ScriptOptions = {
   /** Restart the script when the same account reconnects. */
   readonly restartAfterReconnect: boolean;
   readonly rooms: Rooms;
+  /** Acts when the script has no kills, drops, quests or map changes for this long. */
+  readonly stalled: WatchdogRule;
+  /** Acts once the script has run this long. */
+  readonly every: WatchdogRule;
+};
+
+/** Leave out a field, or a field of a rule, to keep it as stored. */
+export type ScriptOptionsPatch = {
+  readonly [K in keyof ScriptOptions]?: ScriptOptions[K] extends WatchdogRule
+    ? Partial<WatchdogRule>
+    : ScriptOptions[K];
 };
 
 /** Read inputs and control the current script run. */
@@ -993,7 +1109,7 @@ export const Script = {
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
     /** Changes only the given fields and returns the options as stored. */
-    update: (patch: Partial<ScriptOptions>) => scriptOptions<ScriptOptions>("update", patch),
+    update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
   },
   /** Waits until the user dismisses it. Interrupting the effect closes the dialog. */
   alert: (message: string, { title }: DialogOptions = {}) =>

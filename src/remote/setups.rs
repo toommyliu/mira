@@ -1,4 +1,4 @@
-use gpui::{App, AppContext as _, SharedString};
+use gpui::{App, AppContext as _, SharedString, Task};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -61,11 +61,14 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     let read = cx.background_spawn(async move { Accounts::open(path) });
     cx.spawn(async move |cx| {
         let accounts = read.await;
-        cx.update(|cx| {
-            if !reply.is_closed() {
-                let _ = reply.send(commit(command, accounts, cx));
-            }
-        });
+        if reply.is_closed() {
+            return;
+        }
+        let done = match cx.update(|cx| commit(command, accounts, cx)) {
+            Ok(started) => started.await.then_some(()).ok_or(Refusal::Window),
+            Err(refusal) => Err(refusal),
+        };
+        let _ = reply.send(done);
     })
     .detach();
 }
@@ -74,7 +77,7 @@ fn commit(
     command: Command,
     accounts: Result<Accounts, String>,
     cx: &mut App,
-) -> Result<(), Refusal> {
+) -> Result<Task<bool>, Refusal> {
     if !super::devices(cx).is_some_and(|devices| devices.holds(&command.device, now())) {
         return Err(Refusal::Revoked);
     }
@@ -86,7 +89,7 @@ fn commit(
     let (mode, conflicts) = match command.order {
         Order::Stop => {
             ruffle_view::stop_saved_setup(setup, cx);
-            return Ok(());
+            return Ok(Task::ready(true));
         }
         Order::Start { mode, conflicts } => (mode, conflicts),
     };
@@ -95,18 +98,15 @@ fn commit(
         Mode::Fresh => SetupStart::Fresh,
     };
     let replace = conflicts.map(|conflicts| conflicts == Conflicts::Replace);
-    match ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, cx) {
-        Ok(None) => Ok(()),
-        Ok(Some(error)) => {
-            tracing::error!(%error, "couldn't open a game window for a setup");
-            Err(Refusal::Window)
-        }
-        Err(Unstartable::NoScript) => Err(Refusal::NoScript),
-        Err(Unstartable::Conflicts(accounts)) => Err(Refusal::Conflicts(
-            accounts.into_iter().map(|account| account.name).collect(),
-        )),
-        Err(Unstartable::InputsUnreadable) => Err(Refusal::Inputs),
-    }
+    ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, cx).map_err(
+        |unstartable| match unstartable {
+            Unstartable::NoScript => Refusal::NoScript,
+            Unstartable::Conflicts(accounts) => {
+                Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())
+            }
+            Unstartable::InputsUnreadable => Refusal::Inputs,
+        },
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

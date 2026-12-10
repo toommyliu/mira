@@ -63,6 +63,10 @@ fn move_focus(backwards: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "smoothing is measured on pure white and pure black text"
+    )]
     fn font_smoothing_thickens_light_text_most_and_off_draws_every_color_alike() {
         use gpui::PlatformTextSystem as _;
         let platform = std::sync::Arc::new(mira_platform::AppleTextSystem::new());

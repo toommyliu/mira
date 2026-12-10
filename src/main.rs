@@ -29,6 +29,7 @@ mod settings;
 mod setups;
 mod shared_objects;
 mod shortcuts;
+mod single_window;
 #[cfg(any(test, feature = "storyboard"))]
 mod storyboard;
 mod updates;
@@ -55,7 +56,7 @@ fn main() -> anyhow::Result<()> {
     let types = data.join("types");
     let installed_packages = files.join("packages");
     let app = mira_platform::application();
-    app.on_reopen(ruffle_view::open_launch_window);
+    app.on_reopen(|cx| ruffle_view::open_launch_window(cx).detach());
     app.with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
@@ -129,19 +130,16 @@ fn main() -> anyhow::Result<()> {
                     let accounts = data.join("accounts.json");
                     remote::init(data.clone(), scripts.clone(), accounts.clone(), cx);
                     ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
-                    ruffle_view::open_launch_window(cx);
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                        return;
-                    }
+                    let launched = ruffle_view::open_launch_window(cx);
+                    cx.spawn(async move |cx| {
+                        if !launched.await {
+                            cx.update(|cx| cx.quit());
+                        }
+                    })
+                    .detach();
                     ruffle_view::init_tools(scripts, types, cx);
                     cx.on_action(|_: &ruffle_view::OpenClient, cx| {
-                        cx.defer(|cx| match ruffle_view::current_client(cx) {
-                            Ok(window) => {
-                                let _ = window.update(cx, |_, window, _| window.activate_window());
-                            }
-                            Err(error) => tracing::error!(%error, "couldn't open the client"),
-                        });
+                        cx.defer(ruffle_view::show_client);
                     });
                     cx.on_action(|_: &ruffle_view::OpenCombatProfiles, cx| {
                         cx.defer(|cx| ruffle_view::open_combat_profiles(None, cx));
@@ -149,7 +147,7 @@ fn main() -> anyhow::Result<()> {
                     cx.on_action(move |_: &ruffle_view::OpenManager, cx| {
                         let (accounts, device) = (accounts.clone(), device.clone());
                         cx.defer(move |cx| {
-                            ruffle_view::open_manager(accounts, device, cx);
+                            ruffle_view::open_manager(accounts, device, cx).detach();
                         });
                     });
                     cx.activate(true);

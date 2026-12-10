@@ -31,6 +31,7 @@ pub(crate) enum Request {
     MaxMp,
     Level,
     Gold,
+    Acs,
     State,
     Alive,
     Position,
@@ -92,6 +93,7 @@ impl Request {
             | Request::MaxMp
             | Request::Level
             | Request::Gold
+            | Request::Acs
             | Request::UserId
             | Request::CharId => json!(0),
             Request::Map
@@ -218,6 +220,7 @@ pub(super) async fn serve(
         Request::MaxMp => json!(player::get_max_mp(loader)?),
         Request::Level => json!(player::get_level(loader)?),
         Request::Gold => json!(player::get_gold(loader)?),
+        Request::Acs => json!(player::get_acs(loader)?),
         Request::State => json!(domain::player::state(loader)?),
         Request::Alive => json!(domain::player::alive(loader)?),
         Request::Position => {
@@ -406,6 +409,7 @@ mod tests {
         for (request, expected) in [
             (Request::Ready, json!(false)),
             (Request::Hp, json!(0)),
+            (Request::Acs, json!(0)),
             (Request::Map, json!(null)),
             (Request::State, json!(null)),
             (Request::Factions, json!([])),
@@ -474,6 +478,7 @@ mod tests {
                 }
                 "flash.isNull" => Value::Bool(false),
                 "player.getState" => Value::Number(2.0),
+                "player.getAcs" => Value::Number(1250.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
                 "player.getFactions" => Value::List(vec![
                     object(&[
@@ -500,6 +505,7 @@ mod tests {
         });
         assert_eq!(ask(&loader, Request::State).await, Ok(json!("combat")));
         assert_eq!(loader.total_calls(), 2);
+        assert_eq!(ask(&loader, Request::Acs).await, Ok(json!(1250)));
         assert_eq!(
             ask(&loader, Request::Position).await,
             Ok(json!({ "x": 10.5, "y": 20.0 }))

@@ -137,7 +137,7 @@ mod tests {
             .with_ui(Ui::new(arboard::Clipboard::new().unwrap(), outputs, false))
             .build();
         let mut player = player.lock().unwrap();
-        let mut sent = || match requests.try_recv() {
+        let sent = || match requests.try_recv() {
             Ok(Output::FullScreen(full)) => Some(full),
             Ok(_) => panic!("unexpected player output"),
             Err(_) => None,

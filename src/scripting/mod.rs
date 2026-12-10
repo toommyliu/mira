@@ -15,6 +15,7 @@ mod house;
 mod http;
 mod inputs;
 mod inventory;
+mod items;
 mod limits;
 mod loop_taunt;
 mod modules;

@@ -39,6 +39,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
 use crate::{
@@ -49,23 +50,29 @@ use crate::{
     },
     characters::{self, Options},
     ruffle::{
-        Msg, Output, Runtime,
+        FrameWaiter, Msg, Output, PreparedDrawable, Runtime,
         context_menu::MenuSelection,
         extras,
         view::{Edit, StageFit, ViewEvent, Viewport},
     },
 };
+use account_card::Glance;
 use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
     Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, Theme,
-    components::Empty,
-    primitives::{Button, Spinner, button::Variant, text_field},
+    ActiveTheme as _, StyledExt as _, Theme, h_flex,
+    primitives::{
+        Button, Spinner,
+        button::{self, Variant},
+        text_field,
+    },
+    v_flex,
 };
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
@@ -75,8 +82,8 @@ pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, S
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
-    bind_keys, clients, current as current_client, drag_area, init as init_client, log_in,
-    open_launch_window, open_tabs, refocus_root_when_lost, tabs, window_bar,
+    bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window, open_tabs,
+    refocus_root_when_lost, show as show_client, tabs, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{
@@ -146,19 +153,31 @@ enum TabRequest {
 
 impl gpui::EventEmitter<TabRequest> for RuffleView {}
 
+enum SyncFrame {
+    Idle,
+    Pending {
+        viewport: Viewport,
+        waiter: Rc<FrameWaiter>,
+        wake: Option<gpui::Task<()>>,
+    },
+    Ready(PreparedDrawable),
+}
+
 pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
     error: Option<String>,
-    null_renderer: bool,
     loading: Loading,
     tiled: bool,
     selected: bool,
     stats: Option<crate::ruffle::stats::Report>,
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
-    layout_pending: bool,
-    expansion: Option<(Viewport, async_channel::Receiver<()>)>,
+    game_size: Size<Pixels>,
+    desired: Option<(Bounds<Pixels>, f32, Viewport)>,
+    sync_frame: SyncFrame,
+    was_minimal: bool,
+    covering_minimal: bool,
     stage: Option<StageFit>,
     native: NativeView,
     focus: FocusHandle,
@@ -208,7 +227,6 @@ impl RuffleView {
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
-        automation.set_headless(preferences.null_renderer);
         let session = Runtime::spawn(
             native.surface(),
             preferences,
@@ -234,7 +252,7 @@ impl RuffleView {
             inbox.post(Msg::View(ViewEvent::Visible(visible)));
         });
         let relogin_changes = automation.watch_auto_relogin();
-        let game_changes = automation.watch_game_settings();
+        let mut game_changes = automation.watch_game_settings();
         let frame_rate_changes = automation.watch_frame_rate();
         let quest_changes = automation.watch_quests();
         let drop_changes = automation.watch_drops();
@@ -245,7 +263,20 @@ impl RuffleView {
             notify_on_change(drop_changes, cx);
             notify_on_change(boost_changes, cx);
             notify_on_change(relogin_changes, cx);
-            notify_on_change(game_changes, cx);
+            cx.spawn(async move |this, cx| {
+                while game_changes.changed().await.is_ok() {
+                    if this
+                        .update(cx, |this: &mut Self, cx| {
+                            this.sync_minimal_state();
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
             notify_on_change(frame_rate_changes, cx);
             cx.spawn(async move |this, cx| {
                 while script_option_changes.changed().await.is_ok() {
@@ -336,15 +367,22 @@ impl RuffleView {
                             continue;
                         }
                         Output::Loading(_) | Output::Loaded => {
+                            let loaded = matches!(output, Output::Loaded);
                             let loading = match output {
                                 Output::Loading(percent) => Loading::Percent(percent),
                                 _ => Loading::Done,
                             };
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.loading = loading;
-                                    this.changed(cx);
+                            if cx
+                                .update(|window, cx| {
+                                    if loaded {
+                                        native::present_next_frame_with_players(window);
+                                    }
+                                    this.update(cx, |this: &mut Self, cx| {
+                                        this.loading = loading;
+                                        this.changed(cx);
+                                    })
                                 })
+                                .and_then(|updated| updated)
                                 .is_err()
                             {
                                 break;
@@ -401,6 +439,15 @@ impl RuffleView {
                             }
                             continue;
                         }
+                        Output::Watchdog(fired) => {
+                            if this
+                                .update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         Output::Cursor(cursor) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
@@ -427,11 +474,15 @@ impl RuffleView {
                             continue;
                         }
                         Output::Stage(stage) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.stage = stage;
-                                    cx.notify();
+                            if cx
+                                .update(|window, cx| {
+                                    native::present_next_frame_with_players(window);
+                                    this.update(cx, |this: &mut Self, cx| {
+                                        this.stage = stage;
+                                        cx.notify();
+                                    })
                                 })
+                                .and_then(|updated| updated)
                                 .is_err()
                             {
                                 break;
@@ -535,15 +586,17 @@ impl RuffleView {
                 session,
                 span,
                 error: None,
-                null_renderer: preferences.null_renderer,
                 loading: Loading::Started,
                 tiled: false,
                 selected: false,
                 stats: None,
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
-                layout_pending: false,
-                expansion: None,
+                game_size: Size::default(),
+                desired: None,
+                sync_frame: SyncFrame::Idle,
+                was_minimal: false,
+                covering_minimal: false,
                 stage: None,
                 native,
                 focus,
@@ -579,24 +632,13 @@ impl RuffleView {
     }
 
     fn present(&mut self, tiled: bool, active: bool, window: &Window, cx: &mut Context<Self>) {
-        self.end_expansion();
-        self.layout_pending = true;
         self.tiled = tiled;
         self.selected = active;
+        if !(self.tiled || self.selected) {
+            self.sync_frame = SyncFrame::Idle;
+        }
         self.throttle(window);
         cx.notify();
-    }
-
-    fn present_layout(&mut self, window: &Window) {
-        self.layout_pending = false;
-        let shown = self.selected || self.tiled;
-        if shown {
-            self.native
-                .set_frame(self.player_bounds, window.scale_factor());
-        } else if std::mem::take(&mut self.hovered) {
-            self.session.send(ViewEvent::MouseLeave);
-        }
-        self.native.set_shown(shown);
     }
 
     fn throttle(&self, window: &Window) {
@@ -611,61 +653,202 @@ impl RuffleView {
         ));
     }
 
-    fn single_viewport(&self, area: Bounds<Pixels>, scale: f32) -> Option<Viewport> {
-        input::viewport(input::stage_bounds(area, self.stage, scale), scale)
+    fn minimal(&self) -> bool {
+        self.automation.minimal_rendering()
     }
 
-    fn prepare_expansion(
+    fn can_sync_frame(&self) -> bool {
+        !self.minimal() && matches!(self.loading, Loading::Done) && self.error.is_none()
+    }
+
+    fn sync_minimal_state(&mut self) {
+        let minimal = self.minimal();
+        if minimal != self.was_minimal {
+            self.was_minimal = minimal;
+            if minimal {
+                self.covering_minimal = true;
+                self.sync_frame = SyncFrame::Idle;
+                self.native.invalidate_presented();
+            }
+        }
+        if self.error.is_some() || (!minimal && !matches!(self.loading, Loading::Done)) {
+            self.covering_minimal = false;
+            if self.error.is_some() {
+                self.sync_frame = SyncFrame::Idle;
+            }
+        }
+    }
+
+    fn pointer_ready(&self) -> bool {
+        !matches!(self.sync_frame, SyncFrame::Pending { .. }) && !self.covering_minimal
+    }
+
+    fn is_synced(&self, viewport: Viewport) -> bool {
+        let has_ready =
+            matches!(&self.sync_frame, SyncFrame::Ready(frame) if frame.matches(viewport));
+        has_ready
+            || !self.can_sync_frame()
+            || (!self.covering_minimal && self.native.presented() == Some(viewport))
+    }
+
+    fn prepare_native_frame(
         &mut self,
-        area: Bounds<Pixels>,
-        scale: f32,
-    ) -> Option<async_channel::Receiver<()>> {
-        let tile = input::viewport(self.player_bounds, scale)?;
-        let target = self.single_viewport(area, scale)?;
-        if self
-            .expansion
-            .as_ref()
-            .is_some_and(|(ready, _)| *ready == target)
-            || (target == tile && self.expansion.is_none())
-            || self.error.is_some()
-            || !self.drawn()
-            || !matches!(self.loading, Loading::Done)
-        {
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<FrameWaiter>> {
+        if !(self.selected || self.tiled) {
+            self.sync_frame = SyncFrame::Idle;
             return None;
         }
-        let frame = self.session.prepare_frame(target.displayed_in(tile));
-        self.expansion = Some((target, frame.clone()));
-        Some(frame)
+        let (_, _, viewport) = self.desired?;
+        if !self.can_sync_frame() {
+            self.sync_frame = SyncFrame::Idle;
+            self.session.resize(viewport);
+            return None;
+        }
+        if matches!(&self.sync_frame, SyncFrame::Ready(frame) if frame.matches(viewport)) {
+            return None;
+        }
+        if !self.covering_minimal && self.native.presented() == Some(viewport) {
+            self.sync_frame = SyncFrame::Idle;
+            self.session.resize(viewport);
+            return None;
+        }
+        if let SyncFrame::Pending {
+            viewport: pending,
+            waiter,
+            ..
+        } = &self.sync_frame
+            && *pending == viewport
+        {
+            if let Some(prepared) = waiter.try_take() {
+                self.accept_prepared(prepared, window, cx);
+            }
+            return None;
+        }
+        self.sync_frame = SyncFrame::Idle;
+        self.native.begin_sync();
+        let waiter = Rc::new(self.session.prepare_frame(viewport));
+        self.sync_frame = SyncFrame::Pending {
+            viewport,
+            waiter: Rc::clone(&waiter),
+            wake: None,
+        };
+        Some(waiter)
     }
 
-    fn end_expansion(&mut self) {
-        if let Some((_, frame)) = self.expansion.take() {
-            frame.close();
+    fn accept_prepared(
+        &mut self,
+        prepared: PreparedDrawable,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_frame = SyncFrame::Ready(prepared);
+        if self.covering_minimal {
+            self.covering_minimal = false;
+            let view = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                native::present_next_frame_with_players(window);
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
         }
     }
 
-    fn minimal(&self) -> bool {
-        self.online() && self.automation.game_settings().rendering.minimal()
+    fn ensure_frame_wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SyncFrame::Pending { waiter, wake, .. } = &mut self.sync_frame else {
+            return;
+        };
+        if wake.is_some() {
+            return;
+        }
+        let rx = waiter.wake_receiver();
+        *wake = Some(cx.spawn_in(window, async move |this, cx| {
+            if rx.recv().await.is_ok() {
+                let _ = cx.update(|window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if let SyncFrame::Pending { waiter, .. } = &this.sync_frame
+                            && let Some(prepared) = waiter.try_take()
+                        {
+                            this.accept_prepared(prepared, window, cx);
+                        }
+                        native::present_next_frame_with_players(window);
+                        cx.notify();
+                    });
+                });
+            }
+        }));
     }
 
-    fn drawn(&self) -> bool {
-        !self.null_renderer && !self.minimal()
+    fn native_target(&self) -> (Option<(Bounds<Pixels>, f32)>, bool) {
+        if !(self.selected || self.tiled) {
+            return (None, false);
+        }
+        let Some((bounds, scale, viewport)) = self.desired else {
+            return (None, false);
+        };
+        if self.is_synced(viewport) {
+            (Some((bounds, scale)), true)
+        } else {
+            (None, false)
+        }
+    }
+
+    fn pending_commit_release(&self) -> Option<native::LayerCommit> {
+        if !(self.selected || self.tiled) {
+            return self
+                .native
+                .needs_commit(None)
+                .then(|| self.native.commit_release(None));
+        }
+        let (_, _, viewport) = self.desired?;
+        if self.is_synced(viewport) && self.native.needs_commit(Some(viewport)) {
+            return Some(self.native.commit_release(Some(viewport)));
+        }
+        None
+    }
+
+    fn needs_native_apply(&self) -> bool {
+        let (bounds, shown) = self.native_target();
+        let has_ready = shown && matches!(self.sync_frame, SyncFrame::Ready(_));
+        (!shown && self.hovered)
+            || self.native.needs_apply(bounds, shown, has_ready)
+            || self.pending_commit_release().is_some()
+    }
+
+    fn apply_native_layout(&mut self) -> Option<native::LayerCommit> {
+        let (bounds, shown) = self.native_target();
+        let release = self.pending_commit_release();
+        if !shown && std::mem::take(&mut self.hovered) {
+            self.session.send(ViewEvent::MouseLeave);
+        }
+        let prepared = if shown {
+            match std::mem::replace(&mut self.sync_frame, SyncFrame::Idle) {
+                SyncFrame::Ready(frame) => Some(frame),
+                other => {
+                    self.sync_frame = other;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.native.apply(bounds, shown, prepared);
+        release
+    }
+
+    fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
+        self.layout(area, window);
+        if let Some((_, _, viewport)) = self.desired {
+            self.session.resize(viewport);
+        }
     }
 
     fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
         let scale = window.scale_factor();
         let bounds = input::stage_bounds(area, self.stage, scale);
+        self.game_size = area.size;
         self.player_bounds = bounds;
-        if !self.layout_pending {
-            self.native.set_frame(bounds, scale);
-        }
-        if let Some(viewport) = input::viewport(bounds, scale) {
-            self.session.resize(
-                self.expansion
-                    .as_ref()
-                    .map_or(viewport, |(target, _)| target.displayed_in(viewport)),
-            );
-        }
+        self.desired = input::viewport(bounds, scale).map(|viewport| (bounds, scale, viewport));
         bounds
     }
 
@@ -815,6 +998,10 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     let down_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && down_hitbox.is_hovered(window) {
+            if !down_view.read(cx).pointer_ready() {
+                down_view.update(cx, |this, _| this.mouse.swallow(event.button));
+                return;
+            }
             if event.button != gpui::MouseButton::Right {
                 window.capture_pointer(down_hitbox.id);
             }
@@ -831,7 +1018,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble {
             up_view.update(cx, |this, _| {
-                let over_game = up_hitbox.is_hovered(window);
+                let over_game = up_hitbox.is_hovered(window) && this.pointer_ready();
                 if let Some(event) = this.mouse.up(event, up_hitbox.origin, over_game) {
                     this.session.send(event);
                 }
@@ -847,6 +1034,7 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
         let hovered = move_hitbox.is_hovered(window);
         move_view.update(cx, |this, _| {
             let captured = this.mouse.dragging(event.pressed_button);
+            let hovered = hovered && this.pointer_ready();
             if hovered || captured {
                 this.session.send(ViewEvent::MouseMove(input::point(
                     event.position,
@@ -861,10 +1049,12 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
             this.update(cx, |this, _| {
-                this.session.send(ViewEvent::Wheel(input::wheel(
-                    event.delta,
-                    window.scale_factor(),
-                )))
+                if this.pointer_ready() {
+                    this.session.send(ViewEvent::Wheel(input::wheel(
+                        event.delta,
+                        window.scale_factor(),
+                    )));
+                }
             });
         }
     });
@@ -877,84 +1067,139 @@ enum Loading {
     Done,
 }
 
-fn loading(theme: &Theme, loading: Loading) -> impl IntoElement {
+const LOADING_SPINNER: Pixels = px(24.0);
+
+fn loading(
+    loading: Loading,
+    area: Size<Pixels>,
+    window: &Window,
+    theme: &Theme,
+) -> impl IntoElement {
     let typography = theme.typography;
+    let gap = theme.space(4.0);
     let label: gpui::SharedString = match loading {
         Loading::Percent(percent) => format!("Loading {percent}%").into(),
         Loading::Started | Loading::Done => "Loading".into(),
     };
+    let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height
+        && text_width(
+            &label,
+            typography.secondary,
+            gpui::FontWeight::NORMAL,
+            window,
+            theme,
+        ) <= area.width;
     div()
         .id("loading")
         .absolute()
         .inset_0()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(theme.space(4.0))
+        .gap(gap)
         .bg(theme.background)
         .child(
             Spinner::new("loading-spinner")
                 .label(label.clone())
-                .size(px(24.0)),
+                .size(LOADING_SPINNER),
         )
-        .child(
-            div()
-                .text_size(typography.secondary)
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
+        .when(labeled, |overlay| {
+            overlay.child(
+                div()
+                    .debug_selector(|| "loading-label".into())
+                    .text_caption(typography)
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+        })
+}
+
+fn text_width(
+    text: &SharedString,
+    size: Pixels,
+    weight: gpui::FontWeight,
+    window: &Window,
+    theme: &Theme,
+) -> Pixels {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight,
+            ..gpui::font(theme.font_family.clone())
+        },
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.clone(), size, &[run], None)
+        .width
 }
 
 fn minimal_rendering(
+    title: SharedString,
+    glance: &Glance,
+    area: Size<Pixels>,
+    window: &Window,
     theme: &Theme,
     resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
-    let layout = theme.layout;
     let typography = theme.typography;
-    div()
+    let label: SharedString = "Show game".into();
+    let button_gap = theme.space(3.0);
+    let lines = typography.body_line + typography.secondary_line;
+    let shows_status = lines <= area.height;
+    let shows_button = lines + button_gap + theme.layout.control_xs <= area.height
+        && text_width(
+            &label,
+            typography.secondary,
+            gpui::FontWeight::MEDIUM,
+            window,
+            theme,
+        ) + theme.space(4.0)
+            <= area.width;
+    v_flex()
         .size_full()
-        .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap(layout.space(1.5))
-        .bg(theme.background)
-        .text_size(typography.body)
-        .text_color(theme.foreground)
-        .child(
-            div()
-                .text_size(typography.body)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child("Minimal rendering"),
-        )
-        .child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child("The game and scripts keep running while using fewer resources."),
-        )
-        .child(
-            Button::new("resume-rendering", "Resume rendering")
-                .variant(Variant::Outline)
-                .mt(layout.space(2.0))
-                .on_click(resume),
-        )
-}
-
-fn null_renderer(theme: &Theme) -> gpui::Div {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
+        .overflow_hidden()
         .bg(theme.background)
         .child(
-            Empty::new(
-                "Headless",
-                "Nothing is drawn. Turn off Headless tabs and reopen this tab to see it.",
+            div()
+                .w_full()
+                .px(theme.space(2.0))
+                .text_center()
+                .truncate()
+                .text_title(typography)
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .when(shows_status, |panel| {
+            panel.child(
+                h_flex()
+                    .w_full()
+                    .px(theme.space(2.0))
+                    .justify_center()
+                    .child(client::tab_state(theme, glance, false)),
             )
-            .compact(),
-        )
+        })
+        .when(shows_button, |panel| {
+            panel.child(
+                div()
+                    .debug_selector(|| "show-game".into())
+                    .mt(button_gap)
+                    .child(
+                        Button::new("resume-rendering", label)
+                            .variant(Variant::Secondary)
+                            .size(button::Size::XSmall)
+                            .on_click(resume),
+                    ),
+            )
+        })
 }
 
 fn player_cover(
@@ -962,6 +1207,11 @@ fn player_cover(
     panel: Option<gpui::Div>,
     select: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the dim falls on the game, which no theme colors"
+    )]
+    let dim = gpui::black().opacity(0.4);
     div()
         .id("player-cover")
         .absolute()
@@ -974,24 +1224,31 @@ fn player_cover(
             cover
                 .on_click(select.clone())
                 .on_aux_click(select)
-                .child(div().absolute().inset_0().bg(gpui::black().opacity(0.4)))
+                .child(div().absolute().inset_0().bg(dim))
         })
 }
 
 impl Render for RuffleView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let prepaint = {
             let this = this.clone();
             move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                let player = this.update(cx, |this, _| this.layout(bounds, window));
+                let player = this.update(cx, |this, _| {
+                    if this.game_size != bounds.size
+                        && (!matches!(this.loading, Loading::Done)
+                            || this.minimal()
+                            || this.covering_minimal)
+                    {
+                        window.request_animation_frame();
+                    }
+                    this.layout(bounds, window)
+                });
                 window.insert_hitbox(player, HitboxBehavior::Normal)
             }
         };
-        let drawn = self.drawn();
-        if !drawn || self.error.is_some() {
-            self.end_expansion();
-        }
+        self.sync_minimal_state();
+        let cover_minimal = self.minimal() || self.covering_minimal;
         let inactive_tile = self.tiled && !self.selected;
         let player = div()
             .id("game")
@@ -1024,9 +1281,9 @@ impl Render for RuffleView {
             )
             .when(
                 !matches!(self.loading, Loading::Done) && self.error.is_none(),
-                |view| view.child(loading(cx.theme(), self.loading)),
+                |view| view.child(loading(self.loading, self.game_size, window, cx.theme())),
             )
-            .when_some(self.stats.filter(|_| drawn), |view, stats| {
+            .when_some(self.stats.filter(|_| !cover_minimal), |view, stats| {
                 view.child(stats::overlay(
                     stats,
                     &self.stats_placement,
@@ -1035,23 +1292,23 @@ impl Render for RuffleView {
                     cx.theme(),
                 ))
             })
-            .when(!drawn || inactive_tile, |view| {
-                let panel = if self.null_renderer {
-                    (matches!(self.loading, Loading::Done) && self.error.is_none())
-                        .then(|| null_renderer(cx.theme()))
-                } else {
-                    (!drawn).then(|| {
-                        minimal_rendering(
-                            cx.theme(),
-                            cx.listener(|this, _, _, cx| {
-                                this.change_game_settings(
-                                    |settings| settings.rendering.resume(),
-                                    cx,
-                                )
-                            }),
-                        )
-                    })
-                };
+            .when(cover_minimal || inactive_tile, |view| {
+                let panel = (cover_minimal
+                    && matches!(self.loading, Loading::Done)
+                    && self.error.is_none())
+                .then(|| {
+                    minimal_rendering(
+                        self.title(),
+                        &self.glance(Instant::now(), cx),
+                        self.game_size,
+                        window,
+                        cx.theme(),
+                        cx.listener(|this, _, window, cx| {
+                            native::present_next_frame_with_players(window);
+                            this.change_game_settings(|settings| settings.rendering.resume(), cx)
+                        }),
+                    )
+                });
                 let this = cx.weak_entity();
                 view.child(player_cover(inactive_tile, panel, move |_, _, cx| {
                     this.update(cx, |this, cx| {
@@ -1106,14 +1363,19 @@ mod tests {
     }
 
     impl Render for Grid {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             mira_ui::h_flex().size_full().children((0..2).map(|i| {
                 let minimal = i == 1 && !self.resumed;
                 let inactive = i != self.active;
                 let mut game = div()
                     .size_full()
                     .on_any_mouse_down(cx.listener(|grid, _, _, _| grid.presses += 1))
-                    .child(loading(cx.theme(), Loading::Percent(36)));
+                    .child(loading(
+                        Loading::Percent(36),
+                        size(px(420.0), px(240.0)),
+                        window,
+                        cx.theme(),
+                    ));
                 game.interactivity()
                     .on_any_mouse_up(cx.listener(|grid, _, _, _| grid.releases += 1));
                 div()
@@ -1125,6 +1387,10 @@ mod tests {
                     .when(minimal || inactive, |tile| {
                         let panel = minimal.then(|| {
                             minimal_rendering(
+                                "Artix".into(),
+                                &Glance::quiet("Online"),
+                                size(px(420.0), px(240.0)),
+                                window,
                                 cx.theme(),
                                 cx.listener(|grid, _, _, cx| {
                                     grid.resumed = true;
@@ -1144,22 +1410,62 @@ mod tests {
         }
     }
 
-    struct HeadlessCover;
+    struct MinimalTiles;
 
-    impl Render for HeadlessCover {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().relative().size_full().child(player_cover(
-                false,
-                Some(null_renderer(cx.theme())),
-                |_, _, _| {},
-            ))
+    impl Render for MinimalTiles {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme().clone();
+            let running = Glance {
+                status: account_card::Status::Running,
+                ..Glance::quiet("Running")
+            };
+            let waiting = Glance {
+                status: account_card::Status::NeedsYou,
+                ..Glance::quiet("Needs input")
+            };
+            let tiles = [
+                (376.0, 275.0),
+                (188.0, 137.0),
+                (125.0, 91.0),
+                (94.0, 69.0),
+                (80.0, 53.0),
+                (60.0, 40.0),
+                (48.0, 32.0),
+            ];
+            div()
+                .size_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.0))
+                .bg(theme.border)
+                .children(tiles.into_iter().flat_map(|(width, height)| {
+                    let area = size(px(width), px(height));
+                    [("Artix", &running), ("Legion Revenant Farmer 02", &waiting)]
+                        .map(|(title, glance)| {
+                            minimal_rendering(
+                                title.into(),
+                                glance,
+                                area,
+                                window,
+                                &theme,
+                                |_, _, _| {},
+                            )
+                        })
+                        .map(|panel| {
+                            div()
+                                .relative()
+                                .w(px(width))
+                                .h(px(height))
+                                .child(player_cover(false, Some(panel), |_, _, _| {}))
+                        })
+                }))
         }
     }
 
     #[test]
-    fn snapshot_headless_tab() {
-        mira_ui::snapshot("headless-tab", size(px(420.0), px(240.0)), |_, cx| {
-            cx.new(|_| HeadlessCover)
+    fn snapshot_minimal_tiles() {
+        mira_ui::snapshot("minimal-tiles", size(px(840.0), px(500.0)), |_, cx| {
+            cx.new(|_| MinimalTiles)
         });
     }
 
@@ -1200,10 +1506,97 @@ mod tests {
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, false, 0, 0));
                 assert_eq!(click(40.0, 24.0, MouseButton::Right), (0, false, 0, 0));
                 assert_eq!(click(40.0, 24.0, MouseButton::Left), (0, false, 1, 1));
-                assert_eq!(click(630.0, 155.0, MouseButton::Left), (0, true, 1, 1));
+                assert_eq!(click(630.0, 144.0, MouseButton::Left), (0, true, 1, 1));
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 1, 1));
                 assert_eq!(click(460.0, 24.0, MouseButton::Left), (1, true, 2, 2));
             },
         );
+    }
+
+    #[gpui::test]
+    fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        struct Tile(Size<Pixels>);
+        impl Render for Tile {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .w(self.0.width)
+                    .h(self.0.height)
+                    .child(minimal_rendering(
+                        "Artix".into(),
+                        &Glance::quiet("Online"),
+                        self.0,
+                        window,
+                        cx.theme(),
+                        |_, _, _| {},
+                    ))
+            }
+        }
+        cx.update(mira_ui::init);
+        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
+        let mut button_in = |area: Size<Pixels>| {
+            tile.update(cx, |tile, cx| {
+                tile.0 = area;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("show-game")
+        };
+        let whole = button_in(size(px(420.0), px(240.0))).expect("room for the button");
+        assert_eq!(button_in(size(px(80.0), px(53.0))), None);
+        for side in (8..=160).step_by(2).map(|side| px(side as f32)) {
+            for area in [size(side, px(240.0)), size(px(420.0), side)] {
+                if let Some(button) = button_in(area) {
+                    assert_eq!(button.size, whole.size, "squeezed in {area:?}");
+                    assert!(
+                        button.origin.x >= px(0.0)
+                            && button.origin.y >= px(0.0)
+                            && button.right() <= area.width
+                            && button.bottom() <= area.height,
+                        "{button:?} spills out of {area:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_loading_label_shows_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        struct Tile(Size<Pixels>);
+        impl Render for Tile {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .relative()
+                    .w(self.0.width)
+                    .h(self.0.height)
+                    .child(loading(Loading::Percent(100), self.0, window, cx.theme()))
+            }
+        }
+        cx.update(mira_ui::init);
+        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
+        let mut label_in = |area: Size<Pixels>| {
+            tile.update(cx, |tile, cx| {
+                tile.0 = area;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("loading-label")
+        };
+        let whole = label_in(size(px(420.0), px(240.0))).expect("room for the label");
+        assert_eq!(label_in(size(px(68.0), px(48.0))), None);
+        for side in (8..=160).step_by(4).map(|side| px(side as f32)) {
+            for area in [size(side, px(240.0)), size(px(420.0), side)] {
+                if let Some(label) = label_in(area) {
+                    assert_eq!(label.size, whole.size, "squeezed in {area:?}");
+                    assert!(
+                        label.origin.x >= px(0.0)
+                            && label.origin.y >= px(0.0)
+                            && label.right() <= area.width
+                            && label.bottom() <= area.height,
+                        "{label:?} spills out of {area:?}"
+                    );
+                }
+            }
+        }
     }
 }

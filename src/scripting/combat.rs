@@ -9,8 +9,9 @@ use crate::{
     bridge::{self, Event, Loader, Packets, Subscription},
     domain::{
         self,
-        combat::{self, Skill},
+        combat::{self, Farmed, Goal, Skill, TargetSearch},
         counter_attack::CounterAttacks,
+        inventory::ItemQuery,
         profiles::{Library, Profile, ProfileChoice, ProfileError},
         rotation::Fighter,
         world::MonsterQuery,
@@ -56,6 +57,21 @@ pub(crate) enum Request {
         query: MonsterQuery,
         prefer_most_matches: Option<bool>,
     },
+    Farm(Box<Farm>),
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Farm {
+    pub(crate) monster: MonsterQuery,
+    pub(crate) item: ItemQuery,
+    pub(crate) quantity: Option<i32>,
+    pub(crate) stay_in_cell: Option<bool>,
+    pub(crate) prefer_most_matches: Option<bool>,
+    pub(crate) skills: Option<Vec<Skill>>,
+    pub(crate) skill_interval_ms: Option<u64>,
+    pub(crate) target_priority: Option<Vec<MonsterQuery>>,
+    pub(crate) profile: Option<ProfileChoice>,
 }
 
 impl Request {
@@ -72,6 +88,7 @@ impl Request {
             | Request::CanUseSkill { .. }
             | Request::Exit
             | Request::Kill { .. } => json!(false),
+            Request::Farm(_) => json!(Farmed::Interrupted),
         }
     }
 }
@@ -114,9 +131,7 @@ pub(super) async fn serve(
                 counter_attacks,
                 &query,
                 fighter(skills, profile, profiles)?,
-                skill_interval_ms.map_or(combat::TICK, |ms| {
-                    Duration::from_millis(ms).max(combat::MIN_SKILL_INTERVAL)
-                }),
+                skill_interval(skill_interval_ms),
                 target_priority.as_deref().unwrap_or_default(),
             )
             .await?
@@ -134,6 +149,42 @@ pub(super) async fn serve(
             .await?
         ),
         request if !domain::has_avatar(loader)? => request.without_avatar(),
+        Request::Farm(farm) => {
+            let Farm {
+                monster,
+                item,
+                quantity,
+                stay_in_cell,
+                prefer_most_matches,
+                skills,
+                skill_interval_ms,
+                target_priority,
+                profile,
+            } = *farm;
+            json!(
+                combat::farm(
+                    loader,
+                    &subscribe,
+                    counter_attacks,
+                    Goal {
+                        monster: &monster,
+                        item: &item,
+                        quantity: quantity.unwrap_or(1).max(1),
+                        search: if stay_in_cell.unwrap_or(false) {
+                            TargetSearch::Cell
+                        } else {
+                            TargetSearch::Map {
+                                most_matches: prefer_most_matches.unwrap_or(false),
+                            }
+                        },
+                    },
+                    fighter(skills, profile, profiles)?,
+                    skill_interval(skill_interval_ms),
+                    target_priority.as_deref().unwrap_or_default(),
+                )
+                .await?
+            )
+        }
         Request::Exit => json!(combat::exit(loader).await?),
         Request::Target => json!(combat::target(loader)?),
         Request::HasTarget => json!(bridge::combat::has_target(loader)?),
@@ -146,6 +197,12 @@ pub(super) async fn serve(
         }
         Request::CancelTarget => json!(bridge::combat::cancel_target(loader)?),
         Request::CancelAutoAttack => json!(bridge::combat::cancel_auto_attack(loader)?),
+    })
+}
+
+fn skill_interval(ms: Option<u64>) -> Duration {
+    ms.map_or(combat::TICK, |ms| {
+        Duration::from_millis(ms).max(combat::MIN_SKILL_INTERVAL)
     })
 }
 
@@ -216,6 +273,20 @@ mod tests {
                     prefer_most_matches: Some(true),
                 },
                 json!(null),
+            ),
+            (
+                Request::Farm(Box::new(Farm {
+                    monster: frogzard(),
+                    item: ItemQuery::Name("Frogzard Tooth".into()),
+                    quantity: Some(2),
+                    stay_in_cell: None,
+                    prefer_most_matches: None,
+                    skills: None,
+                    skill_interval_ms: None,
+                    target_priority: None,
+                    profile: None,
+                })),
+                json!("interrupted"),
             ),
         ] {
             assert_eq!(

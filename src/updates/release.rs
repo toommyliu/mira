@@ -284,6 +284,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_revoked_token_still_finds_updates() {
+        use crate::packages::fake::{Fake, Reply};
+        let api = Fake::start();
+        api.reject("revoked");
+        api.route(
+            &format!("/repos/{}/{}/releases/latest", REPOSITORY.0, REPOSITORY.1),
+            Reply::json(
+                serde_json::json!({
+                    "tag_name": "v0.2.1", "prerelease": false, "draft": false, "html_url": "https://example.com",
+                    "assets": [{"id": 1, "name": ZIP, "size": 2, "digest": format!("sha256:{}", "aa".repeat(32))}]
+                })
+                .to_string(),
+            ),
+        );
+        let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
+        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable)
+            .await
+            .unwrap();
+        assert_eq!(update.map(|u| u.version), Some(Version::new(0, 2, 1)));
+    }
+
     #[test]
     fn only_published_nightly_tags_are_eligible_for_the_nightly_channel() {
         let mut r = release("v0.2.1-nightly.20261127.42");

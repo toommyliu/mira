@@ -75,10 +75,13 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
+    "items.held",
+    "items.locate",
     "outfits.equip",
     "outfits.get",
     "outfits.getAll",
     "outfits.wear",
+    "player.getAcs",
     "player.getAuras",
     "player.getCell",
     "player.getCharId",
@@ -117,6 +120,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.get",
     "quests.getAccepted",
     "quests.getDropNames",
+    "quests.getHistory",
     "quests.getLoaded",
     "quests.getMaxTurnIns",
     "quests.getPresence",
@@ -834,6 +838,22 @@ pub(crate) mod inventory {
     }
 }
 
+pub(crate) mod items {
+    use crate::bridge::{CallError, Loader, Value, decode};
+
+    pub(crate) fn held(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
+        let call_args = vec![selector];
+        let reply = loader.call("items.held", call_args)?;
+        Ok(decode("items.held", reply)?)
+    }
+
+    pub(crate) fn locate(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
+        let call_args = vec![selector];
+        let reply = loader.call("items.locate", call_args)?;
+        Ok(decode("items.locate", reply)?)
+    }
+}
+
 pub(crate) mod outfits {
     use crate::bridge::{CallError, Loader, Value, decode};
 
@@ -878,6 +898,12 @@ pub(crate) mod outfits {
 
 pub(crate) mod player {
     use crate::bridge::{CallError, Loader, Value, decode};
+
+    pub(crate) fn get_acs(loader: &impl Loader) -> Result<i32, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getAcs", call_args)?;
+        Ok(decode("player.getAcs", reply)?)
+    }
 
     pub(crate) fn get_auras(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];
@@ -1159,6 +1185,12 @@ pub(crate) mod quests {
         ];
         let reply = loader.call("quests.getDropNames", call_args)?;
         Ok(decode("quests.getDropNames", reply)?)
+    }
+
+    pub(crate) fn get_history(loader: &impl Loader, quest_id: i32) -> Result<Value, CallError> {
+        let call_args = vec![Value::Number(f64::from(quest_id))];
+        let reply = loader.call("quests.getHistory", call_args)?;
+        Ok(decode("quests.getHistory", reply)?)
     }
 
     pub(crate) fn get_loaded(loader: &impl Loader) -> Result<Value, CallError> {

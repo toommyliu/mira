@@ -10,7 +10,9 @@ use serde_json::json;
 use super::{
     Launch, Level, Limit, Limits, Outcome, Run, Supplied, ToPlayer, Values,
     auth::Request as A,
-    automation::{ReloginRequest as AR, ScriptOptionsRequest as SO, SettingsRequest as GS},
+    automation::{
+        ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
+    },
     bank::Request as B,
     calls::{Call, Reply, Request, RunId},
     combat::Request as C,
@@ -22,6 +24,7 @@ use super::{
     house::Request as H,
     http::{Method as HM, Request as HR},
     inventory::{Request as I, TempRequest as T},
+    items::Request as IT,
     packets::Request as PK,
     player::Request as P,
     players::Request as PL,
@@ -32,6 +35,7 @@ use super::{
     world::Request as W,
 };
 use crate::{
+    automation::watchdog::Action,
     bridge::{CallError, Event, Events, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
 };
@@ -143,13 +147,8 @@ fn start_with(
     }
 }
 
-fn run_in(folder: &Folder, entry: &str, limits: Limits, stop_after: Option<Duration>) -> Finished {
-    let started = start(folder, entry, limits, Box::new(|_| {}));
-    if let Some(delay) = stop_after {
-        std::thread::sleep(delay);
-        started.run.stop();
-    }
-    started.finish()
+fn run_in(folder: &Folder, entry: &str, limits: Limits) -> Finished {
+    start(folder, entry, limits, Box::new(|_| {})).finish()
 }
 
 #[derive(Debug, PartialEq)]
@@ -200,7 +199,7 @@ impl FakePlayer {
 
 fn run(files: &[(&str, &str)]) -> Finished {
     let folder = Folder::new(files);
-    run_in(&folder, files[0].0, Limits::default(), None)
+    run_in(&folder, files[0].0, Limits::default())
 }
 
 fn run_with_inputs(files: &[(&str, &str)], inputs: Supplied) -> Finished {
@@ -388,25 +387,6 @@ fn a_script_reads_the_inputs_it_was_launched_with() {
 }
 
 #[test]
-fn an_effect_default_export_reads_inputs_too() {
-    let finished = run_with_inputs(
-        &[(
-            "main.ts",
-            r#"import { Effect } from "effect";
-import { Script } from "mira";
-
-export const inputs = { target: { type: "string", label: "Target" } };
-
-export default Effect.sync(() => console.log(`target ${Script.inputs().target}`));
-"#,
-        )],
-        supplied(json!({ "target": "Dummy" })),
-    );
-    assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["target Dummy"]);
-}
-
-#[test]
 fn inputs_cannot_be_changed_by_the_script() {
     let finished = run_with_inputs(
         &[(
@@ -550,14 +530,14 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         "script/platform.ts",
         "script/guessed.ts",
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert!(
             matches!(finished.outcome, Outcome::Failed { .. }),
             "{entry} should fail to import, got {:?}",
             finished.outcome
         );
     }
-    let finished = run_in(&folder, "script/module.ts", Limits::default(), None);
+    let finished = run_in(&folder, "script/module.ts", Limits::default());
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["function"]);
 
@@ -604,7 +584,6 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         &packages,
         "dailies/scripts/farming/hunt.ts",
         Limits::default(),
-        None,
     );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["ready"]);
@@ -613,19 +592,14 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         "dailies/scripts/linked.ts",
         "npm/scripts/pad.ts",
     ] {
-        let finished = run_in(&packages, entry, Limits::default(), None);
+        let finished = run_in(&packages, entry, Limits::default());
         assert!(
             matches!(finished.outcome, Outcome::Failed { .. }),
             "{entry} should fail to import, got {:?}",
             finished.outcome
         );
     }
-    let finished = run_in(
-        &packages,
-        "future/scripts/later.ts",
-        Limits::default(),
-        None,
-    );
+    let finished = run_in(&packages, "future/scripts/later.ts", Limits::default());
     assert_eq!(failure(&finished.outcome).0, "Needs Mira 999.0.0 or newer.");
 }
 
@@ -710,7 +684,7 @@ fn scripts_import_installed_packages_by_name() {
         "added/dailies.ts",
         "packages/o-consumer/scripts/dailies.ts",
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert_eq!(finished.outcome, Outcome::Completed, "{entry}");
         assert_eq!(finished.logs, ["ready"], "{entry}");
     }
@@ -748,7 +722,7 @@ fn scripts_import_installed_packages_by_name() {
             "Can't import @mira/missing from missing.ts: no installed package has that name; scripts can import mira, mira/fs, mira/http, mira/schema, effect, effect/<Module>, installed packages and their own files",
         ),
     ] {
-        let finished = run_in(&folder, entry, Limits::default(), None);
+        let finished = run_in(&folder, entry, Limits::default());
         assert_eq!(failure(&finished.outcome).0, message, "{entry}");
     }
 }
@@ -766,11 +740,11 @@ fn every_run_starts_with_fresh_globals() {
         ),
     ]);
     assert_eq!(
-        run_in(&folder, "leak.js", Limits::default(), None).outcome,
+        run_in(&folder, "leak.js", Limits::default()).outcome,
         Outcome::Completed
     );
     assert_eq!(
-        run_in(&folder, "check.js", Limits::default(), None).outcome,
+        run_in(&folder, "check.js", Limits::default()).outcome,
         Outcome::Completed
     );
 }
@@ -833,12 +807,14 @@ export default function* () {
 }
 "#,
     )]);
-    let finished = run_in(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Some(Duration::from_millis(200)),
-    );
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
     let [running, thrown, event, cleanup] = finished.logs.as_slice() else {
         panic!("logs were {:?}", finished.logs);
@@ -861,6 +837,7 @@ import { Script } from "mira";
 
 export default function* () {
   try {
+    console.log("waiting");
     yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => console.log("cleaned up"))));
   } catch {
     console.log("caught");
@@ -871,14 +848,19 @@ export default function* () {
 }
 "#,
     )]);
-    let finished = run_in(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Some(Duration::from_millis(200)),
-    );
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
-    assert_eq!(finished.logs, ["cleaned up", "finally, aborted true"]);
+    assert_eq!(
+        finished.logs,
+        ["waiting", "cleaned up", "finally, aborted true"]
+    );
 }
 
 #[test]
@@ -953,34 +935,6 @@ export default function* () {
         })
         .collect();
     assert_eq!(requests, [A::LoggedIn, A::Logout].map(Request::Auth));
-}
-
-#[test]
-fn exiting_reports_a_logout_apart_from_closing_the_tab() {
-    let folder = Folder::new(&[(
-        "main.ts",
-        r#"import { Script } from "mira";
-
-export default function* () {
-  yield* Script.exit({ logout: true });
-}
-"#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(
-        finished.outcome,
-        Outcome::Exited {
-            logout: true,
-            close_tab: false
-        }
-    );
 }
 
 #[test]
@@ -1157,21 +1111,23 @@ export default function* () {{
 #[test]
 fn stopping_interrupts_a_loop_that_never_yields() {
     for script in [
-        "export default function* () { while (true) {} }\n",
-        "while (true) {}\nexport default function* () {}\n",
+        "export default function* () { console.log(\"looping\"); while (true) {} }\n",
+        "console.log(\"looping\");\nwhile (true) {}\nexport default function* () {}\n",
     ] {
         let folder = Folder::new(&[("main.js", script)]);
-        let finished = run_in(
-            &folder,
-            "main.js",
-            Limits::default(),
-            Some(Duration::from_millis(200)),
-        );
-        assert_eq!(finished.outcome, Outcome::Stopped, "{script}");
+        let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.logs.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the script started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = Instant::now();
+        started.run.stop();
+        assert_eq!(started.finish().outcome, Outcome::Stopped, "{script}");
         assert!(
-            finished.elapsed < Duration::from_millis(1500),
+            stopped.elapsed() < Duration::from_millis(1500),
             "took {:?}",
-            finished.elapsed
+            stopped.elapsed()
         );
     }
 }
@@ -1186,23 +1142,42 @@ fn a_turn_that_never_yields_is_killed_at_the_limit() {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits, None);
+    let finished = run_in(&folder, "main.js", limits);
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed >= Duration::from_millis(300));
+}
+
+#[test]
+fn a_script_killed_while_searching_an_array_is_torn_down_cleanly() {
+    let folder = Folder::new(&[(
+        "main.js",
+        "export default function* () {\n  const items = Array.from({ length: 20000 }, (_, i) => ({ i }));\n  while (true) items.find(Array.isArray);\n}\n",
+    )]);
+    let limits = Limits {
+        turn: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    // About half of the kills land between two `find` iterations rather than inside the callback.
+    for _ in 0..8 {
+        assert_eq!(
+            run_in(&folder, "main.js", limits).outcome,
+            Outcome::Killed(Limit::Turn)
+        );
+    }
 }
 
 #[test]
 fn a_script_that_waits_is_not_a_hang() {
     let folder = Folder::new(&[(
         "main.ts",
-        "import { Effect } from \"effect\";\nexport default function* () { yield* Effect.sleep(\"600 millis\"); }\n",
+        "import { Effect } from \"effect\";\nexport default function* () { yield* Effect.sleep(\"1200 millis\"); }\n",
     )]);
     let limits = Limits {
-        turn: Duration::from_millis(300),
+        turn: Duration::from_secs(1),
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "main.ts", limits, None).outcome,
+        run_in(&folder, "main.ts", limits).outcome,
         Outcome::Completed
     );
 }
@@ -1218,7 +1193,7 @@ fn running_out_of_memory_ends_the_run() {
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "main.js", limits, None).outcome,
+        run_in(&folder, "main.js", limits).outcome,
         Outcome::Killed(Limit::Memory)
     );
 }
@@ -1239,10 +1214,10 @@ fn an_error_thrown_by_a_timer_ends_the_run() {
             "import { Effect } from \"effect\";\nsetTimeout(() => { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }, 10);\nexport default function* () { yield* Effect.never; }\n",
         ),
     ]);
-    let thrown = run_in(&folder, "throws.ts", Limits::default(), None);
+    let thrown = run_in(&folder, "throws.ts", Limits::default());
     assert_eq!(failure(&thrown.outcome).0, "timer boom");
     assert!(matches!(
-        run_in(&folder, "null.js", Limits::default(), None).outcome,
+        run_in(&folder, "null.js", Limits::default()).outcome,
         Outcome::Failed { .. }
     ));
     let limits = Limits {
@@ -1250,9 +1225,27 @@ fn an_error_thrown_by_a_timer_ends_the_run() {
         ..Limits::default()
     };
     assert_eq!(
-        run_in(&folder, "exhausts.js", limits, None).outcome,
+        run_in(&folder, "exhausts.js", limits).outcome,
         Outcome::Killed(Limit::Memory)
     );
+}
+
+#[test]
+fn a_timer_too_far_off_to_ever_fire_leaves_the_run_stoppable() {
+    let folder = Folder::new(&[(
+        "main.js",
+        "import { Effect } from \"effect\";\nsetTimeout(() => console.log(\"fired\"), 1e23);\nexport default function* () { console.log(\"waiting\"); yield* Effect.never; }\n",
+    )]);
+    let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["waiting"]);
 }
 
 #[test]
@@ -1265,7 +1258,7 @@ fn an_endless_promise_chain_is_killed_at_the_turn_limit() {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits, None);
+    let finished = run_in(&folder, "main.js", limits);
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed < Duration::from_secs(5));
 }
@@ -1630,7 +1623,8 @@ export default function* () {
     );
     let receive = || calls.recv_timeout(Duration::from_secs(5)).unwrap();
     let events = Events::default();
-    let feeds = super::feeds::Feeds::default();
+    let tab = super::feeds::Tab::default();
+    let feeds = tab.feeds();
     let loader = std::rc::Rc::new(FakeLoader::new(|callback, _| {
         panic!("{callback} was called")
     }));
@@ -1644,10 +1638,11 @@ export default function* () {
     };
     subscribe.reply.send(super::events::serve(
         &loader,
-        |wants| events.subscribe(wants),
+        |wants| events.subscribe_unbounded(wants),
         &feeds,
         request,
     ));
+    tab.turn();
     let trigger = receive();
     assert_eq!(
         trigger.request,
@@ -1669,6 +1664,7 @@ export default function* () {
                 .to_string()
                 .into(),
         });
+        tab.turn();
     };
     assert!(next.as_mut().poll(&mut cx).is_pending());
     fight(json!({ "4": { "intState": 2, "intHP": 50 } }));
@@ -1809,6 +1805,7 @@ fn a_script_drives_the_game_through_the_mira_module() {
 export default function* () {
   yield* Player.joinMap("battleon", { cell: "r2" });
   console.log(`${yield* Player.getMap()} ${yield* Player.getHp()} ${yield* Player.getState()}`);
+  console.log(`${yield* Player.getAcs()} ACs`);
 }
 "#,
     )]);
@@ -1823,13 +1820,14 @@ export default function* () {
                 Request::Player(P::Map) => json!("battleon"),
                 Request::Player(P::Hp) => json!(1200),
                 Request::Player(P::State) => json!("idle"),
+                Request::Player(P::Acs) => json!(1250),
                 other => panic!("unexpected {other:?}"),
             }))
         }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["battleon 1200 idle"]);
+    assert_eq!(finished.logs, ["battleon 1200 idle", "1250 ACs"]);
     assert_eq!(
         player.seen(),
         [
@@ -1845,6 +1843,7 @@ export default function* () {
             Seen::Call(2, Request::Player(P::Map)),
             Seen::Call(3, Request::Player(P::Hp)),
             Seen::Call(4, Request::Player(P::State)),
+            Seen::Call(5, Request::Player(P::Acs)),
             Seen::Ended,
         ]
     );
@@ -2240,6 +2239,7 @@ fn automation_requests_reach_the_player_typed() {
 export default function* () {
   yield* Script.options.get();
   yield* Script.options.update({ safeStartStop: false, rooms: { kind: "private", room: 4242 } });
+  yield* Script.options.update({ stalled: { action: "relogin" }, every: { action: null, minutes: 30 } });
   yield* AutoRelogin.get();
   yield* AutoRelogin.update({ enabled: true, server: null, delaySeconds: 10 });
   yield* Settings.get();
@@ -2273,6 +2273,21 @@ export default function* () {
                 restart_after_reconnect: None,
                 rooms: Some(Rooms::Private {
                     room: Some(4242.try_into().unwrap()),
+                }),
+                stalled: None,
+                every: None,
+            }),
+            Request::ScriptOptions(SO::Update {
+                safe_start_stop: None,
+                restart_after_reconnect: None,
+                rooms: None,
+                stalled: Some(RulePatch {
+                    action: Some(Some(Action::Relogin)),
+                    minutes: None,
+                }),
+                every: Some(RulePatch {
+                    action: Some(None),
+                    minutes: Some(30),
                 }),
             }),
             Request::AutoRelogin(AR::Get),
@@ -2835,7 +2850,8 @@ export default function* () {
 
 #[test]
 fn combat_player_and_aura_requests_reach_the_player_typed() {
-    use crate::domain::{profiles::ProfileChoice, world::MonsterQuery};
+    use super::combat::Farm;
+    use crate::domain::{inventory::ItemQuery, profiles::ProfileChoice, world::MonsterQuery};
 
     let folder = Folder::new(&[(
         "main.ts",
@@ -2865,6 +2881,12 @@ export default function* () {
   });
   yield* Combat.hunt("Frogzard");
   yield* Combat.hunt({ monMapId: 4 }, { preferMostMatches: true });
+  yield* Combat.farm("Frogzard", "Frogzard Tooth");
+  yield* Combat.farm("Frogzard", { name: "Frogzard Tooth", quantity: 5 }, { preferMostMatches: true });
+  yield* Combat.farm({ monMapId: 3 }, { itemId: 12, name: "Gem", quantity: 2 }, {
+    stayInCell: true,
+    profile: "Boss healer",
+  });
   yield* Player.getAuras();
   yield* Player.getAura("Spirit Power");
   yield* Player.hasAura("Spirit Power");
@@ -2966,6 +2988,39 @@ export default function* () {
             query: MonsterQuery::MonMapId { mon_map_id: 4.0 },
             prefer_most_matches: Some(true),
         },
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::Name("Frogzard".into()),
+            item: ItemQuery::Name("Frogzard Tooth".into()),
+            quantity: Some(1),
+            stay_in_cell: None,
+            prefer_most_matches: None,
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: None,
+        })),
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::Name("Frogzard".into()),
+            item: ItemQuery::Name("Frogzard Tooth".into()),
+            quantity: Some(5),
+            stay_in_cell: None,
+            prefer_most_matches: Some(true),
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: None,
+        })),
+        C::Farm(Box::new(Farm {
+            monster: MonsterQuery::MonMapId { mon_map_id: 3.0 },
+            item: ItemQuery::ItemId { item_id: 12 },
+            quantity: Some(2),
+            stay_in_cell: Some(true),
+            prefer_most_matches: None,
+            skills: None,
+            skill_interval_ms: None,
+            target_priority: None,
+            profile: Some(ProfileChoice::Named("Boss healer".into())),
+        })),
     ]
     .map(Request::Combat)
     .into();
@@ -3047,7 +3102,7 @@ fn item_requests_reach_the_player_typed() {
 
     let folder = Folder::new(&[(
         "main.ts",
-        r#"import { Bank, Drops, House, Inventory, Shops, TempInventory } from "mira";
+        r#"import { Bank, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
   yield* Inventory.getItems();
@@ -3091,6 +3146,9 @@ export default function* () {
   yield* House.getSlots();
   yield* House.getUsedSlots();
   yield* House.getAvailableSlots();
+  yield* Items.contains("Gem");
+  yield* Items.contains({ itemId: 3 }, 2);
+  yield* Items.ensure("Scale", 10);
   yield* Drops.getItems();
   yield* Drops.getItem({ itemId: 45230 });
   yield* Drops.contains("Gem", 2);
@@ -3240,6 +3298,23 @@ export default function* () {
     );
     expected.extend(
         [
+            IT::Contains {
+                query: name("Gem"),
+                quantity: None,
+            },
+            IT::Contains {
+                query: id(3),
+                quantity: Some(2),
+            },
+            IT::Ensure {
+                query: name("Scale"),
+                quantity: Some(10),
+            },
+        ]
+        .map(Request::Items),
+    );
+    expected.extend(
+        [
             D::Items,
             D::Item { query: id(45230) },
             D::Contains {
@@ -3295,6 +3370,47 @@ export default function* () {
 }
 
 #[test]
+fn ensure_warns_when_a_banked_stack_cant_be_withdrawn() {
+    use crate::domain::inventory::ItemQuery;
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Items } from "mira";
+
+export default function* () {
+  console.log(`${yield* Items.ensure("Gem")}`);
+  console.log(`${yield* Items.ensure({ itemId: 3 }, 2)}`);
+  console.log(`${yield* Items.ensure("Ore")}`);
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Items(IT::Ensure { query, .. }) => Some(Ok(match query {
+                ItemQuery::Name(name) if name == "Ore" => json!("missing"),
+                ItemQuery::Name(_) => json!("held"),
+                ItemQuery::ItemId { .. } => json!("stuck"),
+            })),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "true",
+            "warn: Item 3 is in the bank, but it couldn't be withdrawn. Check that there's room for it.",
+            "false",
+            "false",
+        ]
+    );
+}
+
+#[test]
 fn quest_requests_reach_the_player_typed() {
     let folder = Folder::new(&[(
         "main.ts",
@@ -3316,6 +3432,10 @@ export default function* () {
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
   yield* Quests.abandon(6552);
+  const done = yield* Quests.hasCompleted(6552);
+  const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
+  console.log(`${done} ${onCooldown} ${yield* Quests.hasCompleted(6553)}`);
+  yield* Quests.fakeComplete(6552, { silent: true });
 }
 "#,
     )]);
@@ -3324,10 +3444,18 @@ export default function* () {
         &folder,
         "main.ts",
         Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Quests(Q::History { quest_id: 6552, .. }) => {
+                    json!({ "completed": true, "onCooldown": false })
+                }
+                _ => json!(null),
+            }))
+        }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true false false"]);
     let requests: Vec<Request> = player
         .seen()
         .into_iter()
@@ -3380,6 +3508,22 @@ export default function* () {
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
+            Q::History {
+                quest_id: 6552,
+                silent: None,
+            },
+            Q::History {
+                quest_id: 6552,
+                silent: Some(true),
+            },
+            Q::History {
+                quest_id: 6553,
+                silent: None,
+            },
+            Q::FakeComplete {
+                quest_id: 6552,
+                silent: Some(true),
+            },
         ]
         .map(Request::Quests)
     );

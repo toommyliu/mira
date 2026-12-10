@@ -8,6 +8,8 @@ package mira.game {
     private static const REWARD_KINDS:Array = ["guaranteed", "choice", "roll", "random"];
     private static const MAX_TURN_INS:int = 250;
     private static const LOAD_SPACING:int = 1500;
+    // World.updateValue stores a slot as one base-36 digit and writes 0 for any other value.
+    private static const MAX_SLOT_VALUE:int = 35;
 
     private static var lastLoad:int = -LOAD_SPACING;
 
@@ -21,6 +23,14 @@ package mira.game {
       }
 
       return quest.sField == "im0" ? "monthly" : quest.sField == "iw0" ? "weekly" : "daily";
+    }
+
+    private static function record(quest:Object):Object {
+      if (quest.iSlot == null || int(quest.iSlot) < 0 || int(quest.iValue) < 1) {
+        return null;
+      }
+
+      return {slot: int(quest.iSlot), value: int(quest.iValue)};
     }
 
     private static function requirements(quest:Object):Array {
@@ -72,11 +82,14 @@ package mira.game {
 
     [BridgeIgnore]
     public static function row(quest:Object):Object {
+      var kept:Object = record(quest);
       return {
         id: quest.QuestID,
         name: quest.sName,
         cadence: cadence(quest),
         once: quest.bOnce == 1,
+        slot: kept ? kept.slot : null,
+        value: kept ? kept.value : null,
         requirements: requirements(quest),
         rewards: rewards(quest)
       };
@@ -234,16 +247,39 @@ package mira.game {
       return canAccept(quest) ? "available" : "locked";
     }
 
-    // The client counts a quest as done once its slot holds the quest's value, until the server sends quest values again.
+    [BridgeExport]
+    public static function getHistory(questId:int):Object {
+      var quest:Object = find(questId);
+      if (!quest) {
+        return null;
+      }
+
+      var world:Object = Main.Game.world;
+      var kept:Object = record(quest);
+      return {
+        completed: kept != null && world.getQuestValue(kept.slot) >= kept.value,
+        onCooldown: quest.sField != null && world.getAchievement(quest.sField, quest.iIndex) == 1
+      };
+    }
+
     [BridgeExport]
     public static function fakeComplete(questId:int):Boolean {
       var quest:Object = find(questId);
-      if (!quest || quest.iSlot < 0) {
+      var kept:Object = quest ? record(quest) : null;
+      if (!kept || kept.value > MAX_SLOT_VALUE) {
         return false;
       }
 
-      var packet:Object = {t: "xt", b: {r: -1, o: {cmd: "updateQuest", iIndex: quest.iSlot, iValue: quest.iValue}}};
-      Main.sendClientPacket(JSON.stringify(packet), "json");
+      var reached:Number = Main.Game.world.getQuestValue(kept.slot);
+      if (isNaN(reached) || reached < 0) {
+        return false;
+      }
+
+      if (reached < kept.value) {
+        var packet:Object = {t: "xt", b: {r: -1, o: {cmd: "updateQuest", iIndex: kept.slot, iValue: kept.value}}};
+        Main.sendClientPacket(JSON.stringify(packet), "json");
+      }
+
       return true;
     }
 

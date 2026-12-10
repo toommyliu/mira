@@ -32,6 +32,10 @@ impl QrCode {
 }
 
 impl RenderOnce for QrCode {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a camera reads the code only as black modules on white, whatever the theme"
+    )]
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let modules = self.width + 2 * QUIET;
         let scale = window.scale_factor();
