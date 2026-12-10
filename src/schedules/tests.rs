@@ -1,13 +1,13 @@
 use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone as _, Timelike as _, Utc};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotificationCenter, NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification,
 };
 
 use super::{
-    Scheduler, Store,
+    Days, Plan, Scheduler, Store,
     schedule::{Outcome, RunResult, Trigger},
 };
 use crate::{data_file, storyboard::scratch};
@@ -259,6 +259,143 @@ fn a_start_still_pending_when_a_later_occurrence_is_missed_leaves_the_miss_as_th
             at: "2026-12-11T05:30:00Z".parse().unwrap(),
             result: RunResult::Missed,
         })
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+fn open_scheduler(
+    folder: &std::path::Path,
+    opened: DateTime<Utc>,
+    cx: &mut gpui::TestAppContext,
+) -> std::path::PathBuf {
+    let path = folder.join("schedules.json");
+    let saved = path.clone();
+    cx.update(|cx| {
+        let executor = cx.background_executor().clone();
+        let since = executor.now();
+        super::init(
+            saved,
+            folder.join("accounts.json"),
+            move || opened + (executor.now() - since),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    path
+}
+
+fn saved(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn daily_at(local: chrono::NaiveTime) -> Plan {
+    Plan {
+        enabled: true,
+        trigger: Trigger::Daily {
+            at: local,
+            days: Days::of(chrono::WeekdaySet::ALL).unwrap(),
+        },
+        grace_minutes: 60,
+    }
+}
+
+fn minute_of(at: DateTime<Utc>) -> chrono::NaiveDateTime {
+    let wall = at.with_timezone(&chrono::Local).naive_local();
+    wall.date()
+        .and_hms_opt(wall.hour(), wall.minute(), 0)
+        .unwrap()
+}
+
+fn local_instant(wall: chrono::NaiveDateTime) -> DateTime<Utc> {
+    chrono::Local
+        .from_local_datetime(&wall)
+        .earliest()
+        .unwrap()
+        .to_utc()
+}
+
+#[gpui::test]
+fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::TestAppContext) {
+    let opened: DateTime<Utc> = "2026-12-10T12:00:00Z".parse().unwrap();
+    let folder = scratch("schedules-saved-late");
+    let path = open_scheduler(&folder, opened, cx);
+    let passed = minute_of(opened - TimeDelta::hours(1));
+    cx.update(|cx| super::save("Daily", daily_at(passed.time()), cx));
+    cx.run_until_parked();
+    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+
+    let tomorrow = local_instant(passed + TimeDelta::days(1));
+    let wait = (tomorrow - opened).to_std().unwrap();
+    cx.executor()
+        .advance_clock(wait - std::time::Duration::from_secs(1));
+    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(
+        saved(&path)["Daily"]["last"],
+        serde_json::json!({ "at": tomorrow, "result": "noSetup" })
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
+    let opened: DateTime<Utc> = "2026-12-09T03:05:00Z".parse().unwrap();
+    let folder = scratch("schedules-edit-keeps-last");
+    fs::write(folder.join("schedules.json"), WRITTEN).unwrap();
+    let path = open_scheduler(&folder, opened, cx);
+    let before = saved(&path)["Daily"]["last"].clone();
+    cx.update(|cx| {
+        super::save(
+            "Daily",
+            Plan {
+                enabled: true,
+                trigger: Trigger::Reset { after_minutes: 45 },
+                grace_minutes: 10,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let after = saved(&path);
+    assert_eq!(after["Daily"]["last"], before);
+    assert_eq!(after["Daily"]["last"]["result"], "started");
+    assert_eq!(
+        after["Daily"]["trigger"],
+        serde_json::json!({ "kind": "reset", "afterMinutes": 45 })
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::TestAppContext) {
+    let opened: DateTime<Utc> = "2026-12-10T12:00:00Z".parse().unwrap();
+    let folder = scratch("schedules-off-then-on");
+    let path = open_scheduler(&folder, opened, cx);
+    let soon = minute_of(opened + TimeDelta::minutes(30));
+    let plan = daily_at(soon.time());
+    cx.update(|cx| {
+        super::save("Daily", plan, cx);
+        super::save(
+            "Daily",
+            Plan {
+                enabled: false,
+                ..plan
+            },
+            cx,
+        );
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(60 * 60));
+    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+
+    cx.update(|cx| super::save("Daily", plan, cx));
+    cx.run_until_parked();
+    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    let tomorrow = local_instant(soon + TimeDelta::days(1));
+    assert_eq!(
+        cx.read(|cx| super::planned("Daily", cx)).unwrap().next,
+        Some(tomorrow)
     );
     fs::remove_dir_all(folder).unwrap();
 }

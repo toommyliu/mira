@@ -25,7 +25,7 @@ pub(super) struct Schedule {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub(super) enum Trigger {
+pub(crate) enum Trigger {
     Daily { at: NaiveTime, days: Days },
     Once { at: DateTime<Utc> },
     Reset { after_minutes: u32 },
@@ -33,22 +33,27 @@ pub(super) enum Trigger {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Weekday>", into = "Vec<Weekday>")]
-pub(super) struct Days(WeekdaySet);
+pub(crate) struct Days(WeekdaySet);
 
 #[derive(Debug, thiserror::Error)]
 #[error("a daily schedule needs at least one day")]
-pub(super) struct NoDays;
+pub(crate) struct NoDays;
+
+impl Days {
+    pub(crate) fn of(days: WeekdaySet) -> Option<Self> {
+        (!days.is_empty()).then_some(Self(days))
+    }
+
+    pub(crate) fn set(self) -> WeekdaySet {
+        self.0
+    }
+}
 
 impl TryFrom<Vec<Weekday>> for Days {
     type Error = NoDays;
 
     fn try_from(days: Vec<Weekday>) -> Result<Self, NoDays> {
-        let days: WeekdaySet = days.into_iter().collect();
-        if days.is_empty() {
-            Err(NoDays)
-        } else {
-            Ok(Self(days))
-        }
+        Self::of(days.into_iter().collect()).ok_or(NoDays)
     }
 }
 
@@ -60,14 +65,14 @@ impl From<Days> for Vec<Weekday> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Outcome {
-    pub(super) at: DateTime<Utc>,
-    pub(super) result: RunResult,
+pub(crate) struct Outcome {
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) result: RunResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum RunResult {
+pub(crate) enum RunResult {
     Started,
     Missed,
     NoSetup,
@@ -101,7 +106,7 @@ impl Trigger {
             .max()
     }
 
-    fn after(self, from: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
+    pub(super) fn after(self, from: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         self.near(from, local)
             .into_iter()
             .filter(|at| *at > from)
@@ -124,7 +129,7 @@ fn daily(
         .collect()
 }
 
-fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
+pub(super) fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
     if let Some(at) = zone.from_local_datetime(&wall).earliest() {
         return at.to_utc();
     }
