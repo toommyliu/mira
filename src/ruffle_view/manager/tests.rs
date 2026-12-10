@@ -1283,11 +1283,14 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui::test]
-fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = std::env::temp_dir().join(format!("mira-manager-scheduled-{}", std::process::id()));
+struct Scheduled {
+    dir: PathBuf,
+    schedules: PathBuf,
+    warlord: PathBuf,
+}
+
+fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
+    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let warlord = dir.join("warlord.ts");
     std::fs::write(&warlord, "export default function* () {}").unwrap();
@@ -1345,19 +1348,39 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
             cx,
         );
     });
+    Scheduled {
+        dir,
+        schedules,
+        warlord,
+    }
+}
+
+fn queued(
+    username: &str,
+    cx: &mut gpui::TestAppContext,
+) -> Option<(gpui::WindowHandle<client::Client>, PathBuf)> {
+    cx.read(|cx| {
+        let window = client::holding(&id(username), cx)?;
+        let presence = presence_across(&games(cx), &id(username), cx);
+        Some((window, presence.queued()?.to_path_buf()))
+    })
+}
+
+#[gpui::test]
+fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due(
+    cx: &mut gpui::TestAppContext,
+) {
+    let Scheduled {
+        dir,
+        schedules,
+        warlord,
+    } = open_with_due_schedules("scheduled", cx);
     let last = |setup: &str| {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&schedules).unwrap()).unwrap();
         saved[setup]["last"].clone()
     };
     let outcome = |at: &str, result: &str| serde_json::json!({ "at": at, "result": result });
-    let queued = |username: &str, cx: &mut gpui::TestAppContext| {
-        cx.read(|cx| {
-            let window = client::holding(&id(username), cx)?;
-            let presence = presence_across(&games(cx), &id(username), cx);
-            Some((window, presence.queued()?.to_path_buf()))
-        })
-    };
 
     while queued("alt2", cx).is_none() {
         assert!(cx.executor().tick());
@@ -1393,6 +1416,28 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
         last("Retired farm"),
         outcome("2026-12-11T05:30:00Z", "noSetup")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_schedule_removed_while_its_start_is_pending_starts_nothing(cx: &mut gpui::TestAppContext) {
+    let Scheduled { dir, schedules, .. } = open_with_due_schedules("unscheduled", cx);
+    let through = || {
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&schedules).unwrap()).unwrap();
+        saved["Warlord farm"]["through"].clone()
+    };
+
+    while through() != "2026-12-10T05:30:00Z" {
+        assert!(cx.executor().tick());
+    }
+    cx.update(|cx| crate::schedules::forget("Warlord farm", cx));
+    cx.run_until_parked();
+
+    assert_eq!(queued("main", cx), None);
+    assert_eq!(queued("alt2", cx), None);
+    let home = cx.read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
+    assert_eq!(home, None);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

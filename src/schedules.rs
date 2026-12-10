@@ -59,13 +59,18 @@ impl Store {
         forgotten
     }
 
-    fn record(&mut self, setup: &str, outcome: Outcome) {
-        if let Some(schedule) = self
-            .schedules
-            .get_mut(setup)
-            .filter(|schedule| schedule.through == outcome.at)
-        {
-            schedule.last = Some(outcome);
+    fn awaits(&self, due: &Due) -> bool {
+        self.schedules
+            .get(&due.setup)
+            .is_some_and(|schedule| schedule.through == due.at)
+    }
+
+    fn record(&mut self, due: &Due, result: RunResult) {
+        if !self.awaits(due) {
+            return;
+        }
+        if let Some(schedule) = self.schedules.get_mut(&due.setup) {
+            schedule.last = Some(Outcome { at: due.at, result });
             self.save();
         }
     }
@@ -179,22 +184,17 @@ fn system_zone() -> Option<Tz> {
 fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
     let accounts = cx.background_spawn(async move { Accounts::open(accounts) });
     cx.spawn(async move |cx| {
-        let result = match start(&due.setup, accounts.await, cx).await {
+        let result = match start(&due, accounts.await, cx).await {
             Ok(()) => RunResult::Started,
             Err(result) => result,
         };
-        let outcome = Outcome { at: due.at, result };
-        cx.update(|cx| {
-            cx.global_mut::<Scheduler>()
-                .store
-                .record(&due.setup, outcome);
-        });
+        cx.update(|cx| cx.global_mut::<Scheduler>().store.record(&due, result));
     })
     .detach();
 }
 
 async fn start(
-    setup: &str,
+    due: &Due,
     accounts: Result<Accounts, String>,
     cx: &mut AsyncApp,
 ) -> Result<(), RunResult> {
@@ -202,12 +202,15 @@ async fn start(
         tracing::error!(%error, "couldn't read the saved setups");
         RunResult::AccountsUnreadable
     })?;
-    let setup = accounts.setup(setup).ok_or(RunResult::NoSetup)?;
+    let setup = accounts.setup(&due.setup).ok_or(RunResult::NoSetup)?;
     let script = setup.script.clone().ok_or(RunResult::NoScript)?;
     let read = cx
         .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
         .await;
     let reached = cx.update(|cx| {
+        if !cx.global::<Scheduler>().store.awaits(due) {
+            return Err(RunResult::NoSetup);
+        }
         ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)).map_err(
             |unready| match unready {
                 Unready::Broken => RunResult::ScriptBroken,
