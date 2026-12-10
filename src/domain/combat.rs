@@ -944,9 +944,19 @@ mod tests {
         bag_full: bool,
         transfer_lock: u32,
         loading: bool,
+        lair: &'static str,
+        ally: &'static str,
     }
 
     impl Fight {
+        fn lair(&self) -> &'static str {
+            if self.lair.is_empty() {
+                "r2"
+            } else {
+                self.lair
+            }
+        }
+
         fn in_game(&self) -> bool {
             self.in_game_until
                 .is_none_or(|until| Instant::now() < until)
@@ -1039,13 +1049,27 @@ mod tests {
                 "flash.isNull" => Value::Bool(false),
                 "player.goToPlayer" => {
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
+                    publisher.publish(&json_packet(
+                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                    ));
                     Value::Null
                 }
                 "players.get" => row(&[
                     ("username", Value::String("Ally".into())),
                     ("userId", number(2.0)),
-                    ("cell", Value::String("Enter".into())),
+                    (
+                        "cell",
+                        Value::String(
+                            if fight.ally.is_empty() {
+                                "Enter"
+                            } else {
+                                fight.ally
+                            }
+                            .into(),
+                        ),
+                    ),
                 ]),
+                "world.setSpawnPoint" => Value::Null,
                 "player.joinMap" => {
                     assert_eq!(args[0], Value::String("yulgar".into()));
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
@@ -1107,7 +1131,7 @@ mod tests {
                             row(&[
                                 ("monMapId", number(monster.id)),
                                 ("name", Value::String(monster.name.into())),
-                                ("cell", Value::String("r2".into())),
+                                ("cell", Value::String(fight.lair().into())),
                                 ("hp", number(f64::from(monster.hp))),
                                 ("state", number(if monster.hp > 0 { 1.0 } else { 0.0 })),
                                 (
@@ -1125,7 +1149,7 @@ mod tests {
                         .monsters
                         .iter()
                         .filter(|monster| {
-                            fight.cell == "r2"
+                            fight.cell == fight.lair()
                                 && monster.hp > 0
                                 && fight.unloaded_clip != Some(monster.id)
                         })
@@ -1163,7 +1187,7 @@ mod tests {
                         panic!("isMonsterAvailable needs an id: {args:?}");
                     };
                     let alive = fight.monsters.iter().any(|m| m.id == *id && m.hp > 0);
-                    Value::Bool(fight.cell == "r2" && alive)
+                    Value::Bool(fight.cell == fight.lair() && alive)
                 }
                 "combat.getSkillCooldownRemaining" => number(fight.cooldown()),
                 "combat.getSnapshot" => {
@@ -2754,5 +2778,94 @@ mod tests {
         assert!(timeout(TICK, &mut kill).await.is_err());
         let tick = &loader.calls()[before..];
         assert_eq!(tick.len(), 7, "{tick:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follow_move_ends_a_running_kill_and_the_next_kill_fights_where_it_led() {
+        use tokio::sync::watch;
+
+        use crate::{
+            domain::{auth::Logins, follow::Follow},
+            roster::{Place, Roster, Status},
+        };
+
+        let (loader, fight, events) = fighting(Fight {
+            map: "battleon",
+            cell: "r2",
+            ally: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let roster = Roster::default();
+        let mut seat = roster.seat();
+        seat.publish(Some(Status {
+            username: "Follower".into(),
+            place: Some(Place {
+                server: "Twilly".into(),
+                map: "battleon".into(),
+                room: Some(1),
+                house: None,
+                cell: "r2".into(),
+                pad: "Spawn".into(),
+            }),
+            script: None,
+        }));
+        let (viewer, logins) = (seat.viewer(), Logins::default());
+        let (_stop, mut stop) = watch::channel(false);
+        let subscribe = |wants| events.subscribe(wants);
+        let mut follow = Follow::new("Ally", "Follower", subscribe);
+        let following = follow.next(&loader, &subscribe, &viewer, &logins, &mut stop);
+        pin!(following);
+        let (counter_attacks, anything) = (CounterAttacks::default(), named("*"));
+        let killing = || {
+            kill(
+                &loader,
+                subscribe,
+                &counter_attacks,
+                &anything,
+                Fighter::fixed(Profile::generic()),
+                TICK,
+                &[],
+            )
+        };
+
+        let first = killing();
+        pin!(first);
+        tokio::select! {
+            () = sleep(Duration::from_secs(2)) => {}
+            killed = &mut first => panic!("the kill ended on its own: {killed:?}"),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert!(!fight.borrow().attacked.is_empty());
+
+        fight.borrow_mut().ally = "Enter";
+        events.publish(&json_packet(serde_json::json!({
+            "cmd": "uotls", "unm": "Ally", "o": { "strFrame": "Enter", "strPad": "Spawn" }
+        })));
+        let begun = loader.total_calls();
+        tokio::select! {
+            killed = &mut first => assert_eq!(killed, Ok(false)),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        let calls = &loader.calls()[begun..];
+        let jumped = calls
+            .iter()
+            .position(|call| *call == "player.jump")
+            .unwrap();
+        assert!(!attacks_or_casts(&calls[jumped..]), "{calls:?}");
+
+        tokio::select! {
+            () = sleep(Duration::from_secs(1)) => {}
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert_eq!(fight.borrow().cell, "Enter");
+        fight.borrow_mut().lair = "Enter";
+        fight.borrow_mut().attacked.clear();
+        tokio::select! {
+            killed = killing() => assert_eq!(killed, Ok(true)),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert_eq!(fight.borrow().attacked.first(), Some(&2.0));
+        assert_eq!(fight.borrow().cell, "Enter");
     }
 }

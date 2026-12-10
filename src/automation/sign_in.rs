@@ -460,4 +460,53 @@ mod tests {
             })
             .await;
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_while_a_switch_waits_for_its_login_slot_is_still_reported_as_a_drop() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        LocalSet::new()
+            .run_until(async {
+                let (world, loader) = World::new();
+                world.game.borrow_mut().connected = true;
+                let loader = Rc::new(loader);
+                let logins = Rc::new(Logins::gated(&GATE));
+                let reports = Rc::new(RefCell::new(Vec::new()));
+                let seen = reports.clone();
+                let statuses = Rc::new(Statuses::new(move |status| seen.borrow_mut().push(status)));
+                tokio::task::spawn_local(watch(
+                    loader.clone(),
+                    logins.clone(),
+                    world.events.subscribe(auto_relogin::wants),
+                    statuses,
+                ));
+                settle().await;
+                logins.connected(&*loader);
+
+                let other_tab = Logins::gated(&GATE);
+                for _ in 0..3 {
+                    other_tab.reserve_slot();
+                }
+                let switching = tokio::task::spawn_local({
+                    let (loader, logins) = (loader.clone(), logins.clone());
+                    async move { logins.switch(&*loader, "Yorumi").await }
+                });
+                settle().await;
+                world.lose_connection();
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                assert_eq!(switching.await.unwrap(), Ok(true));
+
+                world.lose_connection();
+                settle().await;
+                assert_eq!(
+                    *reports.borrow(),
+                    [
+                        Status::Online(Some("Twilly".into())),
+                        Status::Offline,
+                        Status::Online(Some("Twilly".into())),
+                        Status::Offline,
+                    ]
+                );
+            })
+            .await;
+    }
 }

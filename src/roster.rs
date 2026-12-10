@@ -219,6 +219,13 @@ impl Viewer {
         self.listed(&entries.get(&key(username))?.borrow())
     }
 
+    pub(crate) fn version(&self, username: &str) -> u64 {
+        let entries = self.roster.0.entries.lock().unwrap();
+        entries
+            .get(&key(username))
+            .map_or(0, |entry| entry.borrow().version)
+    }
+
     pub(crate) async fn changed(
         &self,
         username: &str,

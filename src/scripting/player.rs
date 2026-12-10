@@ -6,11 +6,12 @@ use crate::{
     bridge::{self, CallError, Event, Loader, Packets, Subscription},
     domain::{
         self, auras, auth,
-        player::{Arrival, Boost},
+        follow::{self, Here, Step},
+        player::Boost,
         rooms::{self, Rooms},
         world,
     },
-    roster::{Place, Viewer},
+    roster::Viewer,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -121,23 +122,13 @@ impl Request {
     }
 }
 
-fn open_tab(
-    loader: &impl Loader,
-    roster: &Viewer,
-    username: &str,
-) -> Result<Option<Place>, CallError> {
-    let Some(place) = roster
-        .get(username)
-        .filter(|listed| !listed.own)
-        .and_then(|listed| listed.status.place)
-        .filter(|place| place.room.is_some() && !place.map.eq_ignore_ascii_case(world::HOUSE))
-    else {
-        return Ok(None);
-    };
-    let here = auth::current_server(loader)?;
-    Ok(here
-        .is_some_and(|here| here.eq_ignore_ascii_case(&place.server))
-        .then_some(place))
+fn here(loader: &impl Loader) -> Result<Here, CallError> {
+    Ok(Here {
+        server: auth::current_server(loader)?.unwrap_or_default(),
+        map: bridge::player::get_map(loader)?.unwrap_or_default(),
+        room: world::room_number(loader)?,
+        cell: bridge::player::get_cell(loader)?.unwrap_or_default(),
+    })
 }
 
 pub(super) async fn serve(
@@ -169,26 +160,20 @@ pub(super) async fn serve(
             json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
         }
         Request::GoToPlayer { username } => {
-            if username.trim().is_empty()
+            let username = username.trim();
+            if username.is_empty()
                 || !domain::wait_until_ready(loader).await?
                 || !domain::player::respawned(loader).await?
             {
                 return Ok(json!(false));
             }
-            if let Some(place) = open_tab(loader, roster, &username)?
-                && domain::player::join(
-                    loader,
-                    &subscribe,
-                    &place.area(),
-                    Some(&place.cell),
-                    Some(&place.pad),
-                )
-                .await?
-                && domain::world::room_number(loader)? == place.room
-            {
-                return Ok(json!(true));
+            let step = follow::step(&follow::sight(loader, roster, username)?, &here(loader)?);
+            let joining = matches!(step, Step::Join(_));
+            let mut lost = follow::reach(loader, &subscribe, username, step).await?;
+            if joining && lost.is_some() {
+                lost = follow::reach(loader, &subscribe, username, Step::Goto).await?;
             }
-            json!(domain::player::go_to(loader, &subscribe, &username).await? == Arrival::Arrived)
+            json!(lost.is_none())
         }
         Request::WalkTo { x, y, speed } => {
             json!(domain::player::walk_and_arrive(loader, x as i32, y as i32, speed).await?)
@@ -251,7 +236,7 @@ mod tests {
     use super::*;
     use crate::bridge::{Events, Value};
     use crate::domain::testing::FakeLoader;
-    use crate::roster::Roster;
+    use crate::roster::{Place, Roster};
 
     async fn ask(loader: &FakeLoader, request: Request) -> Reply {
         let events = Events::default();
@@ -275,7 +260,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn going_to_a_character_open_in_another_tab_joins_its_room_without_goto() {
+    async fn going_to_a_player_in_this_room_or_open_in_another_tab_moves_without_goto() {
         let roster = Roster::default();
         let mut leader = roster.seat();
         let mut follower = roster.seat();
@@ -315,6 +300,14 @@ mod tests {
                 }
                 "flash.getGameObject" => Value::String(r#""battleon-1234""#.into()),
                 "player.getMap" => Value::String("battleon".into()),
+                "player.getCell" => Value::String("Enter".into()),
+                "players.get" if args == [Value::String("Roomie".into())] => object(&[
+                    ("username", Value::String("roomie".into())),
+                    ("userId", Value::Number(9.0)),
+                    ("cell", Value::String("r3".into())),
+                    ("pad", Value::String("Right".into())),
+                ]),
+                "players.get" => Value::Null,
                 "world.getCells" => {
                     Value::List(vec![Value::String("r2".into()), Value::String("r3".into())])
                 }
@@ -398,6 +391,10 @@ mod tests {
 
         assert_eq!(go_to("Follower").await, (false, false, true));
         assert_eq!(go_to("Stranger").await, (false, false, true));
+
+        jumps.borrow_mut().clear();
+        assert_eq!(go_to("Roomie").await, (true, true, false));
+        assert_eq!(*jumps.borrow(), [Value::String("r3".into())]);
     }
 
     #[tokio::test]
