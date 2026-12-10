@@ -15,7 +15,7 @@ export default function* () {
   );
   console.log(`state ${yield* Player.getState()}, alive ${yield* Player.isAlive()}`);
   console.log(
-    `level ${yield* Player.getLevel()}, gold ${yield* Player.getGold()}, class ${yield* Player.getClassName()}`,
+    `level ${yield* Player.getLevel()}, gold ${yield* Player.getGold()}, ACs ${yield* Player.getAcs()}, class ${yield* Player.getClassName()}`,
   );
   console.log(`user ${yield* Player.getUserId()}, character ${yield* Player.getCharId()}`);
   console.log(`member ${yield* Player.isMember()}, afk ${yield* Player.isAfk()}`);
