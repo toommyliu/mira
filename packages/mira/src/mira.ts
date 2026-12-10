@@ -89,6 +89,9 @@ const feeds = <A>(op: string, args: object = {}): Effect.Effect<A> =>
 const session = <A>(op: string, args: object = {}): Effect.Effect<A> =>
   call<A>({ domain: "session", op, ...args });
 
+const follow = <A>(op: string, args: object = {}): Effect.Effect<A> =>
+  call<A>({ domain: "follow", op, ...args });
+
 const flash = <A>(op: string, args: object): Effect.Effect<A> =>
   call<A>({ domain: "flash", op, ...args });
 
@@ -235,10 +238,39 @@ export const Player = {
     player<boolean>("walkTo", { x, y, ...options }),
   rest: (options: RestOptions = {}) => player<boolean>("rest", options),
   /**
-   * Joins the player's room and cell, wherever they are. Waits to respawn and leaves combat first.
-   * A character open in another tab on your server is joined directly, even in a private room.
+   * Joins the player's room and cell. Waits to respawn first. A player in this room is reached with
+   * a jump to their cell, without leaving combat. A character open in another tab on your server is
+   * joined directly, even in a private room. Anyone else is reached with `/goto`, which can't reach
+   * another server, a locked zone or a full room. Leaves combat before it changes rooms.
    */
   goToPlayer: (username: string) => player<boolean>("goToPlayer", { username }),
+  /**
+   * Keeps this tab with the player in the background until `stop` or the end of the script. Returns
+   * once following has started, without waiting to reach them.
+   *
+   * A character open in another tab is followed to its server, room and cell. Anyone else can only
+   * be followed on your server, and not into a locked zone or a full room. When the player can't be
+   * reached, it logs why once and keeps trying. Fights stand down while it moves the tab.
+   *
+   * Call `stop` before moving the tab yourself, which `Combat.hunt` and `Combat.farm` also do.
+   * `stop` returns once following can no longer move the tab, after any move in flight finishes.
+   *
+   * Fails the script when this tab isn't logged in, `username` is this tab's character, or this
+   * script is already following a player.
+   *
+   * @example
+   * ```ts
+   * import { Player, Script } from "mira";
+   *
+   * export default function* () {
+   *   const following = yield* Player.follow("Leader");
+   *   yield* Script.sleep("10 minutes");
+   *   yield* following.stop();
+   *   yield* Player.joinMap("battleon");
+   * }
+   * ```
+   */
+  follow: (username: string): Effect.Effect<Following> => followPlayer(username),
   /** Registrations and config last until the session closes, after scripts end. */
   boosts: {
     isActive: (kind: Boost) => player<boolean>("hasBoost", { kind }),
@@ -1913,6 +1945,54 @@ const takeTurns = (label: string, { players, turn }: ArmyTurns): Effect.Effect<R
   });
 
 type TauntTurn = { readonly lease: number; readonly assignment: number };
+
+export type Following = { readonly stop: () => Effect.Effect<void> };
+
+type Unreachable =
+  | { readonly reason: "notFound" | "lockedZone" | "roomFull" | "ignoringGoto" | "room" | "cell" }
+  | { readonly reason: "server"; readonly server: string; readonly message: string };
+
+const unreachable = (leader: string, why: Unreachable): string => {
+  switch (why.reason) {
+    case "notFound":
+      return `Can't find ${leader} on this server. Still trying.`;
+    case "lockedZone":
+      return `${leader} is in a locked zone. Still trying.`;
+    case "roomFull":
+      return `${leader}'s room is full. Still trying.`;
+    case "ignoringGoto":
+      return `${leader} is ignoring goto requests. Still trying.`;
+    case "server":
+      return `Couldn't switch to ${why.server}: ${why.message.replace(/\.$/, "")}. Still trying.`;
+    case "room":
+      return `Couldn't join ${leader}'s room. Still trying.`;
+    case "cell":
+      return `Couldn't reach ${leader}'s cell. Still trying.`;
+  }
+};
+
+const followPlayer = (username: string): Effect.Effect<Following> =>
+  Effect.gen(function* () {
+    yield* follow<null>("start", { username });
+    const leader = username.trim();
+    const following = Effect.gen(function* () {
+      while (true) {
+        const why = yield* follow<Unreachable | null>("next");
+        if (why === null) return;
+        console.warn(unreachable(leader, why));
+      }
+    });
+    const fiber = yield* Effect.forkDetach(failingTheScript(following));
+    let stopping: Fiber.Fiber<null> | undefined;
+    return {
+      stop: () =>
+        Effect.gen(function* () {
+          stopping ??= yield* Effect.forkDetach(follow<null>("stop"));
+          yield* Fiber.join(stopping);
+          yield* Fiber.await(fiber);
+        }),
+    };
+  });
 
 const loopTaunt = (
   plan: LoopTauntPlan,
