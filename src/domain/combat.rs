@@ -300,6 +300,7 @@ pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
         Some(State::Combat) => {}
         Some(State::Dead) | None => return Ok(false),
     }
+    let _moving = loader.moves().begin();
     let here = bridge::player::get_cell(loader)?.unwrap_or_default();
     let pad = bridge::player::get_pad(loader)?;
     let cells = exit_cells(

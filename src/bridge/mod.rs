@@ -1,6 +1,7 @@
 mod decode;
 mod game_action;
 mod generated;
+mod moves;
 #[cfg(test)]
 mod packet_bench;
 pub(crate) mod packets;
@@ -24,6 +25,7 @@ pub(crate) use decode::DecodeError;
 use decode::{arg, decode};
 pub(crate) use game_action::GameAction;
 pub(crate) use generated::*;
+pub(crate) use moves::Moves;
 pub(crate) use packets::{Format, Interruption, Packet, Packets, Response};
 pub(crate) use ruffle_core::external::Value;
 
@@ -101,6 +103,8 @@ pub(crate) struct Lagged;
 
 pub(crate) trait Loader {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError>;
+
+    fn moves(&self) -> &Moves;
 }
 
 #[derive(Clone, Default)]
@@ -111,6 +115,7 @@ struct Shared {
     player: OnceCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
     events: Events,
+    moves: Moves,
 }
 
 impl Bridge {
@@ -215,6 +220,10 @@ impl Loader for Bridge {
                     }
                 })
         })
+    }
+
+    fn moves(&self) -> &Moves {
+        &self.0.moves
     }
 }
 
@@ -389,6 +398,7 @@ mod tests {
     struct Recorder {
         calls: RefCell<Vec<(&'static str, Vec<Value>)>>,
         reply: Value,
+        moves: Moves,
     }
 
     impl Loader for Recorder {
@@ -396,12 +406,17 @@ mod tests {
             self.calls.borrow_mut().push((callback, args));
             Ok(self.reply.clone())
         }
+
+        fn moves(&self) -> &Moves {
+            &self.moves
+        }
     }
 
     fn replying(value: Value) -> Recorder {
         Recorder {
             calls: RefCell::default(),
             reply: value,
+            moves: Moves::default(),
         }
     }
 

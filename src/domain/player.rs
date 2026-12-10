@@ -203,6 +203,7 @@ pub(crate) async fn join(
         };
     }
     let cell = cell.unwrap_or(DEFAULT_CELL);
+    let _moving = loader.moves().begin();
     if !ready_to_transfer(loader).await? {
         return Ok(false);
     }
@@ -289,8 +290,11 @@ pub(crate) async fn go_to(
     username: &str,
 ) -> Result<Arrival, CallError> {
     let username = username.trim();
-    if username.is_empty() || !wait_until_ready(loader).await? || !ready_to_transfer(loader).await?
-    {
+    if username.is_empty() || !wait_until_ready(loader).await? {
+        return Ok(Arrival::Missed);
+    }
+    let _moving = loader.moves().begin();
+    if !ready_to_transfer(loader).await? {
         return Ok(Arrival::Missed);
     }
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
@@ -373,6 +377,7 @@ pub(crate) async fn jump(
         return Ok(false);
     };
     let pad = pad.unwrap_or(DEFAULT_PAD);
+    let _moving = loader.moves().begin();
     if !move_to(loader, cell, pad).await? {
         return Ok(false);
     }
