@@ -168,6 +168,15 @@ impl Events {
         mailbox
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscribers(&self) -> usize {
+        self.0
+            .borrow()
+            .iter()
+            .filter(|mailbox| mailbox.strong_count() > 0)
+            .count()
+    }
+
     pub(crate) fn publish(&self, event: &Event) {
         let mailboxes: Vec<_> = {
             let mut mailboxes = self.0.borrow_mut();
