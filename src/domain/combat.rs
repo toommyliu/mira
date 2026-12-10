@@ -171,9 +171,13 @@ pub(crate) async fn hunt(
     else {
         return Ok(None);
     };
-    let reached = prey.cell.eq_ignore_ascii_case(&here)
-        || player::jump(loader, &prey.cell, None, true).await?;
-    Ok((reached && !loader.moves().moving()).then_some(prey))
+    if prey.cell.eq_ignore_ascii_case(&here) {
+        return Ok(Some(prey));
+    }
+    let begun = loader.moves().begun();
+    let reached = player::jump(loader, &prey.cell, None, true).await?;
+    let only_this_jump = loader.moves().begun() == begun + 1;
+    Ok((reached && only_this_jump).then_some(prey))
 }
 
 enum Sought {
@@ -2373,21 +2377,26 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_move_that_begins_during_a_hunts_own_jump_ends_the_hunt() {
-        let (loader, fight, events) = fighting(Fight {
-            cell: "Enter",
-            monsters: sturdy_frogzard(),
-            loading: true,
-            ..Fight::default()
-        });
-        let frogzard = named("Frogzard");
-        let hunt = hunt(&loader, |wants| events.subscribe(wants), &frogzard, false);
-        pin!(hunt);
-        assert!(timeout(Duration::from_secs(1), &mut hunt).await.is_err());
-        assert_eq!(loader.count("player.jump"), 1);
+        for finishes in [false, true] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "Enter",
+                monsters: sturdy_frogzard(),
+                loading: true,
+                ..Fight::default()
+            });
+            let frogzard = named("Frogzard");
+            let hunt = hunt(&loader, |wants| events.subscribe(wants), &frogzard, false);
+            pin!(hunt);
+            assert!(timeout(Duration::from_secs(1), &mut hunt).await.is_err());
+            assert_eq!(loader.count("player.jump"), 1);
 
-        let _moving = loader.moves().begin();
-        fight.borrow_mut().loading = false;
-        assert_eq!(hunt.await, Ok(None));
+            let mut moving = Some(loader.moves().begin());
+            if finishes {
+                moving.take();
+            }
+            fight.borrow_mut().loading = false;
+            assert_eq!(hunt.await, Ok(None), "finishes {finishes}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
