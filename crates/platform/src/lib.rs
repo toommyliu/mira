@@ -4,7 +4,7 @@ mod text_system;
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui_macos::MacPlatform;
+use gpui_platform_macos::MacPlatform;
 
 pub use text_system::{AppleTextSystem, set_font_smoothing};
 

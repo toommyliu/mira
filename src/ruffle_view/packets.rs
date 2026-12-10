@@ -6,11 +6,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
-    Focusable as _, Global, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::FluentBuilder as _,
-    px, relative, size,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::FluentBuilder as _, px, relative, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -43,6 +42,7 @@ use crate::{
     domain::packets::{self as packet, Delivery, Problem, Target},
     file_panel,
     ruffle::Command,
+    single_window,
 };
 
 actions!(mira, [OpenPackets]);
@@ -60,17 +60,13 @@ const EXAMPLE: &str = "%xt%zm%cmd%{room}%…";
 const COMMITS: &[&str] = &["Send", "Add", "Save"];
 const PLACEHOLDERS: &str = "{room}, {map} and {player} fill in when the packet is sent.";
 
-struct Open(WindowHandle<Packets>);
-
-impl Global for Open {}
-
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<Packets>(cx);
     shown_tab::close(open, client, |packets: &Packets| &packets.client, cx);
 }
 
 pub(crate) fn open(client: Entity<Client>, target: shown_tab::Target, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<Packets>(cx);
     if shown_tab::reuse(
         open,
         &client,
@@ -97,16 +93,19 @@ pub(crate) fn open(client: Entity<Client>, target: shown_tab::Target, cx: &mut A
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let packets = cx.new(|cx| Packets::new(client, target, window, cx));
-        let root = packets.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&packets, root, window, cx);
-        packets
-    }) {
-        Ok(handle) => cx.set_global(Open(handle)),
-        Err(error) => tracing::error!(%error, "couldn't open packets"),
-    }
+    single_window::open(
+        "packets",
+        options,
+        move |window, cx| {
+            let packets = cx.new(|cx| Packets::new(client, target, window, cx));
+            let root = packets.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&packets, root, window, cx);
+            packets
+        },
+        cx,
+    )
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

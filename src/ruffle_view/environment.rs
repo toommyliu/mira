@@ -1,9 +1,9 @@
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
-    actions, div, prelude::FluentBuilder as _, px, size,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -35,6 +35,7 @@ use crate::{
     bridge::CallError,
     domain::{inventory::ItemQuery, player::Boost},
     ruffle::Command,
+    single_window,
 };
 
 actions!(mira, [OpenEnvironment]);
@@ -48,12 +49,8 @@ const MAX_LIST: usize = 1024;
 
 type Answer<T> = async_channel::Receiver<Result<T, CallError>>;
 
-struct Open(WindowHandle<Environment>);
-
-impl Global for Open {}
-
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<Environment>(cx);
     shown_tab::close(
         open,
         client,
@@ -63,7 +60,7 @@ pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
 }
 
 pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<Environment>(cx);
     if shown_tab::reuse(
         open,
         &client,
@@ -90,16 +87,19 @@ pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let environment = cx.new(|cx| Environment::new(client, target, window, cx));
-        let root = environment.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&environment, root, window, cx);
-        environment
-    }) {
-        Ok(handle) => cx.set_global(Open(handle)),
-        Err(error) => tracing::error!(%error, "couldn't open the environment"),
-    }
+    single_window::open(
+        "the environment",
+        options,
+        move |window, cx| {
+            let environment = cx.new(|cx| Environment::new(client, target, window, cx));
+            let root = environment.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&environment, root, window, cx);
+            environment
+        },
+        cx,
+    )
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2050,7 +2050,10 @@ mod tests {
             let client = Client::empty_for_tests(&folder, cx);
             super::open(client, Target::Selected, cx);
         });
-        let handle = cx.update(|cx| cx.global::<Open>().0);
+        cx.run_until_parked();
+        let handle = cx
+            .update(|cx| single_window::shown::<Environment>(cx))
+            .unwrap();
         let environment = handle.root(cx).unwrap();
         let cx = VisualTestContext::from_window(handle.into(), cx).into_mut();
         environment.update(cx, |environment, cx| {

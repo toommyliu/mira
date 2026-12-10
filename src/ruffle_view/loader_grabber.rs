@@ -4,8 +4,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Div, Entity, EntityId,
     FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, PointerCursor as _, StyledExt as _, Theme,
@@ -42,7 +42,7 @@ use crate::{
     },
     file_panel,
     ruffle::Command,
-    settings,
+    settings, single_window,
 };
 
 actions!(mira, [OpenLoaderGrabber]);
@@ -59,17 +59,13 @@ const MAX_SEARCH: usize = 64;
 const LINE: &str = "grab-line";
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
-struct Open(WindowHandle<LoaderGrabber>);
-
-impl gpui::Global for Open {}
-
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<LoaderGrabber>(cx);
     shown_tab::close(open, client, |grabber: &LoaderGrabber| &grabber.client, cx);
 }
 
 pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {
-    let open = cx.try_global::<Open>().map(|open| open.0);
+    let open = single_window::shown::<LoaderGrabber>(cx);
     if shown_tab::reuse(
         open,
         &client,
@@ -96,16 +92,19 @@ pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let grabber = cx.new(|cx| LoaderGrabber::new(client, target, window, cx));
-        let root = grabber.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&grabber, root, window, cx);
-        grabber
-    }) {
-        Ok(handle) => cx.set_global(Open(handle)),
-        Err(error) => tracing::error!(%error, "couldn't open the loader/grabber"),
-    }
+    single_window::open(
+        "the loader/grabber",
+        options,
+        move |window, cx| {
+            let grabber = cx.new(|cx| LoaderGrabber::new(client, target, window, cx));
+            let root = grabber.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&grabber, root, window, cx);
+            grabber
+        },
+        cx,
+    )
+    .detach();
 }
 
 enum Problem {

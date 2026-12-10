@@ -5,10 +5,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, Global, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions,
-    actions, div, prelude::FluentBuilder as _, px, size,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -36,6 +36,7 @@ use crate::{
         profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name, same_name},
         rotation::Lane,
     },
+    single_window,
 };
 
 actions!(mira, [OpenCombatProfiles, SaveProfile, NewProfile]);
@@ -73,10 +74,6 @@ const MILLIS: Numeric = Numeric {
 };
 static GENERIC_FORM: LazyLock<Form> = LazyLock::new(|| Form::of(&Profile::generic()));
 
-struct Open(WindowHandle<Editor>);
-
-impl Global for Open {}
-
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-s", SaveProfile, Some(CONTEXT)),
@@ -85,7 +82,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn open(selected: Option<String>, cx: &mut App) {
-    if let Some(editor) = cx.try_global::<Open>().map(|open| open.0)
+    if let Some(editor) = single_window::shown::<Editor>(cx)
         && editor
             .update(cx, |editor, window, cx| {
                 window.activate_window();
@@ -112,26 +109,29 @@ pub(crate) fn open(selected: Option<String>, cx: &mut App) {
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let editor = cx.new(|cx| Editor::new(window, cx));
-        editor.update(cx, |editor, cx| {
-            if let Some(name) = &selected {
-                editor.select_named(name, window, cx);
-            }
-        });
-        let root = editor.read(cx).focus.clone();
-        window.focus(&root, cx);
-        refocus_root_when_lost(&editor, root, window, cx);
-        let weak = editor.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |editor, cx| editor.may_close(cx))
-                .unwrap_or(true)
-        });
-        editor
-    }) {
-        Ok(editor) => cx.set_global(Open(editor)),
-        Err(error) => tracing::error!(%error, "couldn't open combat profiles"),
-    }
+    single_window::open(
+        "combat profiles",
+        options,
+        move |window, cx| {
+            let editor = cx.new(|cx| Editor::new(window, cx));
+            editor.update(cx, |editor, cx| {
+                if let Some(name) = &selected {
+                    editor.select_named(name, window, cx);
+                }
+            });
+            let root = editor.read(cx).focus.clone();
+            window.focus(&root, cx);
+            refocus_root_when_lost(&editor, root, window, cx);
+            let weak = editor.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |editor, cx| editor.may_close(cx))
+                    .unwrap_or(true)
+            });
+            editor
+        },
+        cx,
+    )
+    .detach();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

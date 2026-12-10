@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable as _, Global,
+    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable as _,
     KeyBinding, KeyDownEvent, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
     Window, WindowBounds, WindowHandle, WindowOptions, actions, px, size,
 };
@@ -28,6 +28,7 @@ use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
     characters, file_panel, net, script_inputs,
     setups::{Launch, Member, Setup},
+    single_window,
 };
 
 actions!(
@@ -49,12 +50,9 @@ const MAX_FIELD: usize = 64;
 const RECENT_LIMIT: usize = 8;
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
+const UNAVAILABLE: &str = "Couldn't open the game window.";
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
-
-struct Open(WindowHandle<Manager>);
-
-impl Global for Open {}
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -70,13 +68,13 @@ pub(crate) fn open(
     path: PathBuf,
     device: HeaderValue,
     cx: &mut App,
-) -> Option<WindowHandle<Manager>> {
-    if let Some(manager) = cx.try_global::<Open>().map(|open| open.0)
+) -> Task<Option<WindowHandle<Manager>>> {
+    if let Some(manager) = single_window::shown::<Manager>(cx)
         && manager
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
-        return Some(manager);
+        return Task::ready(Some(manager));
     }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -93,26 +91,22 @@ pub(crate) fn open(
         window_min_size: Some(size(px(720.0), px(420.0))),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        crate::settings::follow_system(window);
-        let manager = cx.new(|cx| {
-            let mut manager = Manager::new(path, device, window, cx);
-            manager.check_servers(cx);
+    single_window::open(
+        "the manager",
+        options,
+        move |window, cx| {
+            crate::settings::follow_system(window);
+            let manager = cx.new(|cx| {
+                let mut manager = Manager::new(path, device, window, cx);
+                manager.check_servers(cx);
+                manager
+            });
+            let focus = manager.read(cx).focus.clone();
+            window.focus(&focus, cx);
             manager
-        });
-        let focus = manager.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        manager
-    }) {
-        Ok(manager) => {
-            cx.set_global(Open(manager));
-            Some(manager)
-        }
-        Err(error) => {
-            tracing::error!(%error, "couldn't open the manager");
-            None
-        }
-    }
+        },
+        cx,
+    )
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -301,17 +295,6 @@ fn games(cx: &App) -> Vec<&Client> {
         .collect()
 }
 
-fn window_for(
-    account: &AccountId,
-    home: Option<&Home>,
-    cx: &mut App,
-) -> Option<anyhow::Result<WindowHandle<Client>>> {
-    match client::holding(account, cx) {
-        Some(game) => Some(Ok(game)),
-        None => home.map(|home| client::open(home.clone(), false, cx)),
-    }
-}
-
 fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2] {
     [
         cx.observe(client, |_, _, cx| cx.notify()),
@@ -321,7 +304,7 @@ fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2
 
 fn unavailable(error: &anyhow::Error) -> SharedString {
     tracing::error!(%error, "couldn't open the client");
-    "Couldn't open the game window.".into()
+    UNAVAILABLE.into()
 }
 
 fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presence {
@@ -653,22 +636,48 @@ impl Manager {
         targets: Vec<Account>,
         home: Option<Home>,
         cx: &mut Context<Self>,
-        act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>),
+        act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
         let mut failed = None;
-        for account in &targets {
-            let Some(game) = window_for(&account.id(), home.as_ref(), cx) else {
+        let mut waiting = Vec::new();
+        for account in targets {
+            let game = client::holding(&account.id(), cx)
+                .or_else(|| client::home_window(home.as_ref()?, cx));
+            let Some(game) = game else {
+                waiting.push(account);
                 continue;
             };
-            let done = game.and_then(|game| {
-                game.update(cx, |client, window, cx| act(client, account, window, cx))
-            });
-            if let Err(error) = done {
+            if let Err(error) =
+                game.update(cx, |client, window, cx| act(client, &account, window, cx))
+            {
                 failed = Some(error);
             }
         }
         self.notice = failed.map(|error| unavailable(&error));
         cx.notify();
+        let Some(home) = home.filter(|_| !waiting.is_empty()) else {
+            return;
+        };
+        let opening = client::open(home, false, cx);
+        cx.spawn(async move |this, cx| {
+            let notice = match opening.await {
+                Some(game) => match game.update(cx, |client, window, cx| {
+                    for account in &waiting {
+                        act(client, account, window, cx);
+                    }
+                }) {
+                    Ok(()) => return,
+                    Err(error) => unavailable(&error),
+                },
+                None => UNAVAILABLE.into(),
+            };
+            this.update(cx, |this, cx| {
+                this.notice = Some(notice);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn launch(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
@@ -725,7 +734,7 @@ impl Manager {
             targets,
             Some(Home::Shared),
             cx,
-            |client, account, window, cx| {
+            move |client, account, window, cx| {
                 client.run_script(account, script.clone(), true, None, window, cx)
             },
         );
@@ -1208,34 +1217,31 @@ impl Manager {
             Home::Shared
         };
         let grid = setup.launch.grid;
-        let work = runs
+        let replacing: HashMap<AccountId, bool> = runs
+            .iter()
+            .map(|(account, replace)| (account.id(), *replace))
+            .collect();
+        let targets = runs
             .into_iter()
-            .map(|(account, replace)| (account, Some(replace)))
-            .chain(logins.into_iter().map(|account| (account, None)));
-        let mut failed = None;
-        for (account, replace) in work {
-            let Some(game) = window_for(&account.id(), Some(&home), cx) else {
-                continue;
-            };
-            let done = game.and_then(|game| {
-                game.update(cx, |client, window, cx| {
-                    match replace {
-                        Some(replace) => {
-                            client.run_script(&account, script.clone(), replace, None, window, cx)
-                        }
-                        None => client.launch(&account, None, window, cx),
+            .map(|(account, _)| account)
+            .chain(logins)
+            .collect();
+        self.act(
+            targets,
+            Some(home),
+            cx,
+            move |client, account, window, cx| {
+                match replacing.get(&account.id()) {
+                    Some(&replace) => {
+                        client.run_script(account, script.clone(), replace, None, window, cx)
                     }
-                    if grid {
-                        client.set_layout(Layout::Grid, window, cx);
-                    }
-                })
-            });
-            if let Err(error) = done {
-                failed = Some(error);
-            }
-        }
-        self.notice = failed.map(|error| unavailable(&error));
-        cx.notify();
+                    None => client.launch(account, None, window, cx),
+                }
+                if grid {
+                    client.set_layout(Layout::Grid, window, cx);
+                }
+            },
+        );
     }
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {

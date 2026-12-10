@@ -4,7 +4,7 @@ use gpui::{
     AnyWindowHandle, App, Entity, HeadlessAppContext, Keystroke, Pixels, PlatformHeadlessRenderer,
     Render, Size, Window,
 };
-use gpui_apple::metal_renderer::MetalHeadlessRenderer;
+use gpui_platform_apple::metal_renderer::MetalHeadlessRenderer;
 use mira_platform::AppleTextSystem;
 
 use crate::{Assets, Theme};
@@ -100,7 +100,8 @@ pub(crate) fn open<V: Render + 'static>(
 pub(crate) fn snapshot_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("find the test binary");
     exe.ancestors()
-        .nth(3)
-        .expect("the test binary sits in <target>/<profile>/deps")
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
+        .and_then(|dir| dir.parent()?.parent())
+        .expect("the test binary sits under <target>/<profile>/deps or <target>/<profile>/build")
         .join("snapshots")
 }

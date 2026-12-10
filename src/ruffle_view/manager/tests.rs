@@ -18,7 +18,7 @@ use crate::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
         account_card::Presence,
-        client,
+        client::{self, Home},
     },
 };
 
@@ -862,9 +862,11 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
-        client::open(client::Home::Shared, false, cx).unwrap()
+        client::open(client::Home::Shared, false, cx)
     });
-    cx.update(client::open_launch_window);
+    let client = cx.foreground_executor().block_test(client).unwrap();
+    let launched = cx.update(client::open_launch_window);
+    assert!(cx.foreground_executor().block_test(launched));
     assert_eq!(cx.windows(), [client.into()]);
     cx.update(|cx| {
         crate::ruffle_view::open_packets(
@@ -873,16 +875,19 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
             cx,
         );
     });
+    cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
     client
         .update(&mut cx, |_, window, _| window.remove_window())
         .unwrap();
     assert!(cx.windows().is_empty());
 
-    cx.update(client::open_launch_window);
+    let launched = cx.update(client::open_launch_window);
+    assert!(cx.foreground_executor().block_test(launched));
     let [manager] = cx.windows().try_into().unwrap();
     assert!(manager.downcast::<Manager>().is_some());
-    cx.update(client::open_launch_window);
+    let launched = cx.update(client::open_launch_window);
+    assert!(cx.foreground_executor().block_test(launched));
     assert_eq!(cx.windows(), [manager]);
     cx.quit();
     std::fs::remove_dir_all(dir).unwrap();
@@ -1078,20 +1083,55 @@ fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui::test]
-fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_where_they_are(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (manager, cx, dir) = open_manager("new-window", View::All, cx);
+fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         client::init(
-            dir.clone(),
+            dir.to_path_buf(),
             dir.join("accounts.json"),
             HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         )
     });
+}
+
+#[gpui::test]
+fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("opening", View::All, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        manager.fake = None;
+        let main = accounts(manager, &["main"]);
+        manager.launch(main, cx);
+        let alt8 = accounts(manager, &["alt8"]);
+        manager.launch(alt8, cx);
+    });
+    cx.run_until_parked();
+    let shared = cx.update(|_, cx| client::home_window(&Home::Shared, cx));
+    assert!(shared.is_some());
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 1);
+
+    manager.update(cx, |manager, cx| {
+        manager.start_setup("Warlord farm", Start::Fresh, None, None, cx)
+    });
+    cx.run_until_parked();
+    let setup = cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
+    assert!(setup.is_some());
+    assert_ne!(setup, shared);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_where_they_are(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("new-window", View::All, cx);
+    init_client(&dir, cx);
+    for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
+        cx.update(|_, cx| client::open(home, false, cx).detach());
+    }
+    cx.run_until_parked();
     let start = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
             manager.start_setup("Warlord farm", Start::Fresh, None, None, cx)
