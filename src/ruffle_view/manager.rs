@@ -440,10 +440,8 @@ fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
         Some(home),
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
-                Some(&replace) => {
-                    client.run_script(account, script.clone(), replace, None, window, cx)
-                }
-                None => client.launch(account, None, window, cx),
+                Some(&replace) => client.run_script(account, script.clone(), replace, window, cx),
+                None => client.launch(account, window, cx),
             }
             if grid {
                 client.set_layout(Layout::Grid, window, cx);
@@ -883,7 +881,7 @@ impl Manager {
             targets,
             Some(Home::Shared),
             cx,
-            |client, account, window, cx| client.launch(account, None, window, cx),
+            |client, account, window, cx| client.launch(account, window, cx),
         );
     }
 
@@ -933,7 +931,7 @@ impl Manager {
             Some(Home::Shared),
             cx,
             move |client, account, window, cx| {
-                client.run_script(account, script.clone(), true, None, window, cx)
+                client.run_script(account, script.clone(), true, window, cx)
             },
         );
     }

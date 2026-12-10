@@ -1136,7 +1136,7 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
             let calls = calls.clone();
             manager.act(main, Some(home), cx, move |client, account, window, cx| {
                 calls.borrow_mut().push(window.window_handle().window_id());
-                client.launch(account, None, window, cx);
+                client.launch(account, window, cx);
             });
         }
     });

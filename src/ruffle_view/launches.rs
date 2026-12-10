@@ -15,7 +15,6 @@ pub(super) struct Launch {
     pub(super) account: AccountId,
     pub(super) script: Option<PathBuf>,
     pub(super) replace: bool,
-    pub(super) server: Option<String>,
     pub(super) tab: Option<TabId>,
 }
 
@@ -50,9 +49,6 @@ impl Launches {
         } else if launch.script.is_some() {
             waiting.script = launch.script;
             waiting.replace = launch.replace;
-        }
-        if launch.server.is_some() {
-            waiting.server = launch.server;
         }
         if launch.tab.is_none() {
             waiting.tab = None;
@@ -126,7 +122,6 @@ mod tests {
             account: id(name),
             script,
             replace,
-            server: None,
             tab: None,
         }
     }
@@ -197,17 +192,13 @@ mod tests {
         launches.add(queued("alt1", Some("daily.ts".into()), false));
         launches.add(queued("alt1", None, false));
         launches.add(queued("main", Some("hunt.ts".into()), true));
-        launches.add(Launch {
-            server: Some("Twig".into()),
-            ..queued("main", None, false)
-        });
+        launches.add(queued("main", None, false));
         assert_eq!(launches.position(&id("main")), Some((1, 2)));
         assert_eq!(launches.position(&id("alt1")), Some((2, 2)));
         let start = Instant::now();
         let first = launches.take_due(start, Duration::ZERO).unwrap();
         assert_eq!(first.script, Some("hunt.ts".into()));
         assert!(first.replace);
-        assert_eq!(first.server.as_deref(), Some("Twig"));
         let second = launches.take_due(start + GAP, Duration::ZERO).unwrap();
         assert_eq!(second.script, Some("daily.ts".into()));
     }

@@ -737,7 +737,6 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
                     account,
                     script: None,
                     replace: false,
-                    server: None,
                     tab: Some(tab),
                 },
                 window,
@@ -1145,7 +1144,6 @@ impl Client {
     pub(crate) fn launch(
         &mut self,
         account: &Account,
-        server: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1155,7 +1153,6 @@ impl Client {
                     account: account.id(),
                     script: None,
                     replace: false,
-                    server,
                     tab: None,
                 },
                 window,
@@ -1169,7 +1166,6 @@ impl Client {
         account: &Account,
         script: PathBuf,
         replace: bool,
-        server: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1196,7 +1192,6 @@ impl Client {
                     account: id,
                     script: Some(script),
                     replace,
-                    server,
                     tab: None,
                 },
                 window,
@@ -1273,7 +1268,6 @@ impl Client {
             account: id,
             script,
             replace,
-            server,
             tab,
         } = launch;
         let account = match Accounts::open(self.accounts.clone()) {
@@ -1285,10 +1279,6 @@ impl Client {
         };
         let Some(account) = account else {
             return;
-        };
-        let account = Account {
-            server: server.or(account.server),
-            ..account
         };
         let session = self.session_of(&id, cx);
         let kept = match (session, tab) {
