@@ -81,6 +81,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.get",
     "outfits.getAll",
     "outfits.wear",
+    "player.getAcs",
     "player.getAuras",
     "player.getCell",
     "player.getCharId",
@@ -897,6 +898,12 @@ pub(crate) mod outfits {
 
 pub(crate) mod player {
     use crate::bridge::{CallError, Loader, Value, decode};
+
+    pub(crate) fn get_acs(loader: &impl Loader) -> Result<i32, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getAcs", call_args)?;
+        Ok(decode("player.getAcs", reply)?)
+    }
 
     pub(crate) fn get_auras(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];
