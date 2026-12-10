@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     pin, select,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::{
@@ -31,6 +31,7 @@ pub(crate) const TICK: Duration = Duration::from_millis(200);
 pub(crate) const MIN_SKILL_INTERVAL: Duration = Duration::from_millis(50);
 const CONSUMED_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_millis(2_500);
+const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const STAY_IDLE: Duration = Duration::from_millis(500);
 pub(crate) const DEFAULT_ROTATION: [Skill; 4] = [Skill(1), Skill(2), Skill(3), Skill(4)];
 
@@ -306,16 +307,19 @@ pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
         &world::monsters(loader, None)?,
         &here,
     );
-    for cell in cells.iter().cycle() {
-        bridge::combat::cancel_auto_attack(loader)?;
-        bridge::combat::cancel_target(loader)?;
-        let pad = pad.as_deref().filter(|_| cell.eq_ignore_ascii_case(&here));
-        player::jump(loader, cell, pad, false).await?;
-        if let Some(left) = settle(loader).await? {
-            return Ok(left);
+    let leave = async {
+        for cell in cells.iter().cycle() {
+            bridge::combat::cancel_auto_attack(loader)?;
+            bridge::combat::cancel_target(loader)?;
+            let pad = pad.as_deref().filter(|_| cell.eq_ignore_ascii_case(&here));
+            player::jump(loader, cell, pad, false).await?;
+            if let Some(left) = settle(loader).await? {
+                return Ok(left);
+            }
         }
-    }
-    Ok(false)
+        Ok(false)
+    };
+    timeout(EXIT_DEADLINE, leave).await.unwrap_or(Ok(false))
 }
 
 fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<String> {
@@ -1786,15 +1790,10 @@ mod tests {
                 ..fight
             },
             Case {
-                dies_after: Some(5),
+                aggressive: &["r1", "r3", "r4"],
+                dies_after: Some(3),
                 left: false,
-                jumps: &[
-                    ("Enter", "Spawn"),
-                    ("r3", "Spawn"),
-                    ("r2", "Left"),
-                    ("r4", "Spawn"),
-                    ("Enter", "Spawn"),
-                ],
+                jumps: &[("Enter", "Spawn"), ("r2", "Left"), ("Enter", "Spawn")],
                 ..fight
             },
             Case {
@@ -1891,6 +1890,32 @@ mod tests {
             assert_eq!(exit(&loader).await, Ok(left), "{expected:?}");
             assert_eq!(*jumped.borrow(), expected);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exiting_combat_gives_up_after_ten_seconds() {
+        let loader = FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
+                "player.getState" => number(2.0),
+                "player.getHp" => number(100.0),
+                "player.getCell" => Value::String("r2".into()),
+                "player.getPad" => Value::String("Left".into()),
+                "world.getCells" => Value::List(vec![
+                    Value::String("Enter".into()),
+                    Value::String("r2".into()),
+                ]),
+                "world.getMonsters" => Value::List(Vec::new()),
+                "combat.cancelAutoAttack" | "combat.cancelTarget" | "player.jump" => Value::Null,
+                "world.isCellReady" => Value::Bool(true),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let started = Instant::now();
+        assert_eq!(exit(&loader).await, Ok(false));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
     }
 
     fn countering(ids: &[i32]) -> CounterAttacks {
