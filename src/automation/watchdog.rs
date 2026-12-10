@@ -48,12 +48,18 @@ impl Rule {
         }
     }
 
-    fn armed(self, trigger: Trigger, from: Instant) -> Option<(Instant, Fired)> {
+    fn armed(
+        self,
+        run: std::time::Instant,
+        trigger: Trigger,
+        from: Instant,
+    ) -> Option<(Instant, Fired)> {
         let action = self.action?;
         let after = Duration::from_secs(u64::from(self.minutes) * 60);
         Some((
             from + after,
             Fired {
+                run,
                 trigger,
                 action,
                 minutes: self.minutes,
@@ -70,6 +76,7 @@ pub(crate) enum Trigger {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fired {
+    pub(crate) run: std::time::Instant,
     pub(crate) trigger: Trigger,
     pub(crate) action: Action,
     pub(crate) minutes: u32,
@@ -104,10 +111,7 @@ pub(crate) async fn run(
     loop {
         let run = *started.borrow_and_update();
         let open = match run {
-            Some(run) => {
-                let run = Instant::from_std(run);
-                watch_run(run, &subscribe, &mut settings, &mut started, &report).await
-            }
+            Some(run) => watch_run(run, &subscribe, &mut settings, &mut started, &report).await,
             None => started.changed().await.ok(),
         };
         if open.is_none() {
@@ -117,7 +121,7 @@ pub(crate) async fn run(
 }
 
 async fn watch_run(
-    started: Instant,
+    started: std::time::Instant,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     settings: &mut watch::Receiver<scripts::Settings>,
     run: &mut watch::Receiver<Option<std::time::Instant>>,
@@ -134,8 +138,12 @@ async fn watch_run(
             events = watching.then(|| subscribe(progress));
         }
         let due = [
-            rules.stalled.armed(Trigger::Stalled, last_progress),
-            rules.every.armed(Trigger::Elapsed, started),
+            rules
+                .stalled
+                .armed(started, Trigger::Stalled, last_progress),
+            rules
+                .every
+                .armed(started, Trigger::Elapsed, Instant::from_std(started)),
         ]
         .into_iter()
         .flatten()
@@ -250,16 +258,18 @@ mod tests {
         sleep(Duration::from_secs(seconds)).await;
     }
 
-    fn stalled(action: Action, minutes: u32) -> Fired {
+    fn stalled(run: std::time::Instant, action: Action, minutes: u32) -> Fired {
         Fired {
+            run,
             trigger: Trigger::Stalled,
             action,
             minutes,
         }
     }
 
-    fn elapsed(action: Action, minutes: u32) -> Fired {
+    fn elapsed(run: std::time::Instant, action: Action, minutes: u32) -> Fired {
         Fired {
+            run,
             trigger: Trigger::Elapsed,
             action,
             minutes,
@@ -281,7 +291,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let watchdog = Watchdog::start(Some((Action::Restart, 15)), None);
-                watchdog.start_script().await;
+                let started = watchdog.start_script().await;
                 for packet in progress_packets() {
                     minutes(10).await;
                     watchdog.packet(packet).await;
@@ -294,7 +304,7 @@ mod tests {
                 seconds(4 * 60 + 55).await;
                 assert!(watchdog.fired().is_empty());
                 seconds(10).await;
-                assert_eq!(watchdog.fired(), [stalled(Action::Restart, 15)]);
+                assert_eq!(watchdog.fired(), [stalled(started, Action::Restart, 15)]);
             })
             .await;
     }
@@ -304,7 +314,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let watchdog = Watchdog::start(Some((Action::Restart, 15)), None);
-                watchdog.start_script().await;
+                let started = watchdog.start_script().await;
                 minutes(10).await;
                 for _ in 0..300 {
                     watchdog.publish(&progress_packets()[0]);
@@ -313,7 +323,7 @@ mod tests {
                 minutes(14).await;
                 assert!(watchdog.fired().is_empty());
                 minutes(2).await;
-                assert_eq!(watchdog.fired(), [stalled(Action::Restart, 15)]);
+                assert_eq!(watchdog.fired(), [stalled(started, Action::Restart, 15)]);
             })
             .await;
     }
@@ -323,14 +333,14 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let watchdog = Watchdog::start(Some((Action::Restart, 15)), None);
-                watchdog.start_script().await;
+                let started = watchdog.start_script().await;
                 minutes(10).await;
                 for _ in 0..300 {
                     watchdog.publish(&json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }));
                 }
                 settle().await;
                 minutes(6).await;
-                assert_eq!(watchdog.fired(), [stalled(Action::Restart, 15)]);
+                assert_eq!(watchdog.fired(), [stalled(started, Action::Restart, 15)]);
             })
             .await;
     }
@@ -341,7 +351,7 @@ mod tests {
             .run_until(async {
                 let watchdog =
                     Watchdog::start(Some((Action::Restart, 15)), Some((Action::Relogin, 30)));
-                watchdog.start_script().await;
+                let started = watchdog.start_script().await;
                 for _ in 0..5 {
                     minutes(5).await;
                     watchdog.packet(progress_packets()[0].clone()).await;
@@ -349,7 +359,7 @@ mod tests {
                 seconds(4 * 60 + 55).await;
                 assert!(watchdog.fired().is_empty());
                 seconds(10).await;
-                assert_eq!(watchdog.fired(), [elapsed(Action::Relogin, 30)]);
+                assert_eq!(watchdog.fired(), [elapsed(started, Action::Relogin, 30)]);
             })
             .await;
     }
@@ -390,7 +400,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let watchdog = Watchdog::start(Some((Action::Restart, 60)), None);
-                watchdog.start_script().await;
+                let started = watchdog.start_script().await;
                 minutes(10).await;
                 watchdog.settings.send_modify(|rules| {
                     rules.stalled = Rule {
@@ -401,30 +411,41 @@ mod tests {
                 seconds(4 * 60 + 55).await;
                 assert!(watchdog.fired().is_empty());
                 seconds(10).await;
-                assert_eq!(watchdog.fired(), [stalled(Action::Relogin, 15)]);
+                assert_eq!(watchdog.fired(), [stalled(started, Action::Relogin, 15)]);
             })
             .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_run_reports_at_most_once() {
+    async fn each_run_reports_at_most_once_and_names_its_run() {
         LocalSet::new()
             .run_until(async {
                 let watchdog =
                     Watchdog::start(Some((Action::Restart, 10)), Some((Action::Relogin, 10)));
-                watchdog.start_script().await;
+                let runs = |watchdog: &Watchdog| {
+                    watchdog
+                        .fired()
+                        .iter()
+                        .map(|fired| fired.run)
+                        .collect::<Vec<_>>()
+                };
+                let first = watchdog.start_script().await;
                 minutes(11).await;
-                assert_eq!(watchdog.fired().len(), 1);
+                assert_eq!(runs(&watchdog), [first]);
                 minutes(120).await;
-                assert_eq!(watchdog.fired().len(), 1);
+                assert_eq!(runs(&watchdog), [first]);
 
-                watchdog.start_script().await;
+                let second = watchdog.start_script().await;
                 minutes(11).await;
-                assert_eq!(watchdog.fired().len(), 2, "the next run started at once");
+                assert_eq!(
+                    runs(&watchdog),
+                    [first, second],
+                    "the next run started at once"
+                );
                 watchdog.pause().await;
-                watchdog.start_script().await;
+                let third = watchdog.start_script().await;
                 minutes(11).await;
-                assert_eq!(watchdog.fired().len(), 3);
+                assert_eq!(runs(&watchdog), [first, second, third]);
             })
             .await;
     }
@@ -444,7 +465,7 @@ mod tests {
                 seconds(2 * 60 + 55).await;
                 assert!(watchdog.fired().is_empty(), "the stall clock began again");
                 seconds(10).await;
-                assert_eq!(watchdog.fired(), [elapsed(Action::Restart, 10)]);
+                assert_eq!(watchdog.fired(), [elapsed(started, Action::Restart, 10)]);
             })
             .await;
     }
@@ -460,7 +481,7 @@ mod tests {
                 minutes(30).await;
                 assert!(watchdog.fired().is_empty());
                 watchdog.resume(started).await;
-                assert_eq!(watchdog.fired(), [elapsed(Action::Restart, 10)]);
+                assert_eq!(watchdog.fired(), [elapsed(started, Action::Restart, 10)]);
             })
             .await;
     }

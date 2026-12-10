@@ -135,8 +135,13 @@ impl Script {
         });
     }
 
-    fn watchdog_restart(&mut self, account: Option<AccountId>, action: Action) -> bool {
-        if self.watched().is_none() {
+    fn watchdog_restart(
+        &mut self,
+        run: Instant,
+        account: Option<AccountId>,
+        action: Action,
+    ) -> bool {
+        if self.watched() != Some(run) {
             return false;
         }
         let resume = match action {
@@ -843,7 +848,11 @@ impl RuffleView {
             Action::Relogin if !self.login_captured => Action::Restart,
             action => action,
         };
-        if !self.online() || !self.script.watchdog_restart(self.linked_account(), action) {
+        if !self.online()
+            || !self
+                .script
+                .watchdog_restart(fired.run, self.linked_account(), action)
+        {
             return;
         }
         if let Some(entry) = self.script.entry() {
@@ -964,11 +973,23 @@ mod tests {
         script.hold_restart(restart, queued)
     }
 
+    fn live_run(script: &Script) -> Instant {
+        script.watched().expect("a live run")
+    }
+
+    #[test]
+    fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
+        let mut script = running("main", false);
+        let earlier = live_run(&script) - Duration::from_secs(1);
+        assert!(!script.watchdog_restart(earlier, Some(AccountId::of("main")), Action::Restart));
+        assert!(!script.restarting());
+    }
+
     #[test]
     fn a_watchdog_restart_resumes_as_soon_as_the_run_ends() {
         let main = AccountId::of("main");
         let mut script = running("main", false);
-        assert!(script.watchdog_restart(Some(main.clone()), Action::Restart));
+        assert!(script.watchdog_restart(live_run(&script), Some(main.clone()), Action::Restart));
         assert!(!end_with_restart(&mut script, false), "no relog");
         let restart = script.ready_restart().expect("ready to start again");
         assert_eq!(restart.account, Some(main));
@@ -979,7 +1000,7 @@ mod tests {
     fn a_watchdog_relog_resumes_only_after_the_tab_has_gone_offline() {
         let main = AccountId::of("main");
         let mut script = running("main", false);
-        assert!(script.watchdog_restart(Some(main.clone()), Action::Relogin));
+        assert!(script.watchdog_restart(live_run(&script), Some(main.clone()), Action::Relogin));
         assert!(
             end_with_restart(&mut script, true),
             "asks the player to relog"
@@ -1011,7 +1032,7 @@ mod tests {
             preparing(Some("main")),
             running("main", true),
         ] {
-            assert!(!script.watchdog_restart(main(), Action::Restart));
+            assert!(!script.watchdog_restart(Instant::now(), main(), Action::Restart));
             assert!(!script.restarting());
         }
     }
@@ -1020,7 +1041,7 @@ mod tests {
     fn a_tab_without_a_saved_account_restarts_only_for_the_character_that_ran() {
         let (main, alt) = (AccountId::of("main"), AccountId::of("alt"));
         let mut script = running("main", false);
-        assert!(script.watchdog_restart(None, Action::Relogin));
+        assert!(script.watchdog_restart(live_run(&script), None, Action::Relogin));
         assert!(end_with_restart(&mut script, false));
         script.went_offline();
         assert!(
@@ -1035,7 +1056,7 @@ mod tests {
     #[test]
     fn a_watchdog_restart_works_on_a_tab_without_a_saved_account() {
         let mut script = running("main", false);
-        assert!(script.watchdog_restart(None, Action::Restart));
+        assert!(script.watchdog_restart(live_run(&script), None, Action::Restart));
         assert!(!end_with_restart(&mut script, false));
         let restart = script.ready_restart().expect("ready to start again");
         assert_eq!(restart.account, None);
@@ -1044,7 +1065,7 @@ mod tests {
     #[gpui::test]
     fn a_watchdog_fire_is_ignored_while_a_script_dialog_waits(cx: &mut gpui::TestAppContext) {
         let mut script = running("main", false);
-        assert!(script.watched().is_some());
+        let run = live_run(&script);
         cx.update(|cx| {
             let view = cx.new(|cx| ScriptDialogs::new(|_| {}, cx));
             let changes = cx.observe(&view, |_, _| {});
@@ -1055,7 +1076,7 @@ mod tests {
             });
         });
         assert!(script.watched().is_none());
-        assert!(!script.watchdog_restart(Some(AccountId::of("main")), Action::Restart));
+        assert!(!script.watchdog_restart(run, Some(AccountId::of("main")), Action::Restart));
         assert!(!script.restarting());
     }
 
