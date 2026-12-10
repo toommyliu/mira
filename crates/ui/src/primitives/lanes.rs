@@ -14,7 +14,10 @@ use gpui::{
 
 use super::layer;
 use crate::{
-    ActiveTheme as _, StyledExt as _, Theme, h_flex, motion, nav, theme::DISABLED_OPACITY, v_flex,
+    ActiveTheme as _, StyledExt as _, Theme, h_flex, motion,
+    nav::{self, ActiveDescendant as _},
+    theme::DISABLED_OPACITY,
+    v_flex,
 };
 
 type Name = Rc<dyn Fn(usize) -> SharedString>;
@@ -410,7 +413,7 @@ impl RenderOnce for Lanes {
                                     .aria_label(label)
                                     .aria_selected(current == Some(item))
                                     .when(current == Some(item), |chip| {
-                                        chip.aria_active_descendant()
+                                        chip.aria_active_descendant_of(&focus, window)
                                     })
                                     .relative()
                                     .flex_none()

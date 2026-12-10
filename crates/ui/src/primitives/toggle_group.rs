@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     theme::DISABLED_OPACITY,
 };
 
@@ -173,7 +173,9 @@ impl RenderOnce for ToggleGroup {
                     })
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
-                    .when(checked, |segment| segment.aria_active_descendant())
+                    .when(checked, |segment| {
+                        segment.aria_active_descendant_of(&focus, window)
+                    })
                     .relative()
                     .flex()
                     .map(|segment| {
