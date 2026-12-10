@@ -120,6 +120,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.get",
     "quests.getAccepted",
     "quests.getDropNames",
+    "quests.getHistory",
     "quests.getLoaded",
     "quests.getMaxTurnIns",
     "quests.getPresence",
@@ -1184,6 +1185,12 @@ pub(crate) mod quests {
         ];
         let reply = loader.call("quests.getDropNames", call_args)?;
         Ok(decode("quests.getDropNames", reply)?)
+    }
+
+    pub(crate) fn get_history(loader: &impl Loader, quest_id: i32) -> Result<Value, CallError> {
+        let call_args = vec![Value::Number(f64::from(quest_id))];
+        let reply = loader.call("quests.getHistory", call_args)?;
+        Ok(decode("quests.getHistory", reply)?)
     }
 
     pub(crate) fn get_loaded(loader: &impl Loader) -> Result<Value, CallError> {

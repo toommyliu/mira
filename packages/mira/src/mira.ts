@@ -767,6 +767,8 @@ export type Quest = {
   readonly name: string;
   readonly cadence: QuestCadence;
   readonly once: boolean;
+  readonly slot: number | null;
+  readonly value: number | null;
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
@@ -785,6 +787,11 @@ export type QuestConfig = {
   /** Registered quests' requirements count as registered drops. */
   readonly acceptRequirements: boolean;
 };
+
+type QuestHistory = { readonly completed: boolean; readonly onCooldown: boolean };
+
+const questHistory = (questId: number, options: QuestLoadOptions) =>
+  quests<QuestHistory | null>("history", { questId, ...options });
 
 /** Manage quests and automate turn-ins. */
 export const Quests = {
@@ -809,6 +816,15 @@ export const Quests = {
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
+  /** Always false for a quest with no `slot`. */
+  hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
+    Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
+  /** True when a daily, weekly or monthly quest is done for now. */
+  isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
+    Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
+  /** Marks the quest done in this client only. False for a quest with no `slot`. */
+  fakeComplete: (questId: number, options: QuestLoadOptions = {}) =>
+    quests<boolean>("fakeComplete", { questId, ...options }),
   /**
    * Accepts each quest whenever it's available and completes it with as many turn-ins as the items
    * allow. Registering a quest again replaces its `rewardItemId`; a quest with `choice` rewards
