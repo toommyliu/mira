@@ -133,6 +133,7 @@ fn main() -> anyhow::Result<()> {
                     let saved_schedules = data.join("schedules.json");
                     ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
                     schedules::init(saved_schedules, accounts.clone(), chrono::Utc::now, cx);
+                    schedules::wake_on_system_changes(cx);
                     let launched = ruffle_view::open_launch_window(cx);
                     cx.spawn(async move |cx| {
                         if !launched.await {

@@ -1,9 +1,16 @@
 mod schedule;
 
-use std::{collections::BTreeMap, future, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, future, path::PathBuf, ptr::NonNull, time::Duration};
 
+use block2::RcBlock;
 use chrono::{DateTime, Local, Utc};
+use chrono_tz::Tz;
 use gpui::{App, AppContext as _, AsyncApp, Global};
+use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
+    NSSystemTimeZoneDidChangeNotification, NSTimeZone,
+};
 
 use self::schedule::{Due, Outcome, RunResult, Schedule};
 use crate::{
@@ -108,6 +115,29 @@ pub(crate) fn init(
     .detach();
 }
 
+pub(crate) fn wake_on_system_changes(cx: &App) {
+    let wake = cx.global::<Scheduler>().wake.clone();
+    let woken = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = wake.try_send(());
+    });
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let system = NSNotificationCenter::defaultCenter();
+    unsafe {
+        workspace.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+            None,
+            &woken,
+        );
+        for name in [
+            NSSystemClockDidChangeNotification,
+            NSSystemTimeZoneDidChangeNotification,
+        ] {
+            system.addObserverForName_object_queue_usingBlock(Some(name), None, None, &woken);
+        }
+    }
+}
+
 pub(crate) fn rename(old: &str, name: &str, cx: &mut App) {
     cx.global_mut::<Scheduler>().store.rename(old, name);
 }
@@ -125,7 +155,11 @@ const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 fn evaluate(cx: &mut App) -> Option<Duration> {
     let scheduler = cx.global_mut::<Scheduler>();
     let now = (scheduler.now)();
-    let step = schedule::step(&mut scheduler.store.schedules, now, &Local);
+    let schedules = &mut scheduler.store.schedules;
+    let step = match system_zone() {
+        Some(zone) => schedule::step(schedules, now, &zone),
+        None => schedule::step(schedules, now, &Local),
+    };
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
     }
@@ -135,6 +169,11 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
     }
     step.wake
         .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT))
+}
+
+fn system_zone() -> Option<Tz> {
+    NSTimeZone::resetSystemTimeZone();
+    NSTimeZone::systemTimeZone().name().to_string().parse().ok()
 }
 
 fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
