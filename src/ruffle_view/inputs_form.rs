@@ -27,9 +27,9 @@ use crate::{
     scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Supplied, Values},
 };
 
-pub(super) type Read = Result<Declared, (&'static str, String)>;
+pub(crate) type Read = Result<Declared, (&'static str, String)>;
 
-pub(super) fn read(script: PathBuf, cx: &App) -> Task<Read> {
+pub(crate) fn read(script: PathBuf, cx: &App) -> Task<Read> {
     cx.background_spawn(async move {
         if scripting::is_skua(&script) {
             let described = match scripting::describe_skua(&script, &|| false) {

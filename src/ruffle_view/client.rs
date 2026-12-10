@@ -668,6 +668,39 @@ pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
     live(cx).map(|(_, client)| client).collect()
 }
 
+pub(crate) struct Tab {
+    pub(crate) setup: Option<SharedString>,
+    pub(crate) title: SharedString,
+    pub(crate) view: Entity<RuffleView>,
+}
+
+pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
+    let mut windows: Vec<_> = live(cx).collect();
+    windows.sort_by_key(|(game, _)| match &game.home {
+        Home::Shared => None,
+        Home::Setup(name) => Some(name.clone()),
+    });
+    windows
+        .into_iter()
+        .flat_map(|(game, client)| {
+            let setup = match &game.home {
+                Home::Shared => None,
+                Home::Setup(name) => Some(SharedString::from(name.clone())),
+            };
+            client
+                .read(cx)
+                .sessions
+                .iter()
+                .map(move |session| Tab {
+                    setup: setup.clone(),
+                    title: session.title(cx),
+                    view: session.view.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub(crate) fn open_tabs(cx: &App) -> usize {
     live(cx)
         .map(|(_, client)| client.read(cx).sessions.len())
@@ -678,6 +711,40 @@ pub(crate) fn holding(account: &AccountId, cx: &App) -> Option<WindowHandle<Clie
     live(cx)
         .find(|(_, client)| client.read(cx).holds(account, cx))
         .map(|(game, _)| game.handle)
+}
+
+pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
+    let Some(account) = view.read(cx).account_id() else {
+        return false;
+    };
+    let tab = view.read(cx).tab_id();
+    let Some(handle) = live(cx)
+        .find(|(_, client)| {
+            client
+                .read(cx)
+                .sessions
+                .iter()
+                .any(|session| session.view == *view)
+        })
+        .map(|(game, _)| game.handle)
+    else {
+        return false;
+    };
+    handle
+        .update(cx, |client, window, cx| {
+            client.wait_to_launch(
+                Launch {
+                    account,
+                    script: None,
+                    replace: false,
+                    server: None,
+                    tab: Some(tab),
+                },
+                window,
+                cx,
+            )
+        })
+        .is_ok()
 }
 
 pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option<Instant> {
@@ -736,7 +803,8 @@ pub(crate) fn rename_setup(old: &str, name: &str, cx: &mut App) {
         return;
     };
     window.home = Home::Setup(name.to_owned());
-    let (handle, title) = (window.handle, window.home.title());
+    let (handle, title, client) = (window.handle, window.home.title(), window.client.clone());
+    client.update(cx, |_, cx| cx.emit(SessionsChanged)).ok();
     handle
         .update(cx, |_, window, _| window.set_window_title(&title))
         .ok();
@@ -1025,6 +1093,7 @@ impl Client {
             }),
         });
         self.active = self.sessions.len() - 1;
+        cx.emit(SessionsChanged);
         self.show(window, cx);
         Ok(view)
     }
@@ -1087,6 +1156,7 @@ impl Client {
                     script: None,
                     replace: false,
                     server,
+                    tab: None,
                 },
                 window,
                 cx,
@@ -1107,7 +1177,7 @@ impl Client {
         match self.session_of(&id, cx) {
             Some(index) if !self.needs_login(&id, cx) => {
                 if self.launches.remove(&id) {
-                    cx.notify();
+                    launches_changed(cx);
                 }
                 let values = match script_inputs::values(&script, cx) {
                     Ok(values) => values,
@@ -1127,6 +1197,7 @@ impl Client {
                     script: Some(script),
                     replace,
                     server,
+                    tab: None,
                 },
                 window,
                 cx,
@@ -1172,7 +1243,7 @@ impl Client {
     fn wait_to_launch(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
         self.unopened.remove(&launch.account);
         self.launches.add(launch);
-        cx.notify();
+        launches_changed(cx);
         if self.pacing {
             return;
         }
@@ -1190,7 +1261,7 @@ impl Client {
     fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
         if let Some(launch) = self.launches.take_due(Instant::now(), launches::jitter()) {
             self.open_waiting(launch, window, cx);
-            cx.notify();
+            launches_changed(cx);
         }
         let wait = self.launches.wait(Instant::now());
         self.pacing = wait.is_some();
@@ -1203,6 +1274,7 @@ impl Client {
             script,
             replace,
             server,
+            tab,
         } = launch;
         let account = match Accounts::open(self.accounts.clone()) {
             Ok(accounts) => accounts.get(&id).cloned(),
@@ -1218,7 +1290,16 @@ impl Client {
             server: server.or(account.server),
             ..account
         };
-        match self.session_of(&id, cx) {
+        let session = self.session_of(&id, cx);
+        let kept = match (session, tab) {
+            (Some(index), Some(tab)) => self.sessions[index].view.read(cx).tab_id() == tab,
+            (None, Some(_)) => false,
+            (_, None) => true,
+        };
+        if !kept {
+            return;
+        }
+        match session {
             Some(index) => {
                 let queued = match queued_script(script, cx) {
                     Ok(queued) => queued,
@@ -1269,7 +1350,7 @@ impl Client {
 
     pub(crate) fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
         if self.launches.remove(account) {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(index) = self.session_of(account, cx) {
             self.sessions[index]
@@ -1316,7 +1397,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if self.launches.remove(account) {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(index) = self.session_of(account, cx) {
             self.close_session(index, window, cx);
@@ -1625,6 +1706,7 @@ impl Client {
             return;
         }
         let session = self.sessions.remove(index);
+        cx.emit(SessionsChanged);
         if let Some(closing) = self
             .closing
             .as_mut()
@@ -1643,7 +1725,7 @@ impl Client {
         if let Some(account) = &account
             && self.launches.remove(account)
         {
-            cx.notify();
+            launches_changed(cx);
         }
         if let Some(account) = account
             && let Some(mut last) = session.view.read(cx).script.state(cx)
@@ -1839,6 +1921,7 @@ impl Client {
         let active = self.sessions[self.active].number;
         let session = self.sessions.remove(from);
         self.sessions.insert(to, session);
+        cx.emit(SessionsChanged);
         self.active = self
             .sessions
             .iter()
@@ -2686,6 +2769,15 @@ impl Drop for Client {
 }
 
 impl gpui::EventEmitter<Updated> for Client {}
+
+pub(crate) struct SessionsChanged;
+
+fn launches_changed(cx: &mut Context<Client>) {
+    cx.emit(SessionsChanged);
+    cx.notify();
+}
+
+impl gpui::EventEmitter<SessionsChanged> for Client {}
 
 impl Focusable for Client {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

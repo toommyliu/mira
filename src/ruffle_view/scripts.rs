@@ -262,7 +262,42 @@ fn library_rows(library: &Library, query: &str, scope: Scope) -> Vec<Row> {
     rows
 }
 
+pub(crate) struct Listed {
+    pub(crate) path: PathBuf,
+    pub(crate) name: SharedString,
+    pub(crate) folder: Option<SharedString>,
+    pub(crate) source: Option<SharedString>,
+}
+
+pub(crate) fn runnable_scripts(built_in: &Path, added: &[PathBuf], packages: &Path) -> Vec<Listed> {
+    let Library { entries, sources } = scan_mira(built_in, added, packages);
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(scripting::runnable)
+        })
+        .map(|entry| Listed {
+            source: entry.source.map(|index| sources[index].name.clone()),
+            path: entry.path,
+            name: entry.name,
+            folder: entry.folder,
+        })
+        .collect()
+}
+
 fn scan_all(built_in: &Path, added: &[PathBuf], packages: &Path, skua: &Path) -> Library {
+    let mut library = scan_mira(built_in, added, packages);
+    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
+        library.add(source, scripts);
+    }
+    library
+}
+
+fn scan_mira(built_in: &Path, added: &[PathBuf], packages: &Path) -> Library {
     let mut library = Library::default();
     match scan(built_in) {
         Ok(entries) => library.entries = entries,
@@ -295,9 +330,6 @@ fn scan_all(built_in: &Path, added: &[PathBuf], packages: &Path, skua: &Path) ->
         library.add(source, scan(root));
     }
     for (source, scripts) in package_roots(packages).into_iter().filter_map(package) {
-        library.add(source, scripts);
-    }
-    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
         library.add(source, scripts);
     }
     library
@@ -1076,8 +1108,7 @@ impl ScriptsWindow {
             text: script.status(cx)?.into(),
             activity,
             failure,
-            stop: (script.stoppable() && state.phase != ScriptPhase::Stopping)
-                .then_some(state.name),
+            stop: script.can_stop().then_some(state.name),
         })
     }
 

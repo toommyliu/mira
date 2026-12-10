@@ -35,7 +35,7 @@ pub(super) struct Script {
     restart: Option<Restart>,
     next: Option<Next>,
     inputs: Option<Inputs>,
-    checking: Option<Task<()>>,
+    checking: Option<(Purpose, Task<()>)>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
 }
@@ -191,6 +191,19 @@ impl Script {
                     ..
                 })
             )
+    }
+
+    pub(super) fn can_stop(&self) -> bool {
+        let stopping = matches!(
+            self.loaded,
+            Some(Loaded {
+                phase: Phase::Running { stopping: true, .. },
+                ..
+            })
+        );
+        (self.stoppable() && !stopping)
+            || self.next.as_ref().is_some_and(|next| next.start)
+            || matches!(self.checking, Some((Purpose::Start, _)))
     }
 
     fn bind(&mut self, character: &AccountId) -> bool {
@@ -392,8 +405,22 @@ pub(super) fn failure(outcome: &Outcome) -> Option<String> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unready {
+    Broken,
+    Inputs,
+}
+
+pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<(), Unready> {
+    match read {
+        Err(_) | Ok(Declared { inputs: Err(_), .. }) => Err(Unready::Broken),
+        Ok(_) if preflight(read, saved) == Preflight::Ask => Err(Unready::Inputs),
+        Ok(_) => Ok(()),
+    }
+}
+
 impl RuffleView {
-    pub(super) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+    pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
         let inputs = script_inputs::saved(&entry, cx);
         self.stop_script(cx);
         self.script.load(
@@ -429,7 +456,7 @@ impl RuffleView {
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
         let issued = self.script.next_read();
         let read = inputs_form::read(entry.clone(), cx);
-        self.script.checking = Some(cx.spawn(async move |this, cx| {
+        let checking = cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.script.checking = None;
@@ -449,7 +476,8 @@ impl RuffleView {
                     _ => {}
                 }
             });
-        }));
+        });
+        self.script.checking = Some((purpose, checking));
     }
 
     fn ask_inputs(&mut self, entry: PathBuf, read: Read, purpose: Purpose, cx: &mut Context<Self>) {
@@ -766,13 +794,17 @@ impl RuffleView {
         self.changed(cx);
     }
 
+    pub(crate) fn queued(&self) -> (usize, bool) {
+        (self.queue.ahead(), self.queue.playing())
+    }
+
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         edit(&mut self.queue);
         self.run_queued(cx);
         self.changed(cx);
     }
 
-    pub(super) fn stop_script(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
         self.script.checking = None;
         self.script.hold_next();
         self.queue.pause();
@@ -921,8 +953,54 @@ impl RuffleView {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
-    use crate::scripting::Supplied;
+    use crate::scripting::{self, Supplied};
+
+    #[test]
+    fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
+        let read = |source: &str| -> Read {
+            scripting::extract("hunt.ts", Path::new("hunt.ts"), source)
+                .map_err(|error| ("This script has an error", error.into_message()))
+        };
+        let saved = |kills: Option<u64>| {
+            let values = kills
+                .map(|kills| json!({ "kills": kills }))
+                .unwrap_or(json!({}));
+            Supplied::Values(values.as_object().unwrap().clone())
+        };
+        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+
+        assert_eq!(
+            ready_to_run(
+                &Err(("This script can't be read", String::new())),
+                &saved(None)
+            ),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read("Army.\nexport default function* () {}"), &saved(None)),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read("export const inputs = { kills: {} };"), &saved(None)),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read(kills), &saved(None)),
+            Err(Unready::Inputs)
+        );
+        assert_eq!(
+            ready_to_run(&read(kills), &Supplied::StoreUnreadable),
+            Err(Unready::Inputs)
+        );
+        assert_eq!(ready_to_run(&read(kills), &saved(Some(5))), Ok(()));
+        assert_eq!(
+            ready_to_run(&read("export default function* () {}"), &saved(None)),
+            Ok(())
+        );
+    }
 
     fn preparing(character: Option<&str>) -> Script {
         Script {
@@ -1128,8 +1206,24 @@ mod tests {
 
         let mut stopped = preparing(None);
         stopped.load(farm(), true);
-        stopped.hold_next();
         stopped.end(Outcome::Stopped, false);
+        assert!(
+            stopped.can_stop(),
+            "the file waiting to replace the run can be stopped"
+        );
+        stopped.hold_next();
+        assert!(!stopped.can_stop());
+
+        let mut reading = Script::default();
+        reading.load(farm(), true);
+        assert!(reading.take_next());
+        reading.checking = Some((Purpose::Start, Task::ready(())));
+        assert!(
+            reading.can_stop(),
+            "a start still reading its inputs can be stopped"
+        );
+        reading.checking = Some((Purpose::Fill, Task::ready(())));
+        assert!(!reading.can_stop());
         assert!(
             !stopped.take_next(),
             "Stop during the handoff keeps the file idle"

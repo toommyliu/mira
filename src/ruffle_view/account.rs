@@ -3,7 +3,7 @@ use std::{
     time::Instant,
 };
 
-use gpui::{App, Context, EventEmitter, SharedString};
+use gpui::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::{
     Loading, RuffleView,
@@ -227,6 +227,7 @@ impl RuffleView {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.control_revision += 1;
         self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
         cx.emit(Changed);
@@ -343,6 +344,30 @@ impl RuffleView {
         self.bar.character()
     }
 
+    pub(crate) fn tab_id(&self) -> crate::roster::TabId {
+        self.seat.tab()
+    }
+
+    pub(crate) fn control_revision(&self) -> u64 {
+        self.control_revision
+    }
+
+    pub(crate) fn can_run(&self) -> bool {
+        self.online() && !self.script.stoppable() && self.waiting().is_none()
+    }
+
+    pub(crate) fn can_replace(&self) -> bool {
+        self.online() && self.script.running()
+    }
+
+    pub(crate) fn can_stop(&self) -> bool {
+        self.script.can_stop()
+    }
+
+    pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
+        &self.script_log
+    }
+
     pub(super) fn username(&self) -> Option<&str> {
         self.account.as_ref().map(|link| link.username.as_str())
     }
@@ -351,11 +376,11 @@ impl RuffleView {
         self.account.as_ref().map(|link| link.name.as_str())
     }
 
-    pub(super) fn account_id(&self) -> Option<AccountId> {
+    pub(crate) fn account_id(&self) -> Option<AccountId> {
         self.account.as_ref().map(Link::id)
     }
 
-    pub(super) fn signed_out(&self) -> bool {
+    pub(crate) fn signed_out(&self) -> bool {
         self.account.is_some() && signed_out(self.status.as_ref(), &self.auto_relogin)
     }
 

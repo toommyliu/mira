@@ -19,6 +19,7 @@ mod logging;
 mod net;
 mod packages;
 mod quit;
+mod remote;
 mod roster;
 mod ruffle;
 mod ruffle_view;
@@ -127,6 +128,7 @@ fn main() -> anyhow::Result<()> {
                     .detach();
                     app_menu::set_menus(cx);
                     let accounts = data.join("accounts.json");
+                    remote::init(data.clone(), scripts.clone(), accounts.clone(), cx);
                     ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
                     let launched = ruffle_view::open_launch_window(cx);
                     cx.spawn(async move |cx| {
