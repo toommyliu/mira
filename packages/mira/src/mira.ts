@@ -1074,6 +1074,16 @@ export type Rooms =
       readonly room: number | null;
     };
 
+/** `"relogin"` logs out and back in before restarting, or only restarts when Mira hasn't seen the login. */
+export type WatchdogAction = "restart" | "relogin";
+
+export type WatchdogRule = {
+  /** `null` while the rule is off. */
+  readonly action: WatchdogAction | null;
+  /** 1 to 1,440, rounded to whole minutes. */
+  readonly minutes: number;
+};
+
 /** The options in the Scripts window, saved for the logged-in character. */
 export type ScriptOptions = {
   /** Best effort attempt to start or stop the script at your house. */
@@ -1081,6 +1091,17 @@ export type ScriptOptions = {
   /** Restart the script when the same account reconnects. */
   readonly restartAfterReconnect: boolean;
   readonly rooms: Rooms;
+  /** Acts when the script has no kills, drops, quests or map changes for this long. */
+  readonly stalled: WatchdogRule;
+  /** Acts once the script has run this long. */
+  readonly every: WatchdogRule;
+};
+
+/** Leave out a field, or a field of a rule, to keep it as stored. */
+export type ScriptOptionsPatch = {
+  readonly [K in keyof ScriptOptions]?: ScriptOptions[K] extends WatchdogRule
+    ? Partial<WatchdogRule>
+    : ScriptOptions[K];
 };
 
 /** Read inputs and control the current script run. */
@@ -1088,7 +1109,7 @@ export const Script = {
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
     /** Changes only the given fields and returns the options as stored. */
-    update: (patch: Partial<ScriptOptions>) => scriptOptions<ScriptOptions>("update", patch),
+    update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
   },
   /** Waits until the user dismisses it. Interrupting the effect closes the dialog. */
   alert: (message: string, { title }: DialogOptions = {}) =>
