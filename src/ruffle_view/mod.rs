@@ -90,7 +90,7 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::{Read as InputsRead, read as read_inputs};
+pub(crate) use inputs_form::read as read_inputs;
 pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
 pub(crate) use manager::{
     Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
@@ -101,7 +101,7 @@ pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
-pub(crate) use script::needs_inputs;
+pub(crate) use script::{Unready, ready_to_run};
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use script_names::{Names as ScriptNames, name as script_name};
 #[cfg(any(test, feature = "storyboard"))]

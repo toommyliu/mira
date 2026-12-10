@@ -114,7 +114,7 @@ const decodeCatalog = Schema.decodeUnknownExit(Catalog);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
 const SetupProblem = Schema.Union([
   Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
-  Schema.Struct({ error: Schema.Literals(["script", "inputs", "window", "accounts"]) }),
+  Schema.Struct({ error: Schema.Literals(["script", "broken", "inputs", "window", "accounts"]) }),
 ]);
 const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);
 const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
@@ -231,7 +231,7 @@ export type SetupOrder =
 
 export type SetupSent =
   | { kind: "sent" | "signedOut" | "gone" | "failed" }
-  | { kind: "script" | "inputs" | "window" | "accounts" }
+  | { kind: "script" | "broken" | "inputs" | "window" | "accounts" }
   | { kind: "conflicts"; names: readonly string[] };
 
 export async function setupCommand(

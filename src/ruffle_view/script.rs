@@ -405,8 +405,18 @@ pub(super) fn failure(outcome: &Outcome) -> Option<String> {
     }
 }
 
-pub(crate) fn needs_inputs(read: &Read, saved: &Supplied) -> bool {
-    preflight(read, saved) == Preflight::Ask
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unready {
+    Broken,
+    Inputs,
+}
+
+pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<(), Unready> {
+    match read {
+        Err(_) | Ok(Declared { inputs: Err(_), .. }) => Err(Unready::Broken),
+        Ok(_) if preflight(read, saved) == Preflight::Ask => Err(Unready::Inputs),
+        Ok(_) => Ok(()),
+    }
 }
 
 impl RuffleView {
@@ -943,8 +953,54 @@ impl RuffleView {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
-    use crate::scripting::Supplied;
+    use crate::scripting::{self, Supplied};
+
+    #[test]
+    fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
+        let read = |source: &str| -> Read {
+            scripting::extract("hunt.ts", Path::new("hunt.ts"), source)
+                .map_err(|error| ("This script has an error", error.into_message()))
+        };
+        let saved = |kills: Option<u64>| {
+            let values = kills
+                .map(|kills| json!({ "kills": kills }))
+                .unwrap_or(json!({}));
+            Supplied::Values(values.as_object().unwrap().clone())
+        };
+        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+
+        assert_eq!(
+            ready_to_run(
+                &Err(("This script can't be read", String::new())),
+                &saved(None)
+            ),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read("Army.\nexport default function* () {}"), &saved(None)),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read("export const inputs = { kills: {} };"), &saved(None)),
+            Err(Unready::Broken)
+        );
+        assert_eq!(
+            ready_to_run(&read(kills), &saved(None)),
+            Err(Unready::Inputs)
+        );
+        assert_eq!(
+            ready_to_run(&read(kills), &Supplied::StoreUnreadable),
+            Err(Unready::Inputs)
+        );
+        assert_eq!(ready_to_run(&read(kills), &saved(Some(5))), Ok(()));
+        assert_eq!(
+            ready_to_run(&read("export default function* () {}"), &saved(None)),
+            Ok(())
+        );
+    }
 
     fn preparing(character: Option<&str>) -> Script {
         Script {

@@ -288,8 +288,10 @@ function setupReport(sent: SetupSent): string {
       return "This setup was renamed or deleted.";
     case "script":
       return "This setup has no script. Choose one in Mira's Manager.";
+    case "broken":
+      return "This setup's script has an error, so it can't start. Open it in Mira's Scripts window to see it.";
     case "inputs":
-      return "Saved script inputs couldn't be read. Open Scripts in Mira to recover them.";
+      return "This setup's script inputs aren't ready. Set or recover them in Mira's Scripts window.";
     case "window":
       return "Mira couldn't open a game window for some accounts.";
     case "accounts":

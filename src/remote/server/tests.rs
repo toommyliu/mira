@@ -560,6 +560,7 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
                 ("Farm", _) => Ok(()),
                 ("Empty", _) => Err(setups::Refusal::NoScript),
                 ("Locked", _) => Err(setups::Refusal::Inputs),
+                ("Broken", _) => Err(setups::Refusal::Broken),
                 _ => Err(setups::Refusal::Gone),
             });
         }
@@ -617,6 +618,11 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     assert_eq!(
         (locked.status, locked.body),
         (422, br#"{"error":"inputs"}"#.to_vec())
+    );
+    let broken = start(r#"{"setup":"Broken","mode":"fresh"}"#);
+    assert_eq!(
+        (broken.status, broken.body),
+        (422, br#"{"error":"broken"}"#.to_vec())
     );
     assert_eq!(start(r#"{"setup":"Renamed","mode":"fresh"}"#).status, 404);
     assert_eq!(stop(r#"{"setup":"Daily"}"#).status, 202);
