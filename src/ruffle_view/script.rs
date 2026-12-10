@@ -980,7 +980,10 @@ mod tests {
         let main = AccountId::of("main");
         let mut script = running("main", false);
         assert!(script.watchdog_restart(Some(main.clone()), Action::Relogin));
-        assert!(end_with_restart(&mut script, true), "asks the player to relog");
+        assert!(
+            end_with_restart(&mut script, true),
+            "asks the player to relog"
+        );
         assert!(
             script.ready_restart().is_none(),
             "the old connection is still up"
