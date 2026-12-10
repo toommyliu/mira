@@ -1554,3 +1554,36 @@ fn snapshot_stress() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let tree: serde_json::Value = serde_json::from_str(
+        &cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap(),
+    )
+    .unwrap();
+    let node = tree["active_descendant_focus"].as_str()?;
+    tree["nodes"][node]["aria"]["label"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[gpui::test]
+fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("a11y-active-descendant", View::All, cx);
+    cx.simulate_resize(size(px(1100.0), px(600.0)));
+    cx.update(|window, cx| {
+        let focus = manager.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert_eq!(announced(cx), None);
+
+    let daily = gpui::point(px(100.0), px(136.0));
+    cx.simulate_mouse_move(daily, None, gpui::Modifiers::none());
+    cx.simulate_click(daily, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(manager.read_with(cx, |m, _| m.view == View::Setup("Daily".into())));
+    assert_eq!(announced(cx).as_deref(), Some("Daily"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
