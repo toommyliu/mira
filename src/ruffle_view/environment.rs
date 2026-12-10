@@ -50,13 +50,7 @@ const MAX_LIST: usize = 1024;
 type Answer<T> = async_channel::Receiver<Result<T, CallError>>;
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = single_window::shown::<Environment>(cx);
-    shown_tab::close(
-        open,
-        client,
-        |environment: &Environment| &environment.client,
-        cx,
-    );
+    shown_tab::close(client, |environment: &Environment| &environment.client, cx);
 }
 
 pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {

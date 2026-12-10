@@ -658,24 +658,18 @@ impl Manager {
         let Some(home) = home.filter(|_| !waiting.is_empty()) else {
             return;
         };
-        let opening = client::open(home, false, cx);
-        cx.spawn(async move |this, cx| {
-            let notice = match opening.await {
-                Some(game) => match game.update(cx, |client, window, cx| {
-                    for account in &waiting {
-                        act(client, account, window, cx);
-                    }
-                }) {
-                    Ok(()) => return,
-                    Err(error) => unavailable(&error),
-                },
-                None => UNAVAILABLE.into(),
-            };
-            this.update(cx, |this, cx| {
-                this.notice = Some(notice);
-                cx.notify();
-            })
-            .ok();
+        let opening = client::open(home.clone(), false, cx);
+        let manager = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let opened = opening.await.is_some();
+            manager.update(cx, |this, cx| {
+                if opened {
+                    this.act(waiting, Some(home), cx, act);
+                } else {
+                    this.notice = Some(UNAVAILABLE.into());
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

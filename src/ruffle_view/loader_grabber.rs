@@ -60,8 +60,7 @@ const LINE: &str = "grab-line";
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = single_window::shown::<LoaderGrabber>(cx);
-    shown_tab::close(open, client, |grabber: &LoaderGrabber| &grabber.client, cx);
+    shown_tab::close(client, |grabber: &LoaderGrabber| &grabber.client, cx);
 }
 
 pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {

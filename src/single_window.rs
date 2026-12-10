@@ -15,6 +15,25 @@ pub(crate) fn shown<V: 'static>(cx: &App) -> Option<WindowHandle<V>> {
     }
 }
 
+pub(crate) fn when_open<V: 'static>(
+    cx: &mut App,
+    then: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
+) {
+    match cx.try_global::<Single<V>>() {
+        Some(Single::Open(window)) => then(*window, cx),
+        Some(Single::Opening(opening)) => {
+            let opening = opening.clone();
+            cx.spawn(async move |cx| {
+                if let Some(window) = opening.await {
+                    cx.update(|cx| then(window, cx));
+                }
+            })
+            .detach();
+        }
+        None => {}
+    }
+}
+
 pub(crate) fn open<V: 'static + Render>(
     name: &'static str,
     options: WindowOptions,
@@ -94,5 +113,26 @@ mod tests {
         let reopened = reopened.await.unwrap();
         assert_ne!(reopened, first);
         assert_eq!(cx.windows(), [reopened.into()]);
+    }
+
+    #[gpui::test]
+    async fn a_window_closed_while_opening_closes_once_it_opens(cx: &mut TestAppContext) {
+        let opening = cx.update(|cx| {
+            let opening = open(
+                "the tool",
+                WindowOptions::default(),
+                |_, cx| cx.new(|_| Tool),
+                cx,
+            );
+            when_open::<Tool>(cx, |window, cx| {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            });
+            opening
+        });
+        assert!(opening.await.is_some());
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
     }
 }

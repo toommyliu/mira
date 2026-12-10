@@ -61,8 +61,7 @@ const COMMITS: &[&str] = &["Send", "Add", "Save"];
 const PLACEHOLDERS: &str = "{room}, {map} and {player} fill in when the packet is sent.";
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = single_window::shown::<Packets>(cx);
-    shown_tab::close(open, client, |packets: &Packets| &packets.client, cx);
+    shown_tab::close(client, |packets: &Packets| &packets.client, cx);
 }
 
 pub(crate) fn open(client: Entity<Client>, target: shown_tab::Target, cx: &mut App) {

@@ -595,8 +595,7 @@ fn source_mark(theme: &Theme, state: &SourceState) -> Option<impl IntoElement> {
 }
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
-    let open = single_window::shown::<ScriptsWindow>(cx);
-    shown_tab::close(open, client, |scripts: &ScriptsWindow| &scripts.client, cx);
+    shown_tab::close(client, |scripts: &ScriptsWindow| &scripts.client, cx);
 }
 
 pub(crate) fn open(

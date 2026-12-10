@@ -19,7 +19,7 @@ use super::{
     Client, RuffleView,
     client::{bar_separator, bar_title, drag_area, window_bar},
 };
-use crate::automation::settings::Automation;
+use crate::{automation::settings::Automation, single_window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -74,12 +74,11 @@ pub(super) fn reuse<T: gpui::Render>(
 }
 
 pub(super) fn close<T: gpui::Render>(
-    handle: Option<WindowHandle<T>>,
     client: EntityId,
     owner: fn(&T) -> &Entity<Client>,
     cx: &mut App,
 ) {
-    if let Some(handle) = handle {
+    single_window::when_open(cx, move |handle: WindowHandle<T>, cx| {
         handle
             .update(cx, |tool, window, _| {
                 if owner(tool).entity_id() == client {
@@ -87,7 +86,7 @@ pub(super) fn close<T: gpui::Render>(
                 }
             })
             .ok();
-    }
+    });
 }
 
 fn resolve(

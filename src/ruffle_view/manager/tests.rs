@@ -1123,6 +1123,31 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("two-homes", View::All, cx);
+    init_client(&dir, cx);
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    manager.update(cx, |manager, cx| {
+        manager.fake = None;
+        for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
+            let main = accounts(manager, &["main"]);
+            let calls = calls.clone();
+            manager.act(main, Some(home), cx, move |client, account, window, cx| {
+                calls.borrow_mut().push(window.window_handle().window_id());
+                client.launch(account, None, window, cx);
+            });
+        }
+    });
+    cx.run_until_parked();
+    let calls = calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_where_they_are(
     cx: &mut gpui::TestAppContext,
 ) {
