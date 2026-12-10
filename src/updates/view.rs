@@ -248,7 +248,9 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
             ),
         ),
         Updates::Downloading { progress, .. } => (
-            Button::icon("bar-update", Icon::Download, "Downloading update").progress(*progress),
+            Button::icon("bar-update", Icon::Download, "Downloading update")
+                .progress(*progress)
+                .cursor_not_allowed(),
             card(format!("Downloading… {:.0}%", progress * 100.0)),
         ),
         Updates::Ready { error, .. } => (
