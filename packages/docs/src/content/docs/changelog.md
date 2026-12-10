@@ -4,6 +4,29 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.4.0
+
+December 10, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.4.0)
+
+### New
+
+- **Minimal rendering replaces Headless tabs.** Set a tab's Rendering to Minimal to run it without drawing.
+- Minimal tabs show the account name and status.
+
+### Bugfixes and improvements
+
+- Minimal tabs use less memory.
+- Auto attack no longer stalls when a player is targeted.
+- The loading spinner fits in small grid tiles.
+- An available update stays offered after a failed check.
+- Renaming an account no longer deletes another character's settings.
+- Scripts no longer miss events while busy.
+- Bank.deposit works with house items.
+- Player.joinMap handles cell names in any case.
+- Settings.update and AutoRelogin.update accept any number.
+- Scripts with a very long timer can be stopped.
+- Skua stop handlers can sleep.
+
 ## 0.3.3
 
 December 8, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.3.3)
