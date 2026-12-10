@@ -34,6 +34,10 @@ impl FakeLoader {
     pub(crate) fn total_calls(&self) -> usize {
         self.calls.borrow().len()
     }
+
+    pub(crate) fn calls(&self) -> Vec<&'static str> {
+        self.calls.borrow().clone()
+    }
 }
 
 pub(crate) use crate::bridge::from_json as value;
