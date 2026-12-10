@@ -4478,3 +4478,247 @@ fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
         assert_eq!(calls, [Request::Player(P::Ready)], "{script}");
     }
 }
+
+#[test]
+fn stopping_a_follow_again_leaves_a_later_follow_running() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::follow::Request as FO;
+    let player = FakePlayer::default();
+    let stopped = AtomicBool::new(false);
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Player } from "mira";
+
+export default function* () {
+  const first = yield* Player.follow("Leader");
+  yield* first.stop();
+  yield* Player.follow("Other");
+  yield* first.stop();
+  console.log("done");
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(move |request, held| {
+            let next = |request: &Request| matches!(request, Request::Follow(FO::Next));
+            Some(Ok(match request {
+                Request::Follow(FO::Start { .. }) => {
+                    stopped.store(false, Ordering::SeqCst);
+                    json!(null)
+                }
+                Request::Follow(FO::Next) if stopped.load(Ordering::SeqCst) => json!(null),
+                Request::Follow(FO::Next) => return None,
+                Request::Follow(FO::Stop) => {
+                    stopped.store(true, Ordering::SeqCst);
+                    if let Some(position) = held.iter().position(|call| next(&call.request)) {
+                        held.remove(position).reply.send(Ok(json!(null)));
+                    }
+                    json!(null)
+                }
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["done"]);
+    let stops = player
+        .seen()
+        .into_iter()
+        .filter(|seen| matches!(seen, Seen::Call(_, Request::Follow(FO::Stop))))
+        .count();
+    assert_eq!(stops, 1);
+}
+
+#[test]
+fn a_stop_whose_caller_gives_up_is_not_cancelled() {
+    use super::follow::Request as FO;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Player, Wait } from "mira";
+
+export default function* () {
+  const following = yield* Player.follow("Leader");
+  const stopped = yield* Wait.until(
+    function* () {
+      yield* following.stop();
+      return true;
+    },
+    { timeout: "20 millis" },
+  );
+  console.log(`stopped ${stopped}`);
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next | FO::Stop) => None,
+            other => panic!("unexpected {other:?}"),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["stopped false"]);
+    let seen = player.seen();
+    let stop = seen
+        .iter()
+        .find_map(|seen| match seen {
+            Seen::Call(id, Request::Follow(FO::Stop)) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        !seen
+            .iter()
+            .any(|seen| matches!(seen, Seen::Cancel(id) if *id == stop)),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn following_logs_why_it_is_stuck_and_stop_waits_for_it_to_end() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::follow::Request as FO;
+    let player = FakePlayer::default();
+    let nexts = AtomicUsize::new(0);
+    let released = Arc::new(AtomicBool::new(false));
+    let checked = released.clone();
+    let release = |held: &mut Vec<Call>, wanted: fn(&Request) -> bool| {
+        let position = held.iter().position(|call| wanted(&call.request))?;
+        Some(held.remove(position))
+    };
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Player } from "mira";
+
+export default function* () {
+  const following = yield* Player.follow(" Leader ");
+  yield* Player.getHp();
+  yield* following.stop();
+  yield* Player.getMp();
+  yield* following.stop();
+  console.log("done");
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(move |request, held| {
+            let hp = |request: &Request| matches!(request, Request::Player(P::Hp));
+            let next = |request: &Request| matches!(request, Request::Follow(FO::Next));
+            Some(Ok(match request {
+                Request::Follow(FO::Start { .. }) => json!(null),
+                Request::Follow(FO::Next) => match nexts.fetch_add(1, Ordering::SeqCst) {
+                    0 => json!({ "reason": "lockedZone" }),
+                    1 => json!({ "reason": "server", "server": "Yorumi", "message": "Server is full." }),
+                    _ => {
+                        if let Some(call) = release(held, hp) {
+                            call.reply.send(Ok(json!(100)));
+                        }
+                        return None;
+                    }
+                },
+                Request::Player(P::Hp) if held.iter().any(|call| next(&call.request)) => json!(100),
+                Request::Player(P::Hp) => return None,
+                Request::Follow(FO::Stop) => {
+                    if let Some(call) = release(held, next) {
+                        let released = released.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(200));
+                            released.store(true, Ordering::SeqCst);
+                            call.reply.send(Ok(json!(null)));
+                        });
+                    }
+                    json!(null)
+                }
+                Request::Player(P::Mp) => {
+                    assert!(checked.load(Ordering::SeqCst), "stop returned before next did");
+                    json!(50)
+                }
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "warn: Leader is in a locked zone. Still trying.",
+            "warn: Couldn't switch to Yorumi: Server is full. Still trying.",
+            "done",
+        ]
+    );
+    let follows: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, Request::Follow(request)) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        follows,
+        [
+            FO::Start {
+                username: " Leader ".into()
+            },
+            FO::Next,
+            FO::Next,
+            FO::Next,
+            FO::Stop,
+        ]
+    );
+}
+
+#[test]
+fn a_script_that_follows_and_sleeps_forever_runs_until_stopped() {
+    use super::follow::Request as FO;
+    let player = FakePlayer::default();
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player, Script } from "mira";
+
+export default function* () {
+  yield* Player.follow("Leader");
+  console.log("following");
+  yield* Script.sleep(Infinity);
+}
+"#,
+    )]);
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next) => None,
+            other => panic!("unexpected {other:?}"),
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started following");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        started
+            .outcome
+            .recv_timeout(Duration::from_secs(2))
+            .is_err(),
+        "the script ended while sleeping forever"
+    );
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["following"]);
+}

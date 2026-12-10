@@ -10,6 +10,7 @@ mod environment;
 mod events;
 mod feeds;
 mod flash;
+mod follow;
 mod fs;
 mod house;
 mod http;

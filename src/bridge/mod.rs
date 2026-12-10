@@ -62,7 +62,7 @@ pub(crate) fn to_json(value: Value) -> serde_json::Value {
     }
 }
 
-const MAILBOX_CAPACITY: usize = 256;
+pub(crate) const MAILBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub(crate) enum CallError {
@@ -93,6 +93,8 @@ pub(crate) enum CallError {
     Decode(#[from] DecodeError),
     #[error(transparent)]
     Army(#[from] crate::army::ArmyError),
+    #[error("{0}")]
+    Refused(&'static str),
     #[error(transparent)]
     Profile(#[from] crate::domain::profiles::ProfileError),
 }

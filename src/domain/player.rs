@@ -297,40 +297,47 @@ pub(crate) async fn go_to(
     if !ready_to_transfer(loader).await? {
         return Ok(Arrival::Missed);
     }
+    let deadline = Instant::now() + JOIN_TIMEOUT;
+    let moves = Packets::<MoveToAreaPacket>::subscribe(subscribe);
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
     let notices = Packets::<ServerLine>::subscribe(subscribe);
     bridge::player::go_to_player(loader, username)?;
-    let arrived = async {
-        let landed = arrive(loader, JOIN_TIMEOUT, || {
-            if !bridge::world::is_loaded(loader)? || !bridge::player::is_loaded(loader)? {
-                return Ok(None);
-            }
-            let (Some(_), Some(cell)) = (
-                players::get(loader, username)?,
-                bridge::player::get_cell(loader)?,
-            ) else {
-                return Ok(None);
-            };
-            Ok(bridge::world::is_cell_ready(loader, &cell, None)?.then_some(true))
-        })
-        .await?;
-        if !landed {
-            return Ok(false);
-        }
-        let Some(target) = players::get(loader, username)? else {
-            return Ok(false);
-        };
-        let here = bridge::player::get_cell(loader)?.unwrap_or_default();
-        if target.cell.eq_ignore_ascii_case(&here) {
-            return Ok(true);
-        }
-        let pad = (!target.pad.is_empty()).then_some(target.pad.as_str());
-        jump(loader, &target.cell, pad, true).await
+    let moved = tokio::select! {
+        moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
+        answer = answer(&warnings, &notices) => return Ok(answer),
     };
-    tokio::select! {
-        arrived = arrived => Ok(if arrived? { Arrival::Arrived } else { Arrival::Missed }),
-        answer = answer(&warnings, &notices) => Ok(answer),
+    if !moved {
+        return Ok(Arrival::Missed);
     }
+    let landed = arrive(loader, deadline - Instant::now(), || {
+        if !bridge::world::is_loaded(loader)? || !bridge::player::is_loaded(loader)? {
+            return Ok(None);
+        }
+        let (Some(_), Some(cell)) = (
+            players::get(loader, username)?,
+            bridge::player::get_cell(loader)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(bridge::world::is_cell_ready(loader, &cell, None)?.then_some(true))
+    })
+    .await?;
+    if !landed {
+        return Ok(Arrival::Missed);
+    }
+    let Some(target) = players::get(loader, username)? else {
+        return Ok(Arrival::Missed);
+    };
+    let here = bridge::player::get_cell(loader)?.unwrap_or_default();
+    if target.cell.eq_ignore_ascii_case(&here) {
+        return Ok(Arrival::Arrived);
+    }
+    let pad = (!target.pad.is_empty()).then_some(target.pad.as_str());
+    Ok(if jump(loader, &target.cell, pad, true).await? {
+        Arrival::Arrived
+    } else {
+        Arrival::Missed
+    })
 }
 
 async fn answer(warnings: &Packets<WarningLine>, notices: &Packets<ServerLine>) -> Arrival {
@@ -862,20 +869,47 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn going_to_a_player_finishes_in_their_room_and_cell() {
+    async fn answered_go_to(
+        loader: &FakeLoader,
+        place: &RefCell<Place>,
+        username: &str,
+    ) -> Result<Arrival, CallError> {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
+        let answer = async {
+            poll(POLL, JOIN_TIMEOUT, || {
+                Ok((!place.borrow().gotos.is_empty()).then_some(()))
+            })
+            .await
+            .unwrap();
+            let map = place.borrow().map.clone();
+            events.publish(&Event::ExtensionResponse {
+                packet: format!(
+                    r#"{{"type":"json","dataObj":{{"cmd":"moveToArea","strMapName":"{map}"}}}}"#
+                )
+                .into(),
+            });
+            std::future::pending().await
+        };
+        tokio::select! {
+            arrived = go_to(loader, &subscribe, username) => arrived,
+            () = answer => unreachable!(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_to_a_player_finishes_in_their_room_and_cell() {
         let (loader, place) = traveller(Place {
             friend: Some(("yulgar", "Room")),
             transfer_lock: 5,
             ..in_map("battleon", "Enter")
         });
         assert_eq!(
-            go_to(&loader, &subscribe, " player2 ").await,
+            answered_go_to(&loader, &place, " player2 ").await,
             Ok(Arrival::Arrived)
         );
         assert_eq!(place.borrow().gotos, [Value::String("player2".into())]);
+        assert_eq!(place.borrow().cell, "Room");
 
         let (loader, place) = traveller(Place {
             friend: Some(("yulgar", "Room")),
@@ -883,7 +917,7 @@ mod tests {
             ..in_map("battleon", "Enter")
         });
         let started = Instant::now();
-        let (arrived, ()) = tokio::join!(go_to(&loader, &subscribe, "player2"), async {
+        let (arrived, ()) = tokio::join!(answered_go_to(&loader, &place, "player2"), async {
             tokio::time::sleep(Duration::from_secs(10)).await;
             place.borrow_mut().state = State::Idle;
         });
@@ -897,7 +931,7 @@ mod tests {
             ..in_map("battleon", "Enter")
         });
         assert_eq!(
-            go_to(&loader, &subscribe, "player2").await,
+            answered_go_to(&loader, &place, "player2").await,
             Ok(Arrival::Arrived)
         );
         {
@@ -906,23 +940,26 @@ mod tests {
             assert_eq!(place.gotos.len(), 1);
         }
 
-        let (loader, place) = traveller(Place {
-            friend: Some(("battleon", "r2")),
-            ..in_map("battleon", "Enter")
-        });
+        let (loader, place) = traveller(in_map("battleon", "Enter"));
+        assert_eq!(
+            answered_go_to(&loader, &place, " ").await,
+            Ok(Arrival::Missed)
+        );
+        assert!(place.borrow().gotos.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_goto_the_server_never_answers_makes_no_game_calls_while_it_waits() {
+        let (loader, _) = traveller(in_map("battleon", "Enter"));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let started = Instant::now();
         assert_eq!(
             go_to(&loader, &subscribe, "player2").await,
-            Ok(Arrival::Arrived)
+            Ok(Arrival::Missed)
         );
-        {
-            let place = place.borrow();
-            assert_eq!(place.gotos.len(), 1);
-            assert_eq!(place.jumps, [vec!["r2".into(), "Spawn".into()]]);
-        }
-
-        let (loader, place) = traveller(in_map("battleon", "Enter"));
-        assert_eq!(go_to(&loader, &subscribe, " ").await, Ok(Arrival::Missed));
-        assert!(place.borrow().gotos.is_empty());
+        assert_eq!(loader.calls().last(), Some(&"player.goToPlayer"));
+        assert!(started.elapsed() >= JOIN_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]
