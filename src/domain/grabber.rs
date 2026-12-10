@@ -459,7 +459,7 @@ async fn act(
             .await
         }
         Action::Accept { quest_id } => quests::accept(loader, subscribe, quest_id, true).await,
-        Action::FakeComplete { quest_id } => quests::fake_complete(loader, quest_id).await,
+        Action::FakeComplete { quest_id } => quests::fake_complete(loader, quest_id, true).await,
         Action::Equip { item_id } => {
             inventory::equip(
                 loader,

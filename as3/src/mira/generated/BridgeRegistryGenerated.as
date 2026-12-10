@@ -140,6 +140,7 @@ package mira.generated
       external.externalize("quests.get", Quests.get);
       external.externalize("quests.getAccepted", Quests.getAccepted);
       external.externalize("quests.getDropNames", Quests.getDropNames);
+      external.externalize("quests.getHistory", Quests.getHistory);
       external.externalize("quests.getLoaded", Quests.getLoaded);
       external.externalize("quests.getMaxTurnIns", Quests.getMaxTurnIns);
       external.externalize("quests.getPresence", Quests.getPresence);

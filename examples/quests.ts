@@ -1,4 +1,4 @@
-import { Player, Quests } from "mira";
+import { Flash, Player, Quests } from "mira";
 
 const QUEST = 6552;
 const SILENT = false;
@@ -27,6 +27,14 @@ export default function* () {
   const quest = yield* Quests.get(QUEST);
   if (!quest) return;
   console.log(`${quest.name} (${quest.id}) cadence ${quest.cadence}, once ${quest.once}`);
+  if (quest.slot !== null) {
+    console.log(
+      `  slot ${quest.slot} holds ${yield* Flash.call("world.getQuestValue", quest.slot)}, quest value ${quest.value}`,
+    );
+  }
+  console.log(
+    `  completed before ${yield* Quests.hasCompleted(QUEST)}, on cooldown ${yield* Quests.isOnCooldown(QUEST)}`,
+  );
   for (const need of quest.requirements) {
     console.log(`  needs ${need.name} x${need.quantity}`);
   }

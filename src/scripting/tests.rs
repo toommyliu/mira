@@ -3410,6 +3410,10 @@ export default function* () {
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
   yield* Quests.abandon(6552);
+  const done = yield* Quests.hasCompleted(6552);
+  const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
+  console.log(`${done} ${onCooldown} ${yield* Quests.hasCompleted(6553)}`);
+  yield* Quests.fakeComplete(6552, { silent: true });
 }
 "#,
     )]);
@@ -3418,10 +3422,18 @@ export default function* () {
         &folder,
         "main.ts",
         Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Quests(Q::History { quest_id: 6552, .. }) => {
+                    json!({ "completed": true, "onCooldown": false })
+                }
+                _ => json!(null),
+            }))
+        }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true false false"]);
     let requests: Vec<Request> = player
         .seen()
         .into_iter()
@@ -3474,6 +3486,22 @@ export default function* () {
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
+            Q::History {
+                quest_id: 6552,
+                silent: None,
+            },
+            Q::History {
+                quest_id: 6552,
+                silent: Some(true),
+            },
+            Q::History {
+                quest_id: 6553,
+                silent: None,
+            },
+            Q::FakeComplete {
+                quest_id: 6552,
+                silent: Some(true),
+            },
         ]
         .map(Request::Quests)
     );
