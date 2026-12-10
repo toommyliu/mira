@@ -23,6 +23,8 @@ mod remote;
 mod roster;
 mod ruffle;
 mod ruffle_view;
+#[cfg(test)]
+mod schedules;
 mod script_inputs;
 mod scripting;
 mod settings;
