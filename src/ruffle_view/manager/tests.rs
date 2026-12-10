@@ -9,7 +9,7 @@ use mira_ui::primitives::text_field::Find;
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Fake, Manager, View,
+    Ask, Fake, FakePresences, Manager, View, games, presence_across,
     run::{Runs, Start},
 };
 use crate::{
@@ -1280,6 +1280,119 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     assert_eq!(waiting(app), 2);
     app.update(|cx| super::stop_saved_setup(farm, cx));
     assert_eq!(waiting(app), serde_json::Value::Null);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = std::env::temp_dir().join(format!("mira-manager-scheduled-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let warlord = dir.join("warlord.ts");
+    std::fs::write(&warlord, "export default function* () {}").unwrap();
+    let path = dir.join("accounts.json");
+    let account = |username: &str| serde_json::json!({ "name": username, "username": username, "password": "saved" });
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "accounts": [account("main"), account("alt2")],
+            "setups": [{
+                "name": "Warlord farm",
+                "script": warlord,
+                "members": [{ "username": "main" }, { "username": "alt2" }],
+                "launch": { "newWindow": true },
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let schedules = dir.join("schedules.json");
+    let after_reset = serde_json::json!({
+        "enabled": true,
+        "trigger": { "kind": "reset", "afterMinutes": 30 },
+        "graceMinutes": 15,
+        "through": "2026-12-09T06:00:00Z",
+    });
+    std::fs::write(
+        &schedules,
+        serde_json::json!({ "Warlord farm": after_reset, "Retired farm": after_reset }).to_string(),
+    )
+    .unwrap();
+    let opened: chrono::DateTime<chrono::Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        client::init(
+            dir.clone(),
+            path.clone(),
+            HeaderValue::from_static("test"),
+            crate::army::Armies::new(dir.join("armies")),
+            cx,
+        );
+        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
+        cx.set_global(FakePresences(HashMap::from([(
+            id("main"),
+            online("main", "yulgar", "Enter", Some(hunting)),
+        )])));
+        let executor = cx.background_executor().clone();
+        let since = executor.now();
+        crate::schedules::init(
+            schedules.clone(),
+            path.clone(),
+            move || opened + (executor.now() - since),
+            cx,
+        );
+    });
+    let last = |setup: &str| {
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&schedules).unwrap()).unwrap();
+        saved[setup]["last"].clone()
+    };
+    let outcome = |at: &str, result: &str| serde_json::json!({ "at": at, "result": result });
+    let queued = |username: &str, cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let window = client::holding(&id(username), cx)?;
+            let presence = presence_across(&games(cx), &id(username), cx);
+            Some((window, presence.queued()?.to_path_buf()))
+        })
+    };
+
+    while queued("alt2", cx).is_none() {
+        assert!(cx.executor().tick());
+    }
+    let home = cx
+        .read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .unwrap();
+    assert_eq!(queued("main", cx), Some((home, warlord.clone())));
+    assert_eq!(queued("alt2", cx), Some((home, warlord)));
+    cx.run_until_parked();
+    assert_eq!(
+        last("Warlord farm"),
+        outcome("2026-12-10T05:30:00Z", "started")
+    );
+    assert_eq!(
+        last("Retired farm"),
+        outcome("2026-12-10T05:30:00Z", "noSetup")
+    );
+
+    let to_next = Duration::from_secs(24 * 60 * 60 - 60);
+    cx.executor()
+        .advance_clock(to_next - Duration::from_secs(1));
+    assert_eq!(
+        last("Warlord farm"),
+        outcome("2026-12-10T05:30:00Z", "started")
+    );
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!(
+        last("Warlord farm"),
+        outcome("2026-12-11T05:30:00Z", "started")
+    );
+    assert_eq!(
+        last("Retired farm"),
+        outcome("2026-12-11T05:30:00Z", "noSetup")
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

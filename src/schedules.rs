@@ -1,25 +1,40 @@
 mod schedule;
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, future, path::PathBuf, time::Duration};
 
-use self::schedule::Schedule;
-use crate::data_file;
+use chrono::{DateTime, Local, Utc};
+use gpui::{App, AppContext as _, AsyncApp, Global};
+
+use self::schedule::{Due, Outcome, RunResult, Schedule};
+use crate::{
+    accounts::Accounts,
+    data_file,
+    ruffle_view::{self, SetupStart, Unready, Unstartable},
+    script_inputs,
+};
 
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<String, Schedule>,
+    unsaved: bool,
 }
 
 impl Store {
     fn open(path: PathBuf) -> Self {
         let schedules = data_file::load_json(&path);
-        Self { path, schedules }
+        Self {
+            path,
+            schedules,
+            unsaved: false,
+        }
     }
 
-    fn save(&self) {
-        if let Err(error) = data_file::write_json(&self.path, &self.schedules) {
-            tracing::warn!(%error, path = %self.path.display(), "couldn't save the schedules");
+    fn save(&mut self) {
+        let saved = data_file::write_json(&self.path, &self.schedules);
+        if let Err(error) = &saved {
+            tracing::error!(%error, path = %self.path.display(), "couldn't save the schedules");
         }
+        self.unsaved = saved.is_err();
     }
 
     fn rename(&mut self, old: &str, name: &str) {
@@ -36,6 +51,140 @@ impl Store {
         }
         forgotten
     }
+
+    fn record(&mut self, setup: &str, outcome: Outcome) {
+        if let Some(schedule) = self
+            .schedules
+            .get_mut(setup)
+            .filter(|schedule| schedule.through == outcome.at)
+        {
+            schedule.last = Some(outcome);
+            self.save();
+        }
+    }
+}
+
+struct Scheduler {
+    store: Store,
+    accounts: PathBuf,
+    now: Box<dyn Fn() -> DateTime<Utc>>,
+    wake: async_channel::Sender<()>,
+}
+
+impl Global for Scheduler {}
+
+pub(crate) fn init(
+    path: PathBuf,
+    accounts: PathBuf,
+    now: impl Fn() -> DateTime<Utc> + 'static,
+    cx: &mut App,
+) {
+    let (wake, woken) = async_channel::bounded(1);
+    cx.set_global(Scheduler {
+        store: Store::open(path),
+        accounts,
+        now: Box::new(now),
+        wake,
+    });
+    cx.spawn(async move |cx| {
+        loop {
+            let wait = cx.update(evaluate);
+            let timer = async {
+                match wait {
+                    Some(wait) => cx.background_executor().timer(wait).await,
+                    None => future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = timer => {}
+                woke = woken.recv() => {
+                    if woke.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn rename(old: &str, name: &str, cx: &mut App) {
+    cx.global_mut::<Scheduler>().store.rename(old, name);
+}
+
+pub(crate) fn forget(setup: &str, cx: &mut App) {
+    let scheduler = cx.global_mut::<Scheduler>();
+    if scheduler.store.forget(setup) {
+        let _ = scheduler.wake.try_send(());
+    }
+}
+
+// GPUI's macOS timer casts the wait to i64 nanoseconds, so one over about 292 years fires at once.
+const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+fn evaluate(cx: &mut App) -> Option<Duration> {
+    let scheduler = cx.global_mut::<Scheduler>();
+    let now = (scheduler.now)();
+    let step = schedule::step(&mut scheduler.store.schedules, now, &Local);
+    if step.changed || scheduler.store.unsaved {
+        scheduler.store.save();
+    }
+    let accounts = scheduler.accounts.clone();
+    for due in step.due {
+        fire(due, accounts.clone(), cx);
+    }
+    step.wake
+        .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT))
+}
+
+fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
+    let accounts = cx.background_spawn(async move { Accounts::open(accounts) });
+    cx.spawn(async move |cx| {
+        let result = match start(&due.setup, accounts.await, cx).await {
+            Ok(()) => RunResult::Started,
+            Err(result) => result,
+        };
+        let outcome = Outcome { at: due.at, result };
+        cx.update(|cx| {
+            cx.global_mut::<Scheduler>()
+                .store
+                .record(&due.setup, outcome);
+        });
+    })
+    .detach();
+}
+
+async fn start(
+    setup: &str,
+    accounts: Result<Accounts, String>,
+    cx: &mut AsyncApp,
+) -> Result<(), RunResult> {
+    let accounts = accounts.map_err(|error| {
+        tracing::error!(%error, "couldn't read the saved setups");
+        RunResult::AccountsUnreadable
+    })?;
+    let setup = accounts.setup(setup).ok_or(RunResult::NoSetup)?;
+    let script = setup.script.clone().ok_or(RunResult::NoScript)?;
+    let read = cx
+        .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
+        .await;
+    let reached = cx.update(|cx| {
+        ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)).map_err(
+            |unready| match unready {
+                Unready::Broken => RunResult::ScriptBroken,
+                Unready::Inputs => RunResult::NeedsInputs,
+            },
+        )?;
+        ruffle_view::start_saved_setup(setup, accounts.list(), SetupStart::Fresh, Some(true), cx)
+            .map_err(|unstartable| match unstartable {
+                Unstartable::NoScript => RunResult::NoScript,
+                Unstartable::InputsUnreadable => RunResult::InputsUnreadable,
+                Unstartable::Conflicts(_) => {
+                    unreachable!("a start that replaces conflicts never refuses over them")
+                }
+            })
+    })?;
+    reached.await.then_some(()).ok_or(RunResult::Unavailable)
 }
 
 #[cfg(test)]

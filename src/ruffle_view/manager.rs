@@ -27,7 +27,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
-    characters, file_panel, net, script_inputs,
+    characters, file_panel, net, schedules, script_inputs,
     setups::{Launch, Member, Setup},
     single_window,
 };
@@ -157,6 +157,12 @@ struct Fake {
     presences: HashMap<AccountId, Presence>,
     finished: HashMap<AccountId, Instant>,
 }
+
+#[cfg(test)]
+struct FakePresences(HashMap<AccountId, Presence>);
+
+#[cfg(test)]
+impl gpui::Global for FakePresences {}
 
 struct Servers {
     list: Vec<net::Server>,
@@ -509,6 +515,19 @@ fn presences_of(
     accounts: impl IntoIterator<Item = AccountId>,
     cx: &App,
 ) -> HashMap<AccountId, Presence> {
+    #[cfg(test)]
+    if let Some(FakePresences(fake)) = cx.try_global::<FakePresences>() {
+        return accounts
+            .into_iter()
+            .map(|account| {
+                let presence = fake
+                    .get(&account)
+                    .cloned()
+                    .unwrap_or(Presence::Closed(None));
+                (account, presence)
+            })
+            .collect();
+    }
     let clients = games(cx);
     accounts
         .into_iter()
@@ -1601,6 +1620,7 @@ impl Manager {
                 Ok(name) => {
                     cx.global_mut::<Runs>().rename(&editing.setup, &name);
                     client::rename_setup(&editing.setup, &name, cx);
+                    schedules::rename(&editing.setup, &name, cx);
                     if self.view == View::Setup(editing.setup.clone()) {
                         self.view = View::Setup(name);
                     }
@@ -1714,6 +1734,7 @@ impl Manager {
         match accounts.remove_setup(name) {
             Ok(()) => {
                 cx.global_mut::<Runs>().forget(name);
+                schedules::forget(name, cx);
                 if self
                     .editing
                     .as_ref()

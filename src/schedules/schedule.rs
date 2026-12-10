@@ -73,6 +73,8 @@ pub(super) enum RunResult {
     NoSetup,
     AccountsUnreadable,
     NoScript,
+    ScriptBroken,
+    NeedsInputs,
     InputsUnreadable,
     Unavailable,
 }
