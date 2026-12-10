@@ -584,6 +584,12 @@ pub(crate) enum Home {
     Setup(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Attention {
+    Front,
+    Background,
+}
+
 impl Home {
     fn title(&self) -> SharedString {
         match self {
@@ -597,6 +603,7 @@ struct GameWindow {
     home: Home,
     handle: WindowHandle<Client>,
     client: WeakEntity<Client>,
+    shown: bool,
 }
 
 #[derive(Clone)]
@@ -763,7 +770,7 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     let (accounts, device) = (game.shared.accounts.clone(), game.shared.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
-            let opening = open(Home::Shared, true, cx);
+            let opening = open(Home::Shared, true, Attention::Front, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
@@ -785,7 +792,7 @@ pub(crate) fn show(cx: &mut App) {
                 .update(cx, |_, window, _| window.activate_window())
                 .ok();
         }
-        None => open(Home::Shared, true, cx).detach(),
+        None => open(Home::Shared, true, Attention::Front, cx).detach(),
     }
 }
 
@@ -815,8 +822,18 @@ fn activated(window: gpui::WindowId, cx: &mut App) {
         .iter()
         .position(|game| game.handle.window_id() == window)
     {
-        let game = windows.remove(index);
+        let mut game = windows.remove(index);
+        game.shown = true;
         windows.insert(0, game);
+    }
+}
+
+pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
+    let hidden = live(cx).any(|(game, _)| game.handle == handle && !game.shown);
+    if hidden {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
     }
 }
 
@@ -829,9 +846,13 @@ pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>>
 pub(crate) fn open(
     home: Home,
     blank_tab: bool,
+    attention: Attention,
     cx: &mut App,
 ) -> Task<Option<WindowHandle<Client>>> {
     if let Some(handle) = home_window(&home, cx) {
+        if attention == Attention::Front {
+            reveal(handle, cx);
+        }
         return Task::ready(Some(handle));
     }
     let Some(game) = cx.try_global::<Game>() else {
@@ -841,19 +862,26 @@ pub(crate) fn open(
     let opening = match game.opening.iter().find(|(pending, _)| *pending == home) {
         Some((_, opening)) => opening.clone(),
         None => {
-            let opening = open_new(home.clone(), blank_tab, game.shared.clone(), cx);
+            let opening = open_new(home.clone(), blank_tab, attention, game.shared.clone(), cx);
             cx.global_mut::<Game>()
                 .opening
                 .push((home, opening.clone()));
             opening
         }
     };
-    cx.spawn(async move |_| opening.await)
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        if attention == Attention::Front {
+            cx.update(|cx| reveal(handle, cx));
+        }
+        Some(handle)
+    })
 }
 
-fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Opening {
+fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions {
     let chrome = cx.theme().layout.chrome;
-    let options = WindowOptions {
+    let front = attention == Attention::Front;
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(960.0), px(550.0) + chrome),
@@ -864,11 +892,23 @@ fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Openin
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
+        focus: front,
+        show: front,
         window_background: WindowBackgroundAppearance::Transparent,
         window_min_size: Some(size(px(920.0), px(528.0) + chrome)),
         app_owns_titlebar_drag: true,
         ..Default::default()
-    };
+    }
+}
+
+fn open_new(
+    home: Home,
+    blank_tab: bool,
+    attention: Attention,
+    shared: Shared,
+    cx: &mut App,
+) -> Opening {
+    let options = window_options(&home, attention, cx);
     let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
@@ -884,14 +924,19 @@ fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Openin
             let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
             match opened {
                 Ok((handle, client)) => {
-                    cx.global_mut::<Game>().windows.insert(
-                        0,
-                        GameWindow {
-                            home,
-                            handle,
-                            client,
-                        },
-                    );
+                    let shown = attention == Attention::Front;
+                    let game = GameWindow {
+                        home,
+                        handle,
+                        client,
+                        shown,
+                    };
+                    let windows = &mut cx.global_mut::<Game>().windows;
+                    if shown {
+                        windows.insert(0, game);
+                    } else {
+                        windows.push(game);
+                    }
                     Some(handle)
                 }
                 Err(error) => {
@@ -2828,7 +2873,7 @@ mod tests {
         });
         let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         window
@@ -2864,7 +2909,7 @@ mod tests {
             );
         });
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -2921,7 +2966,7 @@ mod tests {
             assert!(cx.windows().is_empty(), "{} opened a window", tool.name());
         }
         let client = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
@@ -2932,6 +2977,19 @@ mod tests {
         assert_eq!(cx.windows().len(), 2);
         assert!(cx.windows().contains(&client.into()));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(mira_ui::init);
+        let opened = |attention| {
+            cx.update(|cx| {
+                let options = window_options(&Home::Setup("Daily".into()), attention, cx);
+                (options.show, options.focus)
+            })
+        };
+        assert_eq!(opened(Attention::Front), (true, true));
+        assert_eq!(opened(Attention::Background), (false, false));
     }
 
     #[gpui::test]

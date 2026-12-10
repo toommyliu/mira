@@ -22,7 +22,7 @@ use self::schedule::{Due, Outcome, RunResult, Schedule};
 use crate::{
     accounts::Accounts,
     data_file,
-    ruffle_view::{self, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
     script_inputs,
 };
 
@@ -240,6 +240,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
                 accounts.list(),
                 SetupStart::Fresh,
                 Some(true),
+                Attention::Background,
                 cx,
             )
             .map(Step::Started)
