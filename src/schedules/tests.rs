@@ -217,3 +217,48 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
     }
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+fn a_start_still_pending_when_a_later_occurrence_is_missed_leaves_the_miss_as_the_last_result(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-pending-missed");
+    let path = folder.join("schedules.json");
+    let after_reset = serde_json::json!({
+        "enabled": true,
+        "trigger": { "kind": "reset", "afterMinutes": 30 },
+        "graceMinutes": 15,
+        "through": "2026-12-09T06:00:00Z",
+    });
+    fs::write(
+        &path,
+        serde_json::json!({ "Gone": after_reset }).to_string(),
+    )
+    .unwrap();
+    let now = Rc::new(Cell::new(
+        "2026-12-10T05:31:00Z".parse::<DateTime<Utc>>().unwrap(),
+    ));
+    cx.update(|cx| {
+        let now = now.clone();
+        super::init(
+            path.clone(),
+            folder.join("accounts.json"),
+            move || now.get(),
+            cx,
+        );
+        super::evaluate(cx);
+    });
+
+    now.set("2026-12-11T06:00:00Z".parse().unwrap());
+    cx.update(super::evaluate);
+    cx.run_until_parked();
+
+    assert_eq!(
+        Store::open(path).schedules["Gone"].last,
+        Some(Outcome {
+            at: "2026-12-11T05:30:00Z".parse().unwrap(),
+            result: RunResult::Missed,
+        })
+    );
+    fs::remove_dir_all(folder).unwrap();
+}

@@ -1,9 +1,9 @@
 mod schedule;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashSet},
     future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
     time::Duration,
 };
@@ -11,7 +11,7 @@ use std::{
 use block2::RcBlock;
 use chrono::{DateTime, Local, Utc};
 use chrono_tz::Tz;
-use gpui::{App, AppContext as _, AsyncApp, Global};
+use gpui::{App, AsyncApp, Global, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -29,7 +29,7 @@ use crate::{
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<String, Schedule>,
-    starting: HashMap<String, DateTime<Utc>>,
+    starting: HashSet<String>,
     unsaved: bool,
 }
 
@@ -39,7 +39,7 @@ impl Store {
         Self {
             path,
             schedules,
-            starting: HashMap::new(),
+            starting: HashSet::new(),
             unsaved: false,
         }
     }
@@ -54,6 +54,7 @@ impl Store {
 
     fn rename(&mut self, old: &str, name: &str) {
         self.starting.remove(old);
+        self.starting.remove(name);
         if let Some(schedule) = self.schedules.remove(old) {
             self.schedules.insert(name.to_owned(), schedule);
             self.save();
@@ -69,12 +70,16 @@ impl Store {
         forgotten
     }
 
-    fn starting(&self, due: &Due) -> bool {
-        self.starting.get(&due.setup) == Some(&due.at)
+    fn awaits(&self, due: &Due) -> bool {
+        self.starting.contains(&due.setup)
+            && self
+                .schedules
+                .get(&due.setup)
+                .is_some_and(|schedule| schedule.through == due.at)
     }
 
     fn record(&mut self, due: &Due, result: RunResult) {
-        if !self.starting(due) {
+        if !self.awaits(due) {
             return;
         }
         self.starting.remove(&due.setup);
@@ -175,7 +180,7 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         None => schedule::step(schedules, now, &Local),
     };
     for due in &step.due {
-        scheduler.store.starting.insert(due.setup.clone(), due.at);
+        scheduler.store.starting.insert(due.setup.clone());
     }
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
@@ -194,42 +199,50 @@ fn system_zone() -> Option<Tz> {
 }
 
 fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
-    let accounts = cx.background_spawn(async move { Accounts::open(accounts) });
     cx.spawn(async move |cx| {
-        let result = match start(&due, accounts.await, cx).await {
-            Ok(()) => RunResult::Started,
-            Err(result) => result,
-        };
-        cx.update(|cx| cx.global_mut::<Scheduler>().store.record(&due, result));
+        if let Some(result) = start(&due, &accounts, cx).await {
+            cx.update(|cx| cx.global_mut::<Scheduler>().store.record(&due, result));
+        }
     })
     .detach();
 }
 
-async fn start(
-    due: &Due,
-    accounts: Result<Accounts, String>,
-    cx: &mut AsyncApp,
-) -> Result<(), RunResult> {
-    let accounts = accounts.map_err(|error| {
-        tracing::error!(%error, "couldn't read the saved setups");
-        RunResult::AccountsUnreadable
-    })?;
-    let setup = accounts.setup(&due.setup).ok_or(RunResult::NoSetup)?;
-    let script = setup.script.clone().ok_or(RunResult::NoScript)?;
-    let read = cx
-        .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
-        .await;
-    let reached = cx.update(|cx| {
-        if !cx.global::<Scheduler>().store.starting(due) {
-            return Err(RunResult::NoSetup);
-        }
-        ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)).map_err(
-            |unready| match unready {
-                Unready::Broken => RunResult::ScriptBroken,
-                Unready::Inputs => RunResult::NeedsInputs,
-            },
-        )?;
-        ruffle_view::start_saved_setup(setup, accounts.list(), SetupStart::Fresh, Some(true), cx)
+enum Step {
+    Withdrawn,
+    Read(PathBuf),
+    Started(Task<bool>),
+}
+
+async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
+    let mut read = None;
+    let reached = loop {
+        let step = cx.update(|cx| {
+            if !cx.global::<Scheduler>().store.awaits(due) {
+                return Ok(Step::Withdrawn);
+            }
+            let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
+                tracing::error!(%error, "couldn't read the saved setups");
+                RunResult::AccountsUnreadable
+            })?;
+            let setup = accounts.setup(&due.setup).ok_or(RunResult::NoSetup)?;
+            let script = setup.script.clone().ok_or(RunResult::NoScript)?;
+            let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
+                return Ok(Step::Read(script));
+            };
+            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx)).map_err(
+                |unready| match unready {
+                    Unready::Broken => RunResult::ScriptBroken,
+                    Unready::Inputs => RunResult::NeedsInputs,
+                },
+            )?;
+            ruffle_view::start_saved_setup(
+                setup,
+                accounts.list(),
+                SetupStart::Fresh,
+                Some(true),
+                cx,
+            )
+            .map(Step::Started)
             .map_err(|unstartable| match unstartable {
                 Unstartable::NoScript => RunResult::NoScript,
                 Unstartable::InputsUnreadable => RunResult::InputsUnreadable,
@@ -237,8 +250,24 @@ async fn start(
                     unreachable!("a start that replaces conflicts never refuses over them")
                 }
             })
-    })?;
-    reached.await.then_some(()).ok_or(RunResult::Unavailable)
+        });
+        match step {
+            Ok(Step::Withdrawn) => return None,
+            Ok(Step::Read(script)) => {
+                let inputs = cx
+                    .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
+                    .await;
+                read = Some((script, inputs));
+            }
+            Ok(Step::Started(reached)) => break reached,
+            Err(result) => return Some(result),
+        }
+    };
+    Some(if reached.await {
+        RunResult::Started
+    } else {
+        RunResult::Unavailable
+    })
 }
 
 #[cfg(test)]

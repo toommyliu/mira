@@ -1301,6 +1301,77 @@ impl Scheduled {
             assert!(cx.executor().tick());
         }
     }
+
+    fn script(&self, name: &str) -> PathBuf {
+        let script = self.dir.join(name);
+        std::fs::write(&script, "export default function* () {}").unwrap();
+        script
+    }
+
+    fn save_setups(&self, setups: &[(&str, &std::path::Path, &[&str])]) {
+        let account = |username: &str| serde_json::json!({ "name": username, "username": username, "password": "saved" });
+        let setups: Vec<_> = setups
+            .iter()
+            .map(|(name, script, members)| {
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|username| serde_json::json!({ "username": username }))
+                    .collect();
+                serde_json::json!({
+                    "name": name,
+                    "script": script,
+                    "members": members,
+                    "launch": { "newWindow": true },
+                })
+            })
+            .collect();
+        std::fs::write(
+            self.dir.join("accounts.json"),
+            serde_json::json!({
+                "accounts": [account("main"), account("alt2"), account("alt3")],
+                "setups": setups,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+}
+
+fn edited_at_each_moment_before_its_scheduled_start(
+    name: &str,
+    arrange: impl Fn(&Scheduled),
+    edit: impl Fn(&Scheduled, &mut gpui::App),
+    check: impl Fn(&Scheduled, &mut gpui::TestAppContext),
+) {
+    for moment in 0.. {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("{name}-{moment}"), &mut cx);
+        arrange(&scheduled);
+        scheduled.tick_until_taken(&mut cx);
+        for _ in 0..moment {
+            assert!(cx.executor().tick());
+        }
+        let started = cx.read(|cx| super::setup_started("Warlord farm", cx).is_some());
+        if !started {
+            cx.update(|cx| edit(&scheduled, cx));
+            check(&scheduled, &mut cx);
+        }
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+        if started {
+            assert!(moment > 1);
+            return;
+        }
+    }
+}
+
+fn assert_warlord_farm_never_starts(cx: &mut gpui::TestAppContext) {
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(super::setup_started("Warlord farm", cx), None);
+        assert_eq!(client::holding(&id("main"), cx), None);
+        assert_eq!(client::holding(&id("alt2"), cx), None);
+    });
 }
 
 fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
@@ -1433,41 +1504,101 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui::test]
-fn a_schedule_removed_while_its_start_is_pending_starts_nothing(cx: &mut gpui::TestAppContext) {
-    let scheduled = open_with_due_schedules("unscheduled", cx);
-
-    scheduled.tick_until_taken(cx);
-    cx.update(|cx| crate::schedules::forget("Warlord farm", cx));
-    cx.run_until_parked();
-
-    assert_eq!(queued("main", cx), None);
-    assert_eq!(queued("alt2", cx), None);
-    let home = cx.read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
-    assert_eq!(home, None);
-    std::fs::remove_dir_all(scheduled.dir).unwrap();
+#[test]
+fn a_setup_deleted_before_its_scheduled_start_never_starts() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "deleted",
+        |_| {},
+        |scheduled, cx| {
+            scheduled.save_setups(&[]);
+            crate::schedules::forget("Warlord farm", cx);
+        },
+        |_, cx| assert_warlord_farm_never_starts(cx),
+    );
 }
 
-#[gpui::test]
-fn a_schedule_renamed_onto_a_removed_one_does_not_revive_its_pending_start(
-    cx: &mut gpui::TestAppContext,
-) {
-    let scheduled = open_with_due_schedules("swapped", cx);
-
-    scheduled.tick_until_taken(cx);
-    cx.update(|cx| {
-        crate::schedules::forget("Warlord farm", cx);
-        crate::schedules::rename("Retired farm", "Warlord farm", cx);
-    });
-    cx.run_until_parked();
-
-    assert_eq!(queued("main", cx), None);
-    assert_eq!(queued("alt2", cx), None);
-    assert_eq!(
-        scheduled.saved("Warlord farm", "last"),
-        serde_json::Value::Null
+#[test]
+fn a_setup_renamed_before_its_scheduled_start_skips_that_run() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "renamed",
+        |_| {},
+        |scheduled, cx| {
+            scheduled.save_setups(&[("Boss farm", &scheduled.warlord, &["main", "alt2"])]);
+            crate::schedules::rename("Warlord farm", "Boss farm", cx);
+        },
+        |scheduled, cx| {
+            assert_warlord_farm_never_starts(cx);
+            assert_eq!(
+                scheduled.saved("Boss farm", "last"),
+                serde_json::Value::Null
+            );
+        },
     );
-    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[test]
+fn a_setup_renamed_onto_another_due_schedule_skips_that_run() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "renamed-onto",
+        |_| {},
+        |scheduled, cx| {
+            scheduled.save_setups(&[("Retired farm", &scheduled.warlord, &["main", "alt2"])]);
+            crate::schedules::rename("Warlord farm", "Retired farm", cx);
+        },
+        |scheduled, cx| {
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert_eq!(super::setup_started("Retired farm", cx), None);
+                assert_eq!(client::holding(&id("alt2"), cx), None);
+            });
+            assert_eq!(
+                scheduled.saved("Retired farm", "last"),
+                serde_json::Value::Null
+            );
+        },
+    );
+}
+
+#[test]
+fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "swapped",
+        |scheduled| {
+            scheduled.save_setups(&[
+                ("Warlord farm", &scheduled.warlord, &["main", "alt2"]),
+                ("Retired farm", &scheduled.script("retired.ts"), &["alt3"]),
+            ]);
+        },
+        |scheduled, cx| {
+            scheduled.save_setups(&[("Warlord farm", &scheduled.script("retired.ts"), &["alt3"])]);
+            crate::schedules::forget("Warlord farm", cx);
+            crate::schedules::rename("Retired farm", "Warlord farm", cx);
+        },
+        |_, cx| assert_warlord_farm_never_starts(cx),
+    );
+}
+
+#[test]
+fn a_setup_given_another_script_before_its_scheduled_start_runs_the_new_one() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "rescripted",
+        |_| {},
+        |scheduled, _| {
+            scheduled.save_setups(&[(
+                "Warlord farm",
+                &scheduled.script("legion.ts"),
+                &["main", "alt2"],
+            )]);
+        },
+        |scheduled, cx| {
+            while queued("alt2", cx).is_none() {
+                assert!(cx.executor().tick());
+            }
+            let legion = Some(scheduled.dir.join("legion.ts"));
+            assert_eq!(queued("main", cx).map(|(_, script)| script), legion);
+            assert_eq!(queued("alt2", cx).map(|(_, script)| script), legion);
+        },
+    );
 }
 
 #[test]
