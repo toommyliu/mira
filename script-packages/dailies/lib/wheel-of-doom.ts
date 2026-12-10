@@ -50,14 +50,12 @@ function* spin(
   const won = wheel.format === "json" ? rewardNames(wheel.data) : [];
   if (!bankRewards) return { status: "spun", won, banked: false };
 
-  const deposit: string[] = [];
-  for (const name of won) {
-    if ((yield* Inventory.getItem(name)) !== null) deposit.push(name);
-    else if (!(yield* Bank.contains(name))) throw new Error(`${name} isn't in your inventory.`);
+  const deposited = yield* Bank.depositBatch(won);
+  for (const [index, name] of won.entries()) {
+    if (!deposited[index] && !(yield* Bank.contains(name))) {
+      throw new Error(`Couldn't bank ${name}.`);
+    }
   }
-  const deposited = yield* Bank.depositBatch(deposit);
-  const failed = deposit.filter((_, index) => !deposited[index]);
-  if (failed.length > 0) throw new Error(`Couldn't bank ${failed.join(", ")}.`);
   return { status: "spun", won, banked: true };
 }
 
