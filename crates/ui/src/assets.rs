@@ -50,6 +50,7 @@ impl AssetSource for Assets {
             }
             "icons/x.svg" => include_str!("../assets/icons/lucide/x.svg"),
             "icons/circle-dot.svg" => include_str!("../assets/icons/lucide/circle-dot.svg"),
+            "icons/clock.svg" => include_str!("../assets/icons/lucide/clock.svg"),
             "icons/file-plus-2.svg" => include_str!("../assets/icons/lucide/file-plus-2.svg"),
             "icons/gallery-vertical-end.svg" => {
                 include_str!("../assets/icons/lucide/gallery-vertical-end.svg")
