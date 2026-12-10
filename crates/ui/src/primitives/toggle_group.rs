@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _,
     nav::{self, Axis, Step},
+    theme::DISABLED_OPACITY,
 };
 
 const INSET: gpui::Pixels = px(2.0);
@@ -64,6 +65,7 @@ pub struct ToggleGroup {
     selected: usize,
     full_width: bool,
     small: bool,
+    disabled: bool,
     on_select: Option<IndexHandler>,
 }
 
@@ -81,6 +83,7 @@ impl ToggleGroup {
             selected,
             full_width: false,
             small: false,
+            disabled: false,
             on_select: None,
         }
     }
@@ -92,6 +95,11 @@ impl ToggleGroup {
 
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -107,10 +115,12 @@ impl RenderOnce for ToggleGroup {
         let layout = theme.layout;
         let typography = theme.typography;
         let focus = nav::focus_handle((self.id.clone(), "focus"), window, cx);
-        let ring = nav::keyboard_focused(&focus, window, cx);
+        let disabled = self.disabled;
+        let ring = !disabled && nav::keyboard_focused(&focus, window, cx);
         let count = self.options.len().max(1);
         let selected = self.selected;
-        let on_key = self.on_select.clone();
+        let on_select = self.on_select.filter(|_| !disabled);
+        let on_key = on_select.clone();
         let full_width = self.full_width;
         let (height, text, line) = if self.small {
             (
@@ -126,7 +136,10 @@ impl RenderOnce for ToggleGroup {
             .id(self.id.clone())
             .role(Role::RadioGroup)
             .aria_label(self.label)
-            .track_focus(&focus.clone().tab_stop(true))
+            .when(!disabled, |group| {
+                group.track_focus(&focus.clone().tab_stop(true))
+            })
+            .when(disabled, |group| group.opacity(DISABLED_OPACITY))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let Some(step) = Step::from_key(event, Axis::Horizontal) else {
                     return;
@@ -147,7 +160,7 @@ impl RenderOnce for ToggleGroup {
             .when(full_width, |group| group.w_full())
             .children(self.options.into_iter().enumerate().map(|(index, option)| {
                 let checked = index == selected;
-                let on_select = self.on_select.clone();
+                let on_select = on_select.clone();
                 let focus = focus.clone();
                 div()
                     .id(index)
@@ -197,10 +210,10 @@ impl RenderOnce for ToggleGroup {
                     } else {
                         theme.muted_foreground
                     })
-                    .when(!checked, |segment| {
+                    .when(!checked && !disabled, |segment| {
                         segment.hover(|style| style.text_color(theme.foreground))
                     })
-                    .pointer_cursor(&theme)
+                    .when(!disabled, |segment| segment.pointer_cursor(&theme))
                     .when_some(on_select, |segment, on_select| {
                         segment.on_click(move |_, window, cx| {
                             window.focus(&focus, cx);
