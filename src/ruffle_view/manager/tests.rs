@@ -13,7 +13,7 @@ use super::{
     run::{Runs, Start},
 };
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{Account, AccountId, Accounts},
     ruffle_view::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
@@ -1183,6 +1183,103 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     start(cx);
     assert_eq!(window("alt2", cx), Some(setup));
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
+
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    let app = &mut cx.cx;
+    app.run_until_parked();
+    let held = |username: &str, app: &mut gpui::TestAppContext| {
+        app.update(|cx| client::holding(&id(username), cx).map(|game| game.window_id()))
+    };
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let farm = saved.setup("Warlord farm").unwrap();
+    app.update(|cx| super::stop_saved_setup(farm, cx));
+    assert_eq!(held("alt2", app), None, "stopping drops the queued launch");
+    let Ok(started) =
+        app.update(|cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx))
+    else {
+        panic!("the setup should start");
+    };
+    assert!(app.foreground_executor().block_test(started));
+    assert_eq!(held("alt2", app), Some(setup), "starting needs no Manager");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("saved-opening", View::All, cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let farm = saved.setup("Warlord farm").unwrap();
+    let start = |cx: &mut gpui::VisualTestContext| {
+        let Ok(started) =
+            cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), Start::Fresh, None, cx))
+        else {
+            panic!("the setup should start");
+        };
+        cx.foreground_executor().block_test(started)
+    };
+    assert!(
+        !start(cx),
+        "no game window opens before the client is set up"
+    );
+
+    init_client(&dir, cx);
+    assert!(start(cx));
+    let held = cx.update(|_, cx| client::holding(&id("alt2"), cx));
+    assert!(held.is_some());
+    let setup = cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
+    assert_eq!(held, setup);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("cancel-launches", View::All, cx);
+    cx.update(|_, cx| {
+        client::init(
+            dir.clone(),
+            dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            crate::army::Armies::new(dir.join("armies")),
+            cx,
+        )
+    });
+    manager.update(cx, |manager, cx| {
+        manager.fake = None;
+        let first = accounts(manager, &["alt8"]);
+        manager.launch(first, cx);
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    let app = &mut cx.cx;
+    app.update(|cx| crate::remote::watch(&dir, cx));
+    let waiting = |app: &mut gpui::TestAppContext| {
+        app.run_until_parked();
+        app.executor().advance_clock(Duration::from_millis(100));
+        app.run_until_parked();
+        let published = app.update(|cx| crate::remote::published(cx));
+        published["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["name"] == "Warlord farm")
+            .unwrap()["waiting"]
+            .clone()
+    };
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let farm = saved.setup("Warlord farm").unwrap();
+
+    let Ok(started) =
+        app.update(|cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx))
+    else {
+        panic!("the setup should start");
+    };
+    assert!(app.foreground_executor().block_test(started));
+    assert_eq!(waiting(app), 2);
+    app.update(|cx| super::stop_saved_setup(farm, cx));
+    assert_eq!(waiting(app), serde_json::Value::Null);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -15,7 +15,8 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
-use self::run::{Filter, Runs, Start, Stoppable, plan, setup_work, stoppable};
+use self::run::{Filter, Stoppable, plan, setup_work, stoppable};
+pub(crate) use self::run::{Runs, Start};
 use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
@@ -302,9 +303,237 @@ fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2
     ]
 }
 
-fn unavailable(error: &anyhow::Error) -> SharedString {
-    tracing::error!(%error, "couldn't open the client");
-    UNAVAILABLE.into()
+pub(crate) enum Unstartable {
+    NoScript,
+    Conflicts(Vec<Account>),
+    InputsUnreadable,
+}
+
+struct Work {
+    setup: String,
+    fresh: bool,
+    script: PathBuf,
+    home: Home,
+    grid: bool,
+    runs: Vec<(Account, bool)>,
+    logins: Vec<Account>,
+}
+
+pub(crate) fn start_saved_setup(
+    setup: &Setup,
+    accounts: &[Account],
+    start: Start,
+    replace: Option<bool>,
+    cx: &mut App,
+) -> Result<Task<bool>, Unstartable> {
+    let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    let done = done_by(setup, cx, |account, script| {
+        client::finished_at(account, script, cx)
+    });
+    let work = prepare_start(setup, accounts, &presences, &done, start, replace, cx)?;
+    Ok(begin_start(work, cx))
+}
+
+pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
+    let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    stop_accounts(&setup_work(setup, &presences).all(), cx);
+}
+
+pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
+    let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    let work = setup_work(setup, &presences);
+    (work.running.len(), work.waiting.len())
+}
+
+pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
+    done_by(setup, cx, |account, script| {
+        client::finished_at(account, script, cx)
+    })
+}
+
+pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
+    let manager = single_window::shown::<Manager>(cx)?.read(cx).ok()?;
+    manager.accounts.as_ref().ok().map(Accounts::setups)
+}
+
+pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
+    let handle = single_window::shown::<Manager>(cx)?;
+    handle.update(cx, |_, _, cx| cx.entity()).ok()
+}
+
+fn setup_started(setup: &str, cx: &App) -> Option<Instant> {
+    cx.try_global::<Runs>()?.started(setup)
+}
+
+fn prepare_start(
+    setup: &Setup,
+    accounts: &[Account],
+    presences: &HashMap<AccountId, Presence>,
+    done: &HashSet<AccountId>,
+    start: Start,
+    replace: Option<bool>,
+    cx: &App,
+) -> Result<Work, Unstartable> {
+    let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
+    let plan = plan(setup, presences, done, start);
+    if !plan.conflicts.is_empty() && replace.is_none() {
+        return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
+    }
+    let runs: Vec<(Account, bool)> = named(accounts, &plan.start)
+        .into_iter()
+        .map(|account| (account, false))
+        .chain(
+            named(accounts, &plan.conflicts)
+                .into_iter()
+                .filter(|_| replace == Some(true))
+                .map(|account| (account, true)),
+        )
+        .collect();
+    if !runs.is_empty() && script_inputs::unreadable(cx) {
+        return Err(Unstartable::InputsUnreadable);
+    }
+    Ok(Work {
+        setup: setup.name.clone(),
+        fresh: start == Start::Fresh,
+        script,
+        home: if setup.launch.new_window {
+            Home::Setup(setup.name.clone())
+        } else {
+            Home::Shared
+        },
+        grid: setup.launch.grid,
+        runs,
+        logins: named(accounts, &plan.login),
+    })
+}
+
+fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
+    let runs = cx.default_global::<Runs>();
+    if work.fresh || runs.started(&work.setup).is_none() {
+        runs.start(&work.setup, Instant::now());
+    }
+    let Work {
+        script,
+        home,
+        grid,
+        runs,
+        logins,
+        ..
+    } = work;
+    let replacing: HashMap<AccountId, bool> = runs
+        .iter()
+        .map(|(account, replace)| (account.id(), *replace))
+        .collect();
+    let targets = runs
+        .into_iter()
+        .map(|(account, _)| account)
+        .chain(logins)
+        .collect();
+    act_on(
+        targets,
+        Some(home),
+        move |client, account, window, cx| {
+            match replacing.get(&account.id()) {
+                Some(&replace) => {
+                    client.run_script(account, script.clone(), replace, None, window, cx)
+                }
+                None => client.launch(account, None, window, cx),
+            }
+            if grid {
+                client.set_layout(Layout::Grid, window, cx);
+            }
+        },
+        cx,
+    )
+}
+
+fn act_on(
+    targets: Vec<Account>,
+    home: Option<Home>,
+    act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
+    cx: &mut App,
+) -> Task<bool> {
+    let mut reached = true;
+    let mut waiting = Vec::new();
+    for account in targets {
+        let game =
+            client::holding(&account.id(), cx).or_else(|| client::home_window(home.as_ref()?, cx));
+        match game {
+            Some(game) => reached &= act_in(game, &account, &act, cx),
+            None => waiting.push(account),
+        }
+    }
+    let Some(home) = home.filter(|_| !waiting.is_empty()) else {
+        return Task::ready(reached);
+    };
+    let opening = client::open(home, false, cx);
+    cx.spawn(async move |cx| {
+        let Some(opened) = opening.await else {
+            return false;
+        };
+        cx.update(|cx| {
+            waiting.iter().fold(reached, |reached, account| {
+                let game = client::holding(&account.id(), cx).unwrap_or(opened);
+                act_in(game, account, &act, cx) && reached
+            })
+        })
+    })
+}
+
+fn act_in(
+    game: WindowHandle<Client>,
+    account: &Account,
+    act: &impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>),
+    cx: &mut App,
+) -> bool {
+    game.update(cx, |client, window, cx| act(client, account, window, cx))
+        .inspect_err(|error| tracing::error!(%error, "couldn't open the client"))
+        .is_ok()
+}
+
+fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
+    for account in accounts {
+        if let Some(game) = client::holding(account, cx) {
+            let _ = game.update(cx, |client, _, cx| client.stop_script(account, cx));
+        }
+    }
+}
+
+fn named(accounts: &[Account], ids: &[AccountId]) -> Vec<Account> {
+    ids.iter()
+        .filter_map(|id| accounts.iter().find(|account| &account.id() == id).cloned())
+        .collect()
+}
+
+fn presences_of(
+    accounts: impl IntoIterator<Item = AccountId>,
+    cx: &App,
+) -> HashMap<AccountId, Presence> {
+    let clients = games(cx);
+    accounts
+        .into_iter()
+        .map(|account| {
+            let presence = presence_across(&clients, &account, cx);
+            (account, presence)
+        })
+        .collect()
+}
+
+fn done_by(
+    setup: &Setup,
+    cx: &App,
+    finished_at: impl Fn(&AccountId, &Path) -> Option<Instant>,
+) -> HashSet<AccountId> {
+    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(&setup.name, cx))
+    else {
+        return HashSet::new();
+    };
+    setup
+        .members
+        .iter()
+        .map(Member::id)
+        .filter(|id| finished_at(id, script).is_some_and(|at| at >= started))
+        .collect()
 }
 
 fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presence {
@@ -580,15 +809,7 @@ impl Manager {
                 })
                 .collect();
         }
-        let clients = games(cx);
-        self.account_list()
-            .iter()
-            .map(|account| {
-                let id = account.id();
-                let presence = presence_across(&clients, &id, cx);
-                (id, presence)
-            })
-            .collect()
+        presences_of(self.account_list().iter().map(Account::id), cx)
     }
 
     fn finished_at(&self, account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
@@ -600,21 +821,9 @@ impl Manager {
     }
 
     fn done(&self, setup: &Setup, cx: &App) -> HashSet<AccountId> {
-        let (Some(script), Some(started)) = (
-            setup.script.as_deref(),
-            cx.global::<Runs>().started(&setup.name),
-        ) else {
-            return HashSet::new();
-        };
-        setup
-            .members
-            .iter()
-            .map(Member::id)
-            .filter(|id| {
-                self.finished_at(id, script, cx)
-                    .is_some_and(|at| at >= started)
-            })
-            .collect()
+        done_by(setup, cx, |account, script| {
+            self.finished_at(account, script, cx)
+        })
     }
 
     fn checked_accounts(&self) -> Vec<Account> {
@@ -625,10 +834,7 @@ impl Manager {
     }
 
     fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        let accounts = self.account_list();
-        ids.iter()
-            .filter_map(|id| accounts.iter().find(|account| &account.id() == id).cloned())
-            .collect()
+        named(&self.account_list(), ids)
     }
 
     fn act(
@@ -638,38 +844,17 @@ impl Manager {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
-        let mut failed = None;
-        let mut waiting = Vec::new();
-        for account in targets {
-            let game = client::holding(&account.id(), cx)
-                .or_else(|| client::home_window(home.as_ref()?, cx));
-            let Some(game) = game else {
-                waiting.push(account);
-                continue;
-            };
-            if let Err(error) =
-                game.update(cx, |client, window, cx| act(client, &account, window, cx))
-            {
-                failed = Some(error);
-            }
-        }
-        self.notice = failed.map(|error| unavailable(&error));
-        cx.notify();
-        let Some(home) = home.filter(|_| !waiting.is_empty()) else {
-            return;
-        };
-        let opening = client::open(home.clone(), false, cx);
-        let manager = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let opened = opening.await.is_some();
-            manager.update(cx, |this, cx| {
-                if opened {
-                    this.act(waiting, Some(home), cx, act);
-                } else {
-                    this.notice = Some(UNAVAILABLE.into());
-                    cx.notify();
-                }
-            });
+        let acted = act_on(targets, home, act, cx);
+        Self::report(acted, cx);
+    }
+
+    fn report(acted: Task<bool>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let reached = acted.await;
+            this.update(cx, |this, cx| {
+                this.notice = (!reached).then(|| UNAVAILABLE.into());
+                cx.notify();
+            })
         })
         .detach();
     }
@@ -836,10 +1021,9 @@ impl Manager {
     }
 
     fn stop_now(&mut self, targets: Vec<AccountId>, cx: &mut Context<Self>) {
-        let targets = self.named(&targets);
-        self.act(targets, None, cx, |client, account, _, cx| {
-            client.stop_script(&account.id(), cx)
-        });
+        stop_accounts(&targets, cx);
+        self.notice = None;
+        cx.notify();
     }
 
     fn close(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
@@ -1156,86 +1340,39 @@ impl Manager {
         if let Some(script) = &with {
             setup.script = Some(script.clone());
         }
-        let Some(script) = setup.script.clone() else {
-            return;
-        };
         let presences = self.presences(cx);
         let done = self.done(&setup, cx);
-        let plan = plan(&setup, &presences, &done, start);
-        if !plan.conflicts.is_empty() && replace.is_none() {
-            let conflicts = self
-                .named(&plan.conflicts)
-                .into_iter()
-                .map(|account| account.name)
-                .collect();
-            self.ask(
-                Ask::Start {
-                    setup: setup.name,
-                    start,
-                    with,
-                    conflicts,
-                },
-                cx,
-            );
-            return;
-        }
-        let runs: Vec<(Account, bool)> = self
-            .named(&plan.start)
-            .into_iter()
-            .map(|account| (account, false))
-            .chain(
-                self.named(&plan.conflicts)
-                    .into_iter()
-                    .filter(|_| replace == Some(true))
-                    .map(|account| (account, true)),
-            )
-            .collect();
-        let logins = self.named(&plan.login);
-        if !runs.is_empty() && script_inputs::unreadable(cx) {
-            self.notice = Some(INPUTS_UNREADABLE.into());
-            cx.notify();
-            return;
-        }
+        let accounts = self.account_list();
+        let work = match prepare_start(&setup, &accounts, &presences, &done, start, replace, cx) {
+            Ok(work) => work,
+            Err(Unstartable::NoScript) => return,
+            Err(Unstartable::Conflicts(conflicts)) => {
+                let conflicts = conflicts.into_iter().map(|account| account.name).collect();
+                self.ask(
+                    Ask::Start {
+                        setup: setup.name,
+                        start,
+                        with,
+                        conflicts,
+                    },
+                    cx,
+                );
+                return;
+            }
+            Err(Unstartable::InputsUnreadable) => {
+                self.notice = Some(INPUTS_UNREADABLE.into());
+                cx.notify();
+                return;
+            }
+        };
         if let Some(script) = with {
             self.remember(&script, cx);
             if !self.change_setup(name, cx, |setup| setup.script = Some(script)) {
                 return;
             }
         }
-        if start == Start::Fresh || cx.global::<Runs>().started(&setup.name).is_none() {
-            cx.global_mut::<Runs>().start(&setup.name, Instant::now());
-        }
-        let home = if setup.launch.new_window {
-            Home::Setup(setup.name.clone())
-        } else {
-            Home::Shared
-        };
-        let grid = setup.launch.grid;
-        let replacing: HashMap<AccountId, bool> = runs
-            .iter()
-            .map(|(account, replace)| (account.id(), *replace))
-            .collect();
-        let targets = runs
-            .into_iter()
-            .map(|(account, _)| account)
-            .chain(logins)
-            .collect();
-        self.act(
-            targets,
-            Some(home),
-            cx,
-            move |client, account, window, cx| {
-                match replacing.get(&account.id()) {
-                    Some(&replace) => {
-                        client.run_script(account, script.clone(), replace, None, window, cx)
-                    }
-                    None => client.launch(account, None, window, cx),
-                }
-                if grid {
-                    client.set_layout(Layout::Grid, window, cx);
-                }
-            },
-        );
+        let acted = begin_start(work, cx);
+        Self::report(acted, cx);
     }
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {
