@@ -3745,12 +3745,63 @@ fn snapshot_scheduling_a_setup() {
     shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
 }
 
-fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
-    let tree: serde_json::Value = serde_json::from_str(
+fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
+    serde_json::from_str(
         &cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[gpui::test]
+fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("failed-selection", None, cx);
+    cx.simulate_resize(size(px(1100.0), px(600.0)));
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        let (mut fake, _) = fake(Scene::MidRun, Instant::now(), &dir);
+        fake.presences.insert(
+            id("main"),
+            signing_in(Login::Broken("Player stopped".into())),
+        );
+        cx.set_global(fake);
+        manager.checked.insert(id("main"));
+        cx.notify();
+    });
+    let run_focusable = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let tree = accessibility_tree(cx);
+        let button = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == "Run script")
+            .unwrap();
+        button["aria"]["on_action"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action == "Focus"))
+    };
+    assert!(!run_focusable(cx));
+    manager.update(cx, |manager, cx| {
+        manager.checked.insert(id("alt2"));
+        cx.notify();
+    });
+    assert!(run_focusable(cx));
+    manager.update(cx, |manager, cx| {
+        manager.run(manager.checked_accounts(), dir.join("hunt.ts"), cx);
+        let Ask::Run { targets, .. } = &manager.confirm.as_ref().unwrap().ask else {
+            panic!("replacing the healthy account's script should ask first");
+        };
+        assert_eq!(
+            targets.iter().map(Account::id).collect::<Vec<_>>(),
+            [id("alt2")]
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let tree = accessibility_tree(cx);
     let node = tree["active_descendant_focus"].as_str()?;
     tree["nodes"][node]["aria"]["label"]
         .as_str()

@@ -963,9 +963,11 @@ impl Manager {
         let mut logins = Vec::new();
         let mut conflicts = Vec::new();
         for account in targets {
-            let reach = presences
-                .get(&account.id())
-                .map_or(Reach::Start, |presence| reach(presence, &script));
+            let presence = presences.get(&account.id());
+            if presence.is_some_and(Presence::broken) {
+                continue;
+            }
+            let reach = presence.map_or(Reach::Start, |presence| reach(presence, &script));
             match reach {
                 Reach::Start => plan.push(account),
                 Reach::Replace(kept) => {

@@ -915,6 +915,7 @@ pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
 
 struct Bar {
     inset: Pixels,
+    available: bool,
     live: bool,
     relogin: bool,
     login_captured: bool,
@@ -929,11 +930,12 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
     let script = script_control(view, cx);
     let bar = Bar {
         inset: view.bar_inset,
+        available: view.status.is_ok(),
         live: view.in_game(),
-        relogin: view.automation.auto_relogin().enabled,
+        relogin: view.status.is_ok() && view.automation.auto_relogin().enabled,
         login_captured: view.login_captured,
         relogin_detail: relogin_value(view),
-        attack: view.automation.auto_attack().enabled,
+        attack: view.status.is_ok() && view.automation.auto_attack().enabled,
         script,
         has_inputs: view.script.has_inputs(),
         toggle_panel: view.bar.toggle_panel.take(),
@@ -998,6 +1000,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
         .button(script_button(bar.script, this.clone()).joined(Joined::Next))
         .menu(
             Button::icon("script-menu", Icon::ChevronDown, "Script options")
+                .disabled(!bar.available)
                 .variant(Variant::Ghost)
                 .size(Size::Small)
                 .joined(Joined::Previous)
@@ -1048,6 +1051,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
 pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
     let bar = Bar {
         inset,
+        available: true,
         live: true,
         relogin: false,
         login_captured: true,
@@ -2732,6 +2736,7 @@ mod tests {
                     || {
                         let bar = |relogin, relogin_detail, attack, script| Bar {
                             inset: px(84.0),
+                            available: true,
                             live: true,
                             relogin,
                             login_captured: true,

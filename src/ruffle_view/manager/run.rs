@@ -110,7 +110,7 @@ pub(super) fn plan(
         let Some(presence) = presences.get(&id) else {
             continue;
         };
-        if start == Start::Continue && done.contains(&id) {
+        if presence.broken() || (start == Start::Continue && done.contains(&id)) {
             continue;
         }
         match reach(presence, script) {
@@ -132,9 +132,6 @@ pub(in crate::ruffle_view) enum Reach<'a> {
 }
 
 pub(in crate::ruffle_view) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
-    if presence.broken() {
-        return Reach::Leave;
-    }
     match presence.busy_with() {
         None => Reach::Start,
         Some(kept) if kept != script => Reach::Replace(kept),

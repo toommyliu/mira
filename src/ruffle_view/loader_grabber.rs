@@ -307,7 +307,7 @@ impl LoaderGrabber {
         let location = self
             .shown
             .as_ref()
-            .and_then(|shown| shown.view.upgrade())
+            .and_then(ShownTab::player)
             .and_then(|view| view.read(cx).bar.location().cloned());
         if !switched {
             self.follow(location, cx);
@@ -363,7 +363,7 @@ impl LoaderGrabber {
         job: impl FnOnce(Reply<T>) -> Job,
         cx: &mut Context<Self>,
     ) -> Option<async_channel::Receiver<Result<T, CallError>>> {
-        let view = self.shown.as_ref()?.view.upgrade()?;
+        let view = self.shown.as_ref()?.player()?;
         let (reply, answer) = async_channel::bounded(1);
         view.update(cx, |view, _| view.command(Command::Grabber(job(reply))));
         Some(answer)
@@ -393,7 +393,7 @@ impl LoaderGrabber {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        let Some(view) = self.shown.as_ref().and_then(|shown| shown.view.upgrade()) else {
+        let Some(view) = self.shown.as_ref().and_then(ShownTab::player) else {
             return;
         };
         let (changed, changes) = async_channel::bounded(1);
@@ -1694,7 +1694,7 @@ impl Render for LoaderGrabber {
                 .text_color(outcome.color(&theme))
                 .child(outcome.text.clone())
         }));
-        let has_tab = self.shown.is_some();
+        let has_tab = self.shown.as_ref().is_some_and(|shown| shown.available);
         let body = if has_tab {
             let navigation = self.navigation();
             let empty = match &self.snapshot {
@@ -1716,10 +1716,7 @@ impl Render for LoaderGrabber {
                         }),
                 )
         } else {
-            v_flex().flex_1().child(centered(Empty::new(
-                "No tabs open",
-                "Open a tab to load and grab from it.",
-            )))
+            shown_tab::unavailable(self.shown.as_ref(), "Open a tab to load and grab from it.")
         };
         div()
             .flex()

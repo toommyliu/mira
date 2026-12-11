@@ -7,11 +7,13 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _,
+    components::Empty,
     primitives::{
         Button, DropdownMenu, Icon, MenuItem,
         button::{Size, Variant},
         icon,
     },
+    v_flex,
 };
 use tokio::sync::watch;
 
@@ -34,17 +36,27 @@ pub(super) struct ShownTab {
     pub(super) id: EntityId,
     pub(super) view: WeakEntity<RuffleView>,
     pub(super) automation: Automation,
+    pub(super) available: bool,
     title: SharedString,
     _watching: Vec<Task<()>>,
     _renamed: Subscription,
 }
 
-#[cfg(test)]
 impl ShownTab {
+    pub(super) fn player(&self) -> Option<Entity<RuffleView>> {
+        self.view.upgrade().filter(|_| self.available)
+    }
+
+    pub(super) fn active_automation(&self) -> Option<&Automation> {
+        self.available.then_some(&self.automation)
+    }
+
+    #[cfg(test)]
     pub(super) fn fake(title: &'static str, automation: Automation) -> Self {
         Self {
             id: EntityId::from(1),
             view: WeakEntity::new_invalid(),
+            available: true,
             automation,
             title: title.into(),
             _watching: Vec::new(),
@@ -122,8 +134,11 @@ pub(super) fn show<W: 'static>(
         cx.notify();
         return true;
     };
+    // Losing the player invalidates outstanding requests just like switching tabs.
+    let available = view.read(cx).status.is_ok();
     if let Some(current) = shown
         && current.id == view.entity_id()
+        && current.available == available
     {
         if current.title != title {
             current.title = title;
@@ -136,12 +151,30 @@ pub(super) fn show<W: 'static>(
         id: view.entity_id(),
         view: view.downgrade(),
         title,
-        _watching: watch(&automation, cx),
+        available,
+        _watching: if available {
+            watch(&automation, cx)
+        } else {
+            Vec::new()
+        },
         automation,
         _renamed: cx.observe(&view, move |this, _, cx| reshow(this, cx)),
     });
     cx.notify();
     true
+}
+
+pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {
+    let message = if shown.is_some() {
+        Empty::new("Player stopped", "Close the tab and open a new one.")
+    } else {
+        Empty::new("No tabs open", hint)
+    };
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .child(message)
 }
 
 pub(super) fn header<W: 'static>(

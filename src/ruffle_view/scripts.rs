@@ -1038,7 +1038,7 @@ impl ScriptsWindow {
     fn refresh_core_bots(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::CoreBots {
             let account = self.account(cx);
-            let view = self.view();
+            let view = self.shown.as_ref().and_then(ShownTab::player);
             self.core_bots
                 .update(cx, |page, cx| page.refresh(account, view, cx));
         }
@@ -1046,7 +1046,7 @@ impl ScriptsWindow {
 
     fn show_core_bots(&mut self, cx: &mut Context<Self>) {
         let account = self.account(cx);
-        let view = self.view();
+        let view = self.shown.as_ref().and_then(ShownTab::player);
         self.core_bots
             .update(cx, |page, cx| page.show(account, view, cx));
     }
@@ -1057,6 +1057,10 @@ impl ScriptsWindow {
 
     fn view(&self) -> Option<Entity<RuffleView>> {
         self.shown.as_ref()?.view.upgrade()
+    }
+
+    fn available(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.available)
     }
 
     fn can_run(&self, cx: &App) -> bool {
@@ -2586,7 +2590,7 @@ impl ScriptsWindow {
                     Button::new("queued-remove", "Remove")
                         .size(Size::Small)
                         .variant(Variant::Ghost)
-                        .disabled(queued.underway())
+                        .disabled(queued.underway() || !self.available())
                         .on_click(cx.listener(|this, _, _, cx| this.remove_queued(cx)))
                         .into_any_element(),
                 ),
@@ -2697,8 +2701,10 @@ impl ScriptsWindow {
                 }
             });
         })
-        .on_reorder(move |from, to, _, cx| {
-            let _ = that.update(cx, |this, cx| this.move_queued(from, to, cx));
+        .when(self.available(), |list| {
+            list.on_reorder(move |from, to, _, cx| {
+                let _ = that.update(cx, |this, cx| this.move_queued(from, to, cx));
+            })
         })
         .pin_first(pinned)
         .into_any_element()
@@ -2931,7 +2937,7 @@ impl Render for ScriptsWindow {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let has_tab = self.shown.is_some();
-        let available = self.view().is_some_and(|view| view.read(cx).status.is_ok());
+        let available = self.available();
         let page = self.shown_page(cx);
         let (rows, chosen, target) = if let Page::Library(source) = &page {
             let rows = self.rows(cx);

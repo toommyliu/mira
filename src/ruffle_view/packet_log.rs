@@ -105,6 +105,10 @@ impl PacketLog {
         }
     }
 
+    pub(super) fn stop_capture(&mut self) {
+        self.capture = None;
+    }
+
     pub(crate) fn clear(&mut self) {
         if let Some((inbox, _)) = &self.capture {
             let pending = inbox.take();

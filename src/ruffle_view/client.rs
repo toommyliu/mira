@@ -1222,6 +1222,14 @@ impl Client {
                         TabRequest::Select => this.select(index, window, cx),
                         TabRequest::Close => this.close_session(index, window, cx),
                         TabRequest::CancelLogin => {
+                            if view.read(cx).status.is_err()
+                                && this
+                                    .replacing
+                                    .as_ref()
+                                    .is_some_and(|request| request.view == view.entity_id())
+                            {
+                                this.dismiss_replace(cx);
+                            }
                             if let Some(account) = view.read(cx).account_id() {
                                 this.cancel_launch(&account, cx);
                             }

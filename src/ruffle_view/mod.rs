@@ -602,6 +602,7 @@ impl RuffleView {
         self.login_captured = false;
         self.automation.set_online(false);
         self.automation.set_capture(false);
+        self.packets.update(cx, |log, _| log.stop_capture());
         self.automation
             .update_spammer(|settings| settings.enabled = false);
         self.automation.report_spammer(Default::default());

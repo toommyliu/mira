@@ -6,7 +6,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
-    components::{Chips, Disclosure, Empty},
+    components::{Chips, Disclosure},
     h_flex,
     primitives::{
         Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, Input, InputEvent,
@@ -323,7 +323,7 @@ impl Environment {
     }
 
     fn automation(&self) -> Option<&Automation> {
-        self.shown.as_ref().map(|shown| &shown.automation)
+        self.shown.as_ref().and_then(ShownTab::active_automation)
     }
 
     fn input(&self, list: List) -> &Entity<Input> {
@@ -370,7 +370,7 @@ impl Environment {
         command: impl FnOnce(async_channel::Sender<Result<T, CallError>>) -> Command,
         cx: &mut App,
     ) -> Option<Answer<T>> {
-        let view = self.shown.as_ref()?.view.upgrade()?;
+        let view = self.shown.as_ref()?.player()?;
         let (reply, answer) = async_channel::bounded(1);
         view.update(cx, |view, _| view.command(command(reply)));
         Some(answer)
@@ -1528,14 +1528,10 @@ impl Render for Environment {
         });
         let body = match &automation {
             Some(automation) => self.body(&theme, automation, window, cx),
-            None => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(Empty::new(
-                    "No tabs open",
-                    "Open a tab to set its drops, quests and boosts.",
-                )),
+            None => shown_tab::unavailable(
+                self.shown.as_ref(),
+                "Open a tab to set its drops, quests and boosts.",
+            ),
         };
         div()
             .flex()
@@ -1601,6 +1597,39 @@ mod tests {
         });
         cx.run_until_parked();
         (environment, automation, cx)
+    }
+
+    #[gpui::test]
+    fn player_failure_discards_a_buffered_pickup_reply(cx: &mut TestAppContext) {
+        use crate::ruffle::{Msg, Runtime};
+        let (environment, _, cx) = open(cx);
+        let (session, player) = Runtime::observed();
+        let tab = cx.update(|window, cx| {
+            let tab = cx.new(|cx| super::super::RuffleView::detached(window, cx));
+            tab.update(cx, |tab, _| tab.session = session);
+            environment.update(cx, |environment, cx| {
+                environment
+                    .client
+                    .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+                environment.show(cx);
+                environment.change_quests(QuestChange::Take(Taken::Rewards), cx);
+            });
+            tab
+        });
+        let reply = player
+            .try_iter()
+            .find_map(|msg| match msg {
+                Msg::Command(Command::QuestPickups { waiting, .. }) => Some(waiting),
+                _ => None,
+            })
+            .expect("the player was asked about quest pickups");
+        tab.update(cx, |tab, cx| {
+            reply.try_send(Ok(Vec::new())).unwrap();
+            tab.player_failed("Player stopped".into(), cx);
+        });
+        cx.run_until_parked();
+        assert!(environment.read_with(cx, |env, _| matches!(env.pickup, Pickup::Idle)));
+        assert!(!tab.read_with(cx, |tab, _| tab.automation.quests().config.accept_rewards));
     }
 
     fn focus(environment: &Entity<Environment>, list: List, cx: &mut VisualTestContext) {
