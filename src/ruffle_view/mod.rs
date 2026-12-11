@@ -9,6 +9,7 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
+mod jobs;
 mod launches;
 mod loader_grabber;
 mod log_page;

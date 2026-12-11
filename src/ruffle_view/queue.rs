@@ -9,7 +9,14 @@ use crate::scripting::{Launch, Outcome, Supplied, Values};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct EntryId(u64);
 
-#[derive(Clone)]
+impl EntryId {
+    pub(super) fn next() -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        Self(IDS.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry {
     pub(super) id: EntryId,
     pub(super) script: PathBuf,
@@ -17,7 +24,7 @@ pub(super) struct Entry {
     pub(super) state: State,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum State {
     Waiting,
     Running { started: Instant },
@@ -87,9 +94,8 @@ impl Queue {
     }
 
     fn entry(script: PathBuf, values: Values) -> Entry {
-        static IDS: AtomicU64 = AtomicU64::new(0);
         Entry {
-            id: EntryId(IDS.fetch_add(1, Ordering::Relaxed)),
+            id: EntryId::next(),
             script,
             values: Some(values),
             state: State::Waiting,
