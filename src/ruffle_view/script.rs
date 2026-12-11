@@ -599,7 +599,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        super::{account_card, game_bar, scripts},
+        super::{account_card, client, game_bar, scripts},
         *,
     };
     use crate::{
@@ -1548,6 +1548,129 @@ export default function* () {
                 }
             }
         }
+    }
+
+    async fn live_client(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::WindowHandle<client::Client>, PathBuf) {
+        cx.executor().allow_parking();
+        let folder = scratch("live-client");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::characters::init(folder.join("characters"), cx);
+            script_inputs::init(folder.join("inputs.json"), cx);
+            packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
+            client::init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                crate::army::Armies::new(folder.join("armies")),
+                cx,
+            );
+            let paired = [("Phone", "https://phone.test", 0)];
+            let reach = Some(crate::remote::Reach::Checking);
+            crate::remote::fake(&folder, &paired, reach, None, cx);
+        });
+        let opening =
+            cx.update(|cx| client::open(client::Home::Shared, false, client::Attention::Front, cx));
+        (opening.await.unwrap(), folder)
+    }
+
+    fn held_tab(
+        game: gpui::WindowHandle<client::Client>,
+        name: &str,
+        status: Status,
+        cx: &mut gpui::TestAppContext,
+    ) -> Entity<RuffleView> {
+        let tab = game.update(cx, |client, window, cx| {
+            let tab = cx.new(|cx| RuffleView::detached(window, cx));
+            client.hold(tab.clone(), cx);
+            tab
+        });
+        let tab = tab.unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account(name), cx);
+            tab.signed_in(status, cx);
+            tab.automation.update_scripts(|scripts| {
+                scripts.safe_start_stop = false;
+                scripts.restart_after_reconnect = true;
+            });
+        });
+        tab
+    }
+
+    fn waits_for_a_launch(
+        game: gpui::WindowHandle<client::Client>,
+        tab: &Entity<RuffleView>,
+        cx: &mut gpui::TestAppContext,
+    ) -> bool {
+        let account = tab.read_with(cx, |tab, _| tab.account_id()).unwrap();
+        game.read_with(cx, |client, _| client.waiting(&account).is_some())
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn the_dashboards_stop_cancels_the_launch_the_managers_stop_cancels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+        let accounts = ["first", "main", "alt"]
+            .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }));
+        let saved = json!({ "accounts": accounts, "setups": [] });
+        std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+        let tabs = ["main", "alt"].map(|name| {
+            let tab = held_tab(game, name, online_as(name), cx);
+            tab.update(cx, |tab, cx| {
+                tab.signed_in(Status::Offline, cx);
+                tab.queue_script(hunt.clone(), Values::default(), false, cx);
+            });
+            tab
+        });
+        game.update(cx, |client, window, cx| {
+            client.launch(&account("first"), client::Attention::Background, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        game.update(cx, |client, window, cx| {
+            for name in ["main", "alt"] {
+                let background = client::Attention::Background;
+                client.run_script(&account(name), farm.clone(), true, background, window, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let [main, alt] = &tabs;
+        let state = |tab: &Entity<RuffleView>, cx: &mut gpui::TestAppContext| {
+            let playing = tab.read_with(cx, |tab, _| tab.script.status().playing);
+            (waits_for_a_launch(game, tab, cx), playing)
+        };
+        assert_eq!(state(main, cx), (true, true));
+        assert_eq!(state(alt, cx), (true, true));
+
+        game.update(cx, |client, _, cx| {
+            client.stop_script(&AccountId::of("main"), cx)
+        })
+        .unwrap();
+        let mut sent = cx.update(|cx| crate::remote::send(alt, "stop", None, cx));
+        assert_eq!(sent.reply(), Some(Ok(())));
+        assert_eq!(state(main, cx), (false, false), "the Manager's Stop");
+        assert_eq!(state(alt, cx), (false, false), "the dashboard's Stop");
+
+        let unlinked = game.update(cx, |client, window, cx| {
+            let tab = cx.new(|cx| RuffleView::detached(window, cx));
+            client.hold(tab.clone(), cx);
+            tab
+        });
+        let unlinked = unlinked.unwrap();
+        unlinked.update(cx, |tab, cx| {
+            tab.queue_script(hunt, Values::default(), false, cx);
+        });
+        let mut sent = cx.update(|cx| crate::remote::send(&unlinked, "stop", None, cx));
+        assert_eq!(sent.reply(), Some(Ok(())));
+        assert!(!unlinked.read_with(cx, |tab, _| tab.script.status().playing));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

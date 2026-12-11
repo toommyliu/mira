@@ -102,7 +102,10 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     };
     match &command.order {
         Order::Stop => {
-            view.update(cx, |view, cx| view.stop_script(cx));
+            match view.read(cx).account_id() {
+                Some(account) => ruffle_view::stop_accounts(&[account], cx),
+                None => view.update(cx, |view, cx| view.stop_script(cx)),
+            }
             let _ = reply.send(Ok(()));
         }
         Order::Login => {
@@ -162,4 +165,42 @@ fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+pub(crate) struct Sent(oneshot::Receiver<Result<(), Refusal>>);
+
+#[cfg(test)]
+impl Sent {
+    pub(crate) fn reply(&mut self) -> Option<Result<(), String>> {
+        let reply = self.0.try_recv().ok()?;
+        Some(reply.map_err(|refusal| format!("{refusal:?}")))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn send(
+    view: &Entity<RuffleView>,
+    action: &str,
+    script: Option<&std::path::Path>,
+    cx: &mut App,
+) -> Sent {
+    let script = script.map(|script| catalog::list_only(script, cx));
+    let order = match (Action::parse(action), script) {
+        (Some(Action::Run), Some(script)) => Order::Run(script),
+        (Some(Action::Replace), Some(script)) => Order::Replace(script),
+        (Some(Action::Stop), None) => Order::Stop,
+        (Some(Action::Login), None) => Order::Login,
+        _ => panic!("{action} is not a tab command"),
+    };
+    let devices = super::devices(cx).expect("the remote is set up");
+    let command = Command {
+        device: devices.list(now())[0].id.clone(),
+        tab: view.read(cx).tab_id().number(),
+        revision: view.read(cx).control_revision(),
+        order,
+    };
+    let (reply, replied) = oneshot::channel();
+    handle(command, reply, cx);
+    Sent(replied)
 }

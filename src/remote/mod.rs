@@ -22,6 +22,8 @@ use gpui::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, Shared
 use hyper::body::Bytes;
 use tokio::sync::{oneshot, watch};
 
+#[cfg(test)]
+pub(crate) use commands::send;
 use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
