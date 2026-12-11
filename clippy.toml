@@ -19,4 +19,8 @@ disallowed-methods = [
   { path = "gpui::StatefulInteractiveElement::group_active", reason = "controls keep their fill while pressed; Button owns the 1 px press nudge" },
   { path = "gpui::StatefulInteractiveElement::aria_active_descendant", reason = "GPUI takes the claim under any focused ancestor, so two composites in one focused pane both claim; use mira_ui::nav::ActiveDescendant::aria_active_descendant_of" },
   { path = "gpui::TextSystem::all_font_names", reason = "takes about 140 ms; call it inside cx.background_spawn" },
+  { path = "mira::bridge::generated::player::jump", reason = "returns before the player lands; use domain::player::jump" },
+  { path = "mira::bridge::generated::player::join_map", reason = "returns before the player lands; use domain::player::join" },
+  { path = "mira::bridge::generated::player::go_to_player", reason = "returns before the player lands; use domain::player::go_to" },
+  { path = "mira::bridge::generated::skua::jump_correct_room", reason = "returns before the player lands; use domain::player::jump" },
 ]

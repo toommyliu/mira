@@ -21,4 +21,8 @@ disallowed-methods = [
   { path = "gpui::TextSystem::all_font_names", reason = "takes about 140 ms; call it inside cx.background_spawn" },
   { path = "std::time::Instant::now", reason = "recordings and advance_clock can't move the wall clock; read cx.background_executor().now()" },
   { path = "std::thread::sleep", reason = "a sleeping test waits on the wall clock; advance the simulated clock instead" },
+  { path = "mira::bridge::generated::player::jump", reason = "returns before the player lands; use domain::player::jump" },
+  { path = "mira::bridge::generated::player::join_map", reason = "returns before the player lands; use domain::player::join" },
+  { path = "mira::bridge::generated::player::go_to_player", reason = "returns before the player lands; use domain::player::go_to" },
+  { path = "mira::bridge::generated::skua::jump_correct_room", reason = "returns before the player lands; use domain::player::jump" },
 ]
