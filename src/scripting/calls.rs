@@ -1,9 +1,11 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     rc::Rc,
     sync::{Arc, mpsc},
 };
 
+use futures::FutureExt;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -116,7 +118,7 @@ pub(crate) struct Calls {
 }
 
 struct RunCalls {
-    tasks: HashMap<CallId, async_task::Task<()>>,
+    tasks: Rc<RefCell<HashMap<CallId, async_task::Task<()>>>>,
     state: Rc<RunState>,
 }
 
@@ -136,15 +138,15 @@ impl Calls {
         }
     }
 
-    pub(crate) fn handle(
+    pub(crate) fn handle<F: Future<Output = ()> + 'static>(
         &mut self,
         message: ToPlayer,
-        start: impl FnOnce(Call, Rc<RunState>) -> async_task::Task<()>,
+        answer: impl FnOnce(Call, Rc<RunState>) -> F,
     ) {
         match message {
             ToPlayer::Call(call) => {
                 let run = self.runs.entry(call.run).or_insert_with(|| RunCalls {
-                    tasks: HashMap::new(),
+                    tasks: Rc::default(),
                     state: Rc::new(RunState {
                         feeds: Feeds::new(self.schedule.clone()),
                         army: army::Membership::default(),
@@ -153,14 +155,23 @@ impl Calls {
                         http: http::Client::default(),
                     }),
                 });
-                run.tasks.retain(|_, task| !task.is_finished());
                 let id = call.id;
-                let task = start(call, run.state.clone());
-                run.tasks.insert(id, task);
+                let tasks = Rc::downgrade(&run.tasks);
+                let future = answer(call, run.state.clone()).map(move |()| {
+                    if let Some(tasks) = tasks.upgrade()
+                        && let Some(task) = tasks.borrow_mut().remove(&id)
+                    {
+                        task.detach();
+                    }
+                });
+                let schedule = self.schedule.clone();
+                let (runnable, task) = async_task::spawn_local(future, move |task| schedule(task));
+                run.tasks.borrow_mut().insert(id, task);
+                runnable.schedule();
             }
             ToPlayer::Cancel { run, id } => {
-                if let Some(run) = self.runs.get_mut(&run) {
-                    run.tasks.remove(&id);
+                if let Some(run) = self.runs.get(&run) {
+                    run.tasks.borrow_mut().remove(&id);
                 }
             }
             ToPlayer::Ended(run) => {
@@ -359,24 +370,43 @@ mod tests {
     fn start(calls: &mut Calls, message: ToPlayer) -> Rc<Cell<bool>> {
         let dropped = Rc::new(Cell::new(false));
         let guard = Dropped(dropped.clone());
-        calls.handle(message, |call, _| {
-            let (runnable, task) = async_task::spawn_local(
-                async move {
-                    let _guard = guard;
-                    let _call = call;
-                    std::future::pending::<()>().await;
-                },
-                drop,
-            );
-            runnable.run();
-            task
+        calls.handle(message, |call, _| async move {
+            let _guard = guard;
+            let _call = call;
+            std::future::pending::<()>().await;
         });
         dropped
     }
 
     #[test]
+    fn completed_calls_are_released_without_waiting_for_another_call() {
+        let (schedule, ready) = mpsc::channel();
+        let mut calls = Calls::new(Arc::new(move |task| schedule.send(task).unwrap()));
+        let mut queued = Vec::new();
+        for id in 0..64 {
+            let (message, replies) = call(1, id);
+            calls.handle(message, |call, _| async move {
+                call.reply.send(Ok(json!(id)));
+            });
+            queued.push((id, ready.try_recv().unwrap(), replies));
+        }
+        while let Some((id, task, replies)) = queued.pop() {
+            task.run();
+            let Ok(Command::Reply { id: replied, reply }) = replies.try_recv() else {
+                panic!("expected a reply");
+            };
+            assert_eq!(replied, CallId(id));
+            assert_eq!(reply, Ok(json!(id)));
+            assert_eq!(calls.runs[&RunId(1)].tasks.borrow().len(), queued.len());
+        }
+        assert!(ready.try_recv().is_err());
+    }
+
+    #[test]
     fn ending_a_run_cancels_only_that_runs_calls() {
-        let mut calls = Calls::new(Arc::new(drop));
+        let mut calls = Calls::new(Arc::new(|task| {
+            task.run();
+        }));
         let first = start(&mut calls, call(1, 1).0);
         let second = start(&mut calls, call(1, 2).0);
         let other = start(&mut calls, call(2, 1).0);
@@ -385,10 +415,10 @@ mod tests {
                 run: RunId(1),
                 id: CallId(2),
             },
-            |_, _| unreachable!(),
+            |_, _| async { unreachable!() },
         );
         assert!(!first.get() && second.get() && !other.get());
-        calls.handle(ToPlayer::Ended(RunId(1)), |_, _| unreachable!());
+        calls.handle(ToPlayer::Ended(RunId(1)), |_, _| async { unreachable!() });
         assert!(first.get() && !other.get());
     }
 
