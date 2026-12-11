@@ -108,7 +108,9 @@ pub(crate) async fn run(
     loop {
         let current = state.borrow_and_update().clone();
         let active = current.config.enabled && !current.items.is_empty();
-        if active && let Err(error) = settle(&loader, &subscribe, &current.items, &mut warned).await
+        if active
+            && let Err(error) =
+                settle(&loader, &subscribe, &state, &current.items, &mut warned).await
         {
             tracing::debug!(%error, "registered boosts skipped a check");
         }
@@ -124,14 +126,19 @@ pub(crate) async fn run(
 async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    state: &watch::Receiver<State>,
     items: &[ItemQuery],
     warned: &mut Vec<ItemQuery>,
 ) -> Result<(), CallError> {
-    if !domain::ready(loader)? {
-        return Ok(());
-    }
+    let mut check_readiness = true;
     let mut checked = Vec::new();
     for query in items {
+        if check_readiness {
+            if state.has_changed().unwrap_or(true) || !domain::ready(loader)? {
+                return Ok(());
+            }
+            check_readiness = false;
+        }
         let Some(item) = inventory::item(loader, query)? else {
             continue;
         };
@@ -147,7 +154,8 @@ async fn settle(
         }
         checked.push(kind);
         if !player::has_boost(loader, kind)? {
-            inventory::use_item(loader, subscribe, &item.query()).await?;
+            inventory::use_ready_item(loader, subscribe, &item).await?;
+            check_readiness = true;
         }
     }
     Ok(())
@@ -178,6 +186,9 @@ mod tests {
     struct Avatar {
         active: Vec<String>,
         used: Vec<&'static str>,
+        reply_delay: Duration,
+        loading: bool,
+        calls: usize,
     }
 
     fn start(active: &[&str]) -> (Rc<RefCell<Avatar>>, watch::Sender<State>) {
@@ -189,6 +200,7 @@ mod tests {
         let (state, publisher) = (avatar.clone(), events.clone());
         let loader = FakeLoader::new(move |callback, args| {
             let mut avatar = state.borrow_mut();
+            avatar.calls += 1;
             let find = || {
                 let [Value::Object(selector)] = args else {
                     panic!("{callback} needs a selector: {args:?}");
@@ -199,7 +211,7 @@ mod tests {
                 })
             };
             Ok(match callback {
-                "player.getReadiness" => readiness(true, true, true),
+                "player.getReadiness" => readiness(true, true, !avatar.loading),
                 "inventory.getItem" => match find() {
                     Some((id, name, category, link)) => Value::Object(
                         [
@@ -228,13 +240,19 @@ mod tests {
                     } else {
                         "gold"
                     };
-                    avatar.active.push(kind.into());
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": {
-                            "cmd": "turnIn", "sItems": format!("{id}:1")
-                        } })
-                        .to_string()
-                        .into(),
+                    let delay = avatar.reply_delay;
+                    let state = state.clone();
+                    let publisher = publisher.clone();
+                    tokio::task::spawn_local(async move {
+                        sleep(delay).await;
+                        state.borrow_mut().active.push(kind.into());
+                        publisher.publish(&Event::ExtensionResponse {
+                            packet: json!({ "type": "json", "dataObj": {
+                                "cmd": "turnIn", "sItems": format!("{id}:1")
+                            } })
+                            .to_string()
+                            .into(),
+                        });
                     });
                     Value::Bool(true)
                 }
@@ -292,6 +310,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn changing_boosts_during_a_use_finishes_only_the_pending_use() {
+        for disable in [true, false] {
+            LocalSet::new()
+                .run_until(async {
+                    let (avatar, state) = start(&[]);
+                    avatar.borrow_mut().reply_delay = Duration::from_millis(100);
+                    register(&state, &["Long XP Boost", "Gold Boost"]);
+                    sleep(Duration::from_millis(10)).await;
+                    assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+                    state.send_modify(|state| {
+                        if disable {
+                            state.config.enabled = false;
+                        } else {
+                            state.items.truncate(1);
+                        }
+                    });
+                    sleep(CHECK_EVERY * 2).await;
+                    assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_readiness_during_a_use_stops_the_scan_until_the_next_tick() {
+        LocalSet::new()
+            .run_until(async {
+                let (avatar, state) = start(&[]);
+                avatar.borrow_mut().reply_delay = Duration::from_millis(100);
+                register(&state, &["Long XP Boost", "Gold Boost"]);
+                sleep(Duration::from_millis(10)).await;
+                avatar.borrow_mut().loading = true;
+                let calls = avatar.borrow().calls;
+                assert_eq!(calls, 4);
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+                assert_eq!(avatar.borrow().calls - calls, 1);
+                avatar.borrow_mut().loading = false;
+                sleep(CHECK_EVERY).await;
+                assert_eq!(avatar.borrow().used, ["Long XP Boost", "Gold Boost"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_paused_config_uses_nothing() {
         LocalSet::new()
             .run_until(async {
@@ -299,7 +362,7 @@ mod tests {
                 state.send_modify(|state| state.config.enabled = false);
                 register(&state, &["Gold Boost"]);
                 sleep(CHECK_EVERY * 3).await;
-                assert!(avatar.borrow().used.is_empty());
+                assert_eq!(avatar.borrow().calls, 0);
             })
             .await;
     }
