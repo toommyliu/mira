@@ -99,7 +99,7 @@ pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
     Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
     Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_saved_setup, saved_setups, setup_at_work, setup_done,
+    open_manager_entity, prepare_saved_setup, saved_setups, setup_activity, setup_done,
     stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{

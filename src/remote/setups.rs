@@ -179,10 +179,12 @@ fn is_zero(count: &usize) -> bool {
 }
 
 pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
-    setups
-        .iter()
-        .map(|setup| {
-            let (running, waiting) = ruffle_view::setup_at_work(setup, cx);
+    if setups.is_empty() {
+        return Vec::new();
+    }
+    ruffle_view::setup_activity(setups, cx)
+        .map(|(setup, running, waiting)| {
+            let done = ruffle_view::setup_done(setup, cx).len();
             Row {
                 name: setup.name.clone(),
                 script: setup
@@ -192,7 +194,7 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
                 members: setup.members.len(),
                 running,
                 waiting,
-                done: ruffle_view::setup_done(setup, cx).len(),
+                done,
             }
         })
         .collect()
