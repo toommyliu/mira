@@ -9,6 +9,7 @@ use super::{catalog, devices::DeviceId, now, tabs};
 use crate::{
     ruffle_view::{self, RuffleView, Unready},
     script_inputs,
+    scripting::Launch,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -157,8 +158,15 @@ fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
                 if !unchanged || !listed {
                     return Err(Refusal::Script);
                 }
-                ruffle_view::ready_to_run(&read, &script_inputs::saved(&entry, cx))?;
-                view.update(cx, |view, cx| view.load_script(entry, true, cx));
+                let inputs = script_inputs::saved(&entry, cx);
+                ruffle_view::ready_to_run(&read, &inputs)?;
+                view.update(cx, |view, cx| {
+                    if matches!(command.order, Order::Replace(_)) {
+                        view.load_script(entry, true, cx);
+                    } else {
+                        view.start_script(Launch { entry, inputs }, cx);
+                    }
+                });
                 Ok(())
             });
             let _ = reply.send(started);

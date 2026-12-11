@@ -261,7 +261,7 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
+    pub(crate) fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
         self.script_event(Event::Run(launch), cx);
         self.changed(cx);
     }
@@ -1608,6 +1608,88 @@ export default function* () {
         let account = tab.read_with(cx, |tab, _| tab.account_id()).unwrap();
         game.read_with(cx, |client, _| client.waiting(&account).is_some())
             .unwrap()
+    }
+
+    fn until(
+        cx: &mut gpui::TestAppContext,
+        mut done: impl FnMut(&mut gpui::TestAppContext) -> bool,
+    ) {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the tabs never settled");
+    }
+
+    fn answered(
+        mut sent: crate::remote::Sent,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<(), String> {
+        let mut reply = None;
+        until(cx, |_| {
+            reply = reply.take().or_else(|| sent.reply());
+            reply.is_some()
+        });
+        reply.unwrap()
+    }
+
+    fn blocked_list(tab: &Entity<RuffleView>, script: &Path, cx: &mut gpui::TestAppContext) {
+        tab.update(cx, |tab, cx| {
+            tab.edit_queue(cx, |queue| {
+                let id = queue.add(script.to_owned(), Values::new());
+                queue.set_values(id, None);
+                queue.play();
+            });
+        });
+    }
+
+    #[gpui::test]
+    async fn the_dashboards_run_does_what_the_scripts_windows_run_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
+        std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&forever, FOREVER).unwrap();
+        let tabs = ["main", "alt"].map(|name| {
+            let tab = held_tab(game, name, online_as(name), cx);
+            blocked_list(&tab, &kills, cx);
+            tab
+        });
+        let [main, alt] = &tabs;
+
+        main.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs(forever.clone()), cx);
+        });
+        let sent = cx.update(|cx| crate::remote::send(alt, "run", Some(&forever), cx));
+        assert_eq!(answered(sent, cx), Ok(()));
+        until(cx, |cx| {
+            let runs = |tab: &Entity<RuffleView>| tab.read_with(cx, |tab, _| tab.watched_run());
+            tabs.iter().all(|tab| runs(tab).is_some())
+        });
+        let state = |tab: &Entity<RuffleView>, cx: &mut gpui::TestAppContext| {
+            tab.read_with(cx, |tab, cx| {
+                let list = tab.script.status();
+                (shown(tab, cx), list.playing, list.waiting)
+            })
+        };
+        let running = Some(("forever.ts".into(), ScriptPhase::Running));
+        assert_eq!(state(main, cx), (running.clone(), true, 1), "the window");
+        assert_eq!(state(alt, cx), (running, true, 1), "the dashboard");
+
+        for tab in &tabs {
+            tab.update(cx, |tab, cx| tab.stop_script(cx));
+        }
+        until(cx, |cx| {
+            let runs = |tab: &Entity<RuffleView>| {
+                tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some())
+            };
+            !tabs.iter().any(runs)
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

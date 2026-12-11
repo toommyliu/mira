@@ -23,7 +23,7 @@ use hyper::body::Bytes;
 use tokio::sync::{oneshot, watch};
 
 #[cfg(test)]
-pub(crate) use commands::send;
+pub(crate) use commands::{Sent, send};
 use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
