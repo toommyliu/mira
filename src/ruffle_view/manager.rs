@@ -59,6 +59,7 @@ const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "Couldn't open the game window.";
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
+const NO_SCRIPT: &str = "This setup has no script. Choose one, then start again.";
 const SCRIPT_BROKEN: &str =
     "This setup's script has an error, so it can't start. Open it in Scripts to see it.";
 const INPUTS_UNREADY: &str =
@@ -1501,7 +1502,8 @@ impl Manager {
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
                 Err(Unstarted::Unready(Unready::Broken)) => this.refuse(SCRIPT_BROKEN, cx),
                 Err(Unstarted::Unready(Unready::Inputs)) => this.refuse(INPUTS_UNREADY, cx),
-                Err(Unstarted::NoScript | Unstarted::Withdrawn) => {}
+                Err(Unstarted::NoScript) => this.refuse(NO_SCRIPT, cx),
+                Err(Unstarted::Withdrawn) => {}
             })
         })
         .detach();

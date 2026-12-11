@@ -1529,6 +1529,57 @@ fn the_manager_starts_a_setup_as_the_file_holds_it_and_says_when_it_cannot(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn the_manager_says_when_the_saved_setup_has_no_script(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("no-script", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let path = dir.join("accounts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for setup in saved["setups"].as_array_mut().unwrap() {
+        if setup["name"] == "Warlord farm" {
+            setup.as_object_mut().unwrap().remove("script");
+        }
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some("This setup has no script. Choose one, then start again.")
+    );
+    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("unkept", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let chosen = dir.join("chosen.ts");
+    std::fs::write(&chosen, "export default function* () {}").unwrap();
+    let blocker = dir.join("accounts.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+
+    manager.update(cx, |manager, cx| manager.start_with(farm, chosen, cx));
+    cx.run_until_parked();
+    let said = notice(&manager, cx).unwrap();
+    assert!(said.starts_with("couldn't save the setups"), "{said}");
+    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const BROKEN: &str = "Army.\nexport default function* () {}";
 const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
 export default function* () {}"#;
