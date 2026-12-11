@@ -9,7 +9,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use gpui::{App, AsyncApp, Global};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -33,6 +33,7 @@ struct Store {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
     unsaved: bool,
+    left_out: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,9 +43,8 @@ pub(crate) enum Unsaved {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Saved {
-    setups: BTreeMap<SetupId, Schedule>,
+    setups: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -58,10 +58,23 @@ impl Store {
             path,
             schedules: BTreeMap::new(),
             unsaved: false,
+            left_out: false,
         };
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
-                Ok(saved) => store.schedules = saved.setups,
+                Ok(saved) => {
+                    for (key, entry) in saved.setups {
+                        match read_entry(&key, entry) {
+                            Ok((setup, schedule)) => {
+                                store.schedules.insert(setup, schedule);
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, key, "left out a schedule that couldn't be read");
+                                store.left_out = true;
+                            }
+                        }
+                    }
+                }
                 Err(error) => data_file::set_aside(&store.path, &error),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -71,6 +84,19 @@ impl Store {
     }
 
     fn save(&mut self) {
+        if self.left_out {
+            match data_file::copy_aside(&self.path) {
+                Ok(backup) => {
+                    tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
+                    self.left_out = false;
+                }
+                Err(error) => {
+                    tracing::error!(%error, path = %self.path.display(), "left the schedules as they were: couldn't keep a copy of those that couldn't be read");
+                    self.unsaved = true;
+                    return;
+                }
+            }
+        }
         let file = File {
             setups: &self.schedules,
         };
@@ -104,6 +130,19 @@ impl Store {
             self.save();
         }
     }
+}
+
+fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, Schedule)> {
+    let setup: SetupId = serde_json::from_str(key)?;
+    anyhow::ensure!(
+        serde_json::to_string(&setup)? == key,
+        "its key isn't a setup's id as Mira writes it"
+    );
+    anyhow::ensure!(
+        entry.get("enabled") != Some(&serde_json::Value::Bool(false)),
+        "it was switched off"
+    );
+    Ok((setup, Schedule::deserialize(entry)?))
 }
 
 pub(crate) struct Scheduler {
@@ -174,15 +213,8 @@ pub(crate) fn wake_on_system_changes(cx: &App) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Plan {
-    pub(crate) enabled: bool,
-    pub(crate) trigger: Trigger,
-    pub(crate) grace_minutes: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Planned {
-    pub(crate) plan: Plan,
+    pub(crate) trigger: Trigger,
     pub(crate) last: Option<Outcome>,
     pub(crate) next: Option<DateTime<Utc>>,
 }
@@ -190,26 +222,25 @@ pub(crate) struct Planned {
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     let scheduler = cx.global::<Scheduler>();
     let schedule = scheduler.store.schedules.get(&setup)?;
-    let from = schedule.through.max((scheduler.now)());
-    let next = schedule
-        .enabled
-        .then(|| match system_zone() {
-            Some(zone) => schedule.trigger.after(from, &zone),
-            None => schedule.trigger.after(from, &Local),
-        })
-        .flatten();
     Some(Planned {
-        plan: Plan {
-            enabled: schedule.enabled,
-            trigger: schedule.trigger,
-            grace_minutes: schedule.grace_minutes,
-        },
+        trigger: schedule.trigger,
         last: schedule.last,
-        next,
+        next: after(schedule.trigger, schedule.through.max((scheduler.now)())),
     })
 }
 
-pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unsaved> {
+pub(crate) fn next(trigger: Trigger, cx: &App) -> Option<DateTime<Utc>> {
+    after(trigger, now(cx))
+}
+
+fn after(trigger: Trigger, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    match system_zone() {
+        Some(zone) => trigger.after(from, &zone),
+        None => trigger.after(from, &Local),
+    }
+}
+
+pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(), Unsaved> {
     let scheduler = cx.global_mut::<Scheduler>();
     Accounts::open(scheduler.accounts.clone())
         .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
@@ -223,9 +254,7 @@ pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unsav
     scheduler.store.schedules.insert(
         setup,
         Schedule {
-            enabled: plan.enabled,
-            trigger: plan.trigger,
-            grace_minutes: plan.grace_minutes,
+            trigger,
             through,
             last,
         },
@@ -243,22 +272,6 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
     match system_zone() {
         Some(zone) => at.with_timezone(&zone).naive_local(),
         None => at.with_timezone(&Local).naive_local(),
-    }
-}
-
-pub(crate) fn instant(wall: NaiveDateTime) -> DateTime<Utc> {
-    match system_zone() {
-        Some(zone) => schedule::instant(&zone, wall),
-        None => schedule::instant(&Local, wall),
-    }
-}
-
-pub(crate) fn reset_today(cx: &App) -> Option<DateTime<Utc>> {
-    let midnight = instant(local(now(cx)).date().and_time(NaiveTime::MIN));
-    let reset = Trigger::Reset { after_minutes: 0 };
-    match system_zone() {
-        Some(zone) => reset.after(midnight - TimeDelta::seconds(1), &zone),
-        None => reset.after(midnight - TimeDelta::seconds(1), &Local),
     }
 }
 

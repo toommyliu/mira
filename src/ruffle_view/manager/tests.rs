@@ -1757,11 +1757,31 @@ fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing
         assert_warlord_farm_never_starts(&scheduled, &mut cx);
         assert_eq!(
             scheduled.saved(scheduled.farm, "last"),
-            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": result })
+            serde_json::json!({ "at": "2026-12-10T05:02:00Z", "result": result })
         );
         cx.quit();
         std::fs::remove_dir_all(&scheduled.dir).unwrap();
     }
+}
+
+#[test]
+fn a_schedule_saved_as_switched_off_starts_nothing_and_shows_no_schedule() {
+    let mut cx = gpui::TestAppContext::single();
+    let mut off = after_reset();
+    off["enabled"] = serde_json::json!(false);
+    let scheduled = open_with_schedules("switched-off", serde_json::json!({ "1": off }), &mut cx);
+    let before = std::fs::read_to_string(&scheduled.schedules).unwrap();
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+    assert_eq!(
+        cx.read(|cx| crate::schedules::planned(scheduled.farm, cx)),
+        None
+    );
+    assert_eq!(
+        std::fs::read_to_string(&scheduled.schedules).unwrap(),
+        before
+    );
+    cx.quit();
+    std::fs::remove_dir_all(&scheduled.dir).unwrap();
 }
 
 fn farm_home(dir: &std::path::Path) -> Home {
@@ -2025,7 +2045,7 @@ impl Scheduled {
     }
 
     fn tick_until_taken(&self, cx: &mut gpui::TestAppContext) {
-        while self.saved(self.farm, "through") != "2026-12-10T05:30:00Z" {
+        while self.saved(self.farm, "through") != "2026-12-10T05:02:00Z" {
             assert!(cx.executor().tick());
         }
     }
@@ -2111,7 +2131,23 @@ fn retired_farm() -> SetupId {
     SetupId::numbered(2)
 }
 
+fn after_reset() -> serde_json::Value {
+    serde_json::json!({
+        "trigger": { "kind": "reset" },
+        "through": "2026-12-09T06:00:00Z",
+    })
+}
+
 fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
+    let setups = serde_json::json!({ "1": after_reset(), "2": after_reset() });
+    open_with_schedules(name, setups, cx)
+}
+
+fn open_with_schedules(
+    name: &str,
+    setups: serde_json::Value,
+    cx: &mut gpui::TestAppContext,
+) -> Scheduled {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let warlord = dir.join("warlord.ts");
@@ -2134,18 +2170,12 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
     )
     .unwrap();
     let schedules = dir.join("schedules.json");
-    let after_reset = serde_json::json!({
-        "enabled": true,
-        "trigger": { "kind": "reset", "afterMinutes": 30 },
-        "graceMinutes": 15,
-        "through": "2026-12-09T06:00:00Z",
-    });
     std::fs::write(
         &schedules,
-        serde_json::json!({ "setups": { "1": after_reset, "2": after_reset } }).to_string(),
+        serde_json::json!({ "setups": setups }).to_string(),
     )
     .unwrap();
-    let opened: chrono::DateTime<chrono::Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
+    let opened: chrono::DateTime<chrono::Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
@@ -2220,21 +2250,21 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
     assert_eq!(queued("main", cx), Some((home, warlord.clone())));
     assert_eq!(queued("alt2", cx), Some((home, warlord)));
     cx.run_until_parked();
-    assert_eq!(last(farm), outcome("2026-12-10T05:30:00Z", "started"));
+    assert_eq!(last(farm), outcome("2026-12-10T05:02:00Z", "started"));
     assert_eq!(
         last(retired_farm()),
-        outcome("2026-12-10T05:30:00Z", "noSetup")
+        outcome("2026-12-10T05:02:00Z", "noSetup")
     );
 
     let to_next = Duration::from_secs(24 * 60 * 60 - 60);
     cx.executor()
         .advance_clock(to_next - Duration::from_secs(1));
-    assert_eq!(last(farm), outcome("2026-12-10T05:30:00Z", "started"));
+    assert_eq!(last(farm), outcome("2026-12-10T05:02:00Z", "started"));
     cx.executor().advance_clock(Duration::from_secs(1));
-    assert_eq!(last(farm), outcome("2026-12-11T05:30:00Z", "started"));
+    assert_eq!(last(farm), outcome("2026-12-11T05:02:00Z", "started"));
     assert_eq!(
         last(retired_farm()),
-        outcome("2026-12-11T05:30:00Z", "noSetup")
+        outcome("2026-12-11T05:02:00Z", "noSetup")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2270,7 +2300,7 @@ fn started_once_by_two_sources(
         assert!(cx.read(|cx| super::setup_starting(scheduled.farm, cx).is_none()));
         assert_eq!(
             scheduled.saved(scheduled.farm, "last"),
-            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": "started" })
+            serde_json::json!({ "at": "2026-12-10T05:02:00Z", "result": "started" })
         );
         together += usize::from(started(&mut cx) == first);
         cx.quit();
@@ -2518,7 +2548,7 @@ fn a_setup_renamed_before_its_scheduled_start_still_starts() {
             cx.run_until_parked();
             assert_eq!(
                 scheduled.saved(scheduled.farm, "last"),
-                serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": "started" })
+                serde_json::json!({ "at": "2026-12-10T05:02:00Z", "result": "started" })
             );
         },
     );
@@ -2859,6 +2889,12 @@ fn set_text(input: &gpui::Entity<mira_ui::primitives::Input>, text: &str, cx: &m
     input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
 }
 
+fn every_reset() -> crate::schedules::Trigger {
+    crate::schedules::Trigger::Reset {
+        days: crate::schedules::Days::default(),
+    }
+}
+
 fn schedule_form<R>(
     manager: &gpui::Entity<Manager>,
     cx: &mut gpui::VisualTestContext,
@@ -2870,7 +2906,7 @@ fn schedule_form<R>(
 }
 
 #[gpui::test]
-fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
+fn a_new_schedule_starts_at_the_reset_on_every_day_and_saves_what_was_entered(
     cx: &mut gpui::TestAppContext,
 ) {
     let (manager, cx, dir) = open_manager("schedule-new", None, cx);
@@ -2880,10 +2916,10 @@ fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
         daily
     });
     schedule_form(&manager, cx, |form, cx| {
-        assert!(form.enabled);
-        assert_eq!(form.kind, Kind::Daily);
+        assert_eq!(form.kind, Kind::Reset);
         assert_eq!(form.days, chrono::WeekdaySet::ALL);
         assert_eq!(form.time.read(cx).text(), "");
+        form.kind = Kind::Time;
         set_text(&form.time, "18:30", cx);
         form.days = [chrono::Weekday::Mon, chrono::Weekday::Fri]
             .into_iter()
@@ -2894,9 +2930,7 @@ fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
     assert_eq!(
         saved["setups"][schedule_key(daily)],
         serde_json::json!({
-            "enabled": true,
             "trigger": { "kind": "daily", "at": "18:30:00", "days": ["Mon", "Fri"] },
-            "graceMinutes": 60,
             "through": NOW,
         })
     );
@@ -2904,10 +2938,39 @@ fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn the_reset_choice_names_the_next_run_on_the_chosen_days(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-next-reset", None, cx);
+    let daily = manager.update(cx, |manager, cx| {
+        let daily = manager.id_of("Daily");
+        let saturday = crate::schedules::Trigger::Reset {
+            days: crate::schedules::Days::of([chrono::Weekday::Sat].into_iter().collect()).unwrap(),
+        };
+        crate::schedules::save(daily, saturday, cx).unwrap();
+        manager.edit_schedule(daily, cx);
+        daily
+    });
+    let card = cx.read(|cx| {
+        let planned = crate::schedules::planned(daily, cx).unwrap();
+        super::schedule::card_rows(&planned, crate::schedules::now(cx))[1].clone()
+    });
+    assert_eq!(card.0, "Next run");
+    let hint = schedule_form(&manager, cx, |form, cx| form.next_reset(cx));
+    assert_eq!(hint, Some(format!("Next run {}", card.1)));
+    assert!(card.1.starts_with("Dec 12 at "), "{}", card.1);
+
+    let hint = schedule_form(&manager, cx, |form, cx| {
+        form.days = chrono::WeekdaySet::EMPTY;
+        form.next_reset(cx)
+    });
+    assert_eq!(hint, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 struct Refused {
     case: &'static str,
     kind: Kind,
-    texts: &'static [(&'static str, &'static str)],
+    time: &'static str,
     no_days: bool,
     part: Part,
     message: &'static str,
@@ -2918,16 +2981,7 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
     let (manager, cx, dir) = open_manager("schedule-empty", Some("Daily"), cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     manager.update(cx, |manager, cx| {
-        crate::schedules::save(
-            manager.id_of("Daily"),
-            crate::schedules::Plan {
-                enabled: true,
-                trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
-                grace_minutes: 60,
-            },
-            cx,
-        )
-        .unwrap();
+        crate::schedules::save(manager.id_of("Daily"), every_reset(), cx).unwrap();
         let daily = manager.id_of("Daily");
         let accounts = manager.accounts.as_mut().ok().unwrap();
         accounts
@@ -2952,104 +3006,38 @@ fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
 ) {
     let (manager, cx, dir) = open_manager("schedule-refused", None, cx);
     manager.update(cx, |manager, cx| {
-        crate::schedules::save(
-            manager.id_of("Daily"),
-            crate::schedules::Plan {
-                enabled: true,
-                trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
-                grace_minutes: 15,
-            },
-            cx,
-        )
-        .unwrap();
+        crate::schedules::save(manager.id_of("Daily"), every_reset(), cx).unwrap();
     });
     let before = schedules_file(&dir).unwrap();
+    let time = |case, time| Refused {
+        case,
+        kind: Kind::Time,
+        time,
+        no_days: false,
+        part: Part::Time,
+        message: "Enter a time as HH:MM, like 18:30.",
+    };
+    let no_days = |case, kind| Refused {
+        case,
+        kind,
+        time: "18:00",
+        no_days: true,
+        part: Part::Days,
+        message: "Choose at least one day.",
+    };
     let cases = [
-        Refused {
-            case: "a time that isn't HH:MM",
-            kind: Kind::Daily,
-            texts: &[("time", "6pm")],
-            no_days: false,
-            part: Part::Time,
-            message: "Enter a time as HH:MM, like 18:30.",
-        },
-        Refused {
-            case: "a time with one minute digit",
-            kind: Kind::Daily,
-            texts: &[("time", "6:3")],
-            no_days: false,
-            part: Part::Time,
-            message: "Enter a time as HH:MM, like 18:30.",
-        },
-        Refused {
-            case: "a time with a space for a minute digit",
-            kind: Kind::Daily,
-            texts: &[("time", "6: 3")],
-            no_days: false,
-            part: Part::Time,
-            message: "Enter a time as HH:MM, like 18:30.",
-        },
-        Refused {
-            case: "an hour past 23",
-            kind: Kind::Daily,
-            texts: &[("time", "24:00")],
-            no_days: false,
-            part: Part::Time,
-            message: "Enter a time as HH:MM, like 18:30.",
-        },
-        Refused {
-            case: "no weekday",
-            kind: Kind::Daily,
-            texts: &[("time", "18:00")],
-            no_days: true,
-            part: Part::Days,
-            message: "Choose at least one day.",
-        },
-        Refused {
-            case: "a date that doesn't parse",
-            kind: Kind::Once,
-            texts: &[("date", "2026-13-40"), ("time", "18:00")],
-            no_days: false,
-            part: Part::Date,
-            message: "Enter a date as YYYY-MM-DD, like 2026-12-24.",
-        },
-        Refused {
-            case: "a once that has passed",
-            kind: Kind::Once,
-            texts: &[("date", "2026-12-09"), ("time", "18:00")],
-            no_days: false,
-            part: Part::Date,
-            message: "Choose a date and time in the future.",
-        },
-        Refused {
-            case: "minutes past the end of the day",
-            kind: Kind::Reset,
-            texts: &[("after", "1440")],
-            no_days: false,
-            part: Part::After,
-            message: "Enter whole minutes from 0 to 1439.",
-        },
-        Refused {
-            case: "no minutes",
-            kind: Kind::Reset,
-            texts: &[("after", "")],
-            no_days: false,
-            part: Part::After,
-            message: "Enter whole minutes from 0 to 1439.",
-        },
-        Refused {
-            case: "a grace below one minute",
-            kind: Kind::Reset,
-            texts: &[("after", "30"), ("grace", "0")],
-            no_days: false,
-            part: Part::Grace,
-            message: "Enter whole minutes, at least 1.",
-        },
+        time("a time that isn't HH:MM", "6pm"),
+        time("a time with one minute digit", "6:3"),
+        time("a time with a space for a minute digit", "6: 3"),
+        time("an hour past 23", "24:00"),
+        time("no time", ""),
+        no_days("a time on no weekday", Kind::Time),
+        no_days("a reset on no weekday", Kind::Reset),
     ];
     for Refused {
         case,
         kind,
-        texts,
+        time,
         no_days,
         part,
         message,
@@ -3063,15 +3051,7 @@ fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
             if no_days {
                 form.days = chrono::WeekdaySet::EMPTY;
             }
-            for (field, text) in texts {
-                let input = match *field {
-                    "time" => &form.time,
-                    "date" => &form.date,
-                    "after" => &form.after,
-                    _ => &form.grace,
-                };
-                set_text(input, text, cx);
-            }
+            set_text(&form.time, time, cx);
         });
         manager.update(cx, |manager, cx| manager.save_schedule(cx));
         let shown = schedule_form(&manager, cx, |form, _| {
@@ -3096,11 +3076,7 @@ fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
     let (manager, cx, dir) = open_manager("schedule-renamed", None, cx);
     let daily = manager.update(cx, |manager, cx| {
         let daily = manager.id_of("Daily");
-        let plan = crate::schedules::Plan {
-            enabled: true,
-            trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
-            grace_minutes: 15,
-        };
+        let plan = every_reset();
         crate::schedules::save(daily, plan, cx).unwrap();
         daily
     });
@@ -3128,11 +3104,7 @@ fn a_schedule_stays_with_its_setup_when_an_earlier_setup_leaves_the_file(
     let (manager, cx, dir) = open_manager("schedule-pinned", None, cx);
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
-        let plan = crate::schedules::Plan {
-            enabled: true,
-            trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
-            grace_minutes: 15,
-        };
+        let plan = every_reset();
         crate::schedules::save(farm, plan, cx).unwrap();
         farm
     });
@@ -3213,11 +3185,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
 #[gpui::test]
 fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-removed", None, cx);
-    let reset = crate::schedules::Plan {
-        enabled: true,
-        trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
-        grace_minutes: 15,
-    };
+    let reset = every_reset();
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
         crate::schedules::save(manager.id_of("Daily"), reset, cx).unwrap();
@@ -3255,14 +3223,14 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
             .format("%b %-d at %H:%M")
             .to_string()
     };
+    let daily = at.with_timezone(&chrono::Local).time();
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
         crate::schedules::save(
             farm,
-            crate::schedules::Plan {
-                enabled: true,
-                trigger: crate::schedules::Trigger::Once { at },
-                grace_minutes: 15,
+            crate::schedules::Trigger::Daily {
+                at: daily,
+                days: crate::schedules::Days::default(),
             },
             cx,
         )
@@ -3276,10 +3244,11 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
             super::schedule::card_rows(&planned, crate::schedules::now(cx))
         })
     };
+    let schedule = format!("Every day at {}", daily.format("%H:%M"));
     assert_eq!(
         rows(cx),
         [
-            ("Schedule", local(at), Tone::Neutral),
+            ("Schedule", schedule.clone(), Tone::Neutral),
             ("Next run", local(at), Tone::Neutral),
         ]
     );
@@ -3290,7 +3259,12 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
     assert_eq!(
         rows(cx),
         [
-            ("Schedule", local(at), Tone::Neutral),
+            ("Schedule", schedule, Tone::Neutral),
+            (
+                "Next run",
+                local(at + chrono::TimeDelta::days(1)),
+                Tone::Neutral
+            ),
             (
                 "Last run",
                 format!("Setup not found · {}", local(at)),
@@ -3298,7 +3272,6 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
             ),
         ]
     );
-    assert!(cx.debug_bounds("scheduled-Warlord farm").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3315,16 +3288,12 @@ fn shoot_scheduled(
         dir.join("schedules.json"),
         serde_json::json!({ "setups": {
             "2": {
-                "enabled": true,
                 "trigger": { "kind": "daily", "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
-                "graceMinutes": 60,
                 "through": NOW,
-                "last": { "at": "2026-12-09T11:00:00Z", "result": "missed" },
+                "last": { "at": "2026-12-09T11:00:00Z", "result": "needsInputs" },
             },
             "1": {
-                "enabled": false,
-                "trigger": { "kind": "reset", "afterMinutes": 30 },
-                "graceMinutes": 15,
+                "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
                 "through": NOW,
             },
         }})
@@ -3367,25 +3336,23 @@ fn edit_long_schedule(
 #[test]
 fn snapshot_scheduling_a_setup() {
     shoot_scheduled(
-        "manager-schedule-daily",
-        |_, _| {},
-        edit_long_schedule(|_, _| {}),
-    );
-    shoot_scheduled(
-        "manager-schedule-once",
-        |_, _| {},
-        edit_long_schedule(|form, cx| {
-            form.kind = Kind::Once;
-            set_text(&form.date, "2026-12-24", cx);
-            set_text(&form.time, "18:00", cx);
-        }),
-    );
-    shoot_scheduled(
         "manager-schedule-reset",
         |_, _| {},
+        edit_long_schedule(|form, _| form.kind = Kind::Reset),
+    );
+    shoot_scheduled(
+        "manager-schedule-time",
+        |_, _| {},
         edit_long_schedule(|form, cx| {
-            form.kind = Kind::Reset;
-            set_text(&form.after, "30", cx);
+            form.kind = Kind::Time;
+            form.days = [
+                chrono::Weekday::Mon,
+                chrono::Weekday::Wed,
+                chrono::Weekday::Fri,
+            ]
+            .into_iter()
+            .collect();
+            set_text(&form.time, "18:30", cx);
         }),
     );
     shoot_scheduled(
@@ -3393,7 +3360,9 @@ fn snapshot_scheduling_a_setup() {
         |_, _| {},
         |manager, _, cx| {
             manager.edit_schedule(manager.id_of(LONG_SETUP), cx);
-            let time = manager.schedule.as_ref().unwrap().time.clone();
+            let form = manager.schedule.as_mut().unwrap();
+            form.kind = Kind::Time;
+            let time = form.time.clone();
             set_text(&time, "6pm", cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
