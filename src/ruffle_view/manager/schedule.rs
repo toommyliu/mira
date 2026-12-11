@@ -335,10 +335,7 @@ impl Manager {
             return;
         };
         self.close_schedule(cx);
-        match schedules::save(setup, trigger, cx) {
-            Ok(()) => self.settle(Topic::Edits),
-            Err(error) => self.warn(Topic::Edits, format!("couldn't save the schedule: {error}")),
-        }
+        self.report_schedule_change(schedules::save(setup, trigger, cx));
     }
 
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
@@ -351,7 +348,16 @@ impl Manager {
             return;
         };
         self.close_schedule(cx);
-        schedules::forget(setup, cx);
+        self.report_schedule_change(schedules::forget(setup, cx));
+    }
+
+    pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::Unsaved>) {
+        match result {
+            Err(error @ schedules::Unsaved::Ids(_)) => {
+                self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
+            }
+            _ => self.settle(Topic::Edits),
+        }
     }
 
     pub(super) fn schedule_dialog(

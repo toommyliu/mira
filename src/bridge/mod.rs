@@ -276,6 +276,10 @@ impl Subscription {
 pub(crate) struct UnboundedSubscription(Rc<Mailbox>);
 
 impl UnboundedSubscription {
+    pub(crate) fn pending(&self) -> usize {
+        self.0.queue.len()
+    }
+
     pub(crate) async fn drain(&self) -> Vec<Event> {
         self.0.queue.drain().await.events
     }
@@ -310,6 +314,10 @@ impl<T> Queue<T> {
             lagged: false,
             waker: None,
         }))
+    }
+
+    fn len(&self) -> usize {
+        self.0.borrow().items.len()
     }
 
     pub(crate) fn push(&self, item: T) {

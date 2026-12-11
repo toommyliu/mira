@@ -1,10 +1,18 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+    sync::Arc,
+};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
-use super::calls::Reply;
-use crate::bridge::{CallError, Drained, Event, Queue, UnboundedSubscription};
+use super::{calls::Reply, events::Group};
+use crate::{
+    bridge::{CallError, Drained, Event, Queue, UnboundedSubscription},
+    domain::events::Kind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(transparent)]
@@ -63,12 +71,18 @@ async fn drain(events: UnboundedSubscription, read: Read, matches: Rc<Queue<Valu
 
 struct Open {
     matches: Rc<Queue<Value>>,
-    _drain: async_task::Task<()>,
+    _source: Source,
+}
+
+enum Source {
+    Single { _task: async_task::Task<()> },
+    Events { _group: Rc<Group> },
 }
 
 pub(crate) struct Feeds {
     schedule: Schedule,
     open: RefCell<HashMap<FeedId, Rc<Open>>>,
+    groups: RefCell<HashMap<Kind, Weak<Group>>>,
 }
 
 impl Feeds {
@@ -76,7 +90,35 @@ impl Feeds {
         Self {
             schedule,
             open: RefCell::default(),
+            groups: RefCell::default(),
         }
+    }
+
+    pub(super) fn spawn(&self, future: impl Future<Output = ()> + 'static) -> async_task::Task<()> {
+        let schedule = self.schedule.clone();
+        let (runnable, task) = async_task::spawn_local(future, move |runnable| schedule(runnable));
+        runnable.schedule();
+        task
+    }
+
+    pub(super) fn group(&self, kind: Kind, create: impl FnOnce() -> Group) -> Rc<Group> {
+        let mut groups = self.groups.borrow_mut();
+        let entry = groups.entry(kind).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let group = Rc::new(create());
+            *entry = Rc::downgrade(&group);
+            group
+        })
+    }
+
+    pub(super) fn open_events(&self, id: FeedId, group: Rc<Group>, matches: Rc<Queue<Value>>) {
+        self.open.borrow_mut().insert(
+            id,
+            Rc::new(Open {
+                matches,
+                _source: Source::Events { _group: group },
+            }),
+        );
     }
 
     pub(super) fn open(&self, id: FeedId, feed: Feed) {
@@ -89,17 +131,12 @@ impl Feeds {
         for item in primed {
             matches.push(item);
         }
-        let schedule = self.schedule.clone();
-        let (runnable, drain) =
-            async_task::spawn_local(drain(events, read, matches.clone()), move |runnable| {
-                schedule(runnable)
-            });
-        runnable.schedule();
+        let task = self.spawn(drain(events, read, matches.clone()));
         self.open.borrow_mut().insert(
             id,
             Rc::new(Open {
                 matches,
-                _drain: drain,
+                _source: Source::Single { _task: task },
             }),
         );
     }
@@ -138,7 +175,10 @@ pub(super) async fn serve(feeds: &Feeds, request: Request) -> Reply {
         Request::Next { id } => {
             let feed = feeds.open.borrow().get(&id).cloned();
             let Drained { events, lagged } = feed.ok_or(CallError::Closed)?.matches.drain().await;
-            Ok(json!({ "items": events, "lagged": lagged }))
+            Ok(Value::Object(Map::from_iter([
+                ("items".into(), Value::Array(events)),
+                ("lagged".into(), Value::Bool(lagged)),
+            ])))
         }
         Request::Close { id } => {
             feeds.open.borrow_mut().remove(&id);

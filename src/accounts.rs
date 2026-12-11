@@ -180,6 +180,11 @@ impl Accounts {
         self.setups.get(id)
     }
 
+    pub(crate) fn setup_ids_saved(&self) -> bool {
+        !self.unsaved_ids
+    }
+
+    #[cfg(test)]
     pub(crate) fn setup_named(&self, name: &str) -> Option<&Setup> {
         self.setups().iter().find(|setup| setup.name == name)
     }
@@ -227,10 +232,14 @@ impl Accounts {
 
     pub(crate) fn save_setup_ids(&mut self) -> io::Result<()> {
         if self.unsaved_ids {
-            self.commit(None, |_| Ok(()))
-        } else {
-            Ok(())
+            let mut current = Self::open(self.path.clone()).map_err(io::Error::other)?;
+            if current.unsaved_ids {
+                write(&current.path, &current.list, &current.setups)?;
+                current.unsaved_ids = false;
+            }
+            *self = current;
         }
+        Ok(())
     }
 
     fn commit<T, E: From<io::Error>>(
@@ -627,6 +636,29 @@ mod tests {
         assert_eq!(
             Accounts::open(path.clone()).unwrap().setups(),
             accounts.setups()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn saving_ids_after_another_edit_keeps_the_newer_setups() {
+        let path = temporary_path();
+        fs::write(
+            &path,
+            r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,
+        )
+        .unwrap();
+        let mut loading = Accounts::open(path.clone()).unwrap();
+        let mut manager = Accounts::open(path.clone()).unwrap();
+        manager
+            .rename_setup(manager.setups()[0].id(), "Farm")
+            .unwrap();
+
+        loading.save_setup_ids().unwrap();
+        assert_eq!(loading.setups(), manager.setups());
+        assert_eq!(
+            Accounts::open(path.clone()).unwrap().setups(),
+            manager.setups()
         );
         fs::remove_file(path).unwrap();
     }

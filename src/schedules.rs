@@ -11,7 +11,7 @@ use std::{
 use block2::RcBlock;
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
-use gpui::{App, AsyncApp, Global};
+use gpui::{App, AsyncApp, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -32,7 +32,6 @@ use crate::{
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
-    unsaved: bool,
     left_out: bool,
 }
 
@@ -40,6 +39,10 @@ struct Store {
 pub(crate) enum Unsaved {
     #[error("couldn't save the setups' ids: {0}")]
     Ids(String),
+    #[error("Couldn't back up unreadable schedules: {0}")]
+    Backup(io::Error),
+    #[error("{0}")]
+    Write(#[from] io::Error),
 }
 
 #[derive(Deserialize)]
@@ -57,7 +60,6 @@ impl Store {
         let mut store = Self {
             path,
             schedules: BTreeMap::new(),
-            unsaved: false,
             left_out: false,
         };
         match fs::read(&store.path) {
@@ -83,52 +85,22 @@ impl Store {
         store
     }
 
-    fn save(&mut self) {
+    fn save(&mut self) -> Result<(), Unsaved> {
         if self.left_out {
-            match data_file::copy_aside(&self.path) {
-                Ok(backup) => {
-                    tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
-                    self.left_out = false;
-                }
-                Err(error) => {
-                    tracing::error!(%error, path = %self.path.display(), "left the schedules as they were: couldn't keep a copy of those that couldn't be read");
-                    self.unsaved = true;
-                    return;
-                }
-            }
+            let backup = data_file::copy_aside(&self.path).map_err(Unsaved::Backup)?;
+            tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
+            self.left_out = false;
         }
         let file = File {
             setups: &self.schedules,
         };
-        let saved = data_file::write_json(&self.path, &file);
-        if let Err(error) = &saved {
-            tracing::error!(%error, path = %self.path.display(), "couldn't save the schedules");
-        }
-        self.unsaved = saved.is_err();
-    }
-
-    fn forget(&mut self, setup: SetupId) -> bool {
-        let forgotten = self.schedules.remove(&setup).is_some();
-        if forgotten {
-            self.save();
-        }
-        forgotten
+        Ok(data_file::write_json(&self.path, &file)?)
     }
 
     fn awaits(&self, due: &Due) -> bool {
         self.schedules
             .get(&due.setup)
             .is_some_and(|schedule| schedule.through == due.at)
-    }
-
-    fn record(&mut self, due: &Due, result: RunResult) {
-        if !self.awaits(due) {
-            return;
-        }
-        if let Some(schedule) = self.schedules.get_mut(&due.setup) {
-            schedule.last = Some(Outcome { at: due.at, result });
-            self.save();
-        }
     }
 }
 
@@ -145,14 +117,56 @@ fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, S
     Ok((setup, Schedule::deserialize(entry)?))
 }
 
+struct Retry {
+    warning: SharedString,
+    _task: Task<()>,
+}
+
 pub(crate) struct Scheduler {
     store: Store,
     accounts: PathBuf,
     now: Box<dyn Fn() -> DateTime<Utc>>,
     wake: async_channel::Sender<()>,
+    retry: Option<Retry>,
 }
 
 impl Global for Scheduler {}
+
+pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
+    cx.global::<Scheduler>()
+        .retry
+        .as_ref()
+        .map(|retry| retry.warning.clone())
+}
+
+fn persist(cx: &mut App) -> Result<(), Unsaved> {
+    let scheduler = cx.global_mut::<Scheduler>();
+    let Err(error) = scheduler.store.save() else {
+        scheduler.retry = None;
+        return Ok(());
+    };
+    let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
+    if let Some(retry) = &mut scheduler.retry {
+        retry.warning = warning;
+    } else {
+        tracing::error!(%error, path = %scheduler.store.path.display(), "couldn't save the schedules");
+        let task = cx.spawn(async |cx| {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                cx.background_executor().timer(wait).await;
+                if cx.update(persist).is_ok() {
+                    return;
+                }
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        });
+        cx.global_mut::<Scheduler>().retry = Some(Retry {
+            warning,
+            _task: task,
+        });
+    }
+    Err(error)
+}
 
 pub(crate) fn init(
     path: PathBuf,
@@ -166,6 +180,7 @@ pub(crate) fn init(
         accounts,
         now: Box::new(now),
         wake,
+        retry: None,
     });
     cx.spawn(async move |cx| {
         loop {
@@ -259,9 +274,8 @@ pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(),
             last,
         },
     );
-    scheduler.store.save();
     let _ = scheduler.wake.try_send(());
-    Ok(())
+    persist(cx)
 }
 
 pub(crate) fn sharing_a_start(setup: SetupId, trigger: Trigger, cx: &App) -> Vec<SetupId> {
@@ -296,11 +310,13 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
     }
 }
 
-pub(crate) fn forget(setup: SetupId, cx: &mut App) {
+pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), Unsaved> {
     let scheduler = cx.global_mut::<Scheduler>();
-    if scheduler.store.forget(setup) {
-        let _ = scheduler.wake.try_send(());
+    if scheduler.store.schedules.remove(&setup).is_none() {
+        return Ok(());
     }
+    let _ = scheduler.wake.try_send(());
+    persist(cx)
 }
 
 // GPUI's macOS timer casts the wait to i64 nanoseconds, so one over about 292 years fires at once.
@@ -315,10 +331,10 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    if step.changed || scheduler.store.unsaved {
-        scheduler.store.save();
-    }
     let accounts = scheduler.accounts.clone();
+    if step.changed {
+        let _ = persist(cx);
+    }
     for due in step.due {
         fire(due, accounts.clone(), cx);
     }
@@ -332,9 +348,18 @@ fn system_zone() -> Option<Tz> {
 
 fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
     cx.spawn(async move |cx| {
-        if let Some(result) = start(&due, &accounts, cx).await {
-            cx.update(|cx| cx.global_mut::<Scheduler>().store.record(&due, result));
-        }
+        let Some(result) = start(&due, &accounts, cx).await else {
+            return;
+        };
+        cx.update(|cx| {
+            let store = &mut cx.global_mut::<Scheduler>().store;
+            if store.awaits(&due)
+                && let Some(schedule) = store.schedules.get_mut(&due.setup)
+            {
+                schedule.last = Some(Outcome { at: due.at, result });
+                let _ = persist(cx);
+            }
+        });
     })
     .detach();
 }
@@ -392,14 +417,16 @@ enum Step {
 #[derive(Clone, Copy)]
 pub(crate) enum SavedSetup<'a> {
     Id(SetupId),
-    Named(&'a str),
+    Displayed { id: SetupId, name: &'a str },
 }
 
 impl SavedSetup<'_> {
-    fn of(self, accounts: &Accounts) -> Option<&Setup> {
+    pub(crate) fn of(self, accounts: &Accounts) -> Option<&Setup> {
         match self {
             SavedSetup::Id(id) => accounts.setup(id),
-            SavedSetup::Named(name) => accounts.setup_named(name),
+            SavedSetup::Displayed { id, name } => accounts
+                .setup(id)
+                .filter(|setup| accounts.setup_ids_saved() && setup.name == name),
         }
     }
 }

@@ -631,20 +631,17 @@ fn run(
                     task.run();
                 }
                 Some(Msg::Script(message)) => scripts.handle(message, |call, state| {
-                    spawn(
-                        &inbox,
-                        scripting::answer(
-                            scripts_bridge.clone(),
-                            logins.clone(),
-                            automation.clone(),
-                            armies.clone(),
-                            roster.clone(),
-                            counter_attacks.clone(),
-                            cooldown.clone(),
-                            profiles.clone(),
-                            state,
-                            call,
-                        ),
+                    scripting::answer(
+                        scripts_bridge.clone(),
+                        logins.clone(),
+                        automation.clone(),
+                        armies.clone(),
+                        roster.clone(),
+                        counter_attacks.clone(),
+                        cooldown.clone(),
+                        profiles.clone(),
+                        state,
+                        call,
                     )
                 }),
                 Some(Msg::SignIn {

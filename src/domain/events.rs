@@ -14,7 +14,7 @@ use super::{
 };
 use crate::bridge::{self, Event, Loader, Response, packets::disconnected};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Kind {
     MonsterDeath,

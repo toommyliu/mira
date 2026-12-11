@@ -9,7 +9,7 @@ use crate::{
     accounts::Accounts,
     ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready},
     schedules::{self, Request, SavedSetup, Unstarted},
-    setups::Setup,
+    setups::{Setup, SetupId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -36,7 +36,8 @@ pub(super) enum Order {
 
 pub(super) struct Command {
     pub(super) device: DeviceId,
-    pub(super) setup: String,
+    pub(super) id: SetupId,
+    pub(super) name: String,
     pub(super) order: Order,
 }
 
@@ -79,8 +80,12 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
 }
 
 async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<(), Refusal> {
+    let setup = SavedSetup::Displayed {
+        id: command.id,
+        name: &command.name,
+    };
     let (mode, conflicts) = match command.order {
-        Order::Stop => return cx.update(|cx| stop(&command, accounts, cx)),
+        Order::Stop => return cx.update(|cx| stop(&command.device, setup, accounts, cx)),
         Order::Start { mode, conflicts } => (mode, conflicts),
     };
     let start = match mode {
@@ -90,7 +95,7 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     let reached = schedules::start_as_saved(
         accounts,
         Request {
-            setup: SavedSetup::Named(&command.setup),
+            setup,
             start,
             conflicts: match conflicts {
                 None => SetupConflicts::Ask,
@@ -118,15 +123,20 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     reached.await.then_some(()).ok_or(Refusal::Window)
 }
 
-fn stop(command: &Command, accounts: &Path, cx: &mut App) -> Result<(), Refusal> {
-    if !holds(&command.device, cx) {
+fn stop(
+    device: &DeviceId,
+    setup: SavedSetup<'_>,
+    accounts: &Path,
+    cx: &mut App,
+) -> Result<(), Refusal> {
+    if !holds(device, cx) {
         return Err(Refusal::Revoked);
     }
     let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
         tracing::error!(%error, "couldn't read the saved setups");
         Refusal::Unreadable
     })?;
-    let setup = accounts.setup_named(&command.setup).ok_or(Refusal::Gone)?;
+    let setup = setup.of(&accounts).ok_or(Refusal::Gone)?;
     ruffle_view::stop_saved_setup(setup, cx);
     Ok(())
 }
@@ -147,15 +157,31 @@ impl Sent {
 }
 
 #[cfg(test)]
-pub(crate) fn start_fresh(setup: &str, cx: &mut App) -> Sent {
-    let devices = super::devices(cx).expect("the remote is set up");
-    let command = Command {
-        device: devices.list(now())[0].id.clone(),
-        setup: setup.into(),
-        order: Order::Start {
+pub(crate) fn start_fresh(id: SetupId, name: &str, cx: &mut App) -> Sent {
+    send(
+        id,
+        name,
+        Order::Start {
             mode: Mode::Fresh,
             conflicts: None,
         },
+        cx,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn stop_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
+    send(id, name, Order::Stop, cx)
+}
+
+#[cfg(test)]
+fn send(id: SetupId, name: &str, order: Order, cx: &mut App) -> Sent {
+    let devices = super::devices(cx).expect("the remote is set up");
+    let command = Command {
+        device: devices.list(now())[0].id.clone(),
+        id,
+        name: name.into(),
+        order,
     };
     let (reply, replied) = oneshot::channel();
     handle(command, reply, cx);
@@ -164,6 +190,7 @@ pub(crate) fn start_fresh(setup: &str, cx: &mut App) -> Sent {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Row {
+    id: SetupId,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     script: Option<SharedString>,
@@ -179,11 +206,14 @@ fn is_zero(count: &usize) -> bool {
 }
 
 pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
-    setups
-        .iter()
-        .map(|setup| {
-            let (running, waiting) = ruffle_view::setup_at_work(setup, cx);
+    if setups.is_empty() {
+        return Vec::new();
+    }
+    ruffle_view::setup_activity(setups, cx)
+        .map(|(setup, running, waiting)| {
+            let done = ruffle_view::setup_done(setup, cx).len();
             Row {
+                id: setup.id(),
                 name: setup.name.clone(),
                 script: setup
                     .script
@@ -192,7 +222,7 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
                 members: setup.members.len(),
                 running,
                 waiting,
-                done: ruffle_view::setup_done(setup, cx).len(),
+                done,
             }
         })
         .collect()
@@ -203,7 +233,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::setups::{Member, SetupId};
+    use crate::setups::Member;
 
     #[gpui::test]
     fn a_setup_whose_script_would_fail_to_start_is_refused_before_anything_runs(
@@ -229,8 +259,8 @@ export default function* () {}"#,
             serde_json::to_vec(&json!({
                 "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
                 "setups": [
-                    { "name": "Broken", "script": broken, "members": main },
-                    { "name": "Hunt", "script": hunt, "members": main },
+                    { "id": 1, "name": "Broken", "script": broken, "members": main },
+                    { "id": 2, "name": "Hunt", "script": hunt, "members": main },
                 ],
             }))
             .unwrap(),
@@ -249,11 +279,12 @@ export default function* () {}"#,
                 .id
                 .clone()
         });
-        let replace = |setup: &str, cx: &mut gpui::TestAppContext| {
+        let replace = |id, name: &str, cx: &mut gpui::TestAppContext| {
             let (reply, mut replied) = oneshot::channel();
             let command = Command {
                 device: device.clone(),
-                setup: setup.into(),
+                id: SetupId::numbered(id),
+                name: name.into(),
                 order: Order::Start {
                     mode: Mode::Fresh,
                     conflicts: Some(Conflicts::Replace),
@@ -264,25 +295,25 @@ export default function* () {}"#,
             replied.try_recv().unwrap()
         };
 
-        assert_eq!(replace("Broken", cx), Err(Refusal::Broken));
-        assert_eq!(replace("Hunt", cx), Err(Refusal::Inputs));
+        assert_eq!(replace(1, "Broken", cx), Err(Refusal::Broken));
+        assert_eq!(replace(2, "Hunt", cx), Err(Refusal::Inputs));
         cx.update(|cx| {
             let kills = json!({ "kills": 5 }).as_object().unwrap().clone();
             crate::script_inputs::save(&hunt, kills, cx);
         });
         assert_eq!(
-            replace("Hunt", cx),
+            replace(2, "Hunt", cx),
             Err(Refusal::Window),
             "a ready script reaches the start, which has no game client to open"
         );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn save_setups(folder: &Path, setups: &[(&str, &Path)]) {
+    fn save_setups(folder: &Path, setups: &[(Option<u64>, &str, &Path)]) {
         let setups: Vec<_> = setups
             .iter()
-            .map(|(name, script)| {
-                json!({ "name": name, "script": script, "members": [{ "username": "main" }] })
+            .map(|(id, name, script)| {
+                json!({ "id": id, "name": name, "script": script, "members": [{ "username": "main" }] })
             })
             .collect();
         std::fs::write(
@@ -310,7 +341,7 @@ export default function* () {}"#,
             std::fs::create_dir_all(&folder).unwrap();
             let hunt = folder.join("hunt.ts");
             std::fs::write(&hunt, "export default function* () {}").unwrap();
-            save_setups(&folder, &[("Hunt", &hunt)]);
+            save_setups(&folder, &[(Some(1), "Hunt", &hunt)]);
             let (reply, mut replied) = oneshot::channel();
             cx.update(|cx| {
                 crate::script_inputs::init(folder.join("script-inputs.json"), cx);
@@ -325,7 +356,8 @@ export default function* () {}"#,
                     device: crate::remote::devices(cx).unwrap().list(now())[0]
                         .id
                         .clone(),
-                    setup: "Hunt".into(),
+                    id: SetupId::numbered(1),
+                    name: "Hunt".into(),
                     order: Order::Start {
                         mode: Mode::Fresh,
                         conflicts: Some(Conflicts::Replace),
@@ -368,7 +400,16 @@ export default function* () {}"#,
     fn a_setup_renamed_before_its_dashboard_start_never_starts() {
         edited_at_each_moment_before_a_dashboard_start(
             "renamed",
-            |folder| save_setups(folder, &[("Boss", &folder.join("hunt.ts"))]),
+            |folder| save_setups(folder, &[(Some(1), "Boss", &folder.join("hunt.ts"))]),
+            Refusal::Gone,
+        );
+    }
+
+    #[test]
+    fn a_dashboard_start_refuses_an_id_assigned_only_in_memory() {
+        edited_at_each_moment_before_a_dashboard_start(
+            "unsaved",
+            |folder| save_setups(folder, &[(None, "Hunt", &folder.join("hunt.ts"))]),
             Refusal::Gone,
         );
     }
@@ -385,7 +426,7 @@ export default function* () {}"#,
 export default function* () {}"#,
                 )
                 .unwrap();
-                save_setups(folder, &[("Hunt", &legion)]);
+                save_setups(folder, &[(Some(1), "Hunt", &legion)]);
             },
             Refusal::Inputs,
         );
@@ -417,8 +458,8 @@ export default function* () {}"#,
         assert_eq!(
             serde_json::to_value(rows).unwrap(),
             json!([
-                { "name": "Daily", "script": "daily.ts", "members": 3, "running": 0, "done": 0 },
-                { "name": "Empty", "members": 1, "running": 0, "done": 0 },
+                { "id": 1, "name": "Daily", "script": "daily.ts", "members": 3, "running": 0, "done": 0 },
+                { "id": 2, "name": "Empty", "members": 1, "running": 0, "done": 0 },
             ])
         );
     }

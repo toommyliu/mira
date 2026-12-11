@@ -314,7 +314,7 @@ export function SetupControls(props: {
   onCleanup(() => clearTimeout(fade));
   const send = async (order: SetupOrder) => {
     const token = props.token;
-    const sent = await setupCommand(token, props.setup.name, order);
+    const sent = await setupCommand(token, props.setup, order);
     if (sent.kind === "signedOut") props.onSignedOut(token);
     if (sent.kind === "conflicts" && order.action === "start") {
       setAsking({ names: sent.names, mode: order.mode });

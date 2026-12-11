@@ -28,7 +28,7 @@ use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
 #[cfg(test)]
-pub(crate) use setups::start_fresh;
+pub(crate) use setups::{start_fresh, stop_setup};
 #[cfg(test)]
 pub(crate) use tabs::sent;
 use tailscale::Problem;
@@ -37,7 +37,7 @@ use crate::ruffle_view::{LogCursor, LogPage};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 1;
+const API: u32 = 2;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {

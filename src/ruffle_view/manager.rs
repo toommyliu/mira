@@ -355,10 +355,19 @@ pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     stop_accounts(&work_of(setup, &presences, cx).all(), cx);
 }
 
-pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
-    let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let work = work_of(setup, &presences, cx);
-    (work.running.len(), work.waiting.len())
+pub(crate) fn setup_activity<'a>(
+    setups: &'a [Setup],
+    cx: &App,
+) -> impl Iterator<Item = (&'a Setup, usize, usize)> {
+    let members = setups
+        .iter()
+        .flat_map(|setup| &setup.members)
+        .map(Member::id);
+    let presences = presences_of(members, cx);
+    setups.iter().map(move |setup| {
+        let work = work_of(setup, &presences, cx);
+        (setup, work.running.len(), work.waiting.len())
+    })
 }
 
 fn work_of(setup: &Setup, presences: &HashMap<AccountId, Presence>, cx: &App) -> Stoppable {
@@ -400,7 +409,8 @@ fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> 
 
 pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
     let manager = single_window::shown::<Manager>(cx)?.read(cx).ok()?;
-    manager.accounts.as_ref().ok().map(Accounts::setups)
+    let accounts = manager.accounts.as_ref().ok()?;
+    accounts.setup_ids_saved().then(|| accounts.setups())
 }
 
 pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
@@ -1872,9 +1882,8 @@ impl Manager {
         };
         match accounts.remove_setup(id) {
             Ok(()) => {
-                self.settle(Topic::Edits);
                 cx.global_mut::<Runs>().forget(id);
-                schedules::forget(id, cx);
+                self.report_schedule_change(schedules::forget(id, cx));
                 if self
                     .editing
                     .as_ref()

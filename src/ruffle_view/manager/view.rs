@@ -2490,6 +2490,13 @@ impl Render for Manager {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
             .child(title_bar)
+            .children(schedules::unsaved(cx).map(|warning| {
+                div()
+                    .flex_none()
+                    .px(layout.space(3.0))
+                    .pb(layout.space(2.0))
+                    .child(Alert::new("unsaved-schedules", Tone::Danger, warning))
+            }))
             .child(
                 div()
                     .flex()

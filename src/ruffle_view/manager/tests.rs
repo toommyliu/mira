@@ -1283,16 +1283,15 @@ fn a_setup_whose_script_changes_mid_run_keeps_the_runs_stop_and_done_marks(
             );
             let starts = work.ok().unwrap().runs;
             let starts_alt4 = starts.iter().any(|(account, _)| account.id() == id("alt4"));
-            (
-                super::setup_at_work(setup, cx),
-                super::setup_done(setup, cx),
-                starts_alt4,
-            )
+            let at_work = super::setup_activity(&manager.setups(), cx)
+                .map(|(_, running, waiting)| (running, waiting))
+                .collect::<Vec<_>>();
+            (at_work, super::setup_done(setup, cx), starts_alt4)
         })
     };
     manager.update(cx, |manager, cx| start_run(manager, "Daily", began, cx));
     let (at_work, done, starts_alt4) = read(cx);
-    assert_ne!(at_work, (0, 0));
+    assert_eq!(at_work, [(3, 1), (0, 0)]);
     assert_eq!(done, std::collections::HashSet::from([id("alt4")]));
     assert!(!starts_alt4);
 
@@ -1988,6 +1987,9 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     });
     manager.update(cx, |manager, cx| {
         unfake(cx);
+        manager.change_setup(manager.id_of("Daily"), cx, |setup| {
+            setup.remove(&[id("alt2")]);
+        });
         let first = accounts(manager, &["alt8"]);
         manager.launch(first, cx);
     });
@@ -2000,13 +2002,11 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         app.executor().advance_clock(Duration::from_millis(100));
         app.run_until_parked();
         let published = app.update(|cx| crate::remote::published(cx));
-        published["setups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|setup| setup["name"] == "Warlord farm")
-            .unwrap()["waiting"]
-            .clone()
+        let setups = &published["setups"];
+        assert_eq!(setups[0]["name"], "Daily");
+        assert!(setups[0].get("waiting").is_none());
+        assert_eq!(setups[1]["name"], "Warlord farm");
+        setups[1]["waiting"].clone()
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
@@ -2327,13 +2327,72 @@ fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
     });
 }
 
+fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
+    let scheduled = open_with_schedules(name, serde_json::json!({}), cx);
+    cx.update(|cx| {
+        unfake(cx);
+        cx.set_global(client::DetachedTabs);
+        crate::characters::init(scheduled.dir.join("characters"), cx);
+        let phone = [("Phone", "https://phone.test", 0)];
+        crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+    });
+    cx.run_until_parked();
+    scheduled
+}
+
+#[gpui::test]
+fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::TestAppContext) {
+    let scheduled = dashboard_farm("dashboard-start-reuse", cx);
+    let mut sent = cx.update(|cx| crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx));
+    assert!(cx.executor().tick());
+    assert_eq!(sent.reply(), None);
+    let replacement = SetupId::numbered(41);
+    scheduled.save_setups(&[(replacement, "Warlord farm", &scheduled.warlord, &["alt3"])]);
+    cx.run_until_parked();
+    assert_eq!(sent.reply(), Some(Err("Gone".into())));
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    cx.read(|cx| {
+        assert_eq!(super::setup_started(replacement, cx), None);
+        assert_eq!(client::holding(&id("alt3"), cx), None);
+    });
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::TestAppContext) {
+    let scheduled = dashboard_farm("dashboard-stop-reuse", cx);
+    let replacement = SetupId::numbered(41);
+    scheduled.save_setups(&[(
+        replacement,
+        "Warlord farm",
+        &scheduled.warlord,
+        &["main", "alt3"],
+    )]);
+    let mut start = cx.update(|cx| crate::remote::start_fresh(replacement, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(start.reply(), Some(Ok(())));
+    let pending = queued("alt3", cx).unwrap();
+    assert_eq!(pending.1, scheduled.warlord);
+
+    let mut stale = cx.update(|cx| crate::remote::stop_setup(scheduled.farm, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(stale.reply(), Some(Err("Gone".into())));
+    assert_eq!(queued("alt3", cx), Some(pending));
+
+    let mut current = cx.update(|cx| crate::remote::stop_setup(replacement, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(current.reply(), Some(Ok(())));
+    assert_eq!(queued("alt3", cx), None);
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
 #[test]
 fn a_dashboard_start_and_a_schedule_coming_due_start_the_same_setup_once() {
     started_once_by_two_sources("dashboard-and-schedule", |scheduled, cx| {
         let mut sent = cx.update(|cx| {
             let phone = [("Phone", "https://phone.test", 0)];
             crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
-            crate::remote::start_fresh("Warlord farm", cx)
+            crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx)
         });
         Box::new(move || sent.reply() == Some(Ok(())))
     });
@@ -2399,7 +2458,7 @@ fn a_dashboard_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_ope
             let mut sent = cx.update(|cx| {
                 let phone = [("Phone", "https://phone.test", 0)];
                 crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
-                crate::remote::start_fresh("Warlord farm", cx)
+                crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx)
             });
             Box::new(move || sent.reply() == Some(Ok(())))
         },
@@ -2524,7 +2583,7 @@ fn a_setup_deleted_before_its_scheduled_start_never_starts() {
         |_| {},
         |scheduled, cx| {
             scheduled.save_setups(&[]);
-            crate::schedules::forget(scheduled.farm, cx);
+            crate::schedules::forget(scheduled.farm, cx).unwrap();
         },
         assert_warlord_farm_never_starts,
     );
@@ -2582,7 +2641,7 @@ fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
                 &scheduled.script("retired.ts"),
                 &["alt3"],
             )]);
-            crate::schedules::forget(scheduled.farm, cx);
+            crate::schedules::forget(scheduled.farm, cx).unwrap();
         },
         assert_warlord_farm_never_starts,
     );
@@ -3507,6 +3566,106 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
         Accounts::open(path).unwrap().setup(farm).unwrap().name,
         "Warlord farm"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn schedule_warning(cx: &mut gpui::VisualTestContext) -> bool {
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .unwrap()
+        .contains("unsaved")
+}
+
+#[gpui::test]
+fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-edit-retry", None, app);
+    cx.simulate_accessibility_activation();
+    let daily = manager.update(cx, |manager, cx| {
+        let daily = manager.id_of("Daily");
+        crate::schedules::save(daily, every_reset(), cx).unwrap();
+        manager.edit_schedule(daily, cx);
+        daily
+    });
+    let original = schedules_file(&dir).unwrap();
+    let blocker = dir.join("schedules.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    schedule_form(&manager, cx, |form, cx| {
+        form.kind = Kind::Time;
+        set_text(&form.time, "18:30", cx);
+    });
+    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(schedule_warning(cx));
+    assert_eq!(schedules_file(&dir).unwrap(), original);
+    let planned = cx.read(|cx| crate::schedules::planned(daily, cx)).unwrap();
+    assert!(matches!(
+        planned.trigger,
+        crate::schedules::Trigger::Daily { .. }
+    ));
+
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    let (_, cx) = app.add_window_view(|_, cx| {
+        Manager::new(
+            dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            cx,
+        )
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert!(schedule_warning(cx));
+    std::fs::remove_dir(&blocker).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+    assert_eq!(
+        saved["setups"][schedule_key(daily)]["trigger"]["at"],
+        "18:30:00"
+    );
+    assert!(!schedule_warning(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_disk(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-remove-retry", Some("Daily"), cx);
+    cx.simulate_accessibility_activation();
+    let daily = manager.read_with(cx, |manager, _| manager.id_of("Daily"));
+    let blocker = dir.join("schedules.json.tmp");
+    for delete_setup in [false, true] {
+        cx.update(|window, cx| {
+            crate::schedules::save(daily, every_reset(), cx).unwrap();
+            std::fs::create_dir(&blocker).unwrap();
+            manager.update(cx, |manager, cx| {
+                if delete_setup {
+                    let accounts = manager.accounts.as_mut().ok().unwrap();
+                    while let Some(account) = accounts.list().first() {
+                        accounts.remove(&account.id()).unwrap();
+                    }
+                    manager.delete_setup(daily, window, cx);
+                } else {
+                    manager.edit_schedule(daily, cx);
+                    manager.remove_schedule(cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        assert!(schedule_warning(cx), "delete setup: {delete_setup}");
+        assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);
+        manager.update(cx, |manager, cx| {
+            manager.warn(super::Topic::Actions, super::UNAVAILABLE);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(schedule_warning(cx));
+        std::fs::remove_dir(&blocker).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!schedule_warning(cx));
+        assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
+        let saved: serde_json::Value =
+            serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+        assert_eq!(saved["setups"], serde_json::json!({}));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
