@@ -6,13 +6,14 @@ pub(crate) struct Moves(watch::Sender<Count>);
 #[derive(Default)]
 struct Count {
     in_flight: usize,
-    departed: bool,
+    departed: u64,
+    landed: u64,
     begun: u64,
 }
 
 impl Count {
     fn moving(&self) -> bool {
-        self.in_flight > 0 || self.departed
+        self.in_flight > 0 || self.departed > self.landed
     }
 }
 
@@ -30,31 +31,24 @@ impl Moves {
         Moving(self)
     }
 
-    pub(crate) fn depart(&self) -> bool {
-        self.0.send_if_modified(|count| {
-            let uncovered = !count.moving();
-            if uncovered {
-                count.departed = true;
-                count.begun += 1;
-            }
-            uncovered
+    pub(crate) fn depart(&self) {
+        self.0.send_modify(|count| {
+            count.begun += u64::from(!count.moving());
+            count.departed += 1;
         });
-        self.departed()
     }
 
-    pub(crate) fn departed(&self) -> bool {
+    pub(crate) fn departed(&self) -> u64 {
         self.0.borrow().departed
     }
 
-    pub(crate) fn hold(&self) {
-        self.0.send_if_modified(|count| {
-            let held = count.departed;
-            if !held {
-                count.begun += u64::from(!count.moving());
-                count.departed = true;
-            }
-            !held
-        });
+    pub(crate) fn departing(&self) -> bool {
+        let count = self.0.borrow();
+        count.departed > count.landed
+    }
+
+    pub(crate) fn pending(&self, departure: u64) -> bool {
+        self.0.borrow().landed < departure
     }
 
     pub(crate) fn guarded(&self) -> bool {
@@ -66,9 +60,19 @@ impl Moves {
         let _ = moves.wait_for(|count| count.in_flight == 0).await;
     }
 
-    pub(crate) fn land(&self) {
-        self.0
-            .send_if_modified(|count| std::mem::take(&mut count.departed));
+    pub(crate) fn land(&self, through: u64) {
+        self.0.send_if_modified(|count| {
+            let through = through.min(count.departed);
+            let landed = count.landed < through;
+            if landed {
+                count.landed = through;
+            }
+            landed
+        });
+    }
+
+    pub(crate) fn land_all(&self) {
+        self.land(u64::MAX);
     }
 
     pub(crate) fn moving(&self) -> bool {

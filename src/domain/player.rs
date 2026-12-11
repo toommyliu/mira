@@ -242,6 +242,9 @@ pub(crate) async fn join(
         )
     })
     .await?;
+    if landed {
+        loader.moves().land_all();
+    }
     if !landed || bridge::player::get_cell(loader)? == known {
         return Ok(landed);
     }
@@ -329,6 +332,7 @@ pub(crate) async fn go_to(
     if !landed {
         return Ok(Arrival::Missed);
     }
+    loader.moves().land_all();
     let Some(target) = players::get(loader, username)? else {
         return Ok(Arrival::Missed);
     };
@@ -370,7 +374,7 @@ struct LandsOnDrop<'a>(&'a bridge::Moves);
 
 impl Drop for LandsOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.land();
+        self.0.land_all();
     }
 }
 
@@ -381,21 +385,33 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
     let _landed = LandsOnDrop(loader.moves());
     let gate = loader.clone();
     let events = subscribe(Box::new(move |event| departs(gate.moves(), event)));
+    let moves = loader.moves();
+    let mut seen = moves.departed();
+    let mut flying = None;
     loop {
-        let mut flying = events
-            .next()
-            .await
-            .ok()
-            .and_then(|event| world::departure(&event));
-        while let Some(departure) = flying {
-            loader.moves().hold();
-            flying = tokio::select! {
+        let next = match &flying {
+            Some(departure) => tokio::select! {
                 biased;
-                later = rerouted(&events, &departure) => later,
-                () = landed(&loader, &departure) => None,
-            };
+                next = next_move(&events, Some(departure)) => next,
+                () = landed(&loader, departure, seen) => Next::Ended,
+            },
+            None => next_move(&events, None).await,
+        };
+        flying = match next {
+            Next::Departed(departure) => {
+                seen += 1;
+                Some(departure)
+            }
+            Next::Ended => None,
+            Next::Lagged => {
+                events.clear();
+                seen = moves.departed();
+                None
+            }
+        };
+        if flying.is_none() {
+            moves.land(seen);
         }
-        loader.moves().land();
     }
 }
 
@@ -403,40 +419,58 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
 // would let a fight fire first.
 fn departs(moves: &bridge::Moves, event: &Event) -> bool {
     match event {
-        Event::SmartFoxDebug { .. } => world::departure(event).is_some() && moves.depart(),
-        Event::ExtensionResponse { packet } => {
-            (packet.is::<WarningLine>() || packet.is::<ServerLine>()) && moves.departed()
+        Event::SmartFoxDebug { .. } => {
+            let departs = world::departure(event).is_some();
+            if departs {
+                moves.depart();
+            }
+            departs
         }
-        event => disconnected(event) && moves.departed(),
+        Event::ExtensionResponse { packet } => {
+            (packet.is::<WarningLine>() || packet.is::<ServerLine>()) && moves.departing()
+        }
+        event => disconnected(event) && moves.departing(),
     }
 }
 
-async fn rerouted(events: &Subscription, flying: &world::Departure) -> Option<world::Departure> {
+enum Next {
+    Departed(world::Departure),
+    Ended,
+    Lagged,
+}
+
+async fn next_move(events: &Subscription, flying: Option<&world::Departure>) -> Next {
     loop {
-        let event = events.next().await.ok()?;
+        let Ok(event) = events.next().await else {
+            return Next::Lagged;
+        };
         if let Some(later) = world::departure(&event) {
-            return Some(later);
+            return Next::Departed(later);
         }
         let Event::ExtensionResponse { packet } = event else {
-            return None;
+            return Next::Ended;
         };
         let message = match (packet.read::<WarningLine>(), packet.read::<ServerLine>()) {
             (Some(warning), _) => warning.message.clone(),
             (_, Some(notice)) => notice.message.clone(),
             (None, None) => continue,
         };
-        if matches!(flying, world::Departure::Map) && answered(&message).is_some() {
-            return None;
+        if matches!(flying, Some(world::Departure::Map)) && answered(&message).is_some() {
+            return Next::Ended;
         }
     }
 }
 
-async fn landed(loader: &impl Loader, flying: &world::Departure) {
-    loader.moves().unguarded().await;
+async fn landed(loader: &impl Loader, flying: &world::Departure, departure: u64) {
+    let moves = loader.moves();
+    moves.unguarded().await;
     match flying {
         world::Departure::Cell { cell, .. } => {
             let ready = poll(POLL, JUMP_TIMEOUT, || {
-                if loader.moves().guarded() {
+                if !moves.pending(departure) {
+                    return Ok(Some(()));
+                }
+                if moves.guarded() {
                     return Ok(None);
                 }
                 Ok(bridge::world::is_cell_ready(loader, cell, None)?.then_some(()))
@@ -445,7 +479,11 @@ async fn landed(loader: &impl Loader, flying: &world::Departure) {
                 tracing::debug!(%error, cell, "couldn't read whether the cell is ready");
             }
         }
-        world::Departure::Map => sleep(JOIN_TIMEOUT).await,
+        world::Departure::Map => {
+            if moves.pending(departure) {
+                sleep(JOIN_TIMEOUT).await;
+            }
+        }
     }
 }
 
@@ -521,7 +559,9 @@ async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, Ca
         Ok(bridge::world::is_cell_ready(loader, cell, Some(pad))?.then_some(true))
     })
     .await?;
-    if !arrived && tracing::enabled!(tracing::Level::DEBUG) {
+    if arrived {
+        loader.moves().land_all();
+    } else if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(cell, pad, state = %world::cell_state(loader), "the cell never became ready");
     }
     Ok(arrived)
@@ -1439,9 +1479,71 @@ mod tests {
                 events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 assert_eq!(loader.moves().begun(), begun);
-                assert_eq!(loader.total_calls(), 0);
+                loader.moves().land_all();
                 drop(moving);
                 assert!(!loader.moves().moving());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(loader.total_calls(), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_sent_while_one_of_miras_own_is_under_way_lands_when_that_one_gives_up() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched {
+                    loader,
+                    events,
+                    in_r2,
+                    ..
+                } = watched().await;
+                let moving = loader.moves().begin();
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(loader.total_calls(), 0);
+                drop(moving);
+                tokio::time::sleep(POLL / 2).await;
+                assert!(loader.moves().moving());
+                in_r2.set(true);
+                tokio::time::sleep(POLL).await;
+                assert!(!loader.moves().moving());
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_of_miras_own_moves_lands_itself_with_no_call_from_the_landing_task() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let events = Rc::new(Events::default());
+                let sends = events.clone();
+                let loader = Rc::new(FakeLoader::new(move |callback, _| {
+                    Ok(match callback {
+                        "player.getReadiness" => Value::Number(3.0),
+                        "world.getCells" => Value::List(vec!["r2".into()]),
+                        "player.jump" => {
+                            sends.publish(&sent("%xt%zm%moveToCell%1%r2%Spawn%"));
+                            Value::Undefined
+                        }
+                        "world.isCellReady" => Value::Bool(true),
+                        other => panic!("unexpected call {other}"),
+                    })
+                }));
+                let landing = tokio::task::spawn_local(land_moves(loader.clone(), {
+                    let events = events.clone();
+                    move |wants| events.subscribe(wants)
+                }));
+                tokio::task::yield_now().await;
+
+                let begun = loader.moves().begun();
+                assert!(jump(&loader, "r2", Some("Spawn"), false).await.unwrap());
+                assert!(!loader.moves().moving());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!loader.moves().moving());
+                assert_eq!(loader.moves().begun(), begun + 1);
+                assert_eq!(loader.count("world.isCellReady"), 1);
+                landing.abort();
             })
             .await;
     }
@@ -1560,6 +1662,32 @@ mod tests {
                 tokio::time::sleep(POLL).await;
                 assert!(!loader.moves().moving());
                 assert_eq!(loader.count("world.isCellReady"), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_sent_after_the_landing_task_fell_behind_is_held_until_it_lands() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched {
+                    loader,
+                    events,
+                    in_r2,
+                    ..
+                } = watched().await;
+                for _ in 0..=crate::bridge::MAILBOX_CAPACITY {
+                    events.publish(&sent("%xt%zm%cmd%1%goto%player2%"));
+                }
+                tokio::task::yield_now().await;
+                assert!(!loader.moves().moving());
+
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::time::sleep(POLL / 2).await;
+                assert!(loader.moves().moving());
+                in_r2.set(true);
+                tokio::time::sleep(POLL).await;
+                assert!(!loader.moves().moving());
             })
             .await;
     }
