@@ -34,7 +34,12 @@ struct Store {
     schedules: BTreeMap<SetupId, Schedule>,
     starting: HashSet<SetupId>,
     unsaved: bool,
+    unconverted: bool,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("the schedules saved by an earlier version of Mira couldn't be converted")]
+pub(crate) struct Unconverted;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,12 +59,13 @@ impl Store {
             schedules: BTreeMap::new(),
             starting: HashSet::new(),
             unsaved: false,
+            unconverted: false,
         };
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) => store.schedules = saved.setups,
                 Err(error) => match serde_json::from_slice(&bytes) {
-                    Ok(named) => store.adopt(named, accounts),
+                    Ok(named) => store.unconverted = !store.adopt(named, accounts),
                     Err(_) => data_file::set_aside(&store.path, &error),
                 },
             },
@@ -69,13 +75,14 @@ impl Store {
         store
     }
 
-    fn adopt(&mut self, named: BTreeMap<String, Schedule>, accounts: &Path) {
+    fn adopt(&mut self, named: BTreeMap<String, Schedule>, accounts: &Path) -> bool {
         if named.is_empty() {
-            return;
+            return true;
         }
         let mut accounts = Accounts::open(accounts.to_path_buf())
             .inspect_err(|error| tracing::error!(%error, "couldn't read the saved setups"))
             .ok();
+        let mut placed = BTreeMap::new();
         let mut unmatched = Vec::new();
         for (name, schedule) in named {
             let setup = accounts
@@ -83,10 +90,17 @@ impl Store {
                 .and_then(|accounts| accounts.setup_named(&name));
             match setup {
                 Some(setup) => {
-                    self.schedules.insert(setup.id(), schedule);
+                    placed.insert(setup.id(), schedule);
                 }
                 None => unmatched.push(name),
             }
+        }
+        if let Some(accounts) = &mut accounts
+            && !placed.is_empty()
+            && let Err(error) = accounts.save_setup_ids()
+        {
+            tracing::error!(%error, "left the schedules as they were: couldn't save the setups' ids");
+            return false;
         }
         if !unmatched.is_empty() {
             match data_file::copy_aside(&self.path) {
@@ -94,20 +108,20 @@ impl Store {
                     tracing::warn!(?unmatched, backup = %backup.display(), "kept a copy of the schedules of setups that no longer exist");
                 }
                 Err(error) => {
-                    tracing::error!(%error, ?unmatched, "couldn't keep a copy of the schedules of setups that no longer exist");
+                    tracing::error!(%error, ?unmatched, "left the schedules as they were: couldn't keep a copy of those whose setups no longer exist");
+                    return false;
                 }
             }
         }
-        if let Some(accounts) = &mut accounts
-            && !self.schedules.is_empty()
-            && let Err(error) = accounts.save_setup_ids()
-        {
-            tracing::error!(%error, "couldn't save the setups' ids");
-        }
+        self.schedules = placed;
         self.save();
+        true
     }
 
     fn save(&mut self) {
+        if self.unconverted {
+            return;
+        }
         let file = File {
             setups: &self.schedules,
         };
@@ -250,8 +264,11 @@ pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     })
 }
 
-pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) {
+pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unconverted> {
     let scheduler = cx.global_mut::<Scheduler>();
+    if scheduler.store.unconverted {
+        return Err(Unconverted);
+    }
     let through = (scheduler.now)();
     let last = scheduler
         .store
@@ -270,6 +287,7 @@ pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) {
     );
     scheduler.store.save();
     let _ = scheduler.wake.try_send(());
+    Ok(())
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {

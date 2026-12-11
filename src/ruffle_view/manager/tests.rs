@@ -2262,7 +2262,8 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
                 grace_minutes: 60,
             },
             cx,
-        );
+        )
+        .unwrap();
         let daily = manager.id_of("Daily");
         let accounts = manager.accounts.as_mut().ok().unwrap();
         accounts
@@ -2295,7 +2296,8 @@ fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
                 grace_minutes: 15,
             },
             cx,
-        );
+        )
+        .unwrap();
     });
     let before = schedules_file(&dir).unwrap();
     let cases = [
@@ -2435,7 +2437,7 @@ fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
             trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
             grace_minutes: 15,
         };
-        crate::schedules::save(daily, plan, cx);
+        crate::schedules::save(daily, plan, cx).unwrap();
         daily
     });
     let schedules = dir.join("schedules.json");
@@ -2467,7 +2469,7 @@ fn a_schedule_stays_with_its_setup_when_an_earlier_setup_leaves_the_file(
             trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
             grace_minutes: 15,
         };
-        crate::schedules::save(farm, plan, cx);
+        crate::schedules::save(farm, plan, cx).unwrap();
         farm
     });
     let path = dir.join("accounts.json");
@@ -2523,8 +2525,8 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
     };
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
-        crate::schedules::save(manager.id_of("Daily"), reset, cx);
-        crate::schedules::save(farm, reset, cx);
+        crate::schedules::save(manager.id_of("Daily"), reset, cx).unwrap();
+        crate::schedules::save(farm, reset, cx).unwrap();
         farm
     });
     manager.update(cx, |manager, cx| {
@@ -2568,7 +2570,8 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
                 grace_minutes: 15,
             },
             cx,
-        );
+        )
+        .unwrap();
         farm
     });
     cx.run_until_parked();

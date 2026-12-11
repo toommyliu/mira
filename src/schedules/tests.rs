@@ -229,6 +229,63 @@ fn a_schedule_saved_under_a_name_no_setup_has_stays_in_a_copy_of_the_file() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+fn set_acl(path: &std::path::Path, arguments: &[&str]) {
+    let changed = std::process::Command::new("chmod")
+        .args(arguments)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(changed.success());
+}
+
+#[gpui::test]
+fn schedules_that_cannot_be_copied_aside_stay_in_the_file_until_they_can(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-named-uncopied");
+    let path = folder.join("schedules.json");
+    fs::write(&path, NAMED).unwrap();
+    save_setups(&folder, &["Daily"]);
+    set_acl(&path, &["+a", "everyone deny readattr,readextattr"]);
+    let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
+    cx.update(|cx| super::init(path.clone(), folder.join("accounts.json"), move || now, cx));
+    cx.run_until_parked();
+    let refused = cx.update(|cx| super::save(id(1), daily_at(chrono::NaiveTime::MIN), cx));
+    assert!(refused.is_err());
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
+    assert_eq!(cx.read(|cx| super::planned(id(1), cx)), None);
+
+    set_acl(&path, &["-N"]);
+    let converted = open(&folder);
+    assert_eq!(
+        converted.schedules.keys().copied().collect::<Vec<_>>(),
+        [id(1)]
+    );
+    assert!(data_file::backed_up(&folder, NAMED));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn schedules_stay_in_the_file_while_the_ids_of_their_setups_cannot_be_saved() {
+    let folder = scratch("schedules-named-unpinned");
+    let path = folder.join("schedules.json");
+    fs::write(&path, NAMED).unwrap();
+    let locked = folder.join("locked");
+    fs::create_dir(&locked).unwrap();
+    save_setups(&locked, &["Warlord farm", "Bosses", "Daily"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut held = Store::open(path.clone(), &locked.join("accounts.json"));
+    held.save();
+    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
+    assert!(held.schedules.is_empty());
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let converted = Store::open(path, &locked.join("accounts.json"));
+    assert_eq!(converted.schedules.len(), 3);
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[gpui::test]
 fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unwritable");
@@ -443,7 +500,7 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
     let folder = scratch("schedules-saved-late");
     let path = open_scheduler(&folder, opened, cx);
     let passed = minute_of(opened - TimeDelta::hours(1));
-    cx.update(|cx| super::save(id(2), daily_at(passed.time()), cx));
+    cx.update(|cx| super::save(id(2), daily_at(passed.time()), cx).unwrap());
     cx.run_until_parked();
     assert_eq!(last(&path), serde_json::Value::Null);
 
@@ -478,6 +535,7 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
             },
             cx,
         )
+        .unwrap()
     });
     cx.run_until_parked();
     let after = saved(&path);
@@ -498,7 +556,7 @@ fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::
     let soon = minute_of(opened + TimeDelta::minutes(30));
     let plan = daily_at(soon.time());
     cx.update(|cx| {
-        super::save(id(2), plan, cx);
+        super::save(id(2), plan, cx).unwrap();
         super::save(
             id(2),
             Plan {
@@ -506,13 +564,14 @@ fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::
                 ..plan
             },
             cx,
-        );
+        )
+        .unwrap();
     });
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(60 * 60));
     assert_eq!(last(&path), serde_json::Value::Null);
 
-    cx.update(|cx| super::save(id(2), plan, cx));
+    cx.update(|cx| super::save(id(2), plan, cx).unwrap());
     cx.run_until_parked();
     assert_eq!(last(&path), serde_json::Value::Null);
     let tomorrow = local_instant(soon + TimeDelta::days(1));

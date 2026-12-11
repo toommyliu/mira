@@ -11,7 +11,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{Manager, input};
+use super::{Manager, Topic, input};
 use crate::{
     schedules::{self, Days, Plan, Planned, RunResult, Trigger},
     setups::SetupId,
@@ -319,7 +319,12 @@ impl Manager {
         match form.plan(schedules::now(cx), cx) {
             Ok(plan) => {
                 form.open = false;
-                schedules::save(form.setup, plan, cx);
+                match schedules::save(form.setup, plan, cx) {
+                    Ok(()) => self.settle(Topic::Edits),
+                    Err(error) => {
+                        self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"));
+                    }
+                }
             }
             Err((part, message)) => form.error = Some((part, message.into())),
         }
