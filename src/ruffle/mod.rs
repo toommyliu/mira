@@ -37,7 +37,7 @@ use crate::{
         counter_attack::{self, CounterAttacks},
         grabber, packets, player,
         profiles::Library,
-        retreat, rotation,
+        retreat, rotation, server_clock,
         world::{self, Location},
     },
     roster::Viewer,
@@ -405,6 +405,14 @@ fn run(
         watched.ready().await;
         watch.await
     });
+    spawn_local(
+        &inbox,
+        &tasks,
+        server_clock::watch(
+            Packets::subscribe(|wants| bridge.subscribe(wants)),
+            chrono::Utc::now,
+        ),
+    );
     spawn_local(
         &inbox,
         &tasks,

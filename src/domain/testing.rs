@@ -1,6 +1,12 @@
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
-use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::{Layer, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 use crate::bridge::{CallError, Loader, Moves, Value};
 
@@ -79,6 +85,46 @@ pub(crate) fn debug_logs() -> DebugLogs {
             .with_max_level(tracing::Level::DEBUG)
             .with_test_writer()
             .set_default(),
+    }
+}
+
+pub(crate) struct Warnings {
+    count: Arc<AtomicUsize>,
+    _guard: tracing::subscriber::DefaultGuard,
+    _other: tracing::Dispatch,
+}
+
+impl Warnings {
+    pub(crate) fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+struct WarningCounter {
+    target: &'static str,
+    count: Arc<AtomicUsize>,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for WarningCounter {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let metadata = event.metadata();
+        if *metadata.level() == tracing::Level::WARN && metadata.target() == self.target {
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+pub(crate) fn warnings_from(target: &'static str) -> Warnings {
+    let count = Arc::new(AtomicUsize::new(0));
+    Warnings {
+        _other: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        _guard: tracing_subscriber::registry()
+            .with(WarningCounter {
+                target,
+                count: count.clone(),
+            })
+            .set_default(),
+        count,
     }
 }
 
