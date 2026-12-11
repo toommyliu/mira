@@ -3317,6 +3317,22 @@ mod tests {
                     "can run is {can_run} and running another script starts it: {starts}"
                 ));
             }
+            let mut replaced = self.jobs.clone();
+            replaced.handle(load("other.ts", true), &self.tab);
+            if replaced.run().is_some() {
+                replaced.handle(Event::RunEnded(Outcome::Stopped), &self.tab);
+            }
+            let replaces = matches!(
+                &replaced.current,
+                Some(Current::Starting { job, .. }) if job.script == Path::new("other.ts")
+            );
+            if !replaces || replaced.queue.playing {
+                let playing = replaced.queue.playing;
+                self.fail(format!(
+                    "loading another script to start starts it: {replaces}, and leaves the list \
+                     playing: {playing}"
+                ));
+            }
             let mut settled = self.jobs.clone();
             if matches!(settled.current, Some(Current::Stopping { .. })) {
                 settled.handle(Event::RunEnded(Outcome::Stopped), &self.tab);

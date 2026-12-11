@@ -1693,6 +1693,96 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn the_dashboards_replace_does_what_replacing_in_the_game_window_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
+        let other = folder.join("other.ts");
+        std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&forever, FOREVER).unwrap();
+        std::fs::write(&other, FOREVER).unwrap();
+        let tabs = ["main", "alt"].map(|name| {
+            let tab = held_tab(game, name, online_as(name), cx);
+            blocked_list(&tab, &kills, cx);
+            tab.update(cx, |tab, cx| {
+                tab.start_script(with_no_inputs(forever.clone()), cx);
+            });
+            tab
+        });
+        let [main, alt] = &tabs;
+        let state = |tab: &Entity<RuffleView>, cx: &mut gpui::TestAppContext| {
+            tab.read_with(cx, |tab, cx| {
+                let list = tab.script.status();
+                (shown(tab, cx), list.playing, list.waiting)
+            })
+        };
+        let running = |name: &str| Some((name.to_owned(), ScriptPhase::Running));
+        until(cx, |cx| {
+            let ready = (running("forever.ts"), true, 1);
+            state(main, cx) == ready && state(alt, cx) == ready
+        });
+
+        main.update(cx, |tab, cx| tab.load_script(other.clone(), true, cx));
+        let sent = cx.update(|cx| crate::remote::send(alt, "replace", Some(&other), cx));
+        assert_eq!(answered(sent, cx), Ok(()));
+        until(cx, |cx| state(main, cx).0 == running("other.ts"));
+        until(cx, |cx| state(alt, cx).0 == running("other.ts"));
+        assert_eq!(state(main, cx), (running("other.ts"), false, 1));
+        assert_eq!(state(alt, cx), (running("other.ts"), false, 1));
+
+        for tab in &tabs {
+            tab.update(cx, |tab, cx| tab.stop_script(cx));
+        }
+        until(cx, |cx| {
+            let runs = |tab: &Entity<RuffleView>| {
+                tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some())
+            };
+            !tabs.iter().any(runs)
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_dashboard_offers_each_command_exactly_when_the_status_says_it_does_something(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, _, cx) = running_tab(cx);
+        for online in [true, false] {
+            tab.update(cx, |tab, cx| {
+                let status = if online {
+                    online_as("main")
+                } else {
+                    Status::Offline
+                };
+                tab.signed_in(status, cx);
+            });
+            for phase in account_card::tests::phases() {
+                for (can_run, can_stop) in
+                    [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    tab.update(cx, |tab, cx| {
+                        tab.script.jobs.publish_as(ScriptStatus {
+                            can_run,
+                            can_stop,
+                            ..ScriptStatus::showing("/s/hunt.ts", phase.clone(), None)
+                        });
+                        let dashboard = crate::remote::sent(tab, cx);
+                        let offered = ["run", "replace", "stop", "login"]
+                            .map(|action| offers(&dashboard, action));
+                        let does_something =
+                            [online && can_run, online && !can_run, can_stop, !online];
+                        assert_eq!(
+                            offered, does_something,
+                            "{phase:?} {can_run} {can_stop} {online}"
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
     async fn the_dashboards_stop_cancels_the_launch_the_managers_stop_cancels(
         cx: &mut gpui::TestAppContext,
     ) {
