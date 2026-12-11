@@ -22,6 +22,7 @@ use crate::{
         sign_in::Status,
         watchdog::{Action, Fired},
     },
+    bridge::CallError,
     packages,
     ruffle::{Command, Msg},
     script_inputs,
@@ -39,7 +40,19 @@ pub(super) struct Script {
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
-    walk: Option<(RetreatId, Task<()>)>,
+    walk: Option<Walk>,
+}
+
+struct Walk {
+    id: RetreatId,
+    arrived: async_channel::Receiver<Result<bool, CallError>>,
+    _arriving: Task<()>,
+}
+
+impl Drop for Walk {
+    fn drop(&mut self) {
+        self.arrived.close();
+    }
 }
 
 struct Inputs {
@@ -235,9 +248,7 @@ impl RuffleView {
                     }
                 }
                 Effect::Retreat(walk) => self.retreat(walk, cx),
-                Effect::Recall(walk) => {
-                    self.script.walk.take_if(|(sent, _)| *sent == walk);
-                }
+                Effect::Recall(walk) => drop(self.script.walk.take_if(|sent| sent.id == walk)),
                 Effect::Launch(launch) => {
                     let run = self.launch(launch, cx);
                     let launched = Event::Launched(run);
@@ -403,8 +414,9 @@ impl RuffleView {
         let (moved, arrived) = async_channel::bounded(1);
         self.session.command(Command::Retreat(moved));
         let span = self.span.clone();
+        let answer = arrived.clone();
         let arriving = cx.spawn(async move |this, cx| {
-            let failed = match arrived.recv().await {
+            let failed = match answer.recv().await {
                 Ok(Err(error)) => {
                     span.in_scope(|| tracing::warn!(%error, "couldn't move somewhere safe"));
                     Some(error.to_string())
@@ -416,7 +428,11 @@ impl RuffleView {
                 this.changed(cx);
             });
         });
-        self.script.walk = Some((walk, arriving));
+        self.script.walk = Some(Walk {
+            id: walk,
+            arrived,
+            _arriving: arriving,
+        });
     }
 
     fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
@@ -862,7 +878,7 @@ export default function* () {
         (tab, folder, cx)
     }
 
-    type Walk = async_channel::Sender<Result<bool, crate::bridge::CallError>>;
+    type Reply = async_channel::Sender<Result<bool, CallError>>;
 
     fn safe_tab(
         cx: &mut gpui::TestAppContext,
@@ -882,7 +898,7 @@ export default function* () {
         (tab, folder, player, cx)
     }
 
-    fn walks(player: &std::sync::mpsc::Receiver<Msg>) -> Vec<Walk> {
+    fn walks(player: &std::sync::mpsc::Receiver<Msg>) -> Vec<Reply> {
         let retreat = |message| match message {
             Msg::Command(Command::Retreat(moved)) => Some(moved),
             _ => None,
@@ -921,17 +937,22 @@ export default function* () {
                 .pop()
                 .expect("the tab retreats before the run");
             assert!(!walk.is_closed(), "the player walks until {way}");
-            tab.update(cx, leave);
-            cx.run_until_parked();
-            assert!(walk.is_closed(), "the player still walks after {way}");
+            let over = tab.update(cx, |tab, cx| {
+                leave(tab, cx);
+                walk.is_closed()
+            });
+            assert!(over, "the player still walks after {way}");
         }
     }
 
     #[gpui::test]
-    fn starting_a_script_ends_the_walk_that_followed_the_last_run(cx: &mut gpui::TestAppContext) {
+    fn the_walk_after_a_run_is_over_by_the_time_the_next_run_launches(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (tab, folder, player, cx) = safe_tab(cx);
-        let quick = folder.join("quick.ts");
+        let (quick, hunt) = (folder.join("quick.ts"), folder.join("hunt.ts"));
         std::fs::write(&quick, "export default function* () {}").unwrap();
+        std::fs::write(&hunt, FOREVER).unwrap();
         tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(quick), cx));
         let before = walks(&player)
             .pop()
@@ -942,14 +963,15 @@ export default function* () {
         let walk = walks(&player)
             .pop()
             .expect("the tab retreats after the run");
-        tab.update(cx, |tab, cx| {
-            tab.start_script(with_no_inputs("hunt.ts".into()), cx)
+        let (launched, over) = tab.update(cx, |tab, cx| {
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = false);
+            tab.start_script(with_no_inputs(hunt), cx);
+            (tab.script.jobs.run().is_some(), walk.is_closed())
         });
-        cx.run_until_parked();
-        assert!(
-            walk.is_closed(),
-            "the walk after quick.ts goes on under the next run"
-        );
+        end_runs(&tab, cx);
+        assert!(launched, "a tab not set to retreat launches at once");
+        assert!(over, "hunt.ts launched while the player still walked");
     }
 
     #[gpui::test]
