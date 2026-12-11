@@ -540,7 +540,7 @@ pub(crate) async fn kill(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
     query: &MonsterQuery,
-    fighter: Fighter,
+    mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, CallError> {
@@ -549,12 +549,10 @@ pub(crate) async fn kill(
     else {
         return Ok(false);
     };
-    let fights = Packets::subscribe(&subscribe);
-    let mut fighter = fighter.listening(subscribe(super::rotation::wants));
     let engaged = Engaged(loader);
     let killed = fight(
         loader,
-        &fights,
+        &subscribe,
         counter_attacks,
         prey.mon_map_id,
         &mut fighter,
@@ -588,7 +586,7 @@ pub(crate) async fn farm(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
     goal: Goal<'_>,
-    fighter: Fighter,
+    mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<Farmed, CallError> {
@@ -620,7 +618,6 @@ pub(crate) async fn farm(
     {
         return Ok(done);
     }
-    let mut fighter = fighter.listening(subscribe(super::rotation::wants));
     let farming = Farming {
         loader,
         subscribe: &subscribe,
@@ -788,10 +785,9 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
             Sought::Moved => return self.recover().await,
             Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
         };
-        let fights = Packets::subscribe(self.subscribe);
         let killed = fight(
             loader,
-            &fights,
+            self.subscribe,
             self.counter_attacks,
             prey.mon_map_id,
             fighter,
@@ -843,15 +839,17 @@ fn wanted(
 
 async fn fight(
     loader: &impl Loader,
-    fights: &Packets<CtPacket>,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
     id: f64,
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, CallError> {
+    let fights = Packets::<CtPacket>::subscribe(subscribe);
     let mut calm = loader.moves().calm().await;
     let cell = bridge::player::get_cell(loader)?;
+    fighter.prepare(subscribe);
     let mut first_attack = true;
     loop {
         if calm.broken() || !bridge::player::is_in_game_at(loader, cell.as_deref())? {
@@ -880,7 +878,7 @@ async fn fight(
                     },
                     Err(Interruption::Disconnected) => return Ok(false),
                 },
-                () = fighter.listen(loader) => {}
+                () = fighter.listen(loader, subscribe) => {}
                 () = &mut tick => break,
             }
         }

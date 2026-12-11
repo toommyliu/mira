@@ -5,11 +5,11 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::bridge::{Loader, Subscription};
+use crate::bridge::{Event, Loader, Subscription};
 use crate::domain::{
     combat::{self, TICK},
     counter_attack::CounterAttacks,
-    profiles::{Library, Profile},
+    profiles::Library,
     rotation::Fighter,
 };
 
@@ -23,30 +23,32 @@ pub(crate) async fn run(
     loader: impl Loader,
     mut settings: watch::Receiver<Settings>,
     counter_attacks: CounterAttacks,
-    messages: Subscription,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     library: watch::Receiver<Arc<Library>>,
 ) {
-    let mut fighter = Fighter::fixed(Profile::generic()).listening(messages);
-    let mut chosen = None;
     let mut next = Instant::now();
     loop {
-        let Settings { enabled, profile } = settings.borrow_and_update().clone();
-        if chosen.as_ref() != Some(&profile) {
-            fighter.switch(Fighter::chosen(profile.as_deref(), &library));
-            chosen = Some(profile);
-        }
-        tokio::select! {
-            changed = settings.changed() => {
-                if changed.is_err() {
-                    return;
+        let mut fighter = match settings.wait_for(|settings| settings.enabled).await {
+            Ok(settings) => Fighter::chosen(settings.profile.as_deref(), &library),
+            Err(_) => return,
+        };
+        fighter.prepare(&subscribe);
+        loop {
+            tokio::select! {
+                biased;
+                changed = settings.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
                 }
-            }
-            () = fighter.listen(&loader) => {}
-            () = sleep_until(next), if enabled => {
-                if let Err(error) = combat::fight_any(&loader, &counter_attacks, &mut fighter) {
-                    tracing::debug!(%error, "auto attack skipped a tick");
+                () = fighter.listen(&loader, &subscribe) => {}
+                () = sleep_until(next) => {
+                    if let Err(error) = combat::fight_any(&loader, &counter_attacks, &mut fighter) {
+                        tracing::debug!(%error, "auto attack skipped a tick");
+                    }
+                    next = Instant::now() + TICK;
                 }
-                next = Instant::now() + TICK;
             }
         }
     }
@@ -61,7 +63,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Event, Events, Value},
+        bridge::{Events, Value},
         domain::testing::{FakeLoader, readiness},
     };
 
@@ -157,7 +159,10 @@ mod tests {
             loader.clone(),
             receiver,
             CounterAttacks::default(),
-            events.subscribe(crate::domain::rotation::wants),
+            {
+                let events = events.clone();
+                move |wants| events.subscribe(wants)
+            },
             profiles,
         ));
         Started {
@@ -371,33 +376,108 @@ mod tests {
             .await;
     }
 
+    fn boss(enabled: bool) -> Settings {
+        Settings {
+            enabled,
+            profile: Some("Boss".into()),
+        }
+    }
+
+    fn boss_library() -> Library {
+        library(&[(
+            "Boss",
+            json!({
+                "onCooldown": "skip",
+                "triggers": [{ "includes": "prepares", "skill": 4 }],
+                "steps": [{ "skill": 1 }]
+            }),
+        )])
+    }
+
+    fn warning() -> Event {
+        Event::ExtensionResponse {
+            packet: r#"{"type":"json","dataObj":{"cmd":"ct","anims":[{"msg":"The boss prepares a slam!","cInf":"m:7","tInf":"p:1"}]}}"#.into(),
+        }
+    }
+
+    fn boss_fight() -> Fight {
+        Fight {
+            in_game: true,
+            monsters: vec![7.0],
+            ..Fight::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enabling_ignores_messages_received_while_off() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), boss(false), boss_library());
+                ticks(0).await;
+                started.events.publish(&warning());
+                ticks(2).await;
+                started.settings.send_replace(boss(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_drops_the_listener_and_pending_triggers() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), boss(true), boss_library());
+                ticks(0).await;
+                started.fight.borrow_mut().cooling.insert(4, 3000);
+                started.events.publish(&warning());
+                sleep(TICK).await;
+                started.settings.send_replace(boss(false));
+                ticks(1).await;
+                assert_eq!(started.events.subscribers(), 0);
+                started.fight.borrow_mut().cooling.clear();
+                started.settings.send_replace(boss(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1, 1, 1]);
+                assert_eq!(started.events.subscribers(), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_edits_listen_only_while_the_profile_has_triggers() {
+        LocalSet::new()
+            .run_until(async {
+                let plain = || {
+                    library(&[(
+                        "Boss",
+                        json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
+                    )])
+                };
+                let started = start(boss_fight(), boss(true), plain());
+                ticks(0).await;
+                assert_eq!(started.events.subscribers(), 0);
+                started.library.send_replace(Arc::new(boss_library()));
+                tokio::task::yield_now().await;
+                assert_eq!(started.events.subscribers(), 1);
+                started.events.publish(&warning());
+                sleep(TICK).await;
+                started.library.send_replace(Arc::new(plain()));
+                tokio::task::yield_now().await;
+                assert_eq!(started.events.subscribers(), 0);
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().cast, [2, 4, 2]);
+            })
+            .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_message_fires_its_trigger() {
         LocalSet::new()
             .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    Settings {
-                        enabled: true,
-                        profile: Some("Boss".into()),
-                    },
-                    library(&[(
-                        "Boss",
-                        json!({
-                            "onCooldown": "skip",
-                            "triggers": [{ "includes": "prepares", "skill": 4 }],
-                            "steps": [{ "skill": 1 }]
-                        }),
-                    )]),
-                );
+                let started = start(boss_fight(), boss(true), boss_library());
                 ticks(2).await;
-                started.events.publish(&Event::ExtensionResponse {
-                    packet: r#"{"type":"json","dataObj":{"cmd":"ct","anims":[{"msg":"The boss prepares a slam!","cInf":"m:7","tInf":"p:1"}]}}"#.into(),
-                });
+                started.events.publish(&warning());
                 ticks(2).await;
                 assert_eq!(started.fight.borrow().cast, [1, 1, 1, 4, 1]);
             })

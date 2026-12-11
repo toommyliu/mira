@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::pending, sync::Arc, time::Duration};
 
 use tokio::{sync::watch, time::Instant};
 
@@ -313,32 +313,49 @@ impl Fighter {
         })
     }
 
-    pub(crate) fn listening(mut self, messages: Subscription) -> Self {
-        self.messages = Some(messages);
-        self
+    pub(crate) fn prepare(&mut self, subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription) {
+        if let Some((_, library)) = &self.follows
+            && library.has_changed().unwrap_or(false)
+        {
+            self.follow();
+        }
+        if !self.rotation.profile.triggers.is_empty() {
+            self.messages.get_or_insert_with(|| subscribe(wants));
+        }
     }
 
-    pub(crate) fn switch(&mut self, other: Fighter) {
-        self.rotation.replace(other.rotation.profile);
-        self.follows = other.follows;
-    }
-
-    pub(crate) async fn listen(&mut self, loader: &impl Loader) {
-        let Self {
-            rotation,
-            messages: Some(messages),
-            ..
-        } = self
-        else {
-            return std::future::pending().await;
+    pub(crate) async fn listen(
+        &mut self,
+        loader: &impl Loader,
+        subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    ) {
+        let edits = async {
+            if let Some((_, library)) = &mut self.follows
+                && library.changed().await.is_ok()
+            {
+                return;
+            }
+            pending::<()>().await
         };
-        loop {
-            if let Ok(event) = messages.next().await {
-                let now = Instant::now();
-                for text in heard(&event, loader) {
-                    rotation.hear(&text, now);
+        let messages = async {
+            let Some(messages) = &self.messages else {
+                return pending::<()>().await;
+            };
+            loop {
+                if let Ok(event) = messages.next().await {
+                    let now = Instant::now();
+                    for text in heard(&event, loader) {
+                        self.rotation.hear(&text, now);
+                    }
                 }
             }
+        };
+        tokio::select! {
+            () = edits => {
+                self.follow();
+                self.prepare(subscribe);
+            }
+            () = messages => {}
         }
     }
 
@@ -347,7 +364,6 @@ impl Fighter {
     }
 
     pub(crate) fn act(&mut self, loader: &impl Loader) -> Result<bool, CallError> {
-        self.follow();
         let Some(snapshot) = Snapshot::read(loader)? else {
             return Ok(false);
         };
@@ -367,11 +383,11 @@ impl Fighter {
         let Some((name, library)) = &mut self.follows else {
             return;
         };
-        if !library.has_changed().unwrap_or(false) {
-            return;
-        }
         match library.borrow_and_update().get(name) {
-            Some(profile) if profile != self.rotation.profile => self.rotation.replace(profile),
+            Some(profile) if profile != self.rotation.profile => {
+                self.rotation.replace(profile);
+                self.messages = None;
+            }
             Some(_) => {}
             None => tracing::warn!(
                 profile = %name,

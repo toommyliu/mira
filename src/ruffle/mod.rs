@@ -37,7 +37,7 @@ use crate::{
         counter_attack::{self, CounterAttacks},
         grabber, packets, player,
         profiles::Library,
-        retreat, rotation, server_clock,
+        retreat, server_clock,
         world::{self, Location},
     },
     roster::Viewer,
@@ -423,6 +423,7 @@ fn run(
             auto_zone::random_point,
         ),
     );
+    let subscriber = bridge.clone();
     spawn_local(
         &inbox,
         &tasks,
@@ -430,7 +431,7 @@ fn run(
             bridge.clone(),
             automation.watch_auto_attack(),
             counter_attacks.clone(),
-            bridge.subscribe(rotation::wants),
+            move |wants| subscriber.subscribe(wants),
             profiles.clone(),
         ),
     );

@@ -621,7 +621,7 @@ impl Fighting {
     async fn start() -> Self {
         use crate::{
             automation::auto_attack,
-            domain::{counter_attack::CounterAttacks, profiles::Library, rotation},
+            domain::{counter_attack::CounterAttacks, profiles::Library},
         };
 
         let room = Rc::new(RefCell::new(Room {
@@ -640,7 +640,10 @@ impl Fighting {
             loader.clone(),
             settings,
             CounterAttacks::default(),
-            events.subscribe(rotation::wants),
+            {
+                let events = events.clone();
+                move |wants| events.subscribe(wants)
+            },
             library,
         ));
         tokio::task::spawn_local(crate::domain::player::land_moves(loader.clone(), {
