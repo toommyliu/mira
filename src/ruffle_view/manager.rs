@@ -113,7 +113,7 @@ pub(crate) struct Manager {
     form: Option<Form>,
     schedule: Option<ScheduleForm>,
     confirm: Option<Confirming>,
-    notice: Option<SharedString>,
+    notice: Option<Notice>,
     search: Entity<Input>,
     grid_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -122,6 +122,17 @@ pub(crate) struct Manager {
     fake: Option<Fake>,
     watching: HashMap<EntityId, [Subscription; 2]>,
     _subscriptions: [Subscription; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Topic {
+    Actions,
+    Edits,
+}
+
+struct Notice {
+    topic: Topic,
+    text: SharedString,
 }
 
 struct Unloaded {
@@ -861,18 +872,39 @@ impl Manager {
         act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
         let acted = act_on(targets, home, attention, act, cx);
-        Self::report(acted, cx);
+        self.report(acted, cx);
     }
 
-    fn report(acted: Task<bool>, cx: &mut Context<Self>) {
+    fn report(&mut self, acted: Task<bool>, cx: &mut Context<Self>) {
+        self.settle(Topic::Actions);
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let reached = acted.await;
+            if acted.await {
+                return Ok(());
+            }
             this.update(cx, |this, cx| {
-                this.notice = (!reached).then(|| UNAVAILABLE.into());
+                this.warn(Topic::Actions, UNAVAILABLE);
                 cx.notify();
             })
         })
         .detach();
+    }
+
+    fn warn(&mut self, topic: Topic, text: impl Into<SharedString>) {
+        self.notice = Some(Notice {
+            topic,
+            text: text.into(),
+        });
+    }
+
+    fn settle(&mut self, topic: Topic) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.topic == topic)
+        {
+            self.notice = None;
+        }
     }
 
     fn launch(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
@@ -922,7 +954,7 @@ impl Manager {
     fn run_now(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
         self.remember(&script, cx);
         if script_inputs::unreadable(cx) {
-            self.notice = Some(INPUTS_UNREADABLE.into());
+            self.warn(Topic::Actions, INPUTS_UNREADABLE);
             cx.notify();
             return;
         }
@@ -1040,7 +1072,7 @@ impl Manager {
 
     fn stop_now(&mut self, targets: Vec<AccountId>, cx: &mut Context<Self>) {
         stop_accounts(&targets, cx);
-        self.notice = None;
+        self.settle(Topic::Actions);
         cx.notify();
     }
 
@@ -1387,7 +1419,7 @@ impl Manager {
                 return;
             }
             Err(Unstartable::InputsUnreadable) => {
-                self.notice = Some(INPUTS_UNREADABLE.into());
+                self.warn(Topic::Actions, INPUTS_UNREADABLE);
                 cx.notify();
                 return;
             }
@@ -1399,7 +1431,7 @@ impl Manager {
             }
         }
         let acted = begin_start(work, Attention::Front, cx);
-        Self::report(acted, cx);
+        self.report(acted, cx);
     }
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {
@@ -1483,6 +1515,7 @@ impl Manager {
                     self.checked.insert(id);
                 }
                 form.open = false;
+                self.settle(Topic::Edits);
             }
             Err(error) => {
                 let message = SharedString::from(error.to_string());
@@ -1499,16 +1532,18 @@ impl Manager {
     }
 
     fn remove(&mut self, id: &AccountId, cx: &mut Context<Self>) {
+        self.settle(Topic::Actions);
         let Ok(accounts) = &mut self.accounts else {
             return;
         };
         if let Some(blocked) = busy(id, "removing it", cx) {
-            self.notice = Some(blocked.into());
+            self.warn(Topic::Actions, blocked);
             cx.notify();
             return;
         }
         match accounts.remove(id) {
             Ok(()) => {
+                self.settle(Topic::Edits);
                 characters::forget(id, cx);
                 self.checked.remove(id);
                 if let Some(form) = &mut self.form
@@ -1517,7 +1552,7 @@ impl Manager {
                     form.open = false;
                 }
             }
-            Err(error) => self.notice = Some(format!("couldn't save the accounts: {error}").into()),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the accounts: {error}")),
         }
         cx.notify();
     }
@@ -1531,13 +1566,14 @@ impl Manager {
         let Ok(accounts) = &mut self.accounts else {
             return;
         };
-        if let Err(error) = accounts.change(
+        match accounts.change(
             &ids,
             Change {
                 server: Some(server),
             },
         ) {
-            self.notice = Some(format!("couldn't save the accounts: {error}").into());
+            Ok(()) => self.settle(Topic::Edits),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the accounts: {error}")),
         }
         cx.notify();
     }
@@ -1578,8 +1614,11 @@ impl Manager {
             return;
         };
         match accounts.create_setup(script, members) {
-            Ok(name) => self.edit_setup(&name, window, cx),
-            Err(error) => self.notice = Some(format!("couldn't save the setups: {error}").into()),
+            Ok(name) => {
+                self.settle(Topic::Edits);
+                self.edit_setup(&name, window, cx);
+            }
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
     }
@@ -1632,6 +1671,7 @@ impl Manager {
                     if self.view == View::Setup(editing.setup.clone()) {
                         self.view = View::Setup(name);
                     }
+                    self.settle(Topic::Edits);
                 }
                 Err(SetupError::Invalid(invalid)) => {
                     editing.error = Some(invalid.to_string().into());
@@ -1639,7 +1679,7 @@ impl Manager {
                     return;
                 }
                 Err(SetupError::Io(error)) => {
-                    self.notice = Some(format!("couldn't save the setups: {error}").into());
+                    self.warn(Topic::Edits, format!("couldn't save the setups: {error}"));
                 }
             }
         }
@@ -1658,8 +1698,9 @@ impl Manager {
             return false;
         };
         let saved = accounts.edit_setup(name, edit);
-        if let Err(error) = &saved {
-            self.notice = Some(format!("couldn't save the setups: {error}").into());
+        match &saved {
+            Ok(()) => self.settle(Topic::Edits),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
         saved.is_ok()
@@ -1728,9 +1769,12 @@ impl Manager {
             return;
         };
         match accounts.duplicate_setup(name) {
-            Ok(Some(copy)) => self.set_view(View::Setup(copy), window, cx),
+            Ok(Some(copy)) => {
+                self.settle(Topic::Edits);
+                self.set_view(View::Setup(copy), window, cx);
+            }
             Ok(None) => {}
-            Err(error) => self.notice = Some(format!("couldn't save the setups: {error}").into()),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
     }
@@ -1741,6 +1785,7 @@ impl Manager {
         };
         match accounts.remove_setup(name) {
             Ok(()) => {
+                self.settle(Topic::Edits);
                 cx.global_mut::<Runs>().forget(name);
                 schedules::forget(name, cx);
                 if self
@@ -1754,7 +1799,7 @@ impl Manager {
                     self.set_view(View::All, window, cx);
                 }
             }
-            Err(error) => self.notice = Some(format!("couldn't save the setups: {error}").into()),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
     }

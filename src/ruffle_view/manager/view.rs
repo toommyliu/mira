@@ -2449,12 +2449,12 @@ impl Render for Manager {
                     .min_w_0()
                     .min_h_0()
                     .child(header)
-                    .children(self.notice.clone().map(|notice| {
+                    .children(self.notice.as_ref().map(|notice| {
                         div()
                             .flex_none()
                             .px(layout.space(3.0))
                             .pb(layout.space(2.0))
-                            .child(Alert::new("notice", Tone::Danger, notice))
+                            .child(Alert::new("notice", Tone::Danger, notice.text.clone()))
                     }))
                     .child(grid)
                     .when(!selected.is_empty(), |content| {
