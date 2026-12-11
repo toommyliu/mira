@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-const NAME_RETRY: Duration = Duration::from_millis(500);
+const RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -208,20 +208,19 @@ fn offline(logins: &Logins) -> Status {
 
 async fn online(loader: &impl Loader) -> Option<Status> {
     while bridge::auth::is_logged_in(loader).unwrap_or(false) {
-        if auth::player_ready(loader).await.is_err() {
-            continue;
-        }
-        match player::identity(loader) {
-            Ok(Some(player)) => {
-                return Some(Status::Online {
-                    server: auth::current_server(loader).ok().flatten(),
-                    player,
-                });
+        if auth::player_ready(loader).await.is_ok() {
+            match player::identity(loader) {
+                Ok(Some(player)) => {
+                    return Some(Status::Online {
+                        server: auth::current_server(loader).ok().flatten(),
+                        player,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, "couldn't read the player's name"),
             }
-            Ok(None) => {}
-            Err(error) => tracing::debug!(%error, "couldn't read the player's name"),
         }
-        tokio::time::sleep(NAME_RETRY).await;
+        tokio::time::sleep(RETRY).await;
     }
     None
 }
@@ -233,7 +232,11 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::*;
-    use crate::{automation::auto_relogin::tests::World, domain::testing::FakeLoader};
+    use crate::{
+        automation::auto_relogin::tests::World,
+        bridge::{CallError, Value},
+        domain::testing::FakeLoader,
+    };
 
     struct Running {
         world: World,
@@ -544,5 +547,22 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_check_that_keeps_failing_is_retried_at_a_pace() {
+        let mut asked = 0;
+        let loader = FakeLoader::new(move |callback, _| match callback {
+            "auth.isLoggedIn" => {
+                asked += 1;
+                Ok(Value::Bool(asked < 1000))
+            }
+            callback => Err(CallError::Threw {
+                callback,
+                message: "the game isn't ready".into(),
+            }),
+        });
+        let waited = tokio::time::timeout(Duration::from_secs(30), online(&loader)).await;
+        assert!(waited.is_err(), "{waited:?}");
     }
 }
