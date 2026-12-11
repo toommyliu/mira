@@ -133,14 +133,14 @@ impl InputsDialog {
                 let Some(values) = self.form.read(cx).ready_values(cx) else {
                     return;
                 };
-                self.close(cx);
                 cx.emit(InputsEvent::Start(values));
+                self.close(cx);
             }
             Purpose::Fill | Purpose::Edit => self.close(cx),
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
@@ -482,7 +482,7 @@ mod tests {
         press(cx, "enter");
         cx.update(|window, cx| window.focus(&offset.focus_handle(cx), cx));
         press(cx, "enter");
-        assert_eq!(state(&host, cx), (false, vec!["closed", "start"]));
+        assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         let saved = cx.update(|_, cx| script_inputs::values(&script, cx).unwrap());
         assert_eq!(saved["offset"], json!(3));
         assert_eq!(saved["room"], json!("Private"));
@@ -702,7 +702,7 @@ mod tests {
             assert_eq!(maps.read_with(cx, |input, _| input.text().to_owned()), "");
         }
         press(cx, "enter");
-        assert_eq!(state(&host, cx), (false, vec!["closed", "start"]));
+        assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
             host.read_with(cx, |host, _| host.started.borrow().clone()),
             Some(values(json!({ "maps": ["lair", "battleon", "yulgar"] })))
@@ -763,7 +763,7 @@ mod tests {
         press(cx, "enter");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert_eq!(state(&host, cx), (false, vec!["closed", "start"]));
+        assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
             host.read_with(cx, |host, _| host.started.borrow().clone()),
             Some(values(json!({ "kills": 5, "monster": "Frogzard" })))
@@ -795,7 +795,7 @@ mod tests {
         cx.update(|_, cx| script_inputs::start_fresh(cx));
         cx.run_until_parked();
         press(cx, "enter");
-        assert_eq!(state(&host, cx), (false, vec!["closed", "start"]));
+        assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
             cx.update(|_, cx| script_inputs::values(&script, cx).unwrap()),
             values(json!({ "kills": 5 }))
