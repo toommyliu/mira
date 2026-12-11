@@ -4798,7 +4798,7 @@ mod tests {
                     setup,
                     saved.list(),
                     super::super::SetupStart::Fresh,
-                    None,
+                    super::super::SetupConflicts::Ask,
                     attention,
                     cx,
                 )

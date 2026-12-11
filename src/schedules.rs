@@ -1,7 +1,7 @@
 mod schedule;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs, future, io,
     path::{Path, PathBuf},
     ptr::NonNull,
@@ -11,7 +11,7 @@ use std::{
 use block2::RcBlock;
 use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
-use gpui::{App, AsyncApp, Global, Task};
+use gpui::{App, AsyncApp, Global};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -24,7 +24,7 @@ use self::schedule::{Due, Schedule};
 use crate::{
     accounts::{Account, Accounts},
     data_file,
-    ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, Reached, SetupConflicts, SetupStart, Unready, Unstartable},
     script_inputs,
     setups::{Setup, SetupId},
 };
@@ -32,7 +32,6 @@ use crate::{
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
-    starting: HashSet<SetupId>,
     unsaved: bool,
     unconverted: bool,
 }
@@ -61,7 +60,6 @@ impl Store {
         let mut store = Self {
             path,
             schedules: BTreeMap::new(),
-            starting: HashSet::new(),
             unsaved: false,
             unconverted: false,
         };
@@ -137,7 +135,6 @@ impl Store {
     }
 
     fn forget(&mut self, setup: SetupId) -> bool {
-        self.starting.remove(&setup);
         let forgotten = self.schedules.remove(&setup).is_some();
         if forgotten {
             self.save();
@@ -146,18 +143,15 @@ impl Store {
     }
 
     fn awaits(&self, due: &Due) -> bool {
-        self.starting.contains(&due.setup)
-            && self
-                .schedules
-                .get(&due.setup)
-                .is_some_and(|schedule| schedule.through == due.at)
+        self.schedules
+            .get(&due.setup)
+            .is_some_and(|schedule| schedule.through == due.at)
     }
 
     fn record(&mut self, due: &Due, result: RunResult) {
         if !self.awaits(due) {
             return;
         }
-        self.starting.remove(&due.setup);
         if let Some(schedule) = self.schedules.get_mut(&due.setup) {
             schedule.last = Some(Outcome { at: due.at, result });
             self.save();
@@ -343,9 +337,6 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    for due in &step.due {
-        scheduler.store.starting.insert(due.setup);
-    }
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
     }
@@ -373,11 +364,14 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
 async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = start_as_saved(
         accounts,
-        SavedSetup::Id(due.setup),
+        Request {
+            setup: SavedSetup::Id(due.setup),
+            start: SetupStart::Fresh,
+            conflicts: SetupConflicts::Replace,
+            attention: Attention::Background,
+            script: None,
+        },
         |cx| cx.global::<Scheduler>().store.awaits(due),
-        SetupStart::Fresh,
-        Some(true),
-        Attention::Background,
         cx,
     )
     .await;
@@ -414,7 +408,7 @@ pub(crate) enum Unstarted {
 
 enum Step {
     Read(PathBuf),
-    Started(Task<bool>),
+    Started(Reached),
 }
 
 #[derive(Clone, Copy)]
@@ -432,15 +426,33 @@ impl SavedSetup<'_> {
     }
 }
 
+pub(crate) struct Request<'a> {
+    pub(crate) setup: SavedSetup<'a>,
+    pub(crate) start: SetupStart,
+    pub(crate) conflicts: SetupConflicts,
+    pub(crate) attention: Attention,
+    pub(crate) script: Option<Chosen>,
+}
+
+pub(crate) struct Chosen {
+    pub(crate) script: PathBuf,
+    pub(crate) keep: Box<dyn FnOnce(&mut App) -> bool>,
+}
+
 pub(crate) async fn start_as_saved(
     accounts: &Path,
-    setup: SavedSetup<'_>,
+    request: Request<'_>,
     wanted: impl Fn(&App) -> bool,
-    start: SetupStart,
-    replace: Option<bool>,
-    attention: Attention,
     cx: &mut AsyncApp,
-) -> Result<Task<bool>, Unstarted> {
+) -> Result<Reached, Unstarted> {
+    let Request {
+        setup,
+        start,
+        conflicts,
+        attention,
+        script: chosen,
+    } = request;
+    let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
     let mut read = None;
     loop {
         let step = cx.update(|cx| {
@@ -451,20 +463,32 @@ pub(crate) async fn start_as_saved(
                 tracing::error!(%error, "couldn't read the saved setups");
                 Unstarted::Unreadable
             })?;
-            let setup = setup.of(&accounts).ok_or(Unstarted::Gone)?;
+            let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
+            if let Some(reached) = ruffle_view::join_saved_setup(setup.id(), attention, cx) {
+                return Ok(Step::Started(reached));
+            }
+            if let Some(chosen) = &chosen {
+                setup.script = Some(chosen.clone());
+            }
             let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
             let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
                 return Ok(Step::Read(script));
             };
             ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
                 .map_err(Unstarted::Unready)?;
-            ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, attention, cx)
-                .map(Step::Started)
-                .map_err(|unstartable| match unstartable {
-                    Unstartable::NoScript => Unstarted::NoScript,
-                    Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
-                    Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
-                })
+            let work =
+                ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, conflicts, cx)
+                    .map_err(|unstartable| match unstartable {
+                        Unstartable::NoScript => Unstarted::NoScript,
+                        Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
+                        Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
+                    })?;
+            if keep.take().is_some_and(|keep| !keep(cx)) {
+                return Err(Unstarted::Withdrawn);
+            }
+            Ok(Step::Started(ruffle_view::begin_saved_setup(
+                work, attention, cx,
+            )))
         })?;
         match step {
             Step::Read(script) => {
