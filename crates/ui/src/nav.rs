@@ -5,7 +5,8 @@ use std::{
 
 use gpui::{
     App, Bounds, DispatchPhase, FocusHandle, Global, IntoElement, KeyDownEvent, Keystroke,
-    MouseDownEvent, Pixels, ScrollHandle, Styled as _, Window, WindowId, canvas, px,
+    MouseDownEvent, Pixels, ScrollHandle, StatefulInteractiveElement, Styled as _, Window,
+    WindowId, canvas, px,
 };
 
 const REVEAL_MARGIN: Pixels = px(24.0);
@@ -356,6 +357,22 @@ fn starts_with(label: &str, lowercase_prefix: &str) -> bool {
     let mut label = label.chars().flat_map(char::to_lowercase);
     lowercase_prefix.chars().all(|c| label.next() == Some(c))
 }
+
+pub trait ActiveDescendant: StatefulInteractiveElement + Sized {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is where a claim is tied to the composite that owns it"
+    )]
+    fn aria_active_descendant_of(self, composite: &FocusHandle, window: &Window) -> Self {
+        if composite.is_focused(window) {
+            self.aria_active_descendant()
+        } else {
+            self
+        }
+    }
+}
+
+impl<T: StatefulInteractiveElement> ActiveDescendant for T {}
 
 pub fn keyboard_focused(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
     handle.is_focused(window) && keyboard_input(window, cx)

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     ActiveTheme as _, FocusNext, FocusPrevious, StyledExt as _, Theme, h_flex,
-    nav::{self, Axis, Step, Typeahead},
+    nav::{self, ActiveDescendant as _, Axis, Step, Typeahead},
     theme::{Layout, PointerCursor as _},
     v_flex,
 };
@@ -851,6 +851,10 @@ struct OpenSubmenu {
     row: Bounds<Pixels>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a row claims the active descendant only while the menu's focus handle is focused in this window"
+)]
 fn rows(
     items: Vec<MenuItem>,
     metas: &Rc<[Meta]>,
@@ -858,9 +862,11 @@ fn rows(
     parent: Option<usize>,
     kind: PopupKind,
     state: &Entity<MenuState>,
+    window: &Window,
     cx: &App,
 ) -> Vec<AnyElement> {
     let theme = cx.theme();
+    let focus = &state.read(cx).focus;
     let layout = theme.layout;
     let typography = theme.typography;
     let gutter = items
@@ -982,7 +988,7 @@ fn rows(
                         .when(sub.is_some(), |row| row.aria_expanded(open))
                         .when(
                             lit && !(open && submenu.and_then(|(_, h)| h).is_some()),
-                            |row| row.aria_active_descendant(),
+                            |row| row.aria_active_descendant_of(focus, window),
                         )
                         .when(lit || open, |row| {
                             row.bg(if danger {
@@ -1138,6 +1144,7 @@ impl RenderOnce for OpenSubmenu {
                 Some(self.index),
                 PopupKind::Menu,
                 &self.state,
+                window,
                 cx,
             ),
             &scrolled,
@@ -1264,6 +1271,7 @@ pub(super) fn popup_panel(
             None,
             kind,
             state,
+            window,
             cx,
         ),
         &scrolled,
@@ -1511,6 +1519,7 @@ impl RenderOnce for MenuList {
                 None,
                 PopupKind::Menu,
                 &state,
+                window,
                 cx,
             ),
             &scrolled,

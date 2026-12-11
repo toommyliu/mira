@@ -29,3 +29,4 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform.workspace = true
 mira-ui = { path = ".", features = ["test-support"] }
 rqrr = { version = "0.11", default-features = false }
+serde_json = "1"
