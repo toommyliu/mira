@@ -180,6 +180,11 @@ impl Accounts {
         self.setups.get(id)
     }
 
+    pub(crate) fn setup_ids_saved(&self) -> bool {
+        !self.unsaved_ids
+    }
+
+    #[cfg(test)]
     pub(crate) fn setup_named(&self, name: &str) -> Option<&Setup> {
         self.setups().iter().find(|setup| setup.name == name)
     }

@@ -400,7 +400,8 @@ fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> 
 
 pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
     let manager = single_window::shown::<Manager>(cx)?.read(cx).ok()?;
-    manager.accounts.as_ref().ok().map(Accounts::setups)
+    let accounts = manager.accounts.as_ref().ok()?;
+    accounts.setup_ids_saved().then(|| accounts.setups())
 }
 
 pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {

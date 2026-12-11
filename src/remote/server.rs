@@ -43,6 +43,7 @@ use super::{
 use crate::{
     ruffle_view::{LogCursor, LogLine, LogPage},
     scripting::Level,
+    setups::SetupId,
 };
 
 const HOST: &str = "127.0.0.1:47613";
@@ -515,7 +516,8 @@ async fn command(
 
 #[derive(Deserialize)]
 struct SetupOrder {
-    setup: String,
+    id: SetupId,
+    name: String,
     mode: Option<setups::Mode>,
     conflicts: Option<setups::Conflicts>,
 }
@@ -548,7 +550,8 @@ async fn setup(
     };
     let command = setups::Command {
         device: signed.device,
-        setup: wanted.setup,
+        id: wanted.id,
+        name: wanted.name,
         order,
     };
     let problem = |code, error| json(code, &Problem { error }, accepted);

@@ -2327,13 +2327,72 @@ fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
     });
 }
 
+fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
+    let scheduled = open_with_schedules(name, serde_json::json!({}), cx);
+    cx.update(|cx| {
+        unfake(cx);
+        cx.set_global(client::DetachedTabs);
+        crate::characters::init(scheduled.dir.join("characters"), cx);
+        let phone = [("Phone", "https://phone.test", 0)];
+        crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+    });
+    cx.run_until_parked();
+    scheduled
+}
+
+#[gpui::test]
+fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::TestAppContext) {
+    let scheduled = dashboard_farm("dashboard-start-reuse", cx);
+    let mut sent = cx.update(|cx| crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx));
+    assert!(cx.executor().tick());
+    assert_eq!(sent.reply(), None);
+    let replacement = SetupId::numbered(41);
+    scheduled.save_setups(&[(replacement, "Warlord farm", &scheduled.warlord, &["alt3"])]);
+    cx.run_until_parked();
+    assert_eq!(sent.reply(), Some(Err("Gone".into())));
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    cx.read(|cx| {
+        assert_eq!(super::setup_started(replacement, cx), None);
+        assert_eq!(client::holding(&id("alt3"), cx), None);
+    });
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::TestAppContext) {
+    let scheduled = dashboard_farm("dashboard-stop-reuse", cx);
+    let replacement = SetupId::numbered(41);
+    scheduled.save_setups(&[(
+        replacement,
+        "Warlord farm",
+        &scheduled.warlord,
+        &["main", "alt3"],
+    )]);
+    let mut start = cx.update(|cx| crate::remote::start_fresh(replacement, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(start.reply(), Some(Ok(())));
+    let pending = queued("alt3", cx).unwrap();
+    assert_eq!(pending.1, scheduled.warlord);
+
+    let mut stale = cx.update(|cx| crate::remote::stop_setup(scheduled.farm, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(stale.reply(), Some(Err("Gone".into())));
+    assert_eq!(queued("alt3", cx), Some(pending));
+
+    let mut current = cx.update(|cx| crate::remote::stop_setup(replacement, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(current.reply(), Some(Ok(())));
+    assert_eq!(queued("alt3", cx), None);
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
 #[test]
 fn a_dashboard_start_and_a_schedule_coming_due_start_the_same_setup_once() {
     started_once_by_two_sources("dashboard-and-schedule", |scheduled, cx| {
         let mut sent = cx.update(|cx| {
             let phone = [("Phone", "https://phone.test", 0)];
             crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
-            crate::remote::start_fresh("Warlord farm", cx)
+            crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx)
         });
         Box::new(move || sent.reply() == Some(Ok(())))
     });
@@ -2399,7 +2458,7 @@ fn a_dashboard_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_ope
             let mut sent = cx.update(|cx| {
                 let phone = [("Phone", "https://phone.test", 0)];
                 crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
-                crate::remote::start_fresh("Warlord farm", cx)
+                crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx)
             });
             Box::new(move || sent.reply() == Some(Ok(())))
         },
