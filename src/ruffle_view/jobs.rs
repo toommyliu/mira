@@ -23,6 +23,7 @@ struct Job {
     script: PathBuf,
     inputs: Inputs,
     for_account: bool,
+    ahead: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +40,7 @@ impl Job {
             script,
             inputs,
             for_account: false,
+            ahead: false,
         }
     }
 
@@ -46,9 +48,10 @@ impl Job {
         Self::new(script, Inputs::Listed(Some(values)))
     }
 
-    fn asked(script: PathBuf, values: Values) -> Self {
+    fn asked(script: PathBuf, values: Values, ahead: bool) -> Self {
         Self {
             for_account: true,
+            ahead,
             ..Self::added(script, values)
         }
     }
@@ -110,16 +113,21 @@ impl Queue {
         } = asked;
         if replace {
             self.waiting.retain(|job| job.script != script);
-            self.insert(0, Job::asked(script, values));
+            self.insert(0, Job::asked(script, values, true));
         } else if !self.waits_for(&script) {
-            self.insert(self.waiting.len(), Job::asked(script, values));
+            self.insert(self.waiting.len(), Job::asked(script, values, false));
         }
         self.play();
     }
 
-    pub(super) fn take(&mut self, mut asked: Queue) {
-        asked.waiting.retain(|job| !self.waits_for(&job.script));
-        self.waiting.append(&mut asked.waiting);
+    pub(super) fn take(&mut self, asked: Queue) {
+        let (ahead, mut behind): (Vec<Job>, Vec<Job>) =
+            asked.waiting.into_iter().partition(|job| job.ahead);
+        self.waiting
+            .retain(|job| !ahead.iter().any(|asked| asked.script == job.script));
+        behind.retain(|job| !self.waits_for(&job.script));
+        self.waiting.splice(0..0, ahead);
+        self.waiting.append(&mut behind);
         self.play();
     }
 
@@ -2455,6 +2463,27 @@ mod tests {
     }
 
     #[test]
+    fn a_list_takes_a_replacing_ask_ahead_of_its_own_scripts() {
+        let mut queue = Queue::default();
+        queue.add("own.ts".into(), kills(1));
+        queue.add("farm.ts".into(), kills(1));
+        let mut carried = Queue::default();
+        carried.ask(asked("hunt.ts", 2, false));
+        carried.ask(asked("farm.ts", 3, true));
+
+        queue.take(carried);
+
+        assert_eq!(
+            waiting(&queue),
+            [
+                ("farm.ts", Some(kills(3))),
+                ("own.ts", Some(kills(1))),
+                ("hunt.ts", Some(kills(2)))
+            ]
+        );
+    }
+
+    #[test]
     fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
         let mut tab = Scene::offline();
         tab.send(Event::SigningIn(AccountId::of("main")));
@@ -3082,9 +3111,9 @@ mod tests {
                 });
             }
             let arriving = carried.waiting.clone();
-            let before: Vec<usize> = arriving
+            let before: Vec<Vec<EntryId>> = arriving
                 .iter()
-                .map(|job| self.listed(&job.script).len())
+                .map(|job| self.listed(&job.script))
                 .collect();
             let mut after = Vec::new();
             self.played();
@@ -3093,11 +3122,12 @@ mod tests {
                 after.clone_from(&queue.waiting);
             });
             for (job, before) in arriving.into_iter().zip(before) {
-                if before > 0 {
+                if !before.is_empty() {
                     self.reach("a launch carried a script that waits");
                 }
                 let listed = after.iter().filter(|listed| listed.script == job.script);
-                let (listed, expected) = (listed.count(), before.max(1));
+                let expected = if job.ahead { 1 } else { before.len().max(1) };
+                let listed = listed.count();
                 if listed != expected {
                     let script = job.script.display();
                     self.fail(format!(
@@ -3111,6 +3141,8 @@ mod tests {
                         .extend(job.supplied().map(|inputs| (job.id, inputs)));
                     self.asked_for.insert(job.id, self.expected.clone());
                 }
+                let replaced = |id: &EntryId| !after.iter().any(|listed| listed.id == *id);
+                self.removed.extend(before.into_iter().filter(replaced));
             }
             self.carry_out(effects, false);
         }
