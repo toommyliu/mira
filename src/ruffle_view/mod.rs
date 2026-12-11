@@ -186,7 +186,7 @@ pub struct RuffleView {
 
 impl RuffleView {
     pub fn new(
-        storage: std::path::PathBuf,
+        storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
         armies: crate::army::Armies,
         roster: &crate::roster::Roster,
@@ -205,10 +205,11 @@ impl RuffleView {
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
+        let folder = storage.folder.clone();
         let (session, worker) = Runtime::spawn(
             native.surface(),
             preferences,
-            crate::worker::PlayerStorage::new(storage.clone(), cx),
+            storage,
             device,
             failed,
             outputs_tx,
@@ -223,7 +224,7 @@ impl RuffleView {
         )?;
         worker.track(
             native.player_views(),
-            session.until_stop().map(|running| (storage, running)),
+            session.until_stop().map(|running| (folder, running)),
             cx,
         );
         let inbox = session.inbox();

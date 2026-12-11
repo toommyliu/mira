@@ -1247,13 +1247,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<RuffleView>> {
-        let seed = shared_objects::seed(&self.data);
-        let storage = match account.filter(|_| settings::separate_aqw_settings(cx)) {
-            Some(account) => {
-                shared_objects::of_character(&seed, &characters::folder(&account.id(), cx)?)?
-            }
-            None => seed,
-        };
+        let character = account
+            .filter(|_| settings::separate_aqw_settings(cx))
+            .map(|account| characters::folder(&account.id(), cx))
+            .transpose()?;
+        let storage =
+            shared_objects::PlayerStorage::new(shared_objects::seed(&self.data), character, cx);
         let view = RuffleView::new(
             storage,
             self.device.clone(),
@@ -3282,7 +3281,8 @@ mod tests {
     ) {
         use crate::{
             ruffle::{Msg, Runtime},
-            worker::{PlayerStorage, Worker},
+            shared_objects::PlayerStorage,
+            worker::Worker,
         };
         use std::{fs, sync::mpsc};
 
@@ -3316,12 +3316,12 @@ mod tests {
             });
             let (next, _) = Runtime::observed();
             let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
-                cx.update(|_, cx| PlayerStorage::new(path.to_owned(), cx))
+                cx.update(|_, cx| PlayerStorage::new(path.to_owned(), None, cx))
                     .open(next.until_stop().unwrap())
             };
             assert_eq!(
-                open(&storage, cx).now_or_never(),
-                Some(Some(storage.clone()))
+                open(&storage, cx).now_or_never().unwrap().unwrap(),
+                Some(storage.clone())
             );
             cx.update(|window, cx| {
                 client.update(cx, |client, cx| client.close_session(0, window, cx))
@@ -3330,17 +3330,20 @@ mod tests {
             futures::pin_mut!(waiting);
             assert!(futures::poll!(&mut waiting).is_pending());
             let other = shared_objects::seed(&folder.join("characters/other"));
-            assert_eq!(open(&other, cx).now_or_never(), Some(Some(other)));
+            assert_eq!(
+                open(&other, cx).now_or_never().unwrap().unwrap(),
+                Some(other)
+            );
             let (mut cancelled, _) = Runtime::observed();
             let pending = cx
-                .update(|_, cx| PlayerStorage::new(storage.clone(), cx))
+                .update(|_, cx| PlayerStorage::new(storage.clone(), None, cx))
                 .open(cancelled.until_stop().unwrap());
             futures::pin_mut!(pending);
             assert!(futures::poll!(&mut pending).is_pending());
             cancelled.stop();
-            assert_eq!(pending.now_or_never(), Some(None));
+            assert_eq!(pending.now_or_never().unwrap().unwrap(), None);
             finish.send(()).unwrap();
-            let reopened = waiting.await.unwrap();
+            let reopened = waiting.await.unwrap().unwrap();
             assert_eq!(
                 fs::read_to_string(reopened.join("options.sol")).unwrap(),
                 "saved"

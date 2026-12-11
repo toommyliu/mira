@@ -82,34 +82,19 @@ pub(crate) fn uses_folder(folder: &Path, cx: &App) -> bool {
     })
 }
 
-pub(crate) struct PlayerStorage {
-    folder: PathBuf,
-    saves: Vec<Shared<Task<()>>>,
-}
-
-impl PlayerStorage {
-    pub(crate) fn new(folder: PathBuf, cx: &App) -> Self {
-        let mut saves = Vec::new();
-        if let Some(workers) = cx.try_global::<Workers>() {
-            for worker in workers.0.values() {
-                if let Some((path, running)) = &worker.storage
-                    && path == &folder
-                    && running.has_changed().is_err()
-                {
-                    saves.push(worker.joined.clone());
-                }
+pub(crate) fn final_saves(folder: &Path, cx: &App) -> Vec<Shared<Task<()>>> {
+    let mut saves = Vec::new();
+    if let Some(workers) = cx.try_global::<Workers>() {
+        for worker in workers.0.values() {
+            if let Some((path, running)) = &worker.storage
+                && path == folder
+                && running.has_changed().is_err()
+            {
+                saves.push(worker.joined.clone());
             }
         }
-        Self { folder, saves }
     }
-
-    pub(crate) async fn open(self, mut running: watch::Receiver<()>) -> Option<PathBuf> {
-        tokio::select! {
-            biased;
-            _ = running.changed() => None,
-            _ = join_all(self.saves) => Some(self.folder),
-        }
-    }
+    saves
 }
 
 pub(crate) fn on_quit(cx: &mut App, after: impl FnOnce() + 'static) {

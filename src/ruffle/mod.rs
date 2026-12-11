@@ -142,7 +142,7 @@ impl Runtime {
     pub(crate) fn spawn(
         surface: Surface,
         preferences: crate::settings::Player,
-        storage: crate::worker::PlayerStorage,
+        storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
         failures: async_channel::Sender<String>,
         outputs: async_channel::Sender<Output>,
@@ -164,25 +164,27 @@ impl Runtime {
         let (running, active) = tokio::sync::watch::channel(());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = span.entered();
-            let Some(storage) = futures::executor::block_on(storage.open(active)) else {
-                return;
+            let result = match futures::executor::block_on(storage.open(active)) {
+                Ok(None) => return,
+                Err(error) => Err(error.into()),
+                Ok(Some(storage)) => run(
+                    surface,
+                    preferences,
+                    storage,
+                    device,
+                    rx,
+                    outbox,
+                    outputs,
+                    captured,
+                    stats,
+                    automation,
+                    extras,
+                    profiles,
+                    armies,
+                    roster,
+                ),
             };
-            if let Err(error) = run(
-                surface,
-                preferences,
-                storage,
-                device,
-                rx,
-                outbox,
-                outputs,
-                captured,
-                stats,
-                automation,
-                extras,
-                profiles,
-                armies,
-                roster,
-            ) {
+            if let Err(error) = result {
                 tracing::error!(%error, "player failed");
                 let _ = failures.try_send(error.to_string());
             }
