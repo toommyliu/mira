@@ -33,13 +33,10 @@ struct Store {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
     unsaved: bool,
-    unconverted: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unsaved {
-    #[error("the schedules saved by an earlier version of Mira couldn't be converted")]
-    Unconverted,
     #[error("couldn't save the setups' ids: {0}")]
     Ids(String),
 }
@@ -56,20 +53,16 @@ struct File<'a> {
 }
 
 impl Store {
-    fn open(path: PathBuf, accounts: &Path) -> Self {
+    fn open(path: PathBuf) -> Self {
         let mut store = Self {
             path,
             schedules: BTreeMap::new(),
             unsaved: false,
-            unconverted: false,
         };
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) => store.schedules = saved.setups,
-                Err(error) => match serde_json::from_slice(&bytes) {
-                    Ok(named) => store.unconverted = !store.adopt(named, accounts),
-                    Err(_) => data_file::set_aside(&store.path, &error),
-                },
+                Err(error) => data_file::set_aside(&store.path, &error),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => data_file::set_aside(&store.path, &error),
@@ -77,53 +70,7 @@ impl Store {
         store
     }
 
-    fn adopt(&mut self, named: BTreeMap<String, Schedule>, accounts: &Path) -> bool {
-        if named.is_empty() {
-            return true;
-        }
-        let mut accounts = match Accounts::open(accounts.to_path_buf()) {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                tracing::error!(%error, "left the schedules as they were: couldn't read the saved setups");
-                return false;
-            }
-        };
-        let mut placed = BTreeMap::new();
-        let mut unmatched = Vec::new();
-        for (name, schedule) in named {
-            match accounts.setup_named(&name) {
-                Some(setup) => {
-                    placed.insert(setup.id(), schedule);
-                }
-                None => unmatched.push(name),
-            }
-        }
-        if !placed.is_empty()
-            && let Err(error) = accounts.save_setup_ids()
-        {
-            tracing::error!(%error, "left the schedules as they were: couldn't save the setups' ids");
-            return false;
-        }
-        if !unmatched.is_empty() {
-            match data_file::copy_aside(&self.path) {
-                Ok(backup) => {
-                    tracing::warn!(?unmatched, backup = %backup.display(), "kept a copy of the schedules of setups that no longer exist");
-                }
-                Err(error) => {
-                    tracing::error!(%error, ?unmatched, "left the schedules as they were: couldn't keep a copy of those whose setups no longer exist");
-                    return false;
-                }
-            }
-        }
-        self.schedules = placed;
-        self.save();
-        true
-    }
-
     fn save(&mut self) {
-        if self.unconverted {
-            return;
-        }
         let file = File {
             setups: &self.schedules,
         };
@@ -176,7 +123,7 @@ pub(crate) fn init(
 ) {
     let (wake, woken) = async_channel::bounded(1);
     cx.set_global(Scheduler {
-        store: Store::open(path, &accounts),
+        store: Store::open(path),
         accounts,
         now: Box::new(now),
         wake,
@@ -264,9 +211,6 @@ pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
 
 pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unsaved> {
     let scheduler = cx.global_mut::<Scheduler>();
-    if scheduler.store.unconverted {
-        return Err(Unsaved::Unconverted);
-    }
     Accounts::open(scheduler.accounts.clone())
         .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
         .map_err(Unsaved::Ids)?;
