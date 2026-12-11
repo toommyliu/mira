@@ -93,7 +93,7 @@ impl Queue {
         self.playing = !self.waiting.is_empty();
     }
 
-    pub(super) fn pause(&mut self) {
+    fn pause(&mut self) {
         self.playing = false;
     }
 
@@ -258,9 +258,10 @@ pub(super) enum Event<R> {
         fired: Fired,
         action: Action,
     },
+    SigningIn(AccountId),
     Identified(AccountId),
     Offline {
-        lost: Option<AccountId>,
+        lost: bool,
     },
     Online,
 }
@@ -287,7 +288,7 @@ pub(super) enum Effect {
 
 pub(super) struct Tab {
     pub(super) now: Instant,
-    pub(super) who: Option<AccountId>,
+    pub(super) online: bool,
     pub(super) safe: bool,
 }
 
@@ -317,6 +318,7 @@ pub(super) struct Seen<'a> {
 pub(super) struct Jobs<R> {
     current: Option<Current<R>>,
     queue: Queue,
+    owner: Option<AccountId>,
 }
 
 impl<R> Default for Jobs<R> {
@@ -324,6 +326,7 @@ impl<R> Default for Jobs<R> {
         Self {
             current: None,
             queue: Queue::default(),
+            owner: None,
         }
     }
 }
@@ -337,7 +340,7 @@ impl<R> Jobs<R> {
             Event::Start { again } => self.start_loaded(again, tab, &mut effects),
             Event::Run(launch) => self.run_with(launch, tab, &mut effects),
             Event::Checked { id, inputs } => self.checked(id, inputs, tab, &mut effects),
-            Event::Unasked(script) => self.unasked(&script, tab, &mut effects),
+            Event::Unasked(script) => self.unasked(&script),
             Event::Retreated(id) => self.retreated(id, &mut effects),
             Event::Launched(run) => self.launched(run, tab, &mut effects),
             Event::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
@@ -347,6 +350,7 @@ impl<R> Jobs<R> {
             }
             Event::Skip => self.stop(Why::Skipped, tab, &mut effects),
             Event::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
+            Event::SigningIn(account) => self.owner = Some(account),
             Event::Identified(character) => self.identified(character, tab, &mut effects),
             Event::Offline { lost } => self.offline(lost, tab, &mut effects),
             Event::Online => {}
@@ -354,7 +358,7 @@ impl<R> Jobs<R> {
         self.advance(ended.is_some(), tab, &mut effects);
         if let Some((id, true)) = ended
             && tab.safe
-            && tab.who.is_some()
+            && tab.online
             && !self.busy()
         {
             if let Some(Current::Ended { job, leaving, .. }) = &mut self.current
@@ -387,7 +391,7 @@ impl<R> Jobs<R> {
     fn open(&mut self, script: PathBuf, start: bool, tab: &Tab, effects: &mut Vec<Effect>) {
         if start {
             let job = Job::new(script, Inputs::Saved, false);
-            self.start(job, tab.who.clone(), true, tab, effects);
+            self.start(job, self.online_as(tab), true, tab, effects);
         } else {
             self.current = Some(Current::Loaded { script });
         }
@@ -401,7 +405,7 @@ impl<R> Jobs<R> {
             _ => return,
         };
         let job = Job::new(script, inputs, false);
-        self.start(job, tab.who.clone(), true, tab, effects);
+        self.start(job, self.online_as(tab), true, tab, effects);
     }
 
     fn run_with(&mut self, launch: Launch, tab: &Tab, effects: &mut Vec<Effect>) {
@@ -417,10 +421,14 @@ impl<R> Jobs<R> {
             }
             None | Some(Current::Loaded { .. } | Current::Ended { .. }) => {
                 let job = Job::new(launch.entry, Inputs::Given(launch.inputs), false);
-                self.start(job, tab.who.clone(), true, tab, effects);
+                self.start(job, self.online_as(tab), true, tab, effects);
             }
             current => self.current = current,
         }
+    }
+
+    fn online_as(&self, tab: &Tab) -> Option<AccountId> {
+        self.owner.clone().filter(|_| tab.online)
     }
 
     fn start(
@@ -497,13 +505,15 @@ impl<R> Jobs<R> {
         }
     }
 
-    fn unasked(&mut self, script: &Path, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn unasked(&mut self, script: &Path) {
         match self.current.take() {
             Some(Current::Starting {
                 job,
                 step: Step::Asking,
                 ..
-            }) if job.script == script => self.end(job, Outcome::Stopped, None, tab, effects),
+            }) if job.script == script => {
+                self.current = Some(Current::Loaded { script: job.script });
+            }
             current => self.current = current,
         }
     }
@@ -681,19 +691,17 @@ impl<R> Jobs<R> {
         match self.current.take() {
             Some(Current::Starting {
                 job, step, since, ..
-            }) => {
-                let took = match step {
-                    Step::Checking => None,
-                    Step::Asking => {
-                        effects.push(Effect::Unask);
-                        None
-                    }
-                    Step::Retreating(_) | Step::Launching => {
-                        Some(tab.now.saturating_duration_since(since))
-                    }
-                };
-                self.end(job, Outcome::Stopped, took, tab, effects);
-            }
+            }) => match step {
+                Step::Checking => self.current = Some(Current::Loaded { script: job.script }),
+                Step::Asking => {
+                    effects.push(Effect::Unask);
+                    self.current = Some(Current::Loaded { script: job.script });
+                }
+                Step::Retreating(_) | Step::Launching => {
+                    let took = tab.now.saturating_duration_since(since);
+                    self.end(job, Outcome::Stopped, Some(took), tab, effects);
+                }
+            },
             Some(Current::Held { job, .. }) => {
                 self.end(job, Outcome::Stopped, Some(Duration::ZERO), tab, effects);
             }
@@ -742,9 +750,9 @@ impl<R> Jobs<R> {
     }
 
     fn watchdog(&mut self, fired: Fired, action: Action, tab: &Tab, effects: &mut Vec<Effect>) {
-        let Some(who) = &tab.who else {
+        if !tab.online {
             return;
-        };
+        }
         match self.current.take() {
             Some(Current::Running {
                 job,
@@ -757,7 +765,7 @@ impl<R> Jobs<R> {
                 effects.push(Effect::Stop);
                 self.current = Some(Current::Stopping {
                     job,
-                    character: Some(character.unwrap_or_else(|| who.clone())),
+                    character: character.or_else(|| self.owner.clone()),
                     run,
                     since,
                     why: Why::Watchdog(action),
@@ -768,6 +776,13 @@ impl<R> Jobs<R> {
     }
 
     fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) {
+        if self
+            .owner
+            .replace(who.clone())
+            .is_some_and(|was| was != who)
+        {
+            self.queue.pause();
+        }
         let Some(
             Current::Starting { job, character, .. }
             | Current::Running { job, character, .. }
@@ -787,7 +802,8 @@ impl<R> Jobs<R> {
         self.stop(Why::CharacterChanged, tab, effects);
     }
 
-    fn offline(&mut self, lost: Option<AccountId>, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn offline(&mut self, lost: bool, tab: &Tab, effects: &mut Vec<Effect>) {
+        let lost = self.owner.clone().filter(|_| lost);
         match (self.current.take(), lost) {
             (
                 Some(Current::Held {
@@ -812,12 +828,12 @@ impl<R> Jobs<R> {
                     run,
                     since,
                 }),
-                Some(account),
+                Some(owner),
             ) => {
                 effects.push(Effect::Stop);
                 self.current = Some(Current::Stopping {
                     job,
-                    character: Some(character.unwrap_or(account)),
+                    character: Some(character.unwrap_or(owner)),
                     run,
                     since,
                     why: Why::ConnectionLost,
@@ -830,12 +846,12 @@ impl<R> Jobs<R> {
                     step: Step::Retreating(_),
                     ..
                 }),
-                Some(account),
+                Some(owner),
             ) => {
                 effects.push(Effect::Log(job.script.clone(), Logged::Interrupted));
                 self.current = Some(Current::Held {
                     job,
-                    character: character.unwrap_or(account),
+                    character: character.unwrap_or(owner),
                     until: Until::Online,
                     since: tab.now,
                 });
@@ -845,7 +861,7 @@ impl<R> Jobs<R> {
     }
 
     fn advance(&mut self, continuing: bool, tab: &Tab, effects: &mut Vec<Effect>) {
-        let Some(who) = &tab.who else {
+        let Some(who) = self.online_as(tab) else {
             return;
         };
         if let Some(Current::Held {
@@ -854,7 +870,7 @@ impl<R> Jobs<R> {
         }) = &self.current
             && let Some(Current::Held { job, character, .. }) = self.current.take()
         {
-            if character == *who {
+            if character == who {
                 self.start(job, Some(character), true, tab, effects);
             } else {
                 effects.push(Effect::Log(job.script.clone(), Logged::NotRestarted));
@@ -866,7 +882,7 @@ impl<R> Jobs<R> {
             && self.queue.playing
             && let Some(job) = self.queue.take_next()
         {
-            self.start(job, Some(who.clone()), !continuing, tab, effects);
+            self.start(job, Some(who), !continuing, tab, effects);
         }
     }
 
@@ -913,6 +929,20 @@ impl<R> Jobs<R> {
         )
     }
 
+    pub(super) fn retreating(&self, id: EntryId) -> bool {
+        match &self.current {
+            Some(Current::Starting {
+                job,
+                step: Step::Retreating(_),
+                ..
+            }) => job.id == id,
+            Some(Current::Ended {
+                job, leaving: true, ..
+            }) => job.id == id,
+            _ => false,
+        }
+    }
+
     pub(super) fn queue(&self) -> &Queue {
         &self.queue
     }
@@ -924,6 +954,13 @@ impl<R> Jobs<R> {
             .map(|(job, started)| job.row(State::Running { started }));
         let waiting = self.queue.waiting.iter().map(|job| job.row(State::Waiting));
         ended.chain(running).chain(waiting).collect()
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = EntryId> {
+        let ended = self.queue.ended.iter().map(|entry| entry.id);
+        let running = self.listed().map(|(job, _)| job.id);
+        let waiting = self.queue.waiting.iter().map(|job| job.id);
+        ended.chain(running).chain(waiting)
     }
 
     fn listed(&self) -> Option<(&Job, Instant)> {
@@ -1014,7 +1051,7 @@ mod tests {
                 jobs: Jobs::default(),
                 tab: Tab {
                     now: Instant::now(),
-                    who: None,
+                    online: false,
                     safe: false,
                 },
                 runs: 0,
@@ -1067,20 +1104,19 @@ mod tests {
         }
 
         fn come_online(&mut self, who: &str) {
-            let who = AccountId::of(who);
-            self.send(Event::Identified(who.clone()));
-            self.tab.who = Some(who);
+            self.send(Event::Identified(AccountId::of(who)));
+            self.tab.online = true;
             self.send(Event::Online);
         }
 
         fn go_offline(&mut self) {
-            self.tab.who = None;
-            self.send(Event::Offline { lost: None });
+            self.tab.online = false;
+            self.send(Event::Offline { lost: false });
         }
 
         fn lose_connection(&mut self) {
-            let lost = self.tab.who.take();
-            self.send(Event::Offline { lost });
+            self.tab.online = false;
+            self.send(Event::Offline { lost: true });
         }
 
         fn run(&mut self, script: &str) {
@@ -1216,24 +1252,22 @@ mod tests {
         tab.send(Event::Stop);
 
         assert!(tab.done.contains(&Effect::Unask));
-        assert_eq!(
-            tab.shows(),
-            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
-        );
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Loaded)));
+        assert!(!tab.can_stop());
+        assert!(tab.log.is_empty());
         assert_eq!(tab.runs, 0);
     }
 
     #[test]
-    fn closing_the_question_ends_the_start_and_answering_it_runs_the_script() {
+    fn closing_the_question_leaves_the_file_loaded_and_answering_it_runs_the_script() {
         let mut tab = Scene::online("main");
         tab.send(load("hunt.ts", true));
         tab.answer_check(None);
         tab.send(Event::Unasked("hunt.ts".into()));
-        assert_eq!(
-            tab.shows(),
-            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
-        );
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Loaded)));
         assert!(tab.log.is_empty());
+        let ended = |effect: &Effect| matches!(effect, Effect::Ended { .. });
+        assert!(!tab.done.iter().any(ended));
 
         tab.send(Event::Start { again: false });
         tab.answer_check(None);
@@ -1338,6 +1372,30 @@ mod tests {
         });
 
         assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_watchdog_fire_without_a_live_run_is_ignored() {
+        let mut idle = Scene::online("main");
+        idle.watchdog(Action::Restart);
+        assert_eq!(idle.shows(), None);
+
+        let mut starting = Scene::online("main");
+        starting.tab.safe = true;
+        starting.run("hunt.ts");
+        starting.watchdog(Action::Restart);
+        assert_eq!(starting.shows(), Some(("hunt.ts", Stage::Starting)));
+
+        let mut stopping = Scene::online("main");
+        stopping.run("hunt.ts");
+        stopping.send(Event::Stop);
+        stopping.watchdog(Action::Restart);
+        stopping.end(Outcome::Stopped);
+        assert_eq!(
+            stopping.log,
+            ["hunt.ts started", "hunt.ts ended Stopped"],
+            "no watchdog line and no restart"
+        );
     }
 
     #[test]
@@ -1447,6 +1505,36 @@ mod tests {
         assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
         assert_eq!(tab.log.last().unwrap(), "hunt.ts ended Stopped");
         assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn a_list_played_for_one_character_does_not_start_for_another() {
+        let mut tab = Scene::online("main");
+        tab.go_offline();
+        tab.queue(&["hunt.ts"]);
+        tab.come_online("alt");
+
+        assert_eq!(tab.shows(), None);
+        assert!(!tab.jobs.queue().playing());
+        assert_eq!(tab.runs, 0);
+
+        tab.go_offline();
+        tab.edit(Queue::play);
+        tab.come_online("alt");
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_script_listed_while_signing_in_starts_for_that_account_and_no_other() {
+        for (who, runs) in [("main", 1), ("alt", 0)] {
+            let mut tab = Scene::offline();
+            tab.send(Event::SigningIn(AccountId::of("main")));
+            tab.queue(&["hunt.ts"]);
+            tab.come_online(who);
+
+            assert_eq!(tab.runs, runs, "online as {who}");
+        }
     }
 
     #[test]
@@ -1650,7 +1738,6 @@ mod tests {
         assert!(tab.jobs.seen(false).free);
     }
 
-    const SEQUENCES: u64 = 100_000;
     const HAPPENINGS: usize = 40;
     const SCRIPTS: [&str; 3] = ["a.ts", "b.ts", "c.ts"];
     const CHARACTERS: [&str; 2] = ["main", "alt"];
@@ -1717,7 +1804,7 @@ mod tests {
         jobs: Jobs<u32>,
         tab: Tab,
         dice: Dice,
-        last: Option<AccountId>,
+        expected: Option<AccountId>,
         runs: u32,
         live: Vec<u32>,
         launched: HashSet<EntryId>,
@@ -1725,9 +1812,14 @@ mod tests {
         checks: Vec<EntryId>,
         retreats: Vec<EntryId>,
         accepted: HashSet<EntryId>,
+        began: HashSet<EntryId>,
         ended: HashMap<EntryId, u32>,
         removed: HashSet<EntryId>,
+        unbegun: Option<(EntryId, PathBuf)>,
+        waiting: Vec<EntryId>,
+        loading: bool,
         halted: bool,
+        list_halted: bool,
         reached: BTreeMap<&'static str, u64>,
         trail: Option<Vec<String>>,
         fault: Option<String>,
@@ -1739,11 +1831,11 @@ mod tests {
                 jobs: Jobs::default(),
                 tab: Tab {
                     now: Instant::now(),
-                    who: None,
+                    online: false,
                     safe: seed.is_multiple_of(2),
                 },
                 dice: Dice(seed),
-                last: None,
+                expected: None,
                 runs: 0,
                 live: Vec::new(),
                 launched: HashSet::new(),
@@ -1751,9 +1843,14 @@ mod tests {
                 checks: Vec::new(),
                 retreats: Vec::new(),
                 accepted: HashSet::new(),
+                began: HashSet::new(),
                 ended: HashMap::new(),
                 removed: HashSet::new(),
+                unbegun: None,
+                waiting: Vec::new(),
+                loading: false,
                 halted: false,
+                list_halted: false,
                 reached: BTreeMap::new(),
                 trail: trace.then(Vec::new),
                 fault: None,
@@ -1772,17 +1869,23 @@ mod tests {
             *self.reached.entry(what).or_default() += 1;
         }
 
+        fn who(&self) -> Option<&AccountId> {
+            self.expected.as_ref().filter(|_| self.tab.online)
+        }
+
         fn send(&mut self, event: Event<u32>) {
+            let who = format!("{:?}", self.who());
             if let Some(trail) = &mut self.trail {
-                trail.push(format!("{event:?} as {:?}", self.tab.who));
+                trail.push(format!("{event:?} as {who}"));
             }
             let effects = self.jobs.handle(event, &self.tab);
             self.carry_out(effects);
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
+            let who = format!("{:?}", self.who());
             if let Some(trail) = &mut self.trail {
-                trail.push(format!("{what} as {:?}", self.tab.who));
+                trail.push(format!("{what} as {who}"));
             }
             let effects = self.jobs.edit(edit, &self.tab);
             self.carry_out(effects);
@@ -1803,6 +1906,7 @@ mod tests {
                     Effect::Log(_, Logged::NotRestarted) => self.reach("restart refused"),
                     Effect::Retreat(id) => {
                         self.accepted.insert(id);
+                        self.began.insert(id);
                         self.retreats.push(id);
                     }
                     Effect::Launch(_) => self.launch(),
@@ -1834,12 +1938,13 @@ mod tests {
                 return self.fail("launched without a job that is starting");
             };
             let id = job.id;
-            if let (Some(who), Some(first)) = (&self.tab.who, self.bound.get(&id))
+            if let (Some(who), Some(first)) = (self.who(), self.bound.get(&id))
                 && first != who
             {
                 let fault = format!("a job first run as {first:?} launched as {who:?}");
                 self.fail(fault);
             }
+            self.began.insert(id);
             if !self.launched.insert(id) {
                 self.reach("restarted");
             }
@@ -1875,20 +1980,47 @@ mod tests {
             self.send(event);
         }
 
+        fn identify(&mut self, character: AccountId) {
+            let known = self.expected.replace(character.clone());
+            if known.is_some_and(|known| known != character) {
+                if self.jobs.queue.playing && !self.jobs.queue.waiting.is_empty() {
+                    self.reach("list paused for another character");
+                }
+                self.list_halted = true;
+            }
+            self.know(&character);
+            self.send(Event::Identified(character));
+        }
+
         fn come_online(&mut self) {
-            let character = match &self.last {
+            let character = match &self.expected {
                 Some(last) if self.dice.chance(2, 3) => last.clone(),
                 _ => self.dice.character(),
             };
-            self.know(&character);
-            self.send(Event::Identified(character.clone()));
-            self.last = Some(character.clone());
-            self.tab.who = Some(character);
+            self.identify(character);
+            self.tab.online = true;
             self.send(Event::Online);
         }
 
+        fn sign_in(&mut self) {
+            let account = self.dice.character();
+            self.tab.online = false;
+            self.expected = Some(account.clone());
+            self.send(Event::SigningIn(account));
+            if self.dice.chance(1, 2) {
+                let script = self.dice.script();
+                (self.halted, self.list_halted) = (false, false);
+                let mut added = None;
+                self.edit("sign in with a script", |queue| {
+                    added = Some(queue.add(script, Values::new()));
+                    queue.play();
+                });
+                self.accepted.extend(added);
+            }
+        }
+
         fn follow(&mut self) -> bool {
-            let online = self.tab.who.is_some();
+            let online = self.tab.online;
             match &self.jobs.current {
                 Some(Current::Starting {
                     job,
@@ -1918,22 +2050,26 @@ mod tests {
         }
 
         fn go_offline(&mut self) {
-            let lost = match self.tab.who.take() {
-                Some(was) => self.dice.chance(2, 3).then_some(was),
-                None => self.dice.chance(1, 3).then(|| self.dice.character()),
-            };
+            let was = std::mem::take(&mut self.tab.online);
+            let lost = self.dice.chance(if was { 2 } else { 1 }, 3);
             self.send(Event::Offline { lost });
+        }
+
+        fn played(&mut self) {
+            (self.halted, self.list_halted) = (false, false);
         }
 
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
+            self.loading = false;
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
-            match self.dice.roll(40) {
+            match self.dice.roll(42) {
                 0..=1 => {
                     let start = self.dice.chance(1, 2);
                     self.halted = !start;
+                    self.loading = true;
                     let script = self.dice.script();
                     self.send(Event::Load { script, start });
                 }
@@ -1992,15 +2128,16 @@ mod tests {
                 }
                 26 => {
                     let character = self.dice.character();
-                    self.know(&character);
-                    self.send(Event::Identified(character));
+                    self.identify(character);
                 }
                 27..=29 => self.go_offline(),
                 30..=33 => self.come_online(),
                 34..=36 => {
                     let (script, play) = (self.dice.script(), self.dice.chance(1, 2));
                     let next = self.dice.chance(1, 4);
-                    self.halted &= !play;
+                    if play {
+                        self.played();
+                    }
                     let mut added = None;
                     self.edit("add to the list", |queue| {
                         added = Some(if next {
@@ -2015,9 +2152,12 @@ mod tests {
                     self.accepted.extend(added);
                 }
                 37 => {
-                    self.halted &= self.jobs.queue.waiting.is_empty();
+                    if !self.jobs.queue.waiting.is_empty() {
+                        self.played();
+                    }
                     self.edit("play the list", Queue::play);
                 }
+                38..=39 => self.sign_in(),
                 _ => self.tidy(),
             }
         }
@@ -2133,11 +2273,44 @@ mod tests {
             self.accepted.extend(&unended);
             for id in &self.accepted {
                 let ended = self.ended.get(id).copied().unwrap_or(0);
-                let expected = u32::from(!unended.contains(id) && !self.removed.contains(id));
+                let gone = !unended.contains(id) && !self.removed.contains(id);
+                let expected = u32::from(gone && self.began.contains(id));
                 if ended != expected {
                     self.fault
                         .get_or_insert(format!("{id:?} ended {ended} times, expected {expected}"));
                 }
+            }
+
+            let unbegun = match &self.jobs.current {
+                Some(Current::Starting {
+                    job,
+                    step: Step::Checking | Step::Asking,
+                    ..
+                }) => Some((job.id, job.script.clone())),
+                _ => None,
+            };
+            if let Some((id, script)) = std::mem::replace(&mut self.unbegun, unbegun)
+                && !self.began.contains(&id)
+                && self.started_job() != Some(id)
+                && !self.loading
+            {
+                let left = match &self.jobs.current {
+                    Some(Current::Loaded { script: left }) => *left == script,
+                    Some(current) => current.job().is_some_and(|next| next.listed),
+                    None => false,
+                };
+                if !left {
+                    self.fail(format!(
+                        "a start that never began left {script:?} not loaded"
+                    ));
+                }
+            }
+
+            let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
+            let before = std::mem::replace(&mut self.waiting, waiting);
+            let taken = |id: &EntryId| !self.waiting.contains(id) && !self.removed.contains(id);
+            if self.list_halted && before.iter().any(taken) {
+                self.fail("a list entry started after another character was identified");
             }
 
             let seen = self.jobs.seen(false);
@@ -2172,7 +2345,7 @@ mod tests {
                 self.fail("the tab shows the next in its list over the job it holds");
             }
 
-            if let (Some(who), Some(id)) = (self.tab.who.clone(), self.started_job()) {
+            if let (Some(who), Some(id)) = (self.who().cloned(), self.started_job()) {
                 let first = self.bound.entry(id).or_insert_with(|| who.clone());
                 if *first != who && matches!(self.jobs.current, Some(Current::Running { .. })) {
                     self.fail(format!("a run keeps going after {who:?} signed in"));
@@ -2193,11 +2366,10 @@ mod tests {
         (world, None)
     }
 
-    #[test]
-    fn random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
+    fn run_sequences(sequences: u64) {
         let mut reached = BTreeMap::new();
         let (mut runs, mut jobs) = (0, 0);
-        for seed in 0..SEQUENCES {
+        for seed in 0..sequences {
             let (world, fault) = play(seed, false);
             if let Some(fault) = fault {
                 let trail = play(seed, true).0.trail.unwrap_or_default().join("\n");
@@ -2210,7 +2382,7 @@ mod tests {
             }
         }
         println!(
-            "{SEQUENCES} sequences of {HAPPENINGS} happenings, checked after each: \
+            "{sequences} sequences of {HAPPENINGS} happenings, checked after each: \
              {jobs} jobs accepted, {runs} runs launched"
         );
         for (stage, times) in &reached {
@@ -2236,9 +2408,24 @@ mod tests {
             "ended",
             "restarted",
             "restart refused",
+            "list paused for another character",
         ] {
             let times = reached.get(stage).copied().unwrap_or(0);
-            assert!(times >= 1_000, "{stage} was reached {times} times");
+            assert!(
+                times >= sequences / 100,
+                "{stage} was reached {times} times"
+            );
         }
+    }
+
+    #[test]
+    fn random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
+        run_sequences(10_000);
+    }
+
+    #[test]
+    #[ignore = "ten times the default run, about ten seconds"]
+    fn ten_times_as_many_random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
+        run_sequences(100_000);
     }
 }
