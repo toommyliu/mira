@@ -12,7 +12,7 @@ use flate2::write::GzDecoder;
 use super::*;
 use crate::remote::{catalog, setups};
 
-const SNAPSHOT: &str = r#"{"api":2,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":3,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -330,7 +330,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":2,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":3,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -550,6 +550,9 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     let harness = harness_with(|request, _| match request {
         Request::Setup { command, reply } => {
             let _ = reply.send(match (command.name.as_str(), command.order) {
+                ("Daily", setups::Order::Stop { revision }) if revision != "current" => {
+                    Err(setups::Refusal::Stale)
+                }
                 ("Daily", _) if command.id == SetupId::numbered(7) => Ok(()),
                 (
                     "Farm",
@@ -604,7 +607,11 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     assert_eq!(start(r#"{"setup":"Daily","mode":"continue"}"#).status, 400);
     assert_eq!(stop(r#"{"name":"Daily"}"#).status, 400);
     assert_eq!(stop(r#"{"id":7}"#).status, 400);
-    assert_eq!(stop(r#"{"id":8,"name":"Daily"}"#).status, 404);
+    assert_eq!(stop(r#"{"id":7,"name":"Daily"}"#).status, 400);
+    assert_eq!(
+        stop(r#"{"id":8,"name":"Daily","revision":"current"}"#).status,
+        404
+    );
 
     assert_eq!(start(daily).status, 202);
     let farm = start(r#"{"id":8,"name":"Farm","mode":"fresh"}"#);
@@ -638,7 +645,14 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         start(r#"{"id":12,"name":"Renamed","mode":"fresh"}"#).status,
         404
     );
-    assert_eq!(stop(r#"{"id":7,"name":"Daily"}"#).status, 202);
+    assert_eq!(
+        stop(r#"{"id":7,"name":"Daily","revision":"old"}"#).status,
+        412
+    );
+    assert_eq!(
+        stop(r#"{"id":7,"name":"Daily","revision":"current"}"#).status,
+        202
+    );
 }
 
 #[test]
@@ -650,7 +664,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":2,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":3,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));

@@ -27,10 +27,10 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, Values},
+    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied},
 };
 
-pub(super) struct Finished(pub(super) PathBuf);
+pub(super) struct Finished;
 
 impl EventEmitter<Finished> for RuffleView {}
 
@@ -223,9 +223,7 @@ impl RuffleView {
                 }
                 Effect::Relog => self.session.relog(),
                 Effect::Log(script, event) => self.log_run(&script, event, cx),
-                Effect::Ended {
-                    script, outcome, ..
-                } => {
+                Effect::Ended { outcome, .. } => {
                     let close_tab = matches!(
                         outcome,
                         Outcome::Exited {
@@ -234,7 +232,7 @@ impl RuffleView {
                         }
                     );
                     if matches!(outcome, Outcome::Completed | Outcome::Exited { .. }) {
-                        cx.emit(Finished(script));
+                        cx.emit(Finished);
                     }
                     if close_tab {
                         cx.emit(super::TabRequest::Close);
@@ -557,27 +555,41 @@ impl RuffleView {
         self.changed(cx);
     }
 
+    #[cfg(test)]
     pub(super) fn queue_script(
         &mut self,
         script: PathBuf,
-        values: Values,
+        values: crate::scripting::Values,
         replace: bool,
         cx: &mut Context<Self>,
     ) {
+        self.enqueue_script(
+            Asked {
+                script,
+                values,
+                replace,
+                claim: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn withdraw_script(&mut self, id: EntryId, cx: &mut Context<Self>) -> bool {
+        if !self.ensure_player(cx) {
+            return false;
+        }
+        let effects = self.script.jobs.withdraw(id, &self.tab());
+        self.carry_out(effects, cx);
+        self.changed(cx);
+        self.script.jobs.needs_login()
+    }
+
+    pub(super) fn enqueue_script(&mut self, asked: Asked, cx: &mut Context<Self>) {
         if !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let skips = replace && !self.script.status().can_run;
-        let asked = Asked {
-            script,
-            values,
-            replace,
-        };
-        let mut effects = self.script.jobs.edit(|queue| queue.ask(asked), &tab);
-        if skips {
-            effects.extend(self.script.jobs.handle(Event::Skip, &tab));
-        }
+        let effects = self.script.jobs.enqueue(asked, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -586,8 +598,7 @@ impl RuffleView {
         let tab = self.tab();
         let mut effects = self.script.jobs.handle(Event::SigningIn(account), &tab);
         if asked.next().is_some() {
-            let take = |queue: &mut Queue| queue.take(asked);
-            effects.extend(self.script.jobs.edit(take, &tab));
+            effects.extend(self.script.jobs.take(asked, &tab));
         }
         self.carry_out(effects, cx);
     }
@@ -667,7 +678,10 @@ mod tests {
         *,
     };
     use crate::{
-        accounts::Account, automation::watchdog::Trigger, domain::player::Identity, scripting,
+        accounts::Account,
+        automation::watchdog::Trigger,
+        domain::player::Identity,
+        scripting::{self, Values},
     };
 
     #[test]
@@ -2198,6 +2212,380 @@ export default function* () { yield* Player.getMap(); }"#,
         }
     }
 
+    fn setup_for_main(n: u64, script: &Path) -> crate::setups::Setup {
+        use crate::setups::{Member, Setup, SetupId};
+        Setup::new(
+            SetupId::numbered(n),
+            format!("Setup {n}"),
+            Some(script.to_owned()),
+            vec![Member {
+                username: "main".into(),
+            }],
+        )
+    }
+
+    fn main_accounts(folder: &Path) -> crate::accounts::Accounts {
+        use crate::accounts::{Accounts, Draft};
+
+        let mut accounts = Accounts::open(folder.join("accounts.json")).unwrap();
+        accounts.save(None, Draft::of(&account("main"))).unwrap();
+        accounts
+    }
+
+    fn start_setup(
+        accounts: &crate::accounts::Accounts,
+        setup: &crate::setups::Setup,
+        start: crate::ruffle_view::SetupStart,
+        cx: &mut App,
+    ) {
+        let result = crate::ruffle_view::start_saved_setup(
+            setup,
+            accounts,
+            start,
+            crate::ruffle_view::SetupConflicts::Ask,
+            client::Attention::Background,
+            cx,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[gpui::test]
+    async fn setup_job_player_failure_leaves_only_healthy_members_to_stop_and_finish(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        saved
+            .save(None, crate::accounts::Draft::of(&account("alt")))
+            .unwrap();
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        let mut setup = setup_for_main(1, &script);
+        setup.add(["alt".to_owned()]);
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        cx.update(|cx| {
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (2, 0));
+            alt.update(cx, |tab, cx| {
+                tab.player_failed("Renderer failed".into(), cx);
+                let log = tab.script_log.read(cx).page(None);
+                assert_eq!(
+                    log.lines.last().unwrap().text,
+                    "hunt.ts stopped because the player failed"
+                );
+            });
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
+            ruffle_view::stop_saved_setup(&setup, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+        });
+        until(cx, |cx| {
+            main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::write(&script, QUICK).unwrap();
+        cx.update(|cx| {
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
+        });
+        until(cx, |cx| {
+            main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        cx.read(|cx| {
+            assert_eq!(
+                ruffle_view::setup_done(&setup, cx),
+                [AccountId::of("main")].into()
+            );
+            assert_eq!(starts(alt.read(cx), cx), 1);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_retry_after_failure_belongs_to_the_same_setup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("retry.ts");
+        std::fs::write(&script, BROKEN).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let setup = setup_for_main(1, &script);
+        cx.update(|cx| start_setup(&saved, &setup, SetupStart::Fresh, cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.status().can_retry)
+        });
+        cx.read(|cx| assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0)));
+        std::fs::write(&script, QUICK).unwrap();
+        game.update(cx, |client, _, cx| {
+            client.retry_script(&AccountId::of("main"), cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
+        })
+        .unwrap();
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        cx.update(|cx| {
+            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
+            start_setup(&saved, &setup, SetupStart::Continue, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_adopting_a_running_tab_joins_the_manual_script_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("manual.ts");
+        std::fs::write(&script, QUICK).unwrap();
+        let setup = setup_for_main(1, &script);
+        let tab = game
+            .update(cx, |client, window, cx| {
+                let tab = cx.new(|cx| RuffleView::detached(window, cx));
+                client.hold(tab.clone(), window, cx);
+                tab
+            })
+            .unwrap();
+        cx.update(|cx| {
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 1));
+            tab.update(cx, |tab, cx| {
+                tab.automation
+                    .update_scripts(|scripts| scripts.safe_start_stop = false);
+                tab.start_script(with_no_inputs(script), cx);
+                tab.signed_in(online_as("main"), cx);
+            });
+        });
+        assert!(!waits_for_a_launch(game, &tab, cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        cx.read(|cx| {
+            assert!(tab.read(cx).script.entries().is_empty());
+            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_queued_instead_of_joining_another_characters_run_keeps_saved_inputs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        let setup = setup_for_main(1, &script);
+        let tab = held_tab(game, "alt", online_as("alt"), cx);
+        tab.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs(script.clone()), cx);
+            tab.signed_in(Status::Offline, cx);
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        cx.update(|cx| {
+            tab.update(cx, |tab, cx| {
+                tab.bind_script("main", cx);
+                tab.adopt(&account("main"), Queue::default(), cx);
+            });
+            script_inputs::save(&script, kills(5), cx);
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].values, Some(kills(5)));
+            let main = AccountId::of("main");
+            assert!(game.read(cx).unwrap().waiting(&main).is_some());
+            ruffle_view::stop_saved_setup(&setup, cx);
+            assert!(tab.read(cx).script.entries().is_empty());
+            assert!(game.read(cx).unwrap().waiting(&main).is_none());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_joining_a_manual_run_observes_completion_without_offering_stop(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("manual.ts");
+        std::fs::write(&script, QUICK).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let setup = setup_for_main(1, &script);
+        cx.update(|cx| {
+            tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+            assert!(tab.read(cx).script.status().can_stop);
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        cx.read(|cx| {
+            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_restarting_with_a_manual_copy_ahead_leaves_only_the_manual_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("quick.ts");
+        std::fs::write(&script, QUICK).unwrap();
+        let tab = held_tab(game, "main", Status::LoggedOut, cx);
+        let setup = setup_for_main(1, &script);
+        cx.update(|cx| {
+            for restart in [SetupStart::Fresh, SetupStart::Continue] {
+                start_setup(&saved, &setup, SetupStart::Fresh, cx);
+                let original = tab.read(cx).script.entries()[0].id;
+                tab.update(cx, |tab, cx| {
+                    tab.edit_queue(cx, |queue| {
+                        let manual = queue.add(script.clone(), Values::new());
+                        queue.move_entry(manual, original);
+                    });
+                });
+                let manual = tab.read(cx).script.entries()[0].id;
+                assert_ne!(manual, original);
+                start_setup(&saved, &setup, restart, cx);
+                ruffle_view::stop_saved_setup(&setup, cx);
+                let entries = tab.read(cx).script.entries();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id, manual);
+                tab.update(cx, |tab, cx| tab.edit_queue(cx, |queue| queue.clear()));
+            }
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_starting_over_and_leaving_a_conflict_withdraws_the_old_queue_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupConflicts, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let first = folder.join("forever.ts");
+        let second = folder.join("quick.ts");
+        std::fs::write(&first, FOREVER).unwrap();
+        std::fs::write(&second, QUICK).unwrap();
+        let tab = held_tab(game, "main", Status::LoggedOut, cx);
+        let running = setup_for_main(1, &first);
+        let [queued, shared] = [2, 3].map(|n| setup_for_main(n, &second));
+        cx.update(|cx| {
+            start_setup(&saved, &running, SetupStart::Fresh, cx);
+            start_setup(&saved, &queued, SetupStart::Fresh, cx);
+            start_setup(&saved, &shared, SetupStart::Fresh, cx);
+            tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+            assert_eq!(ruffle_view::setup_at_work(&running, cx), (1, 0));
+            for (setup, left) in [(&queued, 2), (&shared, 1)] {
+                assert_eq!(ruffle_view::setup_at_work(setup, cx), (0, 1));
+                let started = ruffle_view::start_saved_setup(
+                    setup,
+                    &saved,
+                    SetupStart::Fresh,
+                    SetupConflicts::Leave,
+                    client::Attention::Background,
+                    cx,
+                );
+                assert!(started.is_ok());
+                assert_eq!(ruffle_view::setup_at_work(setup, cx), (0, 0));
+                assert_eq!(ruffle_view::setup_at_work(&running, cx), (1, 0));
+                assert_eq!(tab.read(cx).script.entries().len(), left);
+            }
+            ruffle_view::stop_saved_setup(&running, cx);
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_stopping_after_disconnect_does_not_keep_the_login_alive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("forever.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let setup = setup_for_main(1, &script);
+        cx.update(|cx| {
+            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            tab.update(cx, |tab, cx| tab.signed_in(Status::LoggedOut, cx));
+            start_setup(&saved, &setup, SetupStart::Continue, cx);
+            let waiting = |cx: &mut App| {
+                game.update(cx, |client, _, _| {
+                    client.waiting(&AccountId::of("main")).is_some()
+                })
+                .unwrap()
+            };
+            assert!(waiting(cx));
+            ruffle_view::stop_saved_setup(&setup, cx);
+            assert!(!waiting(cx));
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_shared_script_finishes_only_for_the_setup_that_kept_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{self, SetupStart};
+
+        let (game, folder) = live_client(cx).await;
+        let saved = main_accounts(&folder);
+        let script = folder.join("quick.ts");
+        std::fs::write(&script, QUICK).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let [first, second] = [1, 2].map(|n| setup_for_main(n, &script));
+        cx.update(|cx| {
+            start_setup(&saved, &first, SetupStart::Fresh, cx);
+            start_setup(&saved, &second, SetupStart::Fresh, cx);
+            assert_eq!(ruffle_view::setup_at_work(&first, cx), (1, 0));
+            assert_eq!(ruffle_view::setup_at_work(&second, cx), (1, 0));
+            ruffle_view::stop_saved_setup(&first, cx);
+            assert_eq!(ruffle_view::setup_at_work(&first, cx), (0, 0));
+            assert_eq!(ruffle_view::setup_at_work(&second, cx), (1, 0));
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        assert_eq!(tab.read_with(cx, |tab, _| tab.script.entries().len()), 1);
+        game.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(ruffle_view::setup_done(&first, cx).is_empty());
+            assert!(ruffle_view::setup_done(&second, cx).contains(&AccountId::of("main")));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[gpui::test]
     async fn the_dashboards_stop_cancels_the_launch_the_managers_stop_cancels(
         cx: &mut gpui::TestAppContext,
@@ -2224,6 +2612,7 @@ export default function* () { yield* Player.getMap(); }"#,
         game.update(cx, |client, window, cx| {
             for name in ["main", "alt"] {
                 let asked = Asked {
+                    claim: None,
                     script: farm.clone(),
                     values: Values::default(),
                     replace: true,
@@ -2294,6 +2683,7 @@ export default function* () { yield* Player.getMap(); }"#,
             let tab = held_tab(game, name, Status::Offline, cx);
             game.update(cx, |client, window, cx| {
                 let asked = Asked {
+                    claim: None,
                     script: hunt.clone(),
                     values: Values::default(),
                     replace: false,

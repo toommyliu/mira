@@ -520,6 +520,7 @@ struct SetupOrder {
     name: String,
     mode: Option<setups::Mode>,
     conflicts: Option<setups::Conflicts>,
+    revision: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -543,9 +544,9 @@ async fn setup(
         Ok(wanted) => wanted,
         Err(refused) => return status(refused),
     };
-    let order = match (start, wanted.mode, wanted.conflicts) {
-        (true, Some(mode), conflicts) => setups::Order::Start { mode, conflicts },
-        (false, None, None) => setups::Order::Stop,
+    let order = match (start, wanted.mode, wanted.conflicts, wanted.revision) {
+        (true, Some(mode), conflicts, None) => setups::Order::Start { mode, conflicts },
+        (false, None, None, Some(revision)) => setups::Order::Stop { revision },
         _ => return status(StatusCode::BAD_REQUEST),
     };
     let command = setups::Command {
@@ -559,6 +560,7 @@ async fn setup(
         Some(Ok(())) => status(StatusCode::ACCEPTED),
         Some(Err(setups::Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
         Some(Err(setups::Refusal::Gone)) => status(StatusCode::NOT_FOUND),
+        Some(Err(setups::Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
         Some(Err(setups::Refusal::NoScript)) => problem(StatusCode::CONFLICT, "script"),
         Some(Err(setups::Refusal::PlayersFailed)) => problem(StatusCode::CONFLICT, "players"),
         Some(Err(setups::Refusal::Conflicts(names))) => json(
