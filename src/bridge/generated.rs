@@ -98,13 +98,13 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getMp",
     "player.getPad",
     "player.getPosition",
+    "player.getReadiness",
     "player.getState",
     "player.getUserId",
     "player.goToPlayer",
     "player.hasActiveBoost",
     "player.hasAvatar",
     "player.isAfk",
-    "player.isLoaded",
     "player.isMember",
     "player.joinMap",
     "player.jump",
@@ -223,7 +223,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getMonsters",
     "world.isActionAvailable",
     "world.isCellReady",
-    "world.isLoaded",
     "world.isMonsterAvailable",
     "world.loadSwf",
     "world.reload",
@@ -1001,6 +1000,12 @@ pub(crate) mod player {
         Ok(decode("player.getPosition", reply)?)
     }
 
+    pub(crate) fn get_readiness(loader: &impl Loader) -> Result<i32, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getReadiness", call_args)?;
+        Ok(decode("player.getReadiness", reply)?)
+    }
+
     pub(crate) fn get_state(loader: &impl Loader) -> Result<i32, CallError> {
         let call_args = vec![];
         let reply = loader.call("player.getState", call_args)?;
@@ -1038,12 +1043,6 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.isAfk", call_args)?;
         Ok(decode("player.isAfk", reply)?)
-    }
-
-    pub(crate) fn is_loaded(loader: &impl Loader) -> Result<bool, CallError> {
-        let call_args = vec![];
-        let reply = loader.call("player.isLoaded", call_args)?;
-        Ok(decode("player.isLoaded", reply)?)
     }
 
     pub(crate) fn is_member(loader: &impl Loader) -> Result<bool, CallError> {
@@ -2028,12 +2027,6 @@ pub(crate) mod world {
         ];
         let reply = loader.call("world.isCellReady", call_args)?;
         Ok(decode("world.isCellReady", reply)?)
-    }
-
-    pub(crate) fn is_loaded(loader: &impl Loader) -> Result<bool, CallError> {
-        let call_args = vec![];
-        let reply = loader.call("world.isLoaded", call_args)?;
-        Ok(decode("world.isLoaded", reply)?)
     }
 
     pub(crate) fn is_monster_available(

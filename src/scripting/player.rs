@@ -235,7 +235,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, readiness};
     use crate::roster::{Place, Roster};
 
     async fn ask(loader: &FakeLoader, request: Request) -> Reply {
@@ -292,9 +292,8 @@ mod tests {
                 landed.borrow_mut().push(args[0].clone());
             }
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" => Value::Bool(true),
                 "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
                     Value::String(r#""Twilly""#.into())
                 }
@@ -401,6 +400,7 @@ mod tests {
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
+            "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [
@@ -455,8 +455,8 @@ mod tests {
         for (avatar_loaded, expected) in [(false, false), (true, true)] {
             let loader = FakeLoader::new(move |callback, _| {
                 Ok(match callback {
-                    "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => Value::Bool(true),
-                    "player.isLoaded" => Value::Bool(avatar_loaded),
+                    "player.hasAvatar" => Value::Bool(true),
+                    "player.getReadiness" => readiness(true, true, avatar_loaded),
                     other => panic!("unexpected call {other}"),
                 })
             });
@@ -470,9 +470,8 @@ mod tests {
         let asked = boosts.clone();
         let loader = FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" => Value::Bool(true),
                 "flash.isNull" => Value::Bool(false),
                 "player.getState" => Value::Number(2.0),
                 "player.getAcs" => Value::Number(1250.0),
@@ -536,9 +535,8 @@ mod tests {
         let mut steps = 0;
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" => Value::Bool(true),
                 "flash.isNull" => Value::Bool(false),
                 "player.getHp" => Value::Number(500.0),
                 "player.walkTo" => {
@@ -590,9 +588,8 @@ mod tests {
         let loader = FakeLoader::new(move |callback, _| {
             let mut rest = seen.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" => Value::Bool(true),
                 "world.isActionAvailable" => {
                     rest.allowed_after = rest.allowed_after.saturating_sub(1);
                     Value::Bool(rest.allowed_after == 0)
@@ -679,12 +676,10 @@ mod tests {
                 *id
             };
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "player.hasAvatar"
-                | "world.isLoaded"
-                | "world.isActionAvailable"
-                | "player.isLoaded"
-                | "bank.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" | "world.isActionAvailable" | "bank.isLoaded" => {
+                    Value::Bool(true)
+                }
                 "outfits.get" => outfit.clone(),
                 "outfits.equip" => {
                     wardrobe.sent.push(("equip", args.to_vec()));
@@ -831,11 +826,8 @@ mod tests {
         let mut sent = false;
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "player.hasAvatar"
-                | "world.isLoaded"
-                | "world.isActionAvailable"
-                | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" | "world.isActionAvailable" => Value::Bool(true),
                 "outfits.wear" => {
                     assert_eq!(args[0], Value::String("Test".into()));
                     sent = true;

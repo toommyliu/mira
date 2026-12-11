@@ -115,7 +115,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{CallError, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     struct Game {
@@ -141,7 +141,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut game = seen.borrow_mut();
             match callback {
-                "auth.isLoggedIn" | "world.isLoaded" => Ok(Value::Bool(game.in_game)),
+                "player.getReadiness" => Ok(readiness(game.in_game, game.in_game, game.in_game)),
                 "flash.sendClientPacket" => Ok(Value::Null),
                 "flash.callGameFunction" if game.broken => Err(CallError::Stopped),
                 "flash.callGameFunction" => {

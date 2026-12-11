@@ -119,13 +119,13 @@ package mira.generated
       external.externalize("player.getMp", Player.getMp);
       external.externalize("player.getPad", Player.getPad);
       external.externalize("player.getPosition", Player.getPosition);
+      external.externalize("player.getReadiness", Player.getReadiness);
       external.externalize("player.getState", Player.getState);
       external.externalize("player.getUserId", Player.getUserId);
       external.externalize("player.goToPlayer", Player.goToPlayer);
       external.externalize("player.hasActiveBoost", Player.hasActiveBoost);
       external.externalize("player.hasAvatar", Player.hasAvatar);
       external.externalize("player.isAfk", Player.isAfk);
-      external.externalize("player.isLoaded", Player.isLoaded);
       external.externalize("player.isMember", Player.isMember);
       external.externalize("player.joinMap", Player.joinMap);
       external.externalize("player.jump", Player.jump);
@@ -244,7 +244,6 @@ package mira.generated
       external.externalize("world.getMonsters", World.getMonsters);
       external.externalize("world.isActionAvailable", World.isActionAvailable);
       external.externalize("world.isCellReady", World.isCellReady);
-      external.externalize("world.isLoaded", World.isLoaded);
       external.externalize("world.isMonsterAvailable", World.isMonsterAvailable);
       external.externalize("world.loadSwf", World.loadSwf);
       external.externalize("world.reload", World.reload);

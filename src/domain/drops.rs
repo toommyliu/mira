@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     fn packet(data: serde_json::Value) -> Event {
@@ -114,7 +114,7 @@ mod tests {
                 })
             };
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "drops.accept" => match find() {
                     Some((id, _)) => {
                         for reply in replies.borrow_mut().drain(..) {

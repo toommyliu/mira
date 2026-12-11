@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    POLL, State, WarningLine, arrive, bank, combat,
+    POLL, Readiness, State, WarningLine, arrive, bank, combat,
     inventory::{self, ItemQuery, Row},
     players, poll, wait_for_action, wait_until_ready, world,
 };
@@ -195,7 +195,7 @@ pub(crate) async fn join(
                 let Some(here) = bridge::player::get_cell(loader)? else {
                     return Ok(false);
                 };
-                arrive(loader, JUMP_TIMEOUT, || {
+                arrive(loader, JUMP_TIMEOUT, |_| {
                     Ok(bridge::world::is_cell_ready(loader, &here, None)?.then_some(true))
                 })
                 .await
@@ -221,8 +221,8 @@ pub(crate) async fn join(
         return Ok(false);
     }
     let mut known = None;
-    let landed = arrive(loader, deadline - Instant::now(), || {
-        let loaded = bridge::world::is_loaded(loader)?
+    let landed = arrive(loader, deadline - Instant::now(), |readiness| {
+        let loaded = readiness >= Readiness::InWorld
             && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
         if !loaded {
             return Ok(None);
@@ -234,9 +234,10 @@ pub(crate) async fn join(
         let Some(here) = bridge::player::get_cell(loader)? else {
             return Ok(None);
         };
-        Ok((bridge::world::is_cell_ready(loader, &here, None)?
-            && bridge::player::is_loaded(loader)?)
-        .then_some(true))
+        Ok(
+            (readiness == Readiness::Ready && bridge::world::is_cell_ready(loader, &here, None)?)
+                .then_some(true),
+        )
     })
     .await?;
     if !landed || bridge::player::get_cell(loader)? == known {
@@ -309,8 +310,8 @@ pub(crate) async fn go_to(
     if !moved {
         return Ok(Arrival::Missed);
     }
-    let landed = arrive(loader, deadline - Instant::now(), || {
-        if !bridge::world::is_loaded(loader)? || !bridge::player::is_loaded(loader)? {
+    let landed = arrive(loader, deadline - Instant::now(), |readiness| {
+        if readiness != Readiness::Ready {
             return Ok(None);
         }
         let (Some(_), Some(cell)) = (
@@ -423,7 +424,7 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
 
 async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, CallError> {
     bridge::player::jump(loader, cell, Some(pad))?;
-    let arrived = arrive(loader, JUMP_TIMEOUT, || {
+    let arrived = arrive(loader, JUMP_TIMEOUT, |_| {
         Ok(bridge::world::is_cell_ready(loader, cell, Some(pad))?.then_some(true))
     })
     .await?;
@@ -594,7 +595,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Event, Events, Value};
-    use crate::domain::testing::{FakeLoader, debug_logs};
+    use crate::domain::testing::{FakeLoader, debug_logs, readiness};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));
@@ -677,10 +678,15 @@ mod tests {
             let mut place = state.borrow_mut();
             Ok(match callback {
                 "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(place.logged_in),
-                "world.isLoaded" => {
-                    let loaded = place.loading == 0;
+                "player.getReadiness" if !place.logged_in => readiness(false, false, false),
+                "player.getReadiness" => {
+                    let world_loaded = place.loading == 0;
                     place.loading = place.loading.saturating_sub(1);
-                    Value::Bool(place.logged_in && loaded)
+                    let avatar_loaded = world_loaded && place.art == 0;
+                    if world_loaded {
+                        place.art = place.art.saturating_sub(1);
+                    }
+                    readiness(true, world_loaded, avatar_loaded)
                 }
                 "player.getMap" => Value::String(place.map.clone()),
                 "flash.getGameObject" if args == ["world.strAreaName".into()] => {
@@ -702,11 +708,6 @@ mod tests {
                         .map(|pad| Value::String(pad.into()))
                         .collect(),
                 ),
-                "player.isLoaded" => {
-                    let loaded = place.loading == 0 && place.art == 0;
-                    place.art = place.art.saturating_sub(1);
-                    Value::Bool(loaded)
-                }
                 "world.isActionAvailable" if args == [Value::String("tfer".into())] => {
                     let available = place.transfer_lock == 0;
                     place.transfer_lock = place.transfer_lock.saturating_sub(1);
@@ -1228,9 +1229,8 @@ mod tests {
     async fn a_failed_diagnostic_never_changes_a_failed_jumps_result() {
         let _debug = debug_logs();
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
-                Ok(Value::Bool(true))
-            }
+            "player.getReadiness" => Ok(readiness(true, true, true)),
+            "player.hasAvatar" => Ok(Value::Bool(true)),
             "world.getCells" => Ok(Value::List(vec![Value::String("r2".into())])),
             "player.jump" => Ok(Value::Undefined),
             "world.isCellReady" => Ok(Value::Bool(false)),

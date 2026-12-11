@@ -3,7 +3,7 @@ use std::{cmp::Reverse, time::Duration};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    State, arrive,
+    Readiness, State, arrive,
     auras::{self, Aura},
     events::{GameEvent, Kind, Myself},
     ready, wait_for_action, wait_until_ready,
@@ -241,11 +241,15 @@ pub(super) fn left_cell(loader: &impl Loader, event: Event, here: &str) -> bool 
     }
 }
 
-fn shows(loader: &impl Loader, at: Option<(&str, &str)>) -> Result<bool, CallError> {
+fn shows(
+    loader: &impl Loader,
+    readiness: Readiness,
+    at: Option<(&str, &str)>,
+) -> Result<bool, CallError> {
     let flag = |path| {
         Ok::<_, CallError>(bridge::flash::get_game_object(loader, path)?.as_deref() == Some("true"))
     };
-    if !ready(loader)? || !flag("world.mapEntered")? || flag("world.map.isPlaying")? {
+    if readiness != Readiness::Ready || !flag("world.mapEntered")? || flag("world.map.isPlaying")? {
         return Ok(false);
     }
     let here = bridge::player::get_cell(loader)?.unwrap_or_default();
@@ -267,7 +271,10 @@ async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Locatio
         Settle::Anywhere => (None, LOAD_TIMEOUT),
         Settle::At { cell, pad } => (Some((cell.as_str(), pad.as_str())), MOVE_TIMEOUT),
     };
-    arrive(loader, within, || Ok(shows(loader, at)?.then_some(true))).await?;
+    arrive(loader, within, |readiness| {
+        Ok(shows(loader, readiness, at)?.then_some(true))
+    })
+    .await?;
     location(loader)
 }
 
@@ -475,7 +482,10 @@ pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, Ca
         return Ok(false);
     }
     bridge::world::load_swf(loader, swf)?;
-    let loaded = arrive(loader, LOAD_TIMEOUT, || Ok(ready(loader)?.then_some(true))).await?;
+    let loaded = arrive(loader, LOAD_TIMEOUT, |readiness| {
+        Ok((readiness == Readiness::Ready).then_some(true))
+    })
+    .await?;
     if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(swf, loaded, state = %cell_state(loader), "loadSwf finished waiting");
     }
@@ -491,14 +501,12 @@ pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, CallError> {
 }
 
 async fn map_loaded(loader: &impl Loader) -> Result<bool, CallError> {
-    arrive(loader, LOAD_TIMEOUT, || {
-        if !bridge::world::is_loaded(loader)? {
+    arrive(loader, LOAD_TIMEOUT, |readiness| {
+        if readiness != Readiness::Ready {
             return Ok(None);
         }
         let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-        Ok((bridge::world::is_cell_ready(loader, &cell, None)?
-            && bridge::player::is_loaded(loader)?)
-        .then_some(true))
+        Ok(bridge::world::is_cell_ready(loader, &cell, None)?.then_some(true))
     })
     .await
 }
@@ -727,7 +735,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Event, Events},
-        domain::testing::{FakeLoader, debug_logs},
+        domain::testing::{FakeLoader, debug_logs, readiness},
     };
 
     const LAIR: [(f64, &str, &str, f64, bool); 4] = [
@@ -789,11 +797,10 @@ mod tests {
             let mut scene = state.borrow_mut();
             Ok(match callback {
                 "auth.isLoggedIn" => Value::Bool(true),
-                "player.isLoaded" => Value::Bool(scene.loading == 0),
-                "world.isLoaded" => {
+                "player.getReadiness" => {
                     let loaded = scene.loading == 0;
                     scene.loading = scene.loading.saturating_sub(1);
-                    Value::Bool(loaded)
+                    readiness(true, loaded, loaded)
                 }
                 "world.isCellReady" => Value::Bool(scene.loading == 0 && scene.old_cell_survives),
                 "player.getCell" => Value::String(scene.cell.into()),
@@ -993,7 +1000,7 @@ mod tests {
             };
             let json = |text: String| Value::String(json!(text).to_string());
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "world.isCellReady" => Value::Bool(false),
                 "flash.getGameObjectS" => json("player1".into()),
                 "flash.getGameObject" => match &args[0] {
@@ -1244,7 +1251,7 @@ mod tests {
         let state = loaded.clone();
         let loader = FakeLoader::new(move |callback, _| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(true)),
-            "world.isLoaded" | "player.isLoaded" => Ok(Value::Bool(state.get())),
+            "player.getReadiness" => Ok(readiness(true, state.get(), state.get())),
             "world.loadSwf" => {
                 state.set(false);
                 Ok(Value::Undefined)
