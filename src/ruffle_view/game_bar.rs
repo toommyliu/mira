@@ -56,7 +56,6 @@ actions!(
 );
 
 const LAST_SERVER: &str = "Last server";
-const MAX_NUMBER: u32 = 999;
 const MAX_TEXT: usize = 32;
 const VISIBLE_CELLS: f32 = 10.5;
 const SPOT_MARK: Pixels = px(12.0);
@@ -106,9 +105,13 @@ impl Setting {
 
     fn range(self) -> Option<(u32, u32)> {
         match self {
+            Setting::Delay => Some(auto_relogin::Settings::DELAY_SECONDS),
+            Setting::Retries => Some(auto_relogin::Settings::RETRIES),
+            Setting::Backoff => Some(auto_relogin::Settings::BACKOFF_SECONDS),
+            Setting::BackoffCap => Some(auto_relogin::Settings::BACKOFF_CAP_SECONDS),
+            Setting::WalkSpeed => Some(GameSettings::WALK_SPEEDS),
             Setting::FrameRate => Some(FrameRate::RANGE),
             Setting::CustomName | Setting::CustomGuild => None,
-            _ => Some((0, MAX_NUMBER)),
         }
     }
 
@@ -1982,6 +1985,62 @@ mod tests {
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         assert!(focused(Setting::CustomName, cx));
+    }
+
+    fn stored(setting: Setting, value: u32) -> String {
+        let automation = Automation::default();
+        match setting {
+            Setting::Delay => {
+                automation.update_auto_relogin(|settings| settings.delay_seconds = value);
+            }
+            Setting::Retries => {
+                automation.update_auto_relogin(|settings| settings.retries = value);
+            }
+            Setting::Backoff => {
+                automation.update_auto_relogin(|settings| settings.backoff_seconds = value);
+            }
+            Setting::BackoffCap => {
+                let (backoff, _) = Setting::Backoff.range().unwrap();
+                automation.update_auto_relogin(|settings| {
+                    settings.backoff_seconds = backoff;
+                    settings.backoff_cap_seconds = value;
+                });
+            }
+            Setting::WalkSpeed => {
+                automation.update_game_settings(|settings| settings.walk_speed = value);
+            }
+            Setting::FrameRate => {
+                automation.set_frame_rate(value);
+            }
+            Setting::CustomName | Setting::CustomGuild => unreachable!("{setting:?} is text"),
+        }
+        setting.value(&automation)
+    }
+
+    #[test]
+    fn every_number_the_panel_allows_is_kept_and_no_other() {
+        for setting in Setting::ALL {
+            let Some((min, max)) = setting.range() else {
+                continue;
+            };
+            for value in [min, max] {
+                assert_eq!(
+                    stored(setting, value),
+                    value.to_string(),
+                    "{setting:?} keeps {value}"
+                );
+            }
+            for value in [min.checked_sub(1), max.checked_add(1)]
+                .into_iter()
+                .flatten()
+            {
+                assert_ne!(
+                    stored(setting, value),
+                    value.to_string(),
+                    "{setting:?} changes {value}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

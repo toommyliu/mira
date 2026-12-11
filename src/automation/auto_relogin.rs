@@ -42,24 +42,29 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(crate) const MAX_DELAY_SECONDS: u32 = 300;
-    pub(crate) const MAX_RETRIES: u32 = 10;
-    pub(crate) const MAX_BACKOFF_SECONDS: u32 = 600;
+    pub(crate) const DELAY_SECONDS: (u32, u32) = (0, 300);
+    pub(crate) const RETRIES: (u32, u32) = (0, 10);
+    pub(crate) const BACKOFF_SECONDS: (u32, u32) = (1, 600);
+    pub(crate) const BACKOFF_CAP_SECONDS: (u32, u32) = Self::BACKOFF_SECONDS;
 
     pub(crate) fn normalized(self) -> Self {
-        let backoff_seconds = self.backoff_seconds.clamp(1, Self::MAX_BACKOFF_SECONDS);
+        let backoff_seconds = self
+            .backoff_seconds
+            .clamp(Self::BACKOFF_SECONDS.0, Self::BACKOFF_SECONDS.1);
         Self {
             enabled: self.enabled,
             server: self
                 .server
                 .map(|server| server.trim().to_owned())
                 .filter(|server| !server.is_empty()),
-            delay_seconds: self.delay_seconds.min(Self::MAX_DELAY_SECONDS),
-            retries: self.retries.min(Self::MAX_RETRIES),
+            delay_seconds: self
+                .delay_seconds
+                .clamp(Self::DELAY_SECONDS.0, Self::DELAY_SECONDS.1),
+            retries: self.retries.clamp(Self::RETRIES.0, Self::RETRIES.1),
             backoff_seconds,
             backoff_cap_seconds: self
                 .backoff_cap_seconds
-                .clamp(backoff_seconds, Self::MAX_BACKOFF_SECONDS),
+                .clamp(backoff_seconds, Self::BACKOFF_CAP_SECONDS.1),
         }
     }
 }
@@ -800,8 +805,8 @@ pub(super) mod tests {
             Settings {
                 enabled: true,
                 server: None,
-                delay_seconds: Settings::MAX_DELAY_SECONDS,
-                retries: Settings::MAX_RETRIES,
+                delay_seconds: Settings::DELAY_SECONDS.1,
+                retries: Settings::RETRIES.1,
                 backoff_seconds: 1,
                 backoff_cap_seconds: 1,
             }
