@@ -17,12 +17,13 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
+use self::run::{Filter, Starting, Stoppable, plan, setup_work, stoppable};
+pub(super) use self::run::{Reach, reach};
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Reach, Starting, Stoppable, plan, reach, setup_work, stoppable};
 use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Unready, Updated,
-    account_card::Presence,
+    account_card::{Presence, Waits},
     client::{self, Attention, Home, Layout},
     clock, script_names,
 };
@@ -639,14 +640,16 @@ fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presen
     Presence::Closed(clients.iter().find_map(|client| client.ended(account)))
 }
 
-fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
+pub(super) fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
     if client.waiting(account).is_some() {
-        return Presence::Waiting {
-            script: client
-                .waiting_script(account)
-                .map(|script| ScriptState::queued(&script, cx)),
-            open: client.summary(account, cx),
-        };
+        return Presence::Waiting(match client.summary(account, cx) {
+            Some(open) => Waits::ToLogIn(open),
+            None => Waits::ToOpen(
+                client
+                    .waiting_script(account)
+                    .map(|script| ScriptState::queued(&script, cx)),
+            ),
+        });
     }
     if let Some(summary) = client.summary(account, cx) {
         return Presence::Open(summary);

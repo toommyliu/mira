@@ -3082,6 +3082,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{
+            account_card::{self, Job},
+            manager::{self, Reach, reach},
+        };
+
+        let (client, cx, folder) = launching("waiting-readers", cx);
+        let (main, alt) = (account("main"), account("alt"));
+        let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+        let tab = signed_out_tab(&client, &alt, cx);
+
+        run(&client, &main, &hunt, false, cx);
+        run(&client, &alt, &hunt, false, cx);
+
+        let read = |account: &Account, cx: &mut gpui::VisualTestContext| {
+            client.read_with(cx, |client, cx| {
+                let presence = manager::presence(client, &account.id(), cx);
+                let card = account_card::card(&main, &presence, false, Instant::now());
+                let line = match &card.job {
+                    Job::Line(line) => line.text.to_string(),
+                    Job::Loading(_) => String::new(),
+                };
+                (
+                    (card.status, card.state.to_string(), line, card.actions),
+                    presence.queued().map(Path::to_path_buf),
+                    presence.busy_with().map(Path::to_path_buf),
+                    reach(&presence, &hunt) == Reach::Start,
+                    reach(&presence, &farm) == Reach::Start,
+                )
+            })
+        };
+        let in_a_launch = read(&main, cx);
+        assert_eq!(in_a_launch.1, Some(hunt.clone()));
+        assert_eq!(in_a_launch.0.2, "hunt.ts");
+        assert_eq!(read(&alt, cx), in_a_launch);
+
+        let (dashboard, sidebar) = tab.read_with(cx, |tab, cx| {
+            (crate::remote::sent(tab, cx), tab.glance(Instant::now(), cx))
+        });
+        assert_eq!(dashboard["script"]["name"], "hunt.ts");
+        assert_eq!(dashboard["script"]["phase"], "queued");
+        assert_eq!(sidebar.queued, 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
         cx: &mut gpui::TestAppContext,
     ) {

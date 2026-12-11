@@ -18,7 +18,7 @@ use crate::{
     ruffle_view::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
-        account_card::Presence,
+        account_card::{Presence, Waits},
         client::{self, Attention, Home},
     },
     setups::SetupId,
@@ -167,10 +167,7 @@ fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<
                 (id("alt3"), signing_in(Login::Loading(Some(46)))),
                 (
                     id("accountwithalongname"),
-                    Presence::Waiting {
-                        script: Some(waiting("daily.ts")),
-                        open: None,
-                    },
+                    Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
                 ),
                 (
                     id("alt4"),
@@ -715,10 +712,7 @@ fn snapshot_every_card_state() {
         ),
         (
             "queued-to-log-in",
-            Presence::Waiting {
-                script: Some(waiting("daily.ts")),
-                open: None,
-            },
+            Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
         ),
         ("loading", signing_in(Login::Loading(Some(46)))),
         (
@@ -2607,10 +2601,7 @@ fn snapshot_stress() {
         (
             "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
             "wide",
-            Presence::Waiting {
-                script: Some(waiting(long_script)),
-                open: None,
-            },
+            Presence::Waiting(Waits::ToOpen(Some(waiting(long_script)))),
         ),
         (
             "needs a server",
