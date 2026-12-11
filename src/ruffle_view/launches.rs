@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     collections::VecDeque,
+    mem,
     path::Path,
     rc::Rc,
     time::{Duration, Instant},
@@ -63,6 +64,14 @@ impl Launches {
             launch.attention = Attention::Front;
         }
         &mut launch.asked
+    }
+
+    pub(super) fn unload(&mut self, account: &AccountId) -> Queue {
+        let launch = self
+            .waiting
+            .iter_mut()
+            .find(|launch| &launch.account == account);
+        launch.map_or_else(Queue::default, |launch| mem::take(&mut launch.asked))
     }
 
     pub(super) fn remove(&mut self, account: &AccountId) -> bool {

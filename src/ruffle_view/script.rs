@@ -803,7 +803,7 @@ export default function* () {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.automation.update_scripts(|scripts| {
                 scripts.safe_start_stop = false;
@@ -1584,7 +1584,7 @@ export default function* () {
         });
         let tab = tab.unwrap();
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account(name), cx);
+            tab.adopt(&account(name), Queue::default(), cx);
             tab.signed_in(status, cx);
             tab.automation.update_scripts(|scripts| {
                 scripts.safe_start_stop = false;

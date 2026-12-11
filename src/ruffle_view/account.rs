@@ -144,8 +144,9 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn adopt(&mut self, account: &Account, cx: &mut Context<Self>) {
+    pub(super) fn adopt(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
         self.link(account);
+        self.signing_in(account.id(), asked, cx);
         self.changed(cx);
     }
 
@@ -458,7 +459,7 @@ mod tests {
     ) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
@@ -477,7 +478,7 @@ mod tests {
     ) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
@@ -493,7 +494,7 @@ mod tests {
     fn a_queued_script_does_not_start_for_another_character(cx: &mut TestAppContext) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.signed_in(Status::Offline, cx);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);

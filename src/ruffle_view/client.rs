@@ -1252,7 +1252,11 @@ impl Client {
         let Some(account) = accounts.get(&id) else {
             return;
         };
-        view.update(cx, |view, cx| view.adopt(account, cx));
+        let asked = self.launches.unload(&id);
+        view.update(cx, |view, cx| view.adopt(account, asked, cx));
+        if !self.needs_login(&id, cx) {
+            self.cancel_launch(&id, cx);
+        }
         cx.default_global::<Unopened>().0.remove(&id);
     }
 
@@ -1413,14 +1417,9 @@ impl Client {
             return;
         };
         match session {
-            Some(index) => {
-                self.sessions[index].view.update(cx, |view, cx| {
-                    view.sign_in_again(&account, cx);
-                    if asked.next().is_some() {
-                        view.edit_queue(cx, |queue| queue.take(asked));
-                    }
-                });
-            }
+            Some(index) => self.sessions[index]
+                .view
+                .update(cx, |view, cx| view.sign_in_again(&account, cx)),
             None => {
                 if let Err(error) = self.open_account(&account, asked, attention, window, cx) {
                     self.could_not_launch(id, format!("{error:#}"), cx);
@@ -3019,7 +3018,7 @@ mod tests {
 
         let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
         tab.update(cx, |tab, cx| {
-            tab.adopt(account, cx);
+            tab.adopt(account, Queue::default(), cx);
             tab.signed_in(Status::Offline, cx);
         });
         cx.update(|_, cx| {
@@ -3154,6 +3153,158 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    fn opened_by_hand(
+        client: &Entity<Client>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<RuffleView> {
+        cx.update(|window, cx| {
+            let tab = cx.new(|cx| RuffleView::detached(window, cx));
+            client.update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+            tab
+        })
+    }
+
+    fn online_as(name: &str) -> crate::automation::sign_in::Status {
+        crate::automation::sign_in::Status::Online {
+            server: None,
+            player: crate::domain::player::Identity {
+                name: name.into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            },
+        }
+    }
+
+    fn drops_while_signing_in(
+        tab: &Entity<RuffleView>,
+        name: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(online_as(name), cx);
+            tab.signed_in(crate::automation::sign_in::Status::Offline, cx);
+        });
+    }
+
+    fn places(
+        client: &Entity<Client>,
+        account: &Account,
+        script: &Path,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (bool, usize) {
+        client.read_with(cx, |client, cx| {
+            let id = account.id();
+            let carried = client.waiting_script(&id).as_deref() == Some(script);
+            let listed = client.session_of(&id, cx).map_or(0, |tab| {
+                let entries = client.sessions[tab].view.read(cx).script.entries();
+                entries.iter().filter(|e| e.script == script).count()
+            });
+            (carried, listed)
+        })
+    }
+
+    fn shown_by(
+        client: &Entity<Client>,
+        account: &Account,
+        cx: &mut gpui::VisualTestContext,
+    ) -> [Option<String>; 3] {
+        use super::super::{
+            account_card::{self, Job},
+            manager,
+        };
+
+        client.read_with(cx, |client, cx| {
+            let id = account.id();
+            let presence = manager::presence(client, &id, cx);
+            let card = match account_card::card(account, &presence, false, Instant::now()).job {
+                Job::Line(line) => Some(line.text.to_string()),
+                Job::Loading(_) => None,
+            };
+            let tab = client.session_of(&id, cx);
+            let tab = tab.map(|tab| client.sessions[tab].view.read(cx));
+            let sidebar = tab.map(|tab| {
+                let glance = tab.glance(Instant::now(), cx);
+                let about = glance.about.map(|about| about.to_string());
+                about.unwrap_or_else(|| format!("{} queued", glance.queued))
+            });
+            let dashboard = tab.and_then(|tab| {
+                let name = &crate::remote::sent(tab, cx)["script"]["name"];
+                name.as_str().map(str::to_owned)
+            });
+            [card, sidebar, dashboard]
+        })
+    }
+
+    #[gpui::test]
+    fn a_tab_that_adopts_an_account_takes_the_scripts_its_launch_carries_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("adopted-entries", cx);
+        let (main, alt) = (account("main"), account("alt"));
+        let hunt = folder.join("hunt.ts");
+        let waits = |account: &Account, cx: &mut gpui::VisualTestContext| {
+            client.read_with(cx, |client, _| client.waiting(&account.id()).is_some())
+        };
+        let hunt_ts = || Some("hunt.ts".to_owned());
+
+        run(&client, &main, &hunt, false, cx);
+        assert_eq!(places(&client, &main, &hunt, cx), (true, 0));
+        assert_eq!(shown_by(&client, &main, cx), [hunt_ts(), None, None]);
+        let tab = opened_by_hand(&client, cx);
+        tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+        assert_eq!(places(&client, &main, &hunt, cx), (false, 1));
+        assert_eq!(
+            shown_by(&client, &main, cx),
+            [hunt_ts(), hunt_ts(), hunt_ts()]
+        );
+        assert!(!waits(&main, cx), "no login is left to wait for");
+
+        run(&client, &alt, &hunt, false, cx);
+        let tab = opened_by_hand(&client, cx);
+        drops_while_signing_in(&tab, "alt", cx);
+        let listed_once = (false, 1);
+        let queued = [hunt_ts(), Some("1 queued".to_owned()), hunt_ts()];
+        assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
+        assert_eq!(shown_by(&client, &alt, cx), queued);
+        assert!(waits(&alt, cx), "the login still waits for its turn");
+        run(&client, &alt, &hunt, false, cx);
+        assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
+        take_turn(&client, cx);
+        assert!(!tab.read_with(cx, |tab, _| tab.signed_out()));
+        assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
+        assert_eq!(shown_by(&client, &alt, cx)[2], hunt_ts());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_script_asked_for_after_a_tab_adopts_an_account_joins_the_ones_its_launch_carried(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("asked-after-adopting", cx);
+        let (main, alt) = (account("main"), account("alt"));
+        let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+        let scripts = |account: &Account, cx: &mut gpui::VisualTestContext| -> Vec<PathBuf> {
+            let listed = listed(&client, account, cx);
+            listed.into_iter().map(|(script, _)| script).collect()
+        };
+
+        run(&client, &main, &hunt, false, cx);
+        let tab = opened_by_hand(&client, cx);
+        tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+        run(&client, &main, &farm, false, cx);
+        assert_eq!(scripts(&main, cx), [hunt.clone(), farm.clone()]);
+
+        run(&client, &alt, &hunt, false, cx);
+        let tab = opened_by_hand(&client, cx);
+        drops_while_signing_in(&tab, "alt", cx);
+        run(&client, &alt, &farm, true, cx);
+        assert_eq!(scripts(&alt, cx), [farm.clone(), hunt.clone()]);
+        take_turn(&client, cx);
+        assert_eq!(scripts(&alt, cx), [farm, hunt]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     fn break_accounts(folder: &Path) {
         std::fs::write(folder.join("accounts.json"), "{").unwrap();
     }
@@ -3277,7 +3428,7 @@ mod tests {
                 class: None,
             };
             tab.update(cx, |tab, cx| {
-                tab.adopt(&main, cx);
+                tab.adopt(&main, Queue::default(), cx);
                 let server = None;
                 tab.signed_in(Status::Online { server, player }, cx);
             });
@@ -3361,7 +3512,7 @@ mod tests {
                 class: None,
             };
             tab.update(cx, |tab, cx| {
-                tab.adopt(&account, cx);
+                tab.adopt(&account, Queue::default(), cx);
                 let server = None;
                 tab.signed_in(Status::Online { server, player }, cx);
                 tab.automation.update_scripts(|scripts| {
