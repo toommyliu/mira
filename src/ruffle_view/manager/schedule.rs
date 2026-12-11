@@ -12,7 +12,10 @@ use mira_ui::{
 };
 
 use super::{Manager, input};
-use crate::schedules::{self, Days, Plan, Planned, RunResult, Trigger};
+use crate::{
+    schedules::{self, Days, Plan, Planned, RunResult, Trigger},
+    setups::SetupId,
+};
 
 const TIME: &str = "Enter a time as HH:MM, like 18:30.";
 const DATE: &str = "Enter a date as YYYY-MM-DD, like 2026-12-24.";
@@ -61,7 +64,7 @@ pub(super) enum Part {
 
 pub(super) struct ScheduleForm {
     pub(super) open: bool,
-    pub(super) setup: String,
+    pub(super) setup: SetupId,
     pub(super) enabled: bool,
     pub(super) kind: Kind,
     pub(super) days: WeekdaySet,
@@ -203,7 +206,7 @@ pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>) -> Vec<CardRow> {
 }
 
 impl Manager {
-    pub(super) fn edit_schedule(&mut self, setup: &str, cx: &mut Context<Self>) {
+    pub(super) fn edit_schedule(&mut self, setup: SetupId, cx: &mut Context<Self>) {
         let plan = schedules::planned(setup, cx).map(|planned| planned.plan);
         let (mut time, mut date, mut after) = (String::new(), String::new(), String::new());
         let mut days = WeekdaySet::ALL;
@@ -262,7 +265,7 @@ impl Manager {
             .map(|input| cx.subscribe(input, Self::schedule_input_event));
         self.schedule = Some(ScheduleForm {
             open: true,
-            setup: setup.to_owned(),
+            setup,
             enabled: plan.is_none_or(|plan| plan.enabled),
             kind,
             days,
@@ -316,7 +319,7 @@ impl Manager {
         match form.plan(schedules::now(cx), cx) {
             Ok(plan) => {
                 form.open = false;
-                schedules::save(&form.setup, plan, cx);
+                schedules::save(form.setup, plan, cx);
             }
             Err((part, message)) => form.error = Some((part, message.into())),
         }
@@ -328,7 +331,7 @@ impl Manager {
             return;
         };
         form.open = false;
-        schedules::forget(&form.setup, cx);
+        schedules::forget(form.setup, cx);
         cx.notify();
     }
 
@@ -450,30 +453,30 @@ impl Manager {
             .child(kind)
             .child(fields)
             .child(grace);
-        let exists = schedules::planned(&form.setup, cx).is_some();
+        let exists = schedules::planned(form.setup, cx).is_some();
+        let name = self
+            .setup_by(form.setup)
+            .map(|setup| setup.name.as_str())
+            .unwrap_or_default();
         let close = cx.listener(|this, _: &(), _, cx| this.close_schedule(cx));
-        Dialog::new(
-            "schedule-form",
-            form.open,
-            format!("Schedule {}", form.setup),
-        )
-        .body(body)
-        .when(exists, |dialog| {
-            dialog.footer_start_slot(
-                Button::new("schedule-remove", "Remove")
-                    .variant(Variant::Ghost)
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_schedule(cx))),
+        Dialog::new("schedule-form", form.open, format!("Schedule {name}"))
+            .body(body)
+            .when(exists, |dialog| {
+                dialog.footer_start_slot(
+                    Button::new("schedule-remove", "Remove")
+                        .variant(Variant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_schedule(cx))),
+                )
+            })
+            .action(
+                Button::new("schedule-cancel", "Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_schedule(cx))),
             )
-        })
-        .action(
-            Button::new("schedule-cancel", "Cancel")
-                .on_click(cx.listener(|this, _, _, cx| this.close_schedule(cx))),
-        )
-        .action(
-            Button::new("schedule-save", "Save")
-                .variant(Variant::Primary)
-                .on_click(cx.listener(|this, _, _, cx| this.save_schedule(cx))),
-        )
-        .on_close(move |window, cx| close(&(), window, cx))
+            .action(
+                Button::new("schedule-save", "Save")
+                    .variant(Variant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_schedule(cx))),
+            )
+            .on_close(move |window, cx| close(&(), window, cx))
     }
 }

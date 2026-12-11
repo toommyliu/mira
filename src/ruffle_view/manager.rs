@@ -1673,14 +1673,13 @@ impl Manager {
             return;
         };
         let name = editing.name.read(cx).text().trim().to_owned();
-        let old = accounts
+        let renamed = accounts
             .setup(editing.setup)
-            .map(|setup| setup.name.clone());
-        if let Some(old) = old.filter(|old| *old != name) {
+            .is_some_and(|setup| setup.name != name);
+        if renamed {
             match accounts.rename_setup(editing.setup, &name) {
                 Ok(()) => {
                     client::rename_setup(editing.setup, &name, cx);
-                    schedules::rename(&old, &name, cx);
                     self.settle(Topic::Edits);
                 }
                 Err(SetupError::Invalid(invalid)) => {
@@ -1797,14 +1796,11 @@ impl Manager {
         let Ok(accounts) = &mut self.accounts else {
             return;
         };
-        let Some(name) = accounts.setup(id).map(|setup| setup.name.clone()) else {
-            return;
-        };
         match accounts.remove_setup(id) {
             Ok(()) => {
                 self.settle(Topic::Edits);
                 cx.global_mut::<Runs>().forget(id);
-                schedules::forget(&name, cx);
+                schedules::forget(id, cx);
                 if self
                     .editing
                     .as_ref()

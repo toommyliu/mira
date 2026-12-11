@@ -7,6 +7,8 @@ use chrono::{
 use chrono_tz::America::New_York;
 use serde::{Deserialize, Serialize};
 
+use crate::setups::SetupId;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Schedule {
@@ -149,7 +151,7 @@ pub(super) fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Due {
-    pub(super) setup: String,
+    pub(super) setup: SetupId,
     pub(super) at: DateTime<Utc>,
 }
 
@@ -161,7 +163,7 @@ pub(super) struct Step {
 }
 
 pub(super) fn step(
-    schedules: &mut BTreeMap<String, Schedule>,
+    schedules: &mut BTreeMap<SetupId, Schedule>,
     now: DateTime<Utc>,
     local: &impl TimeZone,
 ) -> Step {
@@ -182,10 +184,7 @@ pub(super) fn step(
             schedule.through = at;
             step.changed = true;
             if now - at <= TimeDelta::minutes(schedule.grace_minutes.max(1).into()) {
-                step.due.push(Due {
-                    setup: setup.clone(),
-                    at,
-                });
+                step.due.push(Due { setup: *setup, at });
             } else {
                 schedule.last = Some(Outcome {
                     at,
@@ -258,11 +257,13 @@ mod tests {
         }
     }
 
-    fn fired(step: &Step) -> Vec<(&str, DateTime<Utc>)> {
-        step.due
-            .iter()
-            .map(|due| (due.setup.as_str(), due.at))
-            .collect()
+    const DAILY: SetupId = SetupId::numbered(1);
+    const ONCE: SetupId = SetupId::numbered(2);
+    const INSIDE: SetupId = SetupId::numbered(3);
+    const OUTSIDE: SetupId = SetupId::numbered(4);
+
+    fn fired(step: &Step) -> Vec<(SetupId, DateTime<Utc>)> {
+        step.due.iter().map(|due| (due.setup, due.at)).collect()
     }
 
     #[test]
@@ -326,11 +327,8 @@ mod tests {
             upcoming(once, &London, "2026-12-01 00:00", 2),
             ["Thu 2026-12-10 03:00 +00:00"]
         );
-        let mut schedules = BTreeMap::from([(
-            "Once".to_owned(),
-            schedule(once, 15, due - TimeDelta::days(1)),
-        )]);
-        assert_eq!(fired(&step(&mut schedules, due, &London)), [("Once", due)]);
+        let mut schedules = BTreeMap::from([(ONCE, schedule(once, 15, due - TimeDelta::days(1)))]);
+        assert_eq!(fired(&step(&mut schedules, due, &London)), [(ONCE, due)]);
         let three_in_new_york = at(&New_York, "2026-12-10 03:00");
         let moved = step(&mut schedules, three_in_new_york, &New_York);
         assert!(moved.due.is_empty());
@@ -352,11 +350,11 @@ mod tests {
     fn evaluating_twice_at_one_instant_fires_once() {
         let now = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
-            "Daily".to_owned(),
+            DAILY,
             schedule(daily_at("03:00", &[Thu]), 15, now - TimeDelta::days(1)),
         )]);
         let first = step(&mut schedules, now, &London);
-        assert_eq!(fired(&first), [("Daily", now)]);
+        assert_eq!(fired(&first), [(DAILY, now)]);
         assert!(first.changed);
         assert_eq!(first.wake, Some(at(&London, "2026-12-17 03:00")));
         let second = step(&mut schedules, now, &London);
@@ -368,17 +366,15 @@ mod tests {
     #[test]
     fn a_schedule_created_after_todays_time_first_fires_tomorrow() {
         let created = at(&London, "2026-12-10 09:00");
-        let mut schedules = BTreeMap::from([(
-            "Daily".to_owned(),
-            schedule(daily_at("03:00", &[Thu, Fri]), 15, created),
-        )]);
+        let mut schedules =
+            BTreeMap::from([(DAILY, schedule(daily_at("03:00", &[Thu, Fri]), 15, created))]);
         let today = step(&mut schedules, created, &London);
         assert!(today.due.is_empty());
         let tomorrow = at(&London, "2026-12-11 03:00");
         assert_eq!(today.wake, Some(tomorrow));
         assert_eq!(
             fired(&step(&mut schedules, tomorrow, &London)),
-            [("Daily", tomorrow)]
+            [(DAILY, tomorrow)]
         );
     }
 
@@ -386,14 +382,11 @@ mod tests {
     fn a_grace_of_zero_still_fires_an_occurrence_reached_a_moment_late() {
         let due = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
-            "Daily".to_owned(),
+            DAILY,
             schedule(daily_at("03:00", &[Thu]), 0, due - TimeDelta::days(1)),
         )]);
         let woken = due + TimeDelta::milliseconds(13);
-        assert_eq!(
-            fired(&step(&mut schedules, woken, &London)),
-            [("Daily", due)]
-        );
+        assert_eq!(fired(&step(&mut schedules, woken, &London)), [(DAILY, due)]);
     }
 
     #[test]
@@ -401,21 +394,15 @@ mod tests {
         let due = at(&London, "2026-12-10 03:00");
         let through = due - TimeDelta::days(1);
         let mut schedules = BTreeMap::from([
-            (
-                "Inside".to_owned(),
-                schedule(daily_at("03:00", &[Thu]), 15, through),
-            ),
-            (
-                "Outside".to_owned(),
-                schedule(daily_at("03:00", &[Thu]), 10, through),
-            ),
+            (INSIDE, schedule(daily_at("03:00", &[Thu]), 15, through)),
+            (OUTSIDE, schedule(daily_at("03:00", &[Thu]), 10, through)),
         ]);
         let late = due + TimeDelta::minutes(15);
         let step_now = step(&mut schedules, late, &London);
-        assert_eq!(fired(&step_now), [("Inside", due)]);
-        assert_eq!(schedules["Inside"].last, None);
+        assert_eq!(fired(&step_now), [(INSIDE, due)]);
+        assert_eq!(schedules[&INSIDE].last, None);
         assert_eq!(
-            schedules["Outside"].last,
+            schedules[&OUTSIDE].last,
             Some(Outcome {
                 at: due,
                 result: RunResult::Missed,
@@ -428,7 +415,7 @@ mod tests {
     fn three_missed_days_fire_once_for_the_latest() {
         let latest = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
-            "Daily".to_owned(),
+            DAILY,
             schedule(
                 daily_at("03:00", &[Mon, Tue, Wed, Thu, Fri, Sat, Sun]),
                 15,
@@ -438,24 +425,24 @@ mod tests {
         let now = latest + TimeDelta::minutes(5);
         assert_eq!(
             fired(&step(&mut schedules, now, &London)),
-            [("Daily", latest)]
+            [(DAILY, latest)]
         );
         assert!(step(&mut schedules, now, &London).due.is_empty());
-        assert_eq!(schedules["Daily"].last, None);
+        assert_eq!(schedules[&DAILY].last, None);
     }
 
     #[test]
     fn the_clock_moving_backwards_fires_nothing_again() {
         let due = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
-            "Daily".to_owned(),
+            DAILY,
             schedule(
                 daily_at("03:00", &[Wed, Thu]),
                 15,
                 due - TimeDelta::hours(1),
             ),
         )]);
-        assert_eq!(fired(&step(&mut schedules, due, &London)), [("Daily", due)]);
+        assert_eq!(fired(&step(&mut schedules, due, &London)), [(DAILY, due)]);
         for now in [
             due - TimeDelta::hours(1),
             due - TimeDelta::days(1),
@@ -473,7 +460,7 @@ mod tests {
         let now = at(&London, "2026-12-10 03:00");
         let mut disabled = schedule(daily_at("03:00", &[Thu]), 15, now - TimeDelta::days(1));
         disabled.enabled = false;
-        let mut schedules = BTreeMap::from([("Daily".to_owned(), disabled.clone())]);
+        let mut schedules = BTreeMap::from([(DAILY, disabled.clone())]);
         let step_now = step(&mut schedules, now, &London);
         assert_eq!(
             step_now,
@@ -483,20 +470,20 @@ mod tests {
                 wake: None,
             }
         );
-        assert_eq!(schedules["Daily"], disabled);
+        assert_eq!(schedules[&DAILY], disabled);
     }
 
     #[test]
     fn a_settled_once_arms_no_wake_up() {
         let due = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
-            "Once".to_owned(),
+            ONCE,
             schedule(Trigger::Once { at: due }, 15, due - TimeDelta::days(1)),
         )]);
         let before = step(&mut schedules, due - TimeDelta::hours(1), &London);
         assert_eq!(before.wake, Some(due));
         let firing = step(&mut schedules, due, &London);
-        assert_eq!(fired(&firing), [("Once", due)]);
+        assert_eq!(fired(&firing), [(ONCE, due)]);
         assert_eq!(firing.wake, None);
     }
 }

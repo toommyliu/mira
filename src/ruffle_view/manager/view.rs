@@ -590,7 +590,7 @@ impl Manager {
         let rows: Rc<[SetupRow]> = setups
             .iter()
             .map(|setup| {
-                let planned = schedules::planned(&setup.name, cx);
+                let planned = schedules::planned(setup.id(), cx);
                 SetupRow {
                     id: setup.id(),
                     name: setup.name.clone().into(),
@@ -1001,13 +1001,12 @@ impl Manager {
         let theme = cx.theme().clone();
         let this = cx.weak_entity();
         let id = setup.id();
-        let name = setup.name.clone();
         let current = setup.script.clone();
         let launch = setup.launch;
         let started = cx.global::<Runs>().started(setup.id()).is_some();
         let scripts = scripts.to_vec();
         let empty = setup.members.is_empty();
-        let scheduled = schedules::planned(&setup.name, cx).is_some();
+        let scheduled = schedules::planned(id, cx).is_some();
         let items = move |window: &mut Window, cx: &mut App| {
             let mut items = Vec::new();
             if let Some(when) = &when {
@@ -1066,9 +1065,9 @@ impl Manager {
             } else {
                 "Schedule…"
             };
-            let (this, name) = (this.clone(), name.clone());
+            let this = this.clone();
             items.push(MenuItem::action(label, move |_, cx| {
-                this.update(cx, |manager, cx| manager.edit_schedule(&name, cx))
+                this.update(cx, |manager, cx| manager.edit_schedule(id, cx))
                     .ok();
             }));
             items

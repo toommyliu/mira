@@ -16,7 +16,7 @@ impl SetupId {
     }
 
     #[cfg(test)]
-    pub(crate) fn numbered(number: u64) -> Self {
+    pub(crate) const fn numbered(number: u64) -> Self {
         Self(number)
     }
 }

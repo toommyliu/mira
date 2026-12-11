@@ -231,6 +231,10 @@ impl Accounts {
         self.commit_setups(setups, self.next_setup)
     }
 
+    pub(crate) fn save_setup_ids(&mut self) -> io::Result<()> {
+        write(&self.path, &self.list, &self.setups, self.next_setup)
+    }
+
     fn commit(&mut self, list: Vec<Account>, setups: Vec<Setup>) -> io::Result<()> {
         write(&self.path, &list, &setups, self.next_setup)?;
         self.list = list;

@@ -10,9 +10,72 @@ use super::{
     Days, Plan, Scheduler, Store,
     schedule::{Outcome, RunResult, Trigger},
 };
-use crate::{data_file, storyboard::scratch};
+use crate::{data_file, setups::SetupId, storyboard::scratch};
+
+fn id(number: u64) -> SetupId {
+    SetupId::numbered(number)
+}
+
+fn open(folder: &std::path::Path) -> Store {
+    Store::open(folder.join("schedules.json"), &folder.join("accounts.json"))
+}
+
+fn save_setups(folder: &std::path::Path, names: &[&str]) {
+    let setups: Vec<_> = names
+        .iter()
+        .map(|name| serde_json::json!({ "name": name, "members": [] }))
+        .collect();
+    let saved = serde_json::json!({ "accounts": [], "setups": setups });
+    fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+}
 
 const WRITTEN: &str = r#"{
+  "setups": {
+    "1": {
+      "enabled": false,
+      "trigger": {
+        "kind": "once",
+        "at": "2026-12-24T18:00:00Z"
+      },
+      "graceMinutes": 0,
+      "through": "2026-12-01T09:00:00Z"
+    },
+    "2": {
+      "enabled": true,
+      "trigger": {
+        "kind": "daily",
+        "at": "03:00:00",
+        "days": [
+          "Mon",
+          "Wed",
+          "Fri"
+        ]
+      },
+      "graceMinutes": 30,
+      "through": "2026-12-09T03:00:00Z",
+      "last": {
+        "at": "2026-12-09T03:00:00Z",
+        "result": "started"
+      }
+    },
+    "3": {
+      "enabled": true,
+      "trigger": {
+        "kind": "reset",
+        "afterMinutes": 15
+      },
+      "graceMinutes": 60,
+      "through": "2026-12-09T05:15:00Z",
+      "last": {
+        "at": "2026-12-09T05:15:00Z",
+        "result": "missed"
+      }
+    }
+  }
+}
+"#;
+
+const NAMED: &str = r#"{
   "Bosses": {
     "enabled": false,
     "trigger": {
@@ -61,21 +124,21 @@ fn a_written_file_loads_and_saves_back_unchanged() {
     let folder = scratch("schedules-round-trip");
     let path = folder.join("schedules.json");
     fs::write(&path, WRITTEN).unwrap();
-    let mut store = Store::open(path.clone());
+    let mut store = open(&folder);
     assert_eq!(
-        store.schedules["Daily"].last,
+        store.schedules[&id(2)].last,
         Some(Outcome {
             at: "2026-12-09T03:00:00Z".parse().unwrap(),
             result: RunResult::Started,
         })
     );
     assert_eq!(
-        store.schedules["Warlord farm"].trigger,
+        store.schedules[&id(3)].trigger,
         Trigger::Reset { after_minutes: 15 }
     );
     store.save();
     assert_eq!(fs::read_to_string(&path).unwrap(), WRITTEN);
-    assert_eq!(Store::open(path).schedules, store.schedules);
+    assert_eq!(open(&folder).schedules, store.schedules);
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -85,29 +148,84 @@ fn an_unreadable_file_is_set_aside_and_mira_starts_with_no_schedules() {
     let path = folder.join("schedules.json");
     let damaged = WRITTEN.replace(r#""Fri""#, r#""Someday""#);
     fs::write(&path, &damaged).unwrap();
-    assert!(Store::open(path.clone()).schedules.is_empty());
+    assert!(open(&folder).schedules.is_empty());
     assert!(data_file::backed_up(&folder, &damaged));
     assert!(!path.exists());
     fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
-fn a_schedule_follows_its_setup_when_renamed_and_goes_when_deleted() {
-    let folder = scratch("schedules-rename");
-    let path = folder.join("schedules.json");
-    fs::write(&path, WRITTEN).unwrap();
-    let mut store = Store::open(path.clone());
-    let daily = store.schedules["Daily"].clone();
-    store.rename("Daily", "Dailies");
-    store.rename("Hunt", "Hunting");
-    assert!(store.forget("Bosses"));
-    assert!(!store.forget("Hunt"));
-    let reopened = Store::open(path);
+fn a_schedule_goes_when_its_setup_is_deleted() {
+    let folder = scratch("schedules-forget");
+    fs::write(folder.join("schedules.json"), WRITTEN).unwrap();
+    let mut store = open(&folder);
+    assert!(store.forget(id(1)));
+    assert!(!store.forget(id(9)));
+    let reopened = open(&folder);
     assert_eq!(
-        reopened.schedules.keys().collect::<Vec<_>>(),
-        ["Dailies", "Warlord farm"]
+        reopened.schedules.keys().copied().collect::<Vec<_>>(),
+        [id(2), id(3)]
     );
-    assert_eq!(reopened.schedules["Dailies"], daily);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn schedules_saved_by_setup_name_move_to_the_ids_of_those_setups() {
+    let folder = scratch("schedules-named");
+    let path = folder.join("schedules.json");
+    fs::write(&path, NAMED).unwrap();
+    save_setups(&folder, &["Warlord farm", "Bosses", "Daily"]);
+    let store = open(&folder);
+    let triggers = |store: &Store| -> Vec<_> {
+        store
+            .schedules
+            .iter()
+            .map(|(setup, schedule)| (*setup, schedule.trigger))
+            .collect()
+    };
+    let moved = triggers(&store);
+    assert_eq!(moved.len(), 3);
+    assert_eq!(moved[0], (id(1), Trigger::Reset { after_minutes: 15 }));
+    assert!(matches!(moved[1], (setup, Trigger::Once { .. }) if setup == id(2)));
+    assert!(matches!(moved[2], (setup, Trigger::Daily { .. }) if setup == id(3)));
+    assert_eq!(triggers(&open(&folder)), moved);
+    assert!(!data_file::backed_up(&folder, NAMED));
+
+    let setups: serde_json::Value =
+        serde_json::from_slice(&fs::read(folder.join("accounts.json")).unwrap()).unwrap();
+    let ids: Vec<_> = setups["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|setup| {
+            (
+                setup["name"].as_str().unwrap(),
+                setup["id"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(ids, [("Warlord farm", 1), ("Bosses", 2), ("Daily", 3)]);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_schedule_saved_under_a_name_no_setup_has_stays_in_a_copy_of_the_file() {
+    let keys =
+        |folder: &std::path::Path| -> Vec<_> { open(folder).schedules.keys().copied().collect() };
+
+    let folder = scratch("schedules-named-unmatched");
+    fs::write(folder.join("schedules.json"), NAMED).unwrap();
+    save_setups(&folder, &["Daily"]);
+    assert_eq!(keys(&folder), [id(1)]);
+    assert!(data_file::backed_up(&folder, NAMED));
+    assert_eq!(keys(&folder), [id(1)]);
+    fs::remove_dir_all(folder).unwrap();
+
+    let folder = scratch("schedules-named-unreadable");
+    fs::write(folder.join("schedules.json"), NAMED).unwrap();
+    fs::write(folder.join("accounts.json"), "not json").unwrap();
+    assert_eq!(keys(&folder), []);
+    assert!(data_file::backed_up(&folder, NAMED));
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -115,12 +233,12 @@ fn a_schedule_follows_its_setup_when_renamed_and_goes_when_deleted() {
 fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unwritable");
     let path = folder.join("schedules.json");
-    let after_reset = serde_json::json!({ "Gone": {
+    let after_reset = serde_json::json!({ "setups": { "7": {
         "enabled": true,
         "trigger": { "kind": "reset", "afterMinutes": 30 },
         "graceMinutes": 15,
         "through": "2026-12-09T06:00:00Z",
-    }});
+    }}});
     fs::write(&path, after_reset.to_string()).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
@@ -130,13 +248,13 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
         at: "2026-12-10T05:30:00Z".parse().unwrap(),
         result: RunResult::NoSetup,
     });
-    let last = cx.read(|cx| cx.global::<Scheduler>().store.schedules["Gone"].last);
+    let last = cx.read(|cx| cx.global::<Scheduler>().store.schedules[&id(7)].last);
     assert_eq!(last, ran);
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     cx.update(|cx| cx.global::<Scheduler>().wake.try_send(()).unwrap());
     cx.run_until_parked();
-    assert_eq!(Store::open(path).schedules["Gone"].last, ran);
+    assert_eq!(open(&folder).schedules[&id(7)].last, ran);
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -146,12 +264,12 @@ fn a_schedule_centuries_away_asks_for_a_wait_the_system_timer_can_hold(
 ) {
     let folder = scratch("schedules-far-future");
     let path = folder.join("schedules.json");
-    let far = serde_json::json!({ "Someday": {
+    let far = serde_json::json!({ "setups": { "7": {
         "enabled": true,
         "trigger": { "kind": "once", "at": "2400-01-01T00:00:00Z" },
         "graceMinutes": 15,
         "through": "2026-12-09T06:00:00Z",
-    }});
+    }}});
     fs::write(&path, far.to_string()).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
     cx.update(|cx| super::init(path, folder.join("accounts.json"), move || now, cx));
@@ -166,12 +284,12 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
 ) {
     let folder = scratch("schedules-system-changes");
     let path = folder.join("schedules.json");
-    let after_reset = serde_json::json!({ "Gone": {
+    let after_reset = serde_json::json!({ "setups": { "7": {
         "enabled": true,
         "trigger": { "kind": "reset", "afterMinutes": 30 },
         "graceMinutes": 15,
         "through": "2026-12-09T06:00:00Z",
-    }});
+    }}});
     fs::write(&path, after_reset.to_string()).unwrap();
     let opened: DateTime<Utc> = "2026-12-10T05:00:00Z".parse().unwrap();
     let asleep = Rc::new(Cell::new(TimeDelta::zero()));
@@ -189,7 +307,7 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
     });
     let last = || {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        saved["Gone"]["last"].clone()
+        saved["setups"]["7"]["last"].clone()
     };
     cx.run_until_parked();
     assert_eq!(last(), serde_json::Value::Null);
@@ -232,7 +350,7 @@ fn a_start_still_pending_when_a_later_occurrence_is_missed_leaves_the_miss_as_th
     });
     fs::write(
         &path,
-        serde_json::json!({ "Gone": after_reset }).to_string(),
+        serde_json::json!({ "setups": { "7": after_reset } }).to_string(),
     )
     .unwrap();
     let now = Rc::new(Cell::new(
@@ -254,7 +372,7 @@ fn a_start_still_pending_when_a_later_occurrence_is_missed_leaves_the_miss_as_th
     cx.run_until_parked();
 
     assert_eq!(
-        Store::open(path).schedules["Gone"].last,
+        open(&folder).schedules[&id(7)].last,
         Some(Outcome {
             at: "2026-12-11T05:30:00Z".parse().unwrap(),
             result: RunResult::Missed,
@@ -285,7 +403,12 @@ fn open_scheduler(
 }
 
 fn saved(path: &std::path::Path) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    saved["setups"]["2"].clone()
+}
+
+fn last(path: &std::path::Path) -> serde_json::Value {
+    saved(path)["last"].clone()
 }
 
 fn daily_at(local: chrono::NaiveTime) -> Plan {
@@ -320,19 +443,19 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
     let folder = scratch("schedules-saved-late");
     let path = open_scheduler(&folder, opened, cx);
     let passed = minute_of(opened - TimeDelta::hours(1));
-    cx.update(|cx| super::save("Daily", daily_at(passed.time()), cx));
+    cx.update(|cx| super::save(id(2), daily_at(passed.time()), cx));
     cx.run_until_parked();
-    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    assert_eq!(last(&path), serde_json::Value::Null);
 
     let tomorrow = local_instant(passed + TimeDelta::days(1));
     let wait = (tomorrow - opened).to_std().unwrap();
     cx.executor()
         .advance_clock(wait - std::time::Duration::from_secs(1));
-    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    assert_eq!(last(&path), serde_json::Value::Null);
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     assert_eq!(
-        saved(&path)["Daily"]["last"],
+        last(&path),
         serde_json::json!({ "at": tomorrow, "result": "noSetup" })
     );
     fs::remove_dir_all(folder).unwrap();
@@ -344,10 +467,10 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-edit-keeps-last");
     fs::write(folder.join("schedules.json"), WRITTEN).unwrap();
     let path = open_scheduler(&folder, opened, cx);
-    let before = saved(&path)["Daily"]["last"].clone();
+    let before = last(&path).clone();
     cx.update(|cx| {
         super::save(
-            "Daily",
+            id(2),
             Plan {
                 enabled: true,
                 trigger: Trigger::Reset { after_minutes: 45 },
@@ -358,10 +481,10 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     let after = saved(&path);
-    assert_eq!(after["Daily"]["last"], before);
-    assert_eq!(after["Daily"]["last"]["result"], "started");
+    assert_eq!(after["last"], before);
+    assert_eq!(after["last"]["result"], "started");
     assert_eq!(
-        after["Daily"]["trigger"],
+        after["trigger"],
         serde_json::json!({ "kind": "reset", "afterMinutes": 45 })
     );
     fs::remove_dir_all(folder).unwrap();
@@ -375,9 +498,9 @@ fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::
     let soon = minute_of(opened + TimeDelta::minutes(30));
     let plan = daily_at(soon.time());
     cx.update(|cx| {
-        super::save("Daily", plan, cx);
+        super::save(id(2), plan, cx);
         super::save(
-            "Daily",
+            id(2),
             Plan {
                 enabled: false,
                 ..plan
@@ -387,14 +510,14 @@ fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::
     });
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(60 * 60));
-    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    assert_eq!(last(&path), serde_json::Value::Null);
 
-    cx.update(|cx| super::save("Daily", plan, cx));
+    cx.update(|cx| super::save(id(2), plan, cx));
     cx.run_until_parked();
-    assert_eq!(saved(&path)["Daily"]["last"], serde_json::Value::Null);
+    assert_eq!(last(&path), serde_json::Value::Null);
     let tomorrow = local_instant(soon + TimeDelta::days(1));
     assert_eq!(
-        cx.read(|cx| super::planned("Daily", cx)).unwrap().next,
+        cx.read(|cx| super::planned(id(2), cx)).unwrap().next,
         Some(tomorrow)
     );
     fs::remove_dir_all(folder).unwrap();
