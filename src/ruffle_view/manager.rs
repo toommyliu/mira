@@ -355,10 +355,19 @@ pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     stop_accounts(&work_of(setup, &presences, cx).all(), cx);
 }
 
-pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
-    let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let work = work_of(setup, &presences, cx);
-    (work.running.len(), work.waiting.len())
+pub(crate) fn setup_activity<'a>(
+    setups: &'a [Setup],
+    cx: &App,
+) -> impl Iterator<Item = (&'a Setup, usize, usize)> {
+    let members = setups
+        .iter()
+        .flat_map(|setup| &setup.members)
+        .map(Member::id);
+    let presences = presences_of(members, cx);
+    setups.iter().map(move |setup| {
+        let work = work_of(setup, &presences, cx);
+        (setup, work.running.len(), work.waiting.len())
+    })
 }
 
 fn work_of(setup: &Setup, presences: &HashMap<AccountId, Presence>, cx: &App) -> Stoppable {

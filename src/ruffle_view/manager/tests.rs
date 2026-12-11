@@ -1283,16 +1283,15 @@ fn a_setup_whose_script_changes_mid_run_keeps_the_runs_stop_and_done_marks(
             );
             let starts = work.ok().unwrap().runs;
             let starts_alt4 = starts.iter().any(|(account, _)| account.id() == id("alt4"));
-            (
-                super::setup_at_work(setup, cx),
-                super::setup_done(setup, cx),
-                starts_alt4,
-            )
+            let at_work = super::setup_activity(&manager.setups(), cx)
+                .map(|(_, running, waiting)| (running, waiting))
+                .collect::<Vec<_>>();
+            (at_work, super::setup_done(setup, cx), starts_alt4)
         })
     };
     manager.update(cx, |manager, cx| start_run(manager, "Daily", began, cx));
     let (at_work, done, starts_alt4) = read(cx);
-    assert_ne!(at_work, (0, 0));
+    assert_eq!(at_work, [(3, 1), (0, 0)]);
     assert_eq!(done, std::collections::HashSet::from([id("alt4")]));
     assert!(!starts_alt4);
 
@@ -1988,6 +1987,9 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     });
     manager.update(cx, |manager, cx| {
         unfake(cx);
+        manager.change_setup(manager.id_of("Daily"), cx, |setup| {
+            setup.remove(&[id("alt2")]);
+        });
         let first = accounts(manager, &["alt8"]);
         manager.launch(first, cx);
     });
@@ -2000,13 +2002,11 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         app.executor().advance_clock(Duration::from_millis(100));
         app.run_until_parked();
         let published = app.update(|cx| crate::remote::published(cx));
-        published["setups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|setup| setup["name"] == "Warlord farm")
-            .unwrap()["waiting"]
-            .clone()
+        let setups = &published["setups"];
+        assert_eq!(setups[0]["name"], "Daily");
+        assert!(setups[0].get("waiting").is_none());
+        assert_eq!(setups[1]["name"], "Warlord farm");
+        setups[1]["waiting"].clone()
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
