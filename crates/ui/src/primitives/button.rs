@@ -564,7 +564,13 @@ impl RenderOnce for Button {
                         face.group_active(FACE_GROUP, |style| style.top(px(1.0)).bottom(px(-1.0)))
                     }),
             )
-            .when(!inert, |button| button.pointer_cursor(&theme))
+            .map(|button| {
+                if inert {
+                    button.cursor_not_allowed()
+                } else {
+                    button.pointer_cursor(&theme)
+                }
+            })
             .when_some(self.on_click.filter(|_| !inert), |button, on_click| {
                 button.on_click(move |event, window, cx| {
                     cx.stop_propagation();
