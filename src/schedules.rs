@@ -9,7 +9,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use chrono::{DateTime, Local, NaiveDateTime, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use gpui::{App, AsyncApp, Global};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -262,6 +262,27 @@ pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(),
     scheduler.store.save();
     let _ = scheduler.wake.try_send(());
     Ok(())
+}
+
+pub(crate) fn sharing_a_start(setup: SetupId, trigger: Trigger, cx: &App) -> Vec<SetupId> {
+    let scheduler = cx.global::<Scheduler>();
+    let now = (scheduler.now)();
+    let zone = system_zone();
+    let within = TimeDelta::days(7);
+    scheduler
+        .store
+        .schedules
+        .iter()
+        .filter(|(other, _)| **other != setup)
+        .filter(|(_, schedule)| {
+            match &zone {
+                Some(zone) => schedule::first_shared(trigger, schedule.trigger, now, within, zone),
+                None => schedule::first_shared(trigger, schedule.trigger, now, within, &Local),
+            }
+            .is_some()
+        })
+        .map(|(other, _)| *other)
+        .collect()
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {

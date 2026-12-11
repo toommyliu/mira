@@ -1,4 +1,5 @@
 use std::{
+    cell::LazyCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
@@ -36,6 +37,7 @@ use super::{
 };
 use crate::{
     accounts::{Account, AccountId},
+    clock::Hours,
     net,
     ruffle_view::{
         account_card::{About, Action, Card, Job, Line, Mood, Presence, Status, ago, card, status},
@@ -542,6 +544,7 @@ impl Manager {
         &self,
         theme: &Theme,
         presences: &HashMap<AccountId, Presence>,
+        hours: &LazyCell<Hours>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
@@ -598,7 +601,7 @@ impl Manager {
                     script: setup.script.as_deref().map(home_relative),
                     card: planned
                         .as_ref()
-                        .map(|planned| card_rows(planned, now))
+                        .map(|planned| card_rows(planned, now, **hours))
                         .unwrap_or_default(),
                     scheduled: planned.is_some_and(|planned| planned.next.is_some()),
                 }
@@ -2281,6 +2284,7 @@ impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let layout = theme.layout;
+        let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
         if let View::Setup(id) = self.view
             && self.setup().is_none()
         {
@@ -2315,7 +2319,7 @@ impl Render for Manager {
         let sidebar = self
             .accounts
             .is_ok()
-            .then(|| self.sidebar(&theme, &frame.presences, cx));
+            .then(|| self.sidebar(&theme, &frame.presences, &hours, cx));
         let selected = if editing {
             Vec::new()
         } else {
@@ -2461,7 +2465,7 @@ impl Render for Manager {
         let schedule = self
             .schedule
             .as_ref()
-            .map(|form| self.schedule_dialog(&theme, form, cx));
+            .map(|form| self.schedule_dialog(&theme, form, *hours, cx));
         let confirmation = self
             .confirm
             .as_ref()
