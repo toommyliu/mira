@@ -301,10 +301,15 @@ impl RuffleView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
     ) {
+        let Some(running) = self.session.until_stop() else {
+            return;
+        };
         let issued = self.script.next_read();
-        let read = inputs_form::read(entry.clone(), cx);
+        let read = inputs_form::read_for_tab(entry.clone(), running, cx);
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let Some(read) = read.await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
                 if this.session.stopped() {
                     return;
@@ -872,6 +877,19 @@ export default function* () {
     fn with_no_inputs(entry: PathBuf) -> Launch {
         let inputs = Supplied::Values(Values::new());
         Launch { entry, inputs }
+    }
+
+    #[gpui::test]
+    async fn closing_a_tab_cancels_its_pending_skua_input_check(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (tab, folder, cx) = tab(cx);
+        let read = tab.update(cx, |tab, cx| {
+            let running = tab.session.until_stop().unwrap();
+            tab.shutdown();
+            inputs_form::read_for_tab(folder.join("hunt.cs"), running, cx)
+        });
+        assert!(read.await.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
