@@ -858,12 +858,12 @@ async fn fight(
     let Some(cell) = bridge::player::get_cell(loader)? else {
         return Ok(false);
     };
-    fighter.prepare(subscribe);
     let mut first_attack = true;
     loop {
         if calm.broken() {
             return Ok(false);
         }
+        fighter.prepare(subscribe);
         let in_cell = match wanted(loader, counter_attacks, id, priority)? {
             Some(wanted) => fighter.engage(
                 loader,
@@ -2839,6 +2839,43 @@ mod tests {
         assert_eq!(fight.borrow().cast, [1, 2]);
         assert_eq!(tick, ["combat.engageMonster", "combat.useSkill"]);
         assert_eq!(fight.borrow().snapshots, [(true, false, false); 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_overdue_tick_uses_the_latest_saved_profile() {
+        use crate::domain::profiles::Library;
+        use std::sync::Arc;
+
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let profile = |skill| {
+            let mut library = Library::default();
+            library.put(None, "Solo".into(), Profile::from_skills(&[Skill(skill)]));
+            Arc::new(library)
+        };
+        let (edits, library) = tokio::sync::watch::channel(profile(1));
+        let (counters, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counters,
+            &frogzard,
+            Fighter::named("Solo".into(), library).unwrap(),
+            TICK,
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(TICK / 2, &mut kill).await.is_err());
+        for skill in [2, 3, 4, 1] {
+            // No one polls the fight while the caller waits for a drop.
+            advance(TICK).await;
+            edits.send_replace(profile(skill));
+            assert!(timeout(TICK / 2, &mut kill).await.is_err());
+        }
+        assert_eq!(fight.borrow().cast, [1, 2, 3, 4, 1]);
     }
 
     #[tokio::test(start_paused = true)]
