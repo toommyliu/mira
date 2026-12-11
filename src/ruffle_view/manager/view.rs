@@ -27,13 +27,12 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, finished_at, join_names, plural,
+    Problem, StartSetup, View, done_with_saved_script, finished_at, join_names, plural,
     run::{
-        Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, setup_work,
-        stoppable,
+        Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, stoppable,
     },
     schedule::{CardRow, card_rows},
-    setup_done, shared,
+    setup_done, shared, work_of,
 };
 use crate::{
     accounts::{Account, AccountId},
@@ -872,26 +871,20 @@ impl Manager {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let started = cx.global::<Runs>().started(setup.id());
         let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
-        let when = started.map(|started| {
+        let when = cx.global::<Runs>().run(setup.id()).map(|run| {
             let finished = setup
-                .script
-                .as_deref()
-                .and_then(|script| {
-                    setup
-                        .members
-                        .iter()
-                        .filter_map(|member| finished_at(&member.id(), script, cx))
-                        .max()
-                })
+                .members
+                .iter()
+                .filter_map(|member| finished_at(&member.id(), &run.script, cx))
+                .max()
                 .filter(|_| complete);
             match finished {
                 Some(at) => format!("Finished {}", ago(frame.now - at)),
-                None => format!("Started {}", ago(frame.now - started)),
+                None => format!("Started {}", ago(frame.now - run.started)),
             }
         });
-        let can_stop = !setup_work(setup, &frame.presences).is_empty();
+        let can_stop = !work_of(setup, &frame.presences, cx).is_empty();
         let layout = theme.layout;
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
@@ -964,7 +957,7 @@ impl Manager {
     fn start_label(&self, setup: &Setup, cx: &App) -> Option<StartLabel> {
         let script = setup.script.as_deref()?;
         let name = script_names::name(script, cx);
-        let done = setup_done(setup, cx).len();
+        let done = done_with_saved_script(setup, cx).len();
         Some(match self.primary_start(setup, cx) {
             Some(Start::Fresh) => StartLabel {
                 verb: "Start",

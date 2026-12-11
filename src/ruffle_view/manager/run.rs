@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -20,8 +20,13 @@ pub(crate) type Reached = Shared<Task<bool>>;
 
 #[derive(Default)]
 pub(crate) struct Runs {
-    started: HashMap<SetupId, Instant>,
+    started: HashMap<SetupId, Run>,
     starting: HashMap<SetupId, Starting>,
+}
+
+pub(crate) struct Run {
+    pub(super) script: PathBuf,
+    pub(super) started: Instant,
 }
 
 #[derive(Clone)]
@@ -33,12 +38,24 @@ pub(crate) struct Starting {
 impl Global for Runs {}
 
 impl Runs {
-    pub(super) fn started(&self, setup: SetupId) -> Option<Instant> {
-        self.started.get(&setup).copied()
+    pub(super) fn run(&self, setup: SetupId) -> Option<&Run> {
+        self.started.get(&setup)
     }
 
-    pub(super) fn start(&mut self, setup: SetupId, now: Instant) {
-        self.started.insert(setup, now);
+    pub(super) fn started(&self, setup: SetupId) -> Option<Instant> {
+        self.run(setup).map(|run| run.started)
+    }
+
+    pub(super) fn start(&mut self, setup: SetupId, script: PathBuf, now: Instant) {
+        let started = now;
+        self.started.insert(setup, Run { script, started });
+    }
+
+    pub(super) fn begin(&mut self, setup: SetupId, script: &Path, fresh: bool, now: Instant) {
+        let continues = !fresh && self.run(setup).is_some_and(|run| run.script == script);
+        if !continues {
+            self.start(setup, script.to_path_buf(), now);
+        }
     }
 
     pub(super) fn forget(&mut self, setup: SetupId) {
@@ -215,8 +232,12 @@ pub(super) fn stoppable<'a>(
     found
 }
 
-pub(super) fn setup_work(setup: &Setup, presences: &HashMap<AccountId, Presence>) -> Stoppable {
-    let Some(script) = setup.script.as_deref() else {
+pub(super) fn setup_work(
+    setup: &Setup,
+    script: Option<&Path>,
+    presences: &HashMap<AccountId, Presence>,
+) -> Stoppable {
+    let Some(script) = script else {
         return Stoppable::default();
     };
     stoppable(
@@ -354,19 +375,40 @@ mod tests {
             (id("alt3"), other),
             (id("alt4"), idle),
         ]);
-        let mut daily = setup(&["main", "alt1", "alt2", "alt3", "alt4"]);
+        let daily = setup(&["main", "alt1", "alt2", "alt3", "alt4"]);
         assert_eq!(
-            setup_work(&daily, &presences),
+            setup_work(&daily, daily.script.as_deref(), &presences),
             Stoppable {
                 running: vec![id("main")],
                 waiting: vec![id("alt1"), id("alt2")],
             }
         );
-        daily.script = None;
-        assert!(setup_work(&daily, &presences).is_empty());
+        assert!(setup_work(&daily, None, &presences).is_empty());
         let all = ["main", "alt1", "alt2", "alt3", "alt4"]
             .map(|username| (id(username), &presences[&id(username)]));
         assert_eq!(stoppable(all, None).running, [id("main"), id("alt3")]);
+    }
+
+    #[test]
+    fn a_run_goes_on_until_a_fresh_start_or_a_start_of_another_script() {
+        let daily = SetupId::numbered(1);
+        let first = Instant::now();
+        let later = first + std::time::Duration::from_secs(60);
+        let mut runs = Runs::default();
+
+        runs.begin(daily, Path::new("/s/daily.ts"), false, first);
+        runs.begin(daily, Path::new("/s/daily.ts"), false, later);
+        assert_eq!(runs.started(daily), Some(first));
+
+        runs.begin(daily, Path::new("/s/hunt.ts"), false, later);
+        let run = runs.run(daily).unwrap();
+        assert_eq!(
+            (run.script.as_path(), run.started),
+            (Path::new("/s/hunt.ts"), later)
+        );
+
+        runs.begin(daily, Path::new("/s/hunt.ts"), true, first);
+        assert_eq!(runs.started(daily), Some(first));
     }
 
     #[test]
