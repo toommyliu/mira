@@ -272,8 +272,13 @@ impl Projector {
                 cx.update(|cx| {
                     let waiting = with_watching(cx, |watching, _| {
                         let projector = watching.projector.as_mut()?;
-                        if let Some(accounts) = accounts {
-                            projector.setups = accounts.setups().to_vec();
+                        if let Some(mut accounts) = accounts {
+                            match accounts.save_setup_ids() {
+                                Ok(()) => projector.setups = accounts.setups().to_vec(),
+                                Err(error) => {
+                                    tracing::warn!(%error, "couldn't save the setups' ids")
+                                }
+                            }
                         }
                         projector.loading.take()
                     });
@@ -542,8 +547,28 @@ mod tests {
 
         assert_eq!(
             first,
-            Some(json!([{ "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
+            Some(json!([{ "id": 1, "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
         );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("accounts.json")).unwrap()).unwrap();
+        assert_eq!(saved["setups"][0]["id"], 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_dashboard_omits_setups_if_their_ids_cannot_be_saved(cx: &mut gpui::TestAppContext) {
+        let folder = crate::storyboard::scratch("remote-unsaved-ids");
+        std::fs::write(
+            folder.join("accounts.json"),
+            r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(folder.join("accounts.json.tmp")).unwrap();
+        cx.update(|cx| crate::remote::watch(&folder, cx));
+        cx.run_until_parked();
+        let snapshot = cx.read(crate::remote::published);
+        assert!(snapshot.get("setups").is_none());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

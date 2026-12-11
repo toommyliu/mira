@@ -58,6 +58,7 @@ export const Row = Schema.Struct({
 export type Row = typeof Row.Type;
 
 export const Setup = Schema.Struct({
+  id: Schema.Int.check(Schema.isGreaterThan(0)).pipe(Schema.brand("SetupId")),
   name: Schema.String,
   script: Text,
   members: Schema.Int,
@@ -68,7 +69,7 @@ export const Setup = Schema.Struct({
 export type Setup = typeof Setup.Type;
 
 export const Snapshot = Schema.Struct({
-  api: Schema.Literal(1),
+  api: Schema.Literal(2),
   revision: Schema.Int,
   tabs: Schema.Array(Row),
   setups: Schema.optionalKey(Schema.Array(Setup)),
@@ -236,14 +237,14 @@ export type SetupSent =
 
 export async function setupCommand(
   token: string,
-  setup: string,
+  { id, name }: Pick<Setup, "id" | "name">,
   order: SetupOrder,
 ): Promise<SetupSent> {
   const { action, ...rest } = order;
   const response = await fetch(`/api/v1/setups/${action}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ setup, ...rest }),
+    body: JSON.stringify({ id, name, ...rest }),
   }).catch(() => null);
   switch (response?.status) {
     case 202:

@@ -392,14 +392,16 @@ enum Step {
 #[derive(Clone, Copy)]
 pub(crate) enum SavedSetup<'a> {
     Id(SetupId),
-    Named(&'a str),
+    Displayed { id: SetupId, name: &'a str },
 }
 
 impl SavedSetup<'_> {
-    fn of(self, accounts: &Accounts) -> Option<&Setup> {
+    pub(crate) fn of(self, accounts: &Accounts) -> Option<&Setup> {
         match self {
             SavedSetup::Id(id) => accounts.setup(id),
-            SavedSetup::Named(name) => accounts.setup_named(name),
+            SavedSetup::Displayed { id, name } => accounts
+                .setup(id)
+                .filter(|setup| accounts.setup_ids_saved() && setup.name == name),
         }
     }
 }
