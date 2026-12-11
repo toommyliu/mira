@@ -1201,7 +1201,7 @@ pub(crate) mod quests {
         loader: &impl Loader,
         quest_id: i32,
         reward_item_id: i32,
-    ) -> Result<bool, CallError> {
+    ) -> Result<Option<String>, CallError> {
         let call_args = vec![
             Value::Number(f64::from(quest_id)),
             Value::Number(f64::from(reward_item_id)),

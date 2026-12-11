@@ -384,31 +384,49 @@ pub(crate) enum TurnIns {
     Maximum,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Completion {
+    Succeeded,
+    Failed,
+    Ineligible,
+}
+
 pub(crate) async fn complete(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     quest_id: i32,
     turn_ins: TurnIns,
     reward_item_id: Option<i32>,
-) -> Result<bool, CallError> {
+) -> Result<Completion, CallError> {
     if !wait_until_ready(loader).await?
         || !wait_for_action(loader, GameAction::TryQuestComplete).await?
     {
-        return Ok(false);
+        return Ok(Completion::Failed);
     }
     let replies = Packets::<CompleteQuestPacket>::subscribe(subscribe);
     let reward = reward_item_id.unwrap_or(-1);
     let sent = match turn_ins {
         TurnIns::Exact(count) => bridge::quests::complete(loader, quest_id, count, reward)?,
-        TurnIns::Maximum => bridge::quests::complete_max(loader, quest_id, reward)?,
+        TurnIns::Maximum => {
+            match bridge::quests::complete_max(loader, quest_id, reward)?.as_deref() {
+                Some("ineligible") => return Ok(Completion::Ineligible),
+                Some("sent") => true,
+                _ => false,
+            }
+        }
     };
     if !sent {
-        return Ok(false);
+        return Ok(Completion::Failed);
     }
-    Ok(reply(&replies, |packet| {
+    let success = reply(&replies, |packet| {
         (packet.quest_id == Some(quest_id)).then_some(packet.success)
     })
-    .await)
+    .await;
+    Ok(if success {
+        Completion::Succeeded
+    } else {
+        Completion::Failed
+    })
 }
 
 #[cfg(test)]
@@ -741,7 +759,7 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             complete(&loader, subscribe, 6552, TurnIns::Exact(1), Some(45230)).await,
-            Ok(true)
+            Ok(Completion::Succeeded)
         );
         assert_eq!(
             log.borrow().sent,
@@ -759,7 +777,7 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             complete(&loader, subscribe, 6552, TurnIns::Exact(2), None).await,
-            Ok(false)
+            Ok(Completion::Failed)
         );
         assert_eq!(
             log.borrow().sent[0].1,
@@ -774,7 +792,7 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             complete(&loader, subscribe, 6552, TurnIns::Exact(1), None).await,
-            Ok(false)
+            Ok(Completion::Failed)
         );
     }
 }

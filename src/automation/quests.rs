@@ -11,7 +11,7 @@ use crate::{
     domain::{
         drops::GetDropPacket,
         inventory::AddItemsPacket,
-        quests::{self, Action},
+        quests::{self, Action, Completion},
     },
 };
 
@@ -252,7 +252,10 @@ async fn advance(
                     quests::TurnIns::Maximum,
                     reward_item_id,
                 );
-                unless_changed(state, complete).await?
+                match unless_changed(state, complete).await? {
+                    Some(Completion::Ineligible) => continue,
+                    result => result.map(|completion| completion == Completion::Succeeded),
+                }
             }
         };
         let Some(done) = done else {
@@ -372,7 +375,7 @@ mod tests {
                         publisher.publish(&packet(
                             json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }),
                         ));
-                        return Ok(Value::Bool(true));
+                        return Ok(Value::String("sent".into()));
                     }
                     log.in_progress = false;
                     log.has_items = false;
@@ -382,7 +385,7 @@ mod tests {
                     publisher.publish(&packet(
                         json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 1 }),
                     ));
-                    Value::Bool(true)
+                    Value::String("sent".into())
                 }
                 other => panic!("unexpected call {other} {args:?}"),
             })
@@ -605,6 +608,65 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quests_sharing_the_last_item_can_use_the_very_next_pickup() {
+        let events = Rc::new(Events::default());
+        let mut state = State::default();
+        let ids = [7, 8];
+        state.register(ids.map(|quest_id| Registered {
+            quest_id,
+            reward_item_id: None,
+        }));
+        let (_sender, receiver) = watch::channel(state);
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let item = Rc::new(std::cell::Cell::new(true));
+        let loader = FakeLoader::new({
+            let completed = completed.clone();
+            let item = item.clone();
+            let events = events.clone();
+            move |callback, args| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "world.isActionAvailable" => Value::Bool(true),
+                    "quests.getEligibility" => Value::List(
+                        [7, 8]
+                            .into_iter()
+                            .filter(|id| item.get() && !completed.borrow().contains(id))
+                            .map(|id| value(json!({"id": id, "action": "complete"})))
+                            .collect(),
+                    ),
+                    "quests.completeMax" => {
+                        let [Value::Number(id), _] = args else {
+                            panic!()
+                        };
+                        if !item.replace(false) {
+                            return Ok(Value::String("ineligible".into()));
+                        }
+                        let id = *id as i32;
+                        completed.borrow_mut().push(id);
+                        events.publish(&packet(json!({"cmd":"ccqr","QuestID":id,"bSuccess":1})));
+                        Value::String("sent".into())
+                    }
+                    other => panic!("unexpected call {other}"),
+                })
+            }
+        });
+        let mut memory = Memory::default();
+        for expected in [vec![7], vec![7, 8]] {
+            item.set(true);
+            super::settle(
+                &loader,
+                &|wants| events.subscribe(wants),
+                &receiver,
+                &ids,
+                &mut memory,
+            )
+            .await
+            .unwrap();
+            assert_eq!(*completed.borrow(), expected);
+        }
     }
 
     #[tokio::test(start_paused = true)]

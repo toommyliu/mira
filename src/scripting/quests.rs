@@ -107,6 +107,7 @@ pub(super) async fn serve(
                 reward_item_id
             )
             .await?
+                == quests::Completion::Succeeded
         ),
         Request::History { quest_id, silent } => {
             json!(quests::history(loader, quest_id, silent.unwrap_or(false)).await?)

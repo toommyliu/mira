@@ -379,25 +379,25 @@ package mira.game {
 
     [BridgeExport]
     public static function complete(questId:int, turnIns:int, rewardItemId:int):Boolean {
-      return submit(questId, rewardItemId, turnIns);
+      return submit(questId, rewardItemId, turnIns) == "sent";
     }
 
     // A previous registered quest may have consumed some of the same items.
     [BridgeExport]
-    public static function completeMax(questId:int, rewardItemId:int):Boolean {
+    public static function completeMax(questId:int, rewardItemId:int):String {
       return submit(questId, rewardItemId);
     }
 
-    private static function submit(questId:int, rewardItemId:int, requested:* = null):Boolean {
+    private static function submit(questId:int, rewardItemId:int, requested:* = null):String {
       var quest:Object = find(questId);
       if (!quest || !isInProgress(questId)) {
-        return false;
+        return "ineligible";
       }
 
       var maximum:int = maxTurnIns(quest);
       var turnIns:int = requested === null ? maximum : int(requested);
       if (turnIns < 1 || turnIns > maximum) {
-        return false;
+        return "ineligible";
       }
 
       var choices:Object = quest.oRewards ? quest.oRewards.itemsC : null;
@@ -410,16 +410,16 @@ package mira.game {
         }
 
         if (choice == -1) {
-          return false;
+          return "blocked";
         }
       }
 
       if (!ready("tryQuestComplete")) {
-        return false;
+        return "blocked";
       }
 
       Main.Game.world.tryQuestComplete(questId, choice, false, turnIns);
-      return true;
+      return "sent";
     }
 
     [BridgeExport]
