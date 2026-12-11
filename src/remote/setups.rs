@@ -183,16 +183,19 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
         return Vec::new();
     }
     ruffle_view::setup_activity(setups, cx)
-        .map(|(setup, running, waiting)| Row {
-            name: setup.name.clone(),
-            script: setup
-                .script
-                .as_deref()
-                .map(|script| ruffle_view::script_name(script, cx)),
-            members: setup.members.len(),
-            running,
-            waiting,
-            done: ruffle_view::setup_done(setup, cx).len(),
+        .map(|(setup, running, waiting)| {
+            let done = ruffle_view::setup_done(setup, cx).len();
+            Row {
+                name: setup.name.clone(),
+                script: setup
+                    .script
+                    .as_deref()
+                    .map(|script| ruffle_view::script_name(script, cx)),
+                members: setup.members.len(),
+                running,
+                waiting,
+                done,
+            }
         })
         .collect()
 }
