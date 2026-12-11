@@ -64,7 +64,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     #[derive(Default)]
@@ -75,6 +75,7 @@ mod tests {
         cooling: HashMap<i32, i32>,
         targeted: Vec<f64>,
         cast: Vec<i32>,
+        aura: Option<&'static str>,
     }
 
     struct Started {
@@ -100,7 +101,10 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(fight.in_game, fight.in_game, fight.in_game),
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
-                "player.getAuras" => Value::List(Vec::new()),
+                "player.getAuras" => value(match fight.aura {
+                    Some(name) => json!([{ "name": name }]),
+                    None => json!([]),
+                }),
                 "world.getAvailableMonsterMapIds" => {
                     Value::List(fight.monsters.iter().map(|id| Value::Number(*id)).collect())
                 }
@@ -116,31 +120,22 @@ mod tests {
                     Value::Bool(true)
                 }
                 "combat.getSnapshot" => {
-                    let skill = |slot: i32| {
-                        Value::Object(
-                            [
-                                (
-                                    "cooldown".to_owned(),
-                                    Value::Number(f64::from(
-                                        fight.cooling.get(&slot).copied().unwrap_or(0),
-                                    )),
-                                ),
-                                ("castable".to_owned(), Value::Bool(fight.target.is_some())),
-                            ]
-                            .into(),
-                        )
-                    };
-                    Value::Object(
-                        [
-                            ("hp".to_owned(), Value::Number(100.0)),
-                            ("maxHp".to_owned(), Value::Number(100.0)),
-                            (
-                                "skills".to_owned(),
-                                Value::List((0..6).map(skill).collect()),
-                            ),
-                        ]
-                        .into(),
-                    )
+                    assert_eq!(args[0], Value::Bool(false));
+                    let skills: Vec<_> = (0..6)
+                        .map(|slot| {
+                            json!({
+                                "cooldown": fight.cooling.get(&slot).copied().unwrap_or(0),
+                                "castable": fight.target.is_some(),
+                            })
+                        })
+                        .collect();
+                    value(json!({
+                        "hp": 100,
+                        "maxHp": 100,
+                        "target": (args[1] == Value::Bool(true)).then(|| json!({"auras": [{"name": "Burn"}]})),
+                        "allies": (args[2] == Value::Bool(true)).then(|| json!([{"hp": 20, "maxHp": 100}])),
+                        "skills": skills,
+                    }))
                 }
                 "combat.useSkill" => {
                     let Value::String(skill) = &args[0] else {
@@ -406,6 +401,63 @@ mod tests {
             monsters: vec![7.0],
             ..Fight::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skill_hold_stops_auto_attack_before_it_targets_a_monster() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(
+                    Fight {
+                        aura: Some("Sun's Heat"),
+                        ..boss_fight()
+                    },
+                    on(true),
+                    Library::default(),
+                );
+                ticks(0).await;
+                assert_eq!(
+                    started.loader.calls(),
+                    ["player.getReadiness", "player.getAuras"]
+                );
+                started.fight.borrow_mut().aura = None;
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().targeted, [7.0]);
+                assert_eq!(started.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn edited_conditions_reuse_player_auras_and_request_target_and_ally_data() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(
+                    Fight {
+                        aura: Some("Focus"),
+                        ..boss_fight()
+                    },
+                    boss(true),
+                    boss_library(),
+                );
+                ticks(0).await;
+                started.library.send_replace(Arc::new(library(&[(
+                    "Boss",
+                    json!({
+                        "onCooldown": "skip",
+                        "priority": [{"skill": 3, "when": [
+                            {"type": "hp", "of": "anyAlly", "atMost": "50%"},
+                            {"type": "aura", "on": "me", "name": "Focus", "atLeast": 1},
+                            {"type": "aura", "on": "target", "name": "Burn", "atLeast": 1}
+                        ]}],
+                        "steps": [{"skill": 2}]
+                    }),
+                )])));
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().cast, [1, 3]);
+                assert_eq!(started.loader.count("player.getAuras"), 2);
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]

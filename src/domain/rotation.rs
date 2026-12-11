@@ -5,6 +5,7 @@ use tokio::{sync::watch, time::Instant};
 use super::{
     auras::{self, Aura},
     combat::Skill,
+    counter_attack::CounterAttacks,
     events::{GameEvent, Kind, Myself},
     inventory::{Row, row},
     profiles::{Amount, Condition, Holder, Library, Measure, OnCooldown, Profile, Who},
@@ -43,10 +44,6 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn read(loader: &impl Loader) -> Result<Option<Self>, CallError> {
-        Ok(Self::from_value(bridge::combat::get_snapshot(loader)?))
-    }
-
     fn from_value(value: Value) -> Option<Self> {
         let mut fields = row(value)?;
         let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
@@ -126,8 +123,37 @@ pub(crate) struct Cast {
     source: Source,
 }
 
+#[derive(Default)]
+struct SnapshotNeeds {
+    player_auras: bool,
+    target_auras: bool,
+    allies: bool,
+}
+
+impl SnapshotNeeds {
+    fn for_profile(profile: &Profile) -> Self {
+        let mut needs = Self::default();
+        let priority = profile.priority.iter().flat_map(|step| &step.when);
+        let steps = profile.steps.iter().flat_map(|step| &step.when);
+        for condition in priority.chain(steps) {
+            match condition {
+                Condition::Aura { on: Holder::Me, .. } => needs.player_auras = true,
+                Condition::Aura {
+                    on: Holder::Target, ..
+                } => needs.target_auras = true,
+                Condition::Hp {
+                    of: Who::AnyAlly, ..
+                } => needs.allies = true,
+                Condition::Hp { of: Who::Me, .. } | Condition::Mp { .. } => {}
+            }
+        }
+        needs
+    }
+}
+
 pub(crate) struct Rotation {
     profile: Profile,
+    needs: SnapshotNeeds,
     cursor: usize,
     paused_until: Option<Instant>,
     pending: Vec<Option<Instant>>,
@@ -136,6 +162,7 @@ pub(crate) struct Rotation {
 impl Rotation {
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
+            needs: SnapshotNeeds::for_profile(&profile),
             pending: vec![None; profile.triggers.len()],
             profile,
             cursor: 0,
@@ -363,20 +390,69 @@ impl Fighter {
         self.rotation.restart();
     }
 
-    pub(crate) fn act(&mut self, loader: &impl Loader) -> Result<bool, CallError> {
-        let Some(snapshot) = Snapshot::read(loader)? else {
+    pub(super) fn engage(
+        &mut self,
+        loader: &impl Loader,
+        cell: &str,
+        id: f64,
+        first_attack: bool,
+        counters: &CounterAttacks,
+    ) -> Result<bool, CallError> {
+        let needs = &self.rotation.needs;
+        let value = bridge::combat::engage_monster(
+            loader,
+            cell,
+            id,
+            first_attack,
+            needs.player_auras || counters.enabled(),
+            needs.target_auras,
+            needs.allies,
+        )?;
+        if let Value::Object(fields) = &value
+            && fields.get("interrupted") == Some(&Value::Bool(true))
+        {
             return Ok(false);
-        };
+        }
+        if let Some(snapshot) = Snapshot::from_value(value)
+            && !counters.held_by(&snapshot.auras)
+        {
+            self.cast(loader, &snapshot)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn act(
+        &mut self,
+        loader: &impl Loader,
+        player_auras: Option<Vec<Aura>>,
+    ) -> Result<(), CallError> {
+        let needs = &self.rotation.needs;
+        let value = bridge::combat::get_snapshot(
+            loader,
+            Some(needs.player_auras && player_auras.is_none()),
+            Some(needs.target_auras),
+            Some(needs.allies),
+        )?;
+        if let Some(mut snapshot) = Snapshot::from_value(value) {
+            if let Some(auras) = player_auras {
+                snapshot.auras = auras;
+            }
+            self.cast(loader, &snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), CallError> {
         let now = Instant::now();
-        let Some(cast) = self.rotation.decide(&snapshot, now) else {
-            return Ok(false);
+        let Some(cast) = self.rotation.decide(snapshot, now) else {
+            return Ok(());
         };
         let used =
             bridge::combat::use_skill(loader, &u8::from(cast.skill).to_string(), None, None)?;
         if used {
             self.rotation.cast(cast, now);
         }
-        Ok(used)
+        Ok(())
     }
 
     fn follow(&mut self) {

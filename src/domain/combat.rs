@@ -8,7 +8,7 @@ use tokio::{
 
 use super::{
     POLL, State,
-    auras::AuraChange,
+    auras::{self, AuraChange},
     auth,
     counter_attack::CounterAttacks,
     drops::{self, DropItemPacket, GetDropPacket},
@@ -115,9 +115,16 @@ pub(crate) fn fight_any(
     counter_attacks: &CounterAttacks,
     fighter: &mut Fighter,
 ) -> Result<(), CallError> {
-    if loader.moves().moving()
-        || !auth::in_game(loader)?
-        || counter_attacks.holds_skills(loader)?
+    if loader.moves().moving() || !auth::in_game(loader)? {
+        return Ok(());
+    }
+    let player_auras = counter_attacks
+        .enabled()
+        .then(|| auras::player(loader))
+        .transpose()?;
+    if player_auras
+        .as_deref()
+        .is_some_and(|auras| counter_attacks.held_by(auras))
         || targets_countering(loader, counter_attacks)?
     {
         return Ok(());
@@ -129,7 +136,7 @@ pub(crate) fn fight_any(
         attack_any(loader, counter_attacks)?
     };
     if attacked {
-        fighter.act(loader)?;
+        fighter.act(loader, player_auras)?;
     }
     Ok(())
 }
@@ -848,22 +855,27 @@ async fn fight(
 ) -> Result<bool, CallError> {
     let fights = Packets::<CtPacket>::subscribe(subscribe);
     let mut calm = loader.moves().calm().await;
-    let cell = bridge::player::get_cell(loader)?;
+    let Some(cell) = bridge::player::get_cell(loader)? else {
+        return Ok(false);
+    };
     fighter.prepare(subscribe);
     let mut first_attack = true;
     loop {
-        if calm.broken() || !bridge::player::is_in_game_at(loader, cell.as_deref())? {
+        if calm.broken() {
             return Ok(false);
         }
-        if let Some(wanted) = wanted(loader, counter_attacks, id, priority)? {
-            let targeted = if std::mem::take(&mut first_attack) || !targeting(loader, wanted)? {
-                attack_id(loader, wanted)?
-            } else {
-                true
-            };
-            if targeted && !counter_attacks.holds_skills(loader)? {
-                fighter.act(loader)?;
-            }
+        let in_cell = match wanted(loader, counter_attacks, id, priority)? {
+            Some(wanted) => fighter.engage(
+                loader,
+                &cell,
+                wanted,
+                std::mem::take(&mut first_attack),
+                counter_attacks,
+            )?,
+            None => bridge::player::is_in_game_at(loader, Some(&cell))?,
+        };
+        if !in_cell {
+            return Ok(false);
         }
         let tick = sleep(interval);
         pin!(tick);
@@ -937,6 +949,8 @@ mod tests {
         slotted: Option<f64>,
         taken_on_cast: Option<&'static str>,
         cast: Vec<i32>,
+        snapshots: Vec<(bool, bool, bool)>,
+        sun_heat: bool,
         attacked: Vec<f64>,
         held: i32,
         max_stack: i32,
@@ -1196,12 +1210,42 @@ mod tests {
                     Value::Bool(fight.cell == fight.lair() && alive)
                 }
                 "combat.getSkillCooldownRemaining" => number(fight.cooldown()),
-                "combat.getSnapshot" => {
+                "combat.engageMonster" => {
+                    let [
+                        Value::String(cell),
+                        Value::Number(id),
+                        Value::Bool(first),
+                        Value::Bool(player),
+                        Value::Bool(target),
+                        Value::Bool(allies),
+                    ] = args
+                    else {
+                        panic!("unexpected fight request: {args:?}");
+                    };
+                    if !fight.in_game() || cell != fight.cell {
+                        return Ok(row(&[("interrupted", Value::Bool(true))]));
+                    }
+                    if *first || fight.target != Some(*id) {
+                        fight.attacked.push(*id);
+                        if !fight.monsters.iter().any(|m| m.id == *id && m.hp > 0) {
+                            return Ok(Value::Null);
+                        }
+                        fight.target = Some(*id);
+                    }
+                    fight.snapshots.push((*player, *target, *allies));
                     let skill = row(&[
                         ("cooldown", number(fight.cooldown())),
                         ("castable", Value::Bool(true)),
                     ]);
-                    row(&[("skills", Value::List(vec![skill; 6]))])
+                    let auras = if *player && fight.sun_heat {
+                        vec![row(&[("name", Value::String("Sun's Heat".into()))])]
+                    } else {
+                        vec![]
+                    };
+                    row(&[
+                        ("skills", Value::List(vec![skill; 6])),
+                        ("auras", Value::List(auras)),
+                    ])
                 }
                 "player.getAuras" => Value::List(Vec::new()),
                 "combat.getConsumableSkillItem" => fight.slotted.map_or(Value::Null, |id| {
@@ -1315,6 +1359,7 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::from_millis(1400));
         let fight = fight.borrow();
         assert_eq!(fight.cast, [1, 2, 3]);
+        assert_eq!(fight.attacked, [2.0, 2.0]);
         assert_eq!(fight.monsters[1].hp, 0);
         assert_eq!(fight.monsters[2].hp, 5);
         assert_eq!(loader.count("combat.cancelTarget"), 0);
@@ -2290,9 +2335,12 @@ mod tests {
     }
 
     fn attacks_or_casts(calls: &[&str]) -> bool {
-        calls
-            .iter()
-            .any(|call| matches!(*call, "combat.attackMonster" | "combat.useSkill"))
+        calls.iter().any(|call| {
+            matches!(
+                *call,
+                "combat.attackMonster" | "combat.engageMonster" | "combat.useSkill"
+            )
+        })
     }
 
     fn sturdy_frogzard() -> Vec<Monster> {
@@ -2632,7 +2680,7 @@ mod tests {
         let attacked = loader
             .calls()
             .iter()
-            .position(|call| *call == "combat.attackMonster");
+            .position(|call| *call == "combat.engageMonster");
         assert!(attacked.is_some_and(|attacked| attacked >= ended));
     }
 
@@ -2767,8 +2815,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_kill_tick_makes_five_game_calls() {
-        let (loader, _, events) = fighting(Fight {
+    async fn a_kill_tick_reads_once_and_casts_once() {
+        let (loader, fight, events) = fighting(Fight {
             cell: "r2",
             monsters: sturdy_frogzard(),
             ..Fight::default()
@@ -2788,7 +2836,62 @@ mod tests {
         let before = loader.total_calls();
         assert!(timeout(TICK, &mut kill).await.is_err());
         let tick = &loader.calls()[before..];
-        assert_eq!(tick.len(), 5, "{tick:?}");
+        assert_eq!(fight.borrow().cast, [1, 2]);
+        assert_eq!(tick, ["combat.engageMonster", "combat.useSkill"]);
+        assert_eq!(fight.borrow().snapshots, [(true, false, false); 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_farm_tick_reads_once_and_casts_once() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            max_stack: 10,
+            ..Fight::default()
+        });
+        let farm = farm_teeth(&loader, &events, 1, TargetSearch::Cell);
+        pin!(farm);
+        assert!(timeout(TICK / 2, &mut farm).await.is_err());
+        let before = loader.total_calls();
+        assert!(timeout(TICK, &mut farm).await.is_err());
+        let tick = &loader.calls()[before..];
+        assert_eq!(fight.borrow().cast, [1, 2]);
+        assert_eq!(tick, ["combat.engageMonster", "combat.useSkill"]);
+        assert_eq!(fight.borrow().snapshots, [(true, false, false); 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skill_hold_keeps_the_target_and_resumes_without_advancing_the_rotation() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let (counters, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counters,
+            &frogzard,
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(TICK / 2, &mut kill).await.is_err());
+        assert_eq!(events.subscribers(), 1);
+        fight.borrow_mut().sun_heat = true;
+        let before = loader.total_calls();
+        assert!(timeout(TICK, &mut kill).await.is_err());
+        assert_eq!(&loader.calls()[before..], ["combat.engageMonster"]);
+        assert_eq!(fight.borrow().cast, [1]);
+
+        counters.set_enabled(false);
+        assert!(timeout(TICK, &mut kill).await.is_err());
+        let fight = fight.borrow();
+        assert_eq!(fight.snapshots.last(), Some(&(false, false, false)));
+        assert_eq!(fight.attacked, [2.0]);
+        assert_eq!(fight.cast, [1, 2]);
     }
 
     #[tokio::test(start_paused = true)]

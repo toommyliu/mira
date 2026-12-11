@@ -47,6 +47,7 @@ package mira.generated
       external.externalize("combat.cancelTarget", Combat.cancelTarget);
       external.externalize("combat.canUseSkill", Combat.canUseSkill);
       external.externalize("combat.castConsumableOnMonster", Combat.castConsumableOnMonster);
+      external.externalize("combat.engageMonster", Combat.engageMonster);
       external.externalize("combat.getConsumableSkillItem", Combat.getConsumableSkillItem);
       external.externalize("combat.getSkillCooldownRemaining", Combat.getSkillCooldownRemaining);
       external.externalize("combat.getSnapshot", Combat.getSnapshot);

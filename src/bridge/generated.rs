@@ -26,6 +26,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "combat.cancelTarget",
     "combat.canUseSkill",
     "combat.castConsumableOnMonster",
+    "combat.engageMonster",
     "combat.getConsumableSkillItem",
     "combat.getSkillCooldownRemaining",
     "combat.getSnapshot",
@@ -424,6 +425,27 @@ pub(crate) mod combat {
         Ok(decode("combat.castConsumableOnMonster", reply)?)
     }
 
+    pub(crate) fn engage_monster(
+        loader: &impl Loader,
+        cell: &str,
+        monster_map_id: f64,
+        first_attack: bool,
+        player_auras: bool,
+        target_auras: bool,
+        allies: bool,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![
+            Value::String(cell.to_owned()),
+            Value::Number(monster_map_id),
+            Value::Bool(first_attack),
+            Value::Bool(player_auras),
+            Value::Bool(target_auras),
+            Value::Bool(allies),
+        ];
+        let reply = loader.call("combat.engageMonster", call_args)?;
+        Ok(decode("combat.engageMonster", reply)?)
+    }
+
     pub(crate) fn get_consumable_skill_item(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];
         let reply = loader.call("combat.getConsumableSkillItem", call_args)?;
@@ -439,8 +461,17 @@ pub(crate) mod combat {
         Ok(decode("combat.getSkillCooldownRemaining", reply)?)
     }
 
-    pub(crate) fn get_snapshot(loader: &impl Loader) -> Result<Value, CallError> {
-        let call_args = vec![];
+    pub(crate) fn get_snapshot(
+        loader: &impl Loader,
+        player_auras: Option<bool>,
+        target_auras: Option<bool>,
+        include_allies: Option<bool>,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![
+            Value::Bool(player_auras.unwrap_or(true)),
+            Value::Bool(target_auras.unwrap_or(true)),
+            Value::Bool(include_allies.unwrap_or(true)),
+        ];
         let reply = loader.call("combat.getSnapshot", call_args)?;
         Ok(decode("combat.getSnapshot", reply)?)
     }

@@ -248,20 +248,28 @@ impl CounterAttacks {
         countering
     }
 
+    pub(super) fn enabled(&self) -> bool {
+        self.0.borrow().enabled
+    }
+
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, CallError> {
-        if !self.0.borrow().enabled {
-            return Ok(false);
+        Ok(self.enabled() && self.held_by(&auras::player(loader)?))
+    }
+
+    pub(super) fn held_by(&self, auras: &[auras::Aura]) -> bool {
+        if !self.enabled() {
+            return false;
         }
-        let on = auras::player(loader)?
+        let on = auras
             .iter()
             .any(|aura| matches(&TRIGGERS.self_auras, aura.name()));
         let now = Instant::now();
         let mut state = self.0.borrow_mut();
         if !on {
             state.skills_held_since = None;
-            return Ok(false);
+            return false;
         }
-        Ok(now < *state.skills_held_since.get_or_insert(now) + LONGEST)
+        now < *state.skills_held_since.get_or_insert(now) + LONGEST
     }
 }
 
