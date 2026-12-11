@@ -179,14 +179,11 @@ impl Accounts {
         script: Option<PathBuf>,
         members: Vec<Member>,
     ) -> io::Result<SetupId> {
-        self.commit_setups(|setups| setups.create(script, members))
+        self.commit(None, |setups| Ok(setups.create(script, members)))
     }
 
     pub(crate) fn rename_setup(&mut self, id: SetupId, name: &str) -> Result<(), SetupError> {
-        let mut setups = self.setups.clone();
-        setups.rename(id, name)?;
-        self.commit(None, setups)?;
-        Ok(())
+        self.commit(None, |setups| Ok(setups.rename(id, name)?))
     }
 
     pub(crate) fn edit_setup(
@@ -194,38 +191,46 @@ impl Accounts {
         id: SetupId,
         edit: impl FnOnce(&mut Setup),
     ) -> io::Result<()> {
-        self.commit_setups(|setups| setups.edit(id, edit))
+        self.commit(None, |setups| {
+            setups.edit(id, edit);
+            Ok(())
+        })
     }
 
     pub(crate) fn duplicate_setup(&mut self, id: SetupId) -> io::Result<Option<SetupId>> {
         if self.setup(id).is_none() {
             return Ok(None);
         }
-        self.commit_setups(|setups| setups.duplicate(id))
+        self.commit(None, |setups| Ok(setups.duplicate(id)))
     }
 
     pub(crate) fn remove_setup(&mut self, id: SetupId) -> io::Result<()> {
-        self.commit_setups(|setups| setups.remove(id))
+        self.commit(None, |setups| {
+            setups.remove(id);
+            Ok(())
+        })
     }
 
     pub(crate) fn save_setup_ids(&mut self) -> io::Result<()> {
-        self.commit(None, self.setups.clone())
+        self.commit(None, |_| Ok(()))
     }
 
-    fn commit_setups<T>(&mut self, change: impl FnOnce(&mut Setups) -> T) -> io::Result<T> {
+    fn commit<T, E: From<io::Error>>(
+        &mut self,
+        list: Option<Vec<Account>>,
+        change: impl FnOnce(&mut Setups) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut setups = self.setups.clone();
-        let changed = change(&mut setups);
-        self.commit(None, setups)?;
-        Ok(changed)
-    }
-
-    fn commit(&mut self, list: Option<Vec<Account>>, setups: Setups) -> io::Result<()> {
+        if let Ok(saved) = Self::open(self.path.clone()) {
+            setups.keep_ahead_of(&saved.setups);
+        }
+        let changed = change(&mut setups)?;
         write(&self.path, list.as_deref().unwrap_or(&self.list), &setups)?;
         if let Some(list) = list {
             self.list = list;
         }
         self.setups = setups;
-        Ok(())
+        Ok(changed)
     }
 
     pub(crate) fn get(&self, id: &AccountId) -> Option<&Account> {
@@ -266,16 +271,20 @@ impl Accounts {
             password: draft.password,
             server: server_name(draft.server),
         };
-        let mut setups = self.setups.clone();
-        if let Some(old) = editing.filter(|editing| **editing != id) {
-            setups.rename_member(old, &account.username);
-        }
+        let renamed = editing
+            .filter(|editing| **editing != id)
+            .map(|old| (old, account.username.clone()));
         let mut list = self.list.clone();
         match editing.and_then(|editing| list.iter().position(|account| &account.id() == editing)) {
             Some(index) => list[index] = account,
             None => list.push(account),
         }
-        self.commit(Some(list), setups)?;
+        self.commit(Some(list), |setups| {
+            if let Some((old, username)) = &renamed {
+                setups.rename_member(old, username);
+            }
+            io::Result::Ok(())
+        })?;
         Ok(id)
     }
 
@@ -290,7 +299,7 @@ impl Accounts {
                 account.server = server.clone();
             }
         }
-        self.commit(Some(list), self.setups.clone())
+        self.commit(Some(list), |_| Ok(()))
     }
 
     pub(crate) fn remove(&mut self, id: &AccountId) -> io::Result<()> {
@@ -300,9 +309,10 @@ impl Accounts {
             .filter(|account| &account.id() != id)
             .cloned()
             .collect();
-        let mut setups = self.setups.clone();
-        setups.forget_member(id);
-        self.commit(Some(list), setups)
+        self.commit(Some(list), |setups| {
+            setups.forget_member(id);
+            Ok(())
+        })
     }
 }
 
@@ -664,6 +674,31 @@ mod tests {
         assert_eq!(
             Accounts::open(path.clone()).unwrap().setups(),
             accounts.setups()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn two_stores_writing_in_turn_never_hand_out_an_id_twice() {
+        let path = temporary_path();
+        let create = |accounts: &mut Accounts| accounts.create_setup(None, Vec::new()).unwrap();
+        let mut first = Accounts::open(path.clone()).unwrap();
+        let mut second = Accounts::open(path.clone()).unwrap();
+        let mut seen = HashSet::new();
+        let deleted = create(&mut first);
+        assert!(seen.insert(deleted));
+        first.remove_setup(deleted).unwrap();
+        assert!(seen.insert(create(&mut second)), "a deleted id came back");
+
+        let mut stale = Accounts::open(path.clone()).unwrap();
+        let deleted = create(&mut first);
+        assert!(seen.insert(deleted));
+        first.remove_setup(deleted).unwrap();
+        stale.save(None, draft("main")).unwrap();
+        let mut reopened = Accounts::open(path.clone()).unwrap();
+        assert!(
+            seen.insert(create(&mut reopened)),
+            "a store that allocated nothing wrote the counter back down"
         );
         fs::remove_file(path).unwrap();
     }

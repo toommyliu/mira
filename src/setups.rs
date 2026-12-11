@@ -109,6 +109,10 @@ impl Setups {
         self.list.iter().find(|setup| setup.id == id)
     }
 
+    pub(crate) fn keep_ahead_of(&mut self, other: &Self) {
+        self.next = self.next.max(other.next);
+    }
+
     fn take_id(&mut self) -> SetupId {
         let id = self.next;
         self.next = id.next();
