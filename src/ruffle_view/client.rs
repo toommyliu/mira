@@ -4058,6 +4058,16 @@ mod tests {
                     false,
                 ),
                 ("Twilly", glance(Status::Idle, "Online", None, None), false),
+                (
+                    "Robina",
+                    glance(
+                        Status::NeedsYou,
+                        "Disconnected",
+                        Some("Waiting to restart daily.ts"),
+                        None,
+                    ),
+                    false,
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -4084,15 +4094,15 @@ mod tests {
     fn snapshot_session_statuses() {
         use TabHeight::{Fit, Same};
         for (name, rows, height, tall) in [
-            ("session-statuses", TabRows::default(), Fit, 570.0),
+            ("session-statuses", TabRows::default(), Fit, 630.0),
             (
                 "session-statuses-same-height",
                 TabRows::default(),
                 Same,
-                570.0,
+                630.0,
             ),
-            ("session-statuses-three-lines", three_lines(), Fit, 760.0),
-            ("session-statuses-one-line", one_line(), Fit, 350.0),
+            ("session-statuses-three-lines", three_lines(), Fit, 840.0),
+            ("session-statuses-one-line", one_line(), Fit, 380.0),
         ] {
             for path in mira_ui::snapshot(name, gpui::size(px(208.0), px(tall)), move |_, cx| {
                 cx.new(|_| StatusRows { rows, height })

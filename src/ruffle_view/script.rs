@@ -1381,6 +1381,7 @@ export default function* () {
     struct Readers {
         sidebar: String,
         card: (String, String, Vec<account_card::Action>),
+        held: Option<String>,
         header: Option<(String, Option<String>)>,
         bar: String,
         queue: Vec<Option<String>>,
@@ -1403,6 +1404,7 @@ export default function* () {
         Readers {
             sidebar: tab.glance(now, cx).sentence().to_string(),
             card: (card.state.to_string(), line, card.actions),
+            held: card.held.map(|held| held.text.to_string()),
             header,
             bar: game_bar::script_control(tab, cx).label(),
             queue: tab.script.entries().iter().map(row).collect(),
@@ -1705,6 +1707,20 @@ export default function* () {
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
+            assert_eq!(
+                readers.sidebar,
+                "Disconnected · Waiting to restart forever.ts"
+            );
+            assert_eq!(readers.card.0, "Disconnected");
+            assert_eq!(readers.card.1, "Disconnected, auto relogin is off");
+            assert_eq!(
+                readers.held.as_deref(),
+                Some("Waiting to restart forever.ts")
+            );
+            assert_eq!(
+                readers.card.2,
+                [account_card::Action::LogIn, account_card::Action::Stop]
+            );
             assert_eq!(readers.queue, [Some("Waiting to restart".to_owned())]);
             assert_eq!(
                 readers.header,

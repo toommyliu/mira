@@ -226,6 +226,7 @@ pub(super) struct Card {
     pub(super) status: Status,
     pub(super) state: SharedString,
     pub(super) job: Job,
+    pub(super) held: Option<Line>,
     pub(super) place: Line,
     pub(super) who: Option<SharedString>,
     pub(super) actions: Vec<Action>,
@@ -254,6 +255,7 @@ impl Card {
             Job::Line(line) => line.text.as_ref(),
             Job::Loading(_) => "",
         };
+        let held = self.held.as_ref().map(|line| line.text.as_ref());
         [
             account.name.as_str(),
             account.username.as_str(),
@@ -262,6 +264,7 @@ impl Card {
             &self.place.text,
             self.who.as_deref().unwrap_or_default(),
             job,
+            held.unwrap_or_default(),
         ]
         .iter()
         .any(|text| text.to_lowercase().contains(&query))
@@ -275,6 +278,7 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
         status,
         state: state.to_owned().into(),
         job,
+        held: None,
         place: saved.clone(),
         who: None,
         actions: action.into_iter().collect(),
@@ -335,10 +339,22 @@ fn open(summary: &Summary, status: Status, saved: Line, now: Instant) -> Card {
         status,
         state: state.into(),
         job,
+        held: held(summary),
         place,
         who,
         actions: actions(summary),
     }
+}
+
+fn held(summary: &Summary) -> Option<Line> {
+    let script = summary.script.shown.as_ref()?;
+    let waits = summary.login != Login::Online && script.phase == ScriptPhase::Held;
+    let name = summary.name.as_ref().filter(|_| waits)?;
+    Some(waiting_to_restart(name, script))
+}
+
+fn waiting_to_restart(name: &SharedString, script: &Shown) -> Line {
+    Line::new(format!("Waiting to restart {name}"), Mood::Quiet).path(&script.entry)
 }
 
 fn actions(summary: &Summary) -> Vec<Action> {
@@ -457,7 +473,7 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
                     ScriptPhase::Queued => ("Queued".into(), text(name.to_string(), Mood::Quiet)),
                     ScriptPhase::Held => (
                         "Waiting to restart".into(),
-                        text(format!("Waiting to restart {name}"), Mood::Quiet),
+                        Job::Line(waiting_to_restart(name, script)),
                     ),
                     ScriptPhase::Loaded => ("Online".into(), text(name.to_string(), Mood::Quiet)),
                     ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped => {
@@ -553,6 +569,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
         Job::Line(line) => Some(line),
         Job::Loading(_) => None,
     };
+    let held = held(summary);
     let state = match phase {
         Some(ScriptPhase::Finished | ScriptPhase::Exited) => Status::Done.label().into(),
         Some(ScriptPhase::Stopped) => "Stopped".into(),
@@ -590,6 +607,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
         state,
         about: error
             .clone()
+            .or_else(|| held.as_ref().map(|held| held.text.clone()))
             .or_else(|| summary.name.clone().filter(|_| online)),
         time: time.map(Into::into),
         note: line
@@ -597,7 +615,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
             .filter(|line| explains(line))
             .map(|line| line.text.clone()),
         server,
-        script: line.and_then(|line| line.path),
+        script: held.or(line).and_then(|line| line.path),
         queued: summary.script.waiting,
         error,
     }
@@ -842,6 +860,55 @@ pub(super) mod tests {
                 "daily.ts failed".into(),
                 "Couldn't join house-12345678, the room is full".into()
             ))
+        );
+    }
+
+    #[test]
+    fn a_tab_that_is_signed_out_still_names_the_script_waiting_to_restart() {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: Some("Twig".into()),
+        };
+        let now = Instant::now();
+        let held = |login: Login| {
+            let script = ScriptState::test("/s/daily.ts", ScriptPhase::Held, Some(now));
+            Summary::test(login, Some(script))
+        };
+        let cases = [
+            (Login::Disconnected, "Disconnected"),
+            (Login::Reconnecting, "Reconnecting"),
+            (Login::LoggingIn { attempt: 2, of: 3 }, "Logging in 2/3"),
+            (Login::Retrying { attempt: 2, of: 3 }, "Retrying 2/3"),
+        ];
+        for (login, state) in cases {
+            let glance = glance(&held(login.clone()), now);
+            assert_eq!(
+                glance.sentence(),
+                format!("{state} · Waiting to restart daily.ts"),
+                "{login:?}"
+            );
+            assert_eq!(glance.script.as_deref(), Some("/s/daily.ts"), "{login:?}");
+
+            let card = card(&account, &Presence::Open(held(login.clone())), false, now);
+            assert_eq!(card.state, state, "{login:?}");
+            assert_eq!(card.about(), About::Login, "{login:?}");
+            let script = card.held.as_ref().expect("the card names the script");
+            assert_eq!(script.text, "Waiting to restart daily.ts", "{login:?}");
+            assert_eq!(script.path.as_deref(), Some("/s/daily.ts"), "{login:?}");
+            assert!(card.matches(&account, "restart daily"), "{login:?}");
+        }
+        let online = card(&account, &Presence::Open(held(Login::Online)), false, now);
+        assert!(online.held.is_none(), "an online card says it once");
+        let signed_out = Presence::Open(held(Login::Disconnected));
+        let actions = card(&account, &signed_out, false, now).actions;
+        assert_eq!(actions, [Action::LogIn, Action::Stop]);
+        let away = glance(&held(Login::Disconnected), now);
+        assert_eq!(away.status, Status::NeedsYou);
+        assert_eq!(
+            away.note.as_deref(),
+            Some("Disconnected, auto relogin is off")
         );
     }
 

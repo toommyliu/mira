@@ -739,6 +739,20 @@ fn snapshot_every_card_state() {
         ("choose-server", signing_in(Login::ChooseServer)),
         ("disconnected", signing_in(Login::Disconnected)),
         (
+            "disconnected-held",
+            Presence::Open(Summary::test(
+                Login::Disconnected,
+                daily(ScriptPhase::Held, minutes(2)),
+            )),
+        ),
+        (
+            "reconnecting-held",
+            Presence::Open(Summary::test(
+                Login::Reconnecting,
+                daily(ScriptPhase::Held, minutes(2)),
+            )),
+        ),
+        (
             "script-failed",
             playing(daily(
                 ScriptPhase::Failed("couldn't join house-12345678, the room is full".into()),
@@ -780,7 +794,7 @@ fn snapshot_every_card_state() {
         .unwrap(),
     )
     .unwrap();
-    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1040.0)), |_, cx| {
+    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
