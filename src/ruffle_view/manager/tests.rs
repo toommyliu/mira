@@ -52,21 +52,12 @@ const DAILY: [&str; 8] = [
     "accountwithalongname",
 ];
 
-fn script(name: &str) -> PathBuf {
-    std::env::temp_dir().join("aqw/scripts").join(name)
+fn shown_scripts() -> PathBuf {
+    std::env::temp_dir().join("aqw/scripts")
 }
 
-fn write_scripts() {
-    static WRITTEN: std::sync::Once = std::sync::Once::new();
-    WRITTEN.call_once(|| {
-        let scripts = script("");
-        std::fs::create_dir_all(&scripts).unwrap();
-        for name in ["daily.ts", "warlord.ts", "hunt.ts"] {
-            let written = scripts.join(format!("{name}.{}", std::process::id()));
-            std::fs::write(&written, "export default function* () {}").unwrap();
-            std::fs::rename(written, script(name)).unwrap();
-        }
-    });
+fn script(name: &str) -> PathBuf {
+    shown_scripts().join(name)
 }
 
 fn id(username: &str) -> AccountId {
@@ -112,8 +103,12 @@ enum Scene {
     Done,
 }
 
-fn fake(scene: Scene, now: Instant) -> (Fake, Option<Instant>) {
+fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<Instant>) {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
+    let state =
+        |name: &str, phase, at| ScriptState::test(scripts.join(name).to_str().unwrap(), phase, at);
+    let ended = |name: &str, phase, at| state(name, phase, Some(at));
+    let waiting = |name: &str| state(name, ScriptPhase::Queued, None);
     let mut presences = HashMap::new();
     let mut finished = HashMap::new();
     let started = match scene {
@@ -241,8 +236,13 @@ impl Manager {
     }
 }
 
-fn write_accounts(dir: &std::path::Path) -> PathBuf {
-    write_scripts();
+fn write_scripts(dir: &std::path::Path) {
+    for name in ["daily.ts", "warlord.ts", "hunt.ts"] {
+        std::fs::write(dir.join(name), "export default function* () {}").unwrap();
+    }
+}
+
+fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) -> PathBuf {
     let accounts: Vec<_> = ROSTER
         .iter()
         .map(|(name, server, ..)| {
@@ -267,10 +267,10 @@ fn write_accounts(dir: &std::path::Path) -> PathBuf {
         serde_json::to_vec(&serde_json::json!({
             "accounts": accounts,
             "setups": [
-                { "name": "Daily", "script": script("daily.ts"), "members": members },
+                { "name": "Daily", "script": scripts.join("daily.ts"), "members": members },
                 {
                     "name": "Warlord farm",
-                    "script": script("warlord.ts"),
+                    "script": scripts.join("warlord.ts"),
                     "members": [{ "username": "main" }, { "username": "alt2" }],
                     "launch": { "newWindow": true, "grid": true },
                 },
@@ -348,17 +348,16 @@ fn shoot_with(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir);
+    let path = write_accounts(&dir, &shown_scripts());
     let view = view.map(str::to_owned);
     for written in mira_ui::snapshot_with(
         name,
         window_size,
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
-            let (fake, started) = fake(scene, now);
+            let (fake, started) = fake(scene, now, &shown_scripts());
             cx.new(|cx| {
                 let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
                 cx.set_global(fake);
@@ -597,7 +596,22 @@ fn snapshot_every_confirmation() {
                     Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
                 ),
             );
-            manager.start_current(cx)
+            let daily = manager.setup().unwrap();
+            let accounts = manager.account_list();
+            let start = Start::Continue;
+            let Err(super::Unstartable::Conflicts(conflicts)) =
+                super::prepare_saved_setup(daily, &accounts, start, Conflicts::Ask, cx)
+            else {
+                panic!("an account keeps another script");
+            };
+            let ask = Ask::Start {
+                setup: daily.id(),
+                name: daily.name.clone(),
+                start,
+                with: None,
+                conflicts: conflicts.into_iter().map(|account| account.name).collect(),
+            };
+            manager.ask(ask, cx)
         },
     );
     shoot(
@@ -845,7 +859,8 @@ fn open_manager<'a>(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir);
+    write_scripts(&dir);
+    let path = write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
@@ -856,7 +871,7 @@ fn open_manager<'a>(
     });
     let (manager, cx) = cx.add_window_view(|_, cx| {
         let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
-        cx.set_global(fake(Scene::MidRun, Instant::now()).0);
+        cx.set_global(fake(Scene::MidRun, Instant::now(), &dir).0);
         manager.view = view.map_or(View::All, |name| View::Setup(manager.id_of(name)));
         manager
     });
@@ -1016,17 +1031,17 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
     };
     let start_with_hunt = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
+            manager.start_with(manager.id_of("Daily"), dir.join("hunt.ts"), cx);
         });
         cx.run_until_parked();
     };
     start_with_hunt(cx);
     manager.update(cx, |manager, cx| manager.dismiss(cx));
-    assert_eq!(remembered(cx), Some(script("daily.ts")));
+    assert_eq!(remembered(cx), Some(dir.join("daily.ts")));
     start_with_hunt(cx);
     cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(false, window, cx)));
     cx.run_until_parked();
-    assert_eq!(remembered(cx), Some(script("hunt.ts")));
+    assert_eq!(remembered(cx), Some(dir.join("hunt.ts")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1125,7 +1140,7 @@ fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let (fake, started) = fake(Scene::Done, Instant::now());
+        let (fake, started) = fake(Scene::Done, Instant::now(), &dir);
         cx.set_global(fake);
         cx.global_mut::<Runs>()
             .start(manager.id_of("Daily"), started.unwrap());
@@ -1439,7 +1454,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
             let members = ["main", "alt2"].map(|username| crate::setups::Member {
                 username: username.into(),
             });
-            manager.create_setup(Some(script("warlord.ts")), members.into(), window, cx);
+            manager.create_setup(Some(dir.join("warlord.ts")), members.into(), window, cx);
             let created = manager.editing.as_ref().unwrap().setup;
             manager.rename(created, "Warlord farm", window, cx);
             manager.set_launch(created, |launch| launch.new_window = true, cx);
@@ -2474,7 +2489,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
     assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
 
-    write_accounts(&dir);
+    write_accounts(&dir, &dir);
     manager.update(cx, |manager, cx| manager.reload_accounts(cx));
     assert_eq!(
         manager.read_with(cx, |manager, _| manager.account_list().len()),
@@ -2999,7 +3014,8 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
     let dir = std::env::temp_dir().join(format!("mira-manager-unpinned-{}", std::process::id()));
     let locked = dir.join("locked");
     std::fs::create_dir_all(&locked).unwrap();
-    let path = write_accounts(&locked);
+    write_scripts(&dir);
+    let path = write_accounts(&locked, &dir);
     let before = std::fs::read(&path).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
