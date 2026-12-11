@@ -2187,6 +2187,12 @@ mod tests {
         follows_a_run: bool,
     }
 
+    struct LastRun {
+        outcome: Outcome,
+        at: Instant,
+        inputs: Option<Supplied>,
+    }
+
     struct World {
         jobs: Jobs<u32>,
         tab: Tab,
@@ -2211,7 +2217,10 @@ mod tests {
         began: HashSet<EntryId>,
         ended: HashMap<EntryId, u32>,
         removed: HashSet<EntryId>,
-        showed: Option<(PathBuf, Option<(Outcome, Instant)>)>,
+        showed: Option<(PathBuf, Option<LastRun>)>,
+        supplied: u64,
+        inputs: HashMap<EntryId, Supplied>,
+        offered: Option<Supplied>,
         replacing: Option<(PathBuf, bool)>,
         waiting: Vec<EntryId>,
         halted: bool,
@@ -2252,6 +2261,9 @@ mod tests {
                 ended: HashMap::new(),
                 removed: HashSet::new(),
                 showed: None,
+                supplied: 0,
+                inputs: HashMap::new(),
+                offered: None,
                 replacing: None,
                 waiting: Vec::new(),
                 halted: false,
@@ -2294,11 +2306,24 @@ mod tests {
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
+            let effects = self.edited(what, edit);
+            self.carry_out(effects);
+        }
+
+        fn edited(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) -> Vec<Effect> {
             let who = format!("{:?}", self.who());
             if let Some(trail) = &mut self.trail {
                 trail.push(format!("{what} as {who}"));
             }
-            let effects = self.jobs.edit(edit, &self.tab);
+            self.jobs.edit(edit, &self.tab)
+        }
+
+        fn add(&mut self, what: &str, add: impl FnOnce(&mut Queue, Values) -> EntryId) {
+            let (values, mut added) = (self.values(), None);
+            let effects = self.edited(what, |queue| added = Some(add(queue, values.clone())));
+            self.accepted.extend(added);
+            let listed = added.map(|id| (id, Supplied::Values(values)));
+            self.inputs.extend(listed);
             self.carry_out(effects);
         }
 
@@ -2330,6 +2355,9 @@ mod tests {
                         self.accepted.extend(began);
                         self.began.extend(began);
                         self.started = Some(script);
+                        if let (Some(id), Some(inputs)) = (began, self.offered.take()) {
+                            self.inputs.entry(id).or_insert(inputs);
+                        }
                     }
                     Effect::Log(_, Logged::NotRestarted) => self.reach("restart refused"),
                     Effect::Log(script, Logged::RetreatFailed(error)) => {
@@ -2373,7 +2401,17 @@ mod tests {
                                 .fail(format!("recalled {walk:?}, which the player does not walk")),
                         }
                     }
-                    Effect::Launch(launch) => self.launch(launch.entry),
+                    Effect::Launch(launch) => {
+                        let given = self.started_job().and_then(|id| self.inputs.get(&id));
+                        if given != Some(&launch.inputs) {
+                            let (script, inputs) = (launch.entry.display(), &launch.inputs);
+                            let fault = format!(
+                                "{script} launched with {inputs:?}, and it was given {given:?}"
+                            );
+                            self.fail(fault);
+                        }
+                        self.launch(launch.entry);
+                    }
                     Effect::Ended {
                         id,
                         script,
@@ -2388,7 +2426,12 @@ mod tests {
                         }
                         self.accepted.insert(id);
                         *self.ended.entry(id).or_default() += 1;
-                        self.showed = Some((script, Some((expected, self.tab.now))));
+                        let last = LastRun {
+                            outcome: expected,
+                            at: self.tab.now,
+                            inputs: self.inputs.get(&id).cloned(),
+                        };
+                        self.showed = Some((script, Some(last)));
                         if let Some((by, start)) = self.replacing.take() {
                             self.open(by, start);
                         }
@@ -2419,6 +2462,13 @@ mod tests {
         fn take_walk(&mut self, walk: RetreatId) -> Option<Walk> {
             let at = self.walks.iter().position(|sent| sent.id == walk)?;
             Some(self.walks.remove(at))
+        }
+
+        fn values(&mut self) -> Values {
+            self.supplied += 1;
+            let mut values = Values::new();
+            values.insert("supplied".into(), self.supplied.into());
+            values
         }
 
         fn started(&mut self, what: &str) {
@@ -2514,12 +2564,11 @@ mod tests {
             if self.dice.chance(1, 2) {
                 let script = self.dice.script();
                 self.played();
-                let mut added = None;
-                self.edit("sign in with a script", |queue| {
-                    added = Some(queue.add(script, Values::new()));
+                self.add("sign in with a script", |queue, values| {
+                    let added = queue.add(script, values);
                     queue.play();
+                    added
                 });
-                self.accepted.extend(added);
             }
         }
 
@@ -2561,7 +2610,11 @@ mod tests {
         }
 
         fn answer_check(&mut self, id: EntryId) {
-            let inputs = self.dice.chance(2, 3).then(given);
+            let inputs = self
+                .dice
+                .chance(2, 3)
+                .then(|| Supplied::Values(self.values()));
+            self.offered = inputs.clone();
             self.send(Event::Checked { id, inputs });
             if self.jobs.asking(id) {
                 self.asked = self.jobs.script().cloned();
@@ -2607,7 +2660,7 @@ mod tests {
 
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
-            (self.ran, self.unlaunched) = (None, false);
+            (self.ran, self.unlaunched, self.offered) = (None, false, None);
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
@@ -2629,14 +2682,18 @@ mod tests {
                 }
                 2..=3 => {
                     let again = self.dice.chance(1, 2);
+                    if again && let Some((_, Some(last))) = &self.showed {
+                        self.offered = last.inputs.clone();
+                    }
                     self.go(!self.jobs.busy(), Event::Start { again });
                 }
                 4..=5 => {
                     let launch = Launch {
                         entry: self.dice.script(),
-                        inputs: given(),
+                        inputs: Supplied::Values(self.values()),
                     };
                     self.asked.take_if(|asked| *asked == launch.entry);
+                    self.offered = Some(launch.inputs.clone());
                     self.go(!self.jobs.busy(), Event::Run(launch));
                 }
                 6..=9 => {
@@ -2693,18 +2750,17 @@ mod tests {
                     if play {
                         self.played();
                     }
-                    let mut added = None;
-                    self.edit("add to the list", |queue| {
-                        added = Some(if next {
-                            queue.add_next(script, Values::new())
+                    self.add("add to the list", |queue, values| {
+                        let added = if next {
+                            queue.add_next(script, values)
                         } else {
-                            queue.add(script, Values::new())
-                        });
+                            queue.add(script, values)
+                        };
                         if play {
                             queue.play();
                         }
+                        added
                     });
-                    self.accepted.extend(added);
                 }
                 37 => {
                     if !self.jobs.queue.waiting.is_empty() {
@@ -2786,10 +2842,15 @@ mod tests {
                     self.removed.insert(id);
                     self.edit("remove from the list", |queue| queue.remove(id));
                 }
-                (1, Some(id)) => self.edit("unset inputs", |queue| queue.set_values(id, None)),
-                (2, Some(id)) => self.edit("set inputs", |queue| {
-                    queue.set_values(id, Some(Values::new()))
-                }),
+                (1, Some(id)) => {
+                    self.inputs.remove(&id);
+                    self.edit("unset inputs", |queue| queue.set_values(id, None));
+                }
+                (2, Some(id)) => {
+                    let values = self.values();
+                    self.inputs.insert(id, Supplied::Values(values.clone()));
+                    self.edit("set inputs", |queue| queue.set_values(id, Some(values)));
+                }
                 (3, Some(id)) => {
                     self.edit("move in the list", |queue| queue.move_entry(id, waiting[0]));
                 }
@@ -2892,8 +2953,8 @@ mod tests {
 
             let seen = self.jobs.seen(false);
             let begun = |id| self.began.contains(&id);
-            let showed = self.showed.as_ref().map(|(script, result)| match result {
-                Some((outcome, at)) => (script, (Stage::Ended(outcome), Some(*at))),
+            let showed = self.showed.as_ref().map(|(script, last)| match last {
+                Some(last) => (script, (Stage::Ended(&last.outcome), Some(last.at))),
                 None => (script, (Stage::Loaded, None)),
             });
             let expected = match seen.stage {
@@ -2905,6 +2966,28 @@ mod tests {
             if leaves != expected {
                 let fault = format!("a tab closed now would leave {leaves:?}, not {expected:?}");
                 self.fail(fault);
+            }
+
+            if let (Some(Current::Ended(_)), Some((script, Some(last)))) =
+                (&self.jobs.current, &self.showed)
+            {
+                let tab = Tab {
+                    safe: false,
+                    ..self.tab
+                };
+                let effects = self.jobs.clone().handle(Event::Start { again: true }, &tab);
+                let reruns = effects.iter().find_map(|effect| match effect {
+                    Effect::Launch(launch) => Some(&launch.inputs),
+                    _ => None,
+                });
+                if reruns != last.inputs.as_ref() {
+                    let (script, ran) = (script.display(), &last.inputs);
+                    let fault = format!(
+                        "starting {script} again would run it with {reruns:?}, and it ran with \
+                         {ran:?}"
+                    );
+                    self.fail(fault);
+                }
             }
 
             let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
