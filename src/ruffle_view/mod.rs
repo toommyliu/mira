@@ -370,18 +370,7 @@ impl RuffleView {
                         Output::Identity(identity) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
-                                    let unlinked = match &identity {
-                                        Some(identity) => {
-                                            this.use_account_settings(
-                                                AccountId::of(&identity.name),
-                                                cx,
-                                            );
-                                            this.identify(&identity.name, cx)
-                                        }
-                                        None => this.account.is_none(),
-                                    };
-                                    this.bar.identified(identity);
-                                    if unlinked {
+                                    if this.identified(identity, cx) {
                                         this.changed(cx);
                                     } else {
                                         this.publish_status(cx);

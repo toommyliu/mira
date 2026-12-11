@@ -365,6 +365,7 @@ pub(super) mod tests {
         pub(crate) listed: bool,
         pub(crate) dialog: Option<String>,
         pub(crate) failing_logins: u32,
+        pub(crate) nameless: bool,
         failing_connects: u32,
         refusals: HashMap<String, Vec<(&'static str, &'static str)>>,
         pub(crate) logins: Vec<Duration>,
@@ -418,6 +419,8 @@ pub(super) mod tests {
                     "flash.getGameObject" if args == [text("objServerInfo.sName")] => {
                         text(r#""Twilly""#)
                     }
+                    "player.getData" if game.nameless => Value::Null,
+                    "player.getData" => object(&[("strUsername", "player1")]),
                     "auth.login" => {
                         game.logins.push(start.elapsed());
                         if game.failing_logins > 0 {

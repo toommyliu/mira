@@ -13,6 +13,7 @@ use super::{
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
+    domain::player::Identity,
     roster,
     scripting::Values,
 };
@@ -147,7 +148,23 @@ impl RuffleView {
         self.account = Some(Link::new(account));
     }
 
-    pub(super) fn identify(&mut self, player: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn identified(
+        &mut self,
+        identity: Option<Identity>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let unlinked = match &identity {
+            Some(identity) => {
+                self.use_account_settings(AccountId::of(&identity.name), cx);
+                self.identify(&identity.name, cx)
+            }
+            None => self.account.is_none(),
+        };
+        self.bar.identified(identity);
+        unlinked
+    }
+
+    fn identify(&mut self, player: &str, cx: &mut Context<Self>) -> bool {
         self.bind_script(player, cx);
         let id = AccountId::of(player);
         if self.account.as_ref().is_some_and(|link| link.id() == id) {
@@ -164,8 +181,11 @@ impl RuffleView {
 
     pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
         let lost = matches!(status, Status::Offline);
-        if !matches!(status, Status::Online(_)) {
-            self.script.went_offline();
+        match &status {
+            Status::Online { player, .. } => {
+                self.identified(Some(player.clone()), cx);
+            }
+            _ => self.script.went_offline(),
         }
         self.status = Some(status);
         if lost {
@@ -181,7 +201,7 @@ impl RuffleView {
     }
 
     pub(super) fn online(&self) -> bool {
-        matches!(self.status, Some(Status::Online(_)))
+        matches!(self.status, Some(Status::Online { .. }))
     }
 
     pub(super) fn watched_run(&self) -> Option<Instant> {
@@ -236,7 +256,7 @@ impl RuffleView {
 
     pub(super) fn publish_status(&mut self, cx: &App) {
         let server = match &self.status {
-            Some(Status::Online(server)) => server.clone(),
+            Some(Status::Online { server, .. }) => server.clone(),
             _ => None,
         };
         let status = self.bar.identity().map(|identity| roster::Status {
@@ -276,7 +296,7 @@ impl RuffleView {
                 of: *of,
             },
             (None, Some(Status::ChooseServer)) => Login::ChooseServer,
-            (None, Some(Status::Online(_))) => Login::Online,
+            (None, Some(Status::Online { .. })) => Login::Online,
             (None, Some(Status::Offline | Status::LoggedOut)) if relogging(&self.auto_relogin) => {
                 Login::Reconnecting
             }
@@ -288,7 +308,7 @@ impl RuffleView {
             let location = self.bar.location();
             Place {
                 server: match self.status.as_ref() {
-                    Some(Status::Online(server)) => server.clone().map(Into::into),
+                    Some(Status::Online { server, .. }) => server.clone().map(Into::into),
                     _ => None,
                 },
                 area: location.map(|location| match location.room {
@@ -417,7 +437,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::{automation::auto_relogin::Countdown, domain::player::Identity};
+    use crate::automation::auto_relogin::Countdown;
 
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -436,12 +456,15 @@ mod tests {
         }
     }
 
-    fn identity(name: &str) -> Identity {
-        Identity {
-            name: name.into(),
-            guild: None,
-            level: Some(100),
-            class: None,
+    fn online_as(name: &str) -> Status {
+        Status::Online {
+            server: None,
+            player: Identity {
+                name: name.into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            },
         }
     }
 
@@ -456,17 +479,33 @@ mod tests {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
             tab.adopt(&account("main"), cx);
-            tab.bar.identified(Some(identity("main")));
-            tab.signed_in(Status::Online(None), cx);
+            tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
             tab.signed_in(Status::Offline, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
-            let alt_without_identity = Status::Online(None);
-            tab.signed_in(alt_without_identity, cx);
+            tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Stopped));
+        });
+    }
+
+    #[gpui::test]
+    fn a_script_interrupted_by_a_disconnect_restarts_when_its_character_returns(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), cx);
+            tab.signed_in(online_as("main"), cx);
+            tab.automation
+                .update_scripts(|scripts| scripts.restart_after_reconnect = true);
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            tab.signed_in(Status::Offline, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            tab.signed_in(online_as("main"), cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
         });
     }
 
@@ -475,13 +514,11 @@ mod tests {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
             tab.adopt(&account("main"), cx);
-            tab.bar.identified(Some(identity("main")));
-            tab.signed_in(Status::Online(None), cx);
+            tab.signed_in(online_as("main"), cx);
             tab.signed_in(Status::Offline, cx);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
-            let alt_without_identity = Status::Online(None);
-            tab.signed_in(alt_without_identity, cx);
+            tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);
         });
     }
@@ -500,7 +537,7 @@ mod tests {
         assert!(signed_out(Some(&failed), &Phase::Off));
         assert!(!signed_out(Some(&Status::Offline), &waiting));
         assert!(!signed_out(Some(&Status::Offline), &attempt));
-        assert!(!signed_out(Some(&Status::Online(None)), &Phase::Armed));
+        assert!(!signed_out(Some(&online_as("main")), &Phase::Armed));
         assert!(!signed_out(
             Some(&Status::LoggingIn { attempt: 1, of: 3 }),
             &Phase::Off

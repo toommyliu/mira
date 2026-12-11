@@ -383,19 +383,9 @@ fn run(
         ),
     );
     let reported = outputs.clone();
-    let identified = bridge.clone();
     let session = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        let online = matches!(status, sign_in::Status::Online(_));
-        session.set_online(online);
-        if online {
-            match player::identity(&identified) {
-                Ok(identity) => {
-                    let _ = reported.try_send(Output::Identity(identity));
-                }
-                Err(error) => tracing::debug!(%error, "couldn't read the player's name and guild"),
-            }
-        }
+        session.set_online(matches!(status, sign_in::Status::Online { .. }));
         let _ = reported.try_send(Output::SignIn(status));
     }));
     let watched = bridge.clone();
