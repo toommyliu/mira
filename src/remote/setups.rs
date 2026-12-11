@@ -7,8 +7,8 @@ use tokio::sync::oneshot;
 use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
-    ruffle_view::{self, Attention, SetupStart, Unready},
-    schedules::{self, SavedSetup, Unstarted},
+    ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready},
+    schedules::{self, Request, SavedSetup, Unstarted},
     setups::Setup,
 };
 
@@ -89,11 +89,18 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     };
     let reached = schedules::start_as_saved(
         accounts,
-        SavedSetup::Named(&command.setup),
+        Request {
+            setup: SavedSetup::Named(&command.setup),
+            start,
+            conflicts: match conflicts {
+                None => SetupConflicts::Ask,
+                Some(Conflicts::Replace) => SetupConflicts::Replace,
+                Some(Conflicts::Skip) => SetupConflicts::Leave,
+            },
+            attention: Attention::Front,
+            script: None,
+        },
         |cx| holds(&command.device, cx),
-        start,
-        conflicts.map(|conflicts| conflicts == Conflicts::Replace),
-        Attention::Front,
         cx,
     )
     .await
@@ -126,6 +133,33 @@ fn stop(command: &Command, accounts: &Path, cx: &mut App) -> Result<(), Refusal>
 
 fn holds(device: &DeviceId, cx: &App) -> bool {
     super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
+}
+
+#[cfg(test)]
+pub(crate) struct Sent(oneshot::Receiver<Result<(), Refusal>>);
+
+#[cfg(test)]
+impl Sent {
+    pub(crate) fn reply(&mut self) -> Option<Result<(), String>> {
+        let reply = self.0.try_recv().ok()?;
+        Some(reply.map_err(|refusal| format!("{refusal:?}")))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn start_fresh(setup: &str, cx: &mut App) -> Sent {
+    let devices = super::devices(cx).expect("the remote is set up");
+    let command = Command {
+        device: devices.list(now())[0].id.clone(),
+        setup: setup.into(),
+        order: Order::Start {
+            mode: Mode::Fresh,
+            conflicts: None,
+        },
+    };
+    let (reply, replied) = oneshot::channel();
+    handle(command, reply, cx);
+    Sent(replied)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -9,8 +9,8 @@ use mira_ui::{Tone, primitives::text_field::Find};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Fake, FakePresences, Manager, View, games, presence_across,
-    run::{Runs, Start},
+    Ask, Fake, Manager, View, games, presence_across,
+    run::{Conflicts, Runs, Start},
     schedule::{Kind, Part},
 };
 use crate::{
@@ -52,8 +52,12 @@ const DAILY: [&str; 8] = [
     "accountwithalongname",
 ];
 
+fn shown_scripts() -> PathBuf {
+    std::env::temp_dir().join("aqw/scripts")
+}
+
 fn script(name: &str) -> PathBuf {
-    std::env::temp_dir().join("aqw/scripts").join(name)
+    shown_scripts().join(name)
 }
 
 fn id(username: &str) -> AccountId {
@@ -99,8 +103,12 @@ enum Scene {
     Done,
 }
 
-fn fake(scene: Scene, now: Instant) -> (Fake, Option<Instant>) {
+fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<Instant>) {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
+    let state =
+        |name: &str, phase, at| ScriptState::test(scripts.join(name).to_str().unwrap(), phase, at);
+    let ended = |name: &str, phase, at| state(name, phase, Some(at));
+    let waiting = |name: &str| state(name, ScriptPhase::Queued, None);
     let mut presences = HashMap::new();
     let mut finished = HashMap::new();
     let started = match scene {
@@ -228,7 +236,13 @@ impl Manager {
     }
 }
 
-fn write_accounts(dir: &std::path::Path) -> PathBuf {
+fn write_scripts(dir: &std::path::Path) {
+    for name in ["daily.ts", "warlord.ts", "hunt.ts"] {
+        std::fs::write(dir.join(name), "export default function* () {}").unwrap();
+    }
+}
+
+fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) -> PathBuf {
     let accounts: Vec<_> = ROSTER
         .iter()
         .map(|(name, server, ..)| {
@@ -253,10 +267,10 @@ fn write_accounts(dir: &std::path::Path) -> PathBuf {
         serde_json::to_vec(&serde_json::json!({
             "accounts": accounts,
             "setups": [
-                { "name": "Daily", "script": script("daily.ts"), "members": members },
+                { "name": "Daily", "script": scripts.join("daily.ts"), "members": members },
                 {
                     "name": "Warlord farm",
-                    "script": script("warlord.ts"),
+                    "script": scripts.join("warlord.ts"),
                     "members": [{ "username": "main" }, { "username": "alt2" }],
                     "launch": { "newWindow": true, "grid": true },
                 },
@@ -334,7 +348,7 @@ fn shoot_with(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir);
+    let path = write_accounts(&dir, &shown_scripts());
     let view = view.map(str::to_owned);
     for written in mira_ui::snapshot_with(
         name,
@@ -343,10 +357,10 @@ fn shoot_with(
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
-            let (fake, started) = fake(scene, now);
+            let (fake, started) = fake(scene, now, &shown_scripts());
             cx.new(|cx| {
                 let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                manager.fake = Some(fake);
+                cx.set_global(fake);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
                     cx.global_mut::<Runs>()
@@ -573,18 +587,31 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
-            if let Some(fake) = &mut manager.fake {
-                fake.presences.insert(
-                    id("main"),
-                    online(
-                        "main",
-                        "yulgar",
-                        "Enter",
-                        Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
-                    ),
-                );
-            }
-            manager.start_current(cx)
+            cx.global_mut::<Fake>().presences.insert(
+                id("main"),
+                online(
+                    "main",
+                    "yulgar",
+                    "Enter",
+                    Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
+                ),
+            );
+            let daily = manager.setup().unwrap();
+            let accounts = manager.account_list();
+            let start = Start::Continue;
+            let Err(super::Unstartable::Conflicts(conflicts)) =
+                super::prepare_saved_setup(daily, &accounts, start, Conflicts::Ask, cx)
+            else {
+                panic!("an account keeps another script");
+            };
+            let ask = Ask::Start {
+                setup: daily.id(),
+                name: daily.name.clone(),
+                start,
+                with: None,
+                conflicts: conflicts.into_iter().map(|account| account.name).collect(),
+            };
+            manager.ask(ask, cx)
         },
     );
     shoot(
@@ -803,7 +830,7 @@ fn snapshot_every_card_state() {
             .collect();
         cx.new(|cx| {
             let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-            manager.fake = Some(Fake {
+            cx.set_global(Fake {
                 presences,
                 finished: HashMap::from([
                     (id("done"), minutes(5)),
@@ -832,7 +859,8 @@ fn open_manager<'a>(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir);
+    write_scripts(&dir);
+    let path = write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
@@ -843,7 +871,7 @@ fn open_manager<'a>(
     });
     let (manager, cx) = cx.add_window_view(|_, cx| {
         let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
-        manager.fake = Some(fake(Scene::MidRun, Instant::now()).0);
+        cx.set_global(fake(Scene::MidRun, Instant::now(), &dir).0);
         manager.view = view.map_or(View::All, |name| View::Setup(manager.id_of(name)));
         manager
     });
@@ -951,13 +979,12 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| crate::ruffle_view::script_names::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
-    manager.update(cx, |manager, cx| {
+    cx.update(|_, cx| {
         let mut running = ScriptState::queued(&hunt, cx);
         running.shown.phase = ScriptPhase::Running;
-        if let Some(fake) = &mut manager.fake {
-            fake.presences
-                .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
-        }
+        cx.global_mut::<Fake>()
+            .presences
+            .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
     });
     cx.run_until_parked();
     let title = manager.update(cx, |manager, cx| {
@@ -1002,18 +1029,19 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
                 .and_then(|setup| setup.script.clone())
         })
     };
-    manager.update(cx, |manager, cx| {
-        manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
-        manager.dismiss(cx);
-    });
-    assert_eq!(remembered(cx), Some(script("daily.ts")));
-    cx.update(|window, cx| {
+    let start_with_hunt = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
-            manager.confirm(false, window, cx);
-        })
-    });
-    assert_eq!(remembered(cx), Some(script("hunt.ts")));
+            manager.start_with(manager.id_of("Daily"), dir.join("hunt.ts"), cx);
+        });
+        cx.run_until_parked();
+    };
+    start_with_hunt(cx);
+    manager.update(cx, |manager, cx| manager.dismiss(cx));
+    assert_eq!(remembered(cx), Some(dir.join("daily.ts")));
+    start_with_hunt(cx);
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(false, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(remembered(cx), Some(dir.join("hunt.ts")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1112,8 +1140,8 @@ fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let (fake, started) = fake(Scene::Done, Instant::now());
-        manager.fake = Some(fake);
+        let (fake, started) = fake(Scene::Done, Instant::now(), &dir);
+        cx.set_global(fake);
         cx.global_mut::<Runs>()
             .start(manager.id_of("Daily"), started.unwrap());
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
@@ -1129,6 +1157,12 @@ fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::Test
         "the truncated label keeps again inside the button: {again:?} in {end:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn unfake(cx: &mut gpui::App) {
+    if cx.has_global::<Fake>() {
+        cx.remove_global::<Fake>();
+    }
 }
 
 fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
@@ -1153,8 +1187,9 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         let hunt = script("hunt.ts");
         let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
         let dropped = Presence::Open(Summary::test(Login::Disconnected, Some(held)));
-        let fake = manager.fake.as_mut().unwrap();
-        fake.presences.insert(id("main"), dropped);
+        cx.global_mut::<Fake>()
+            .presences
+            .insert(id("main"), dropped);
         manager.run(accounts(manager, &["main"]), hunt, cx);
         assert!(manager.confirm.is_none());
     });
@@ -1176,7 +1211,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
     let (manager, cx, dir) = open_manager("opening", None, cx);
     init_client(&dir, cx);
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         let main = accounts(manager, &["main"]);
         manager.launch(main, cx);
         let alt8 = accounts(manager, &["alt8"]);
@@ -1188,7 +1223,13 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 1);
 
     manager.update(cx, |manager, cx| {
-        manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
+        manager.start_setup(
+            manager.id_of("Warlord farm"),
+            Start::Fresh,
+            Conflicts::Ask,
+            None,
+            cx,
+        )
     });
     cx.run_until_parked();
     let setup = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
@@ -1206,7 +1247,7 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
     init_client(&dir, cx);
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         for home in [Home::Shared, farm_home(&dir)] {
             let main = accounts(manager, &["main"]);
             let calls = calls.clone();
@@ -1239,21 +1280,33 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
     }
     cx.run_until_parked();
-    let start = |cx: &mut gpui::VisualTestContext| {
-        manager.update(cx, |manager, cx| {
-            manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
-        });
-    };
     let window = |username: &str, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| client::holding(&id(username), cx).map(|game| game.window_id()))
     };
+    let start = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(
+                manager.id_of("Warlord farm"),
+                Start::Fresh,
+                Conflicts::Ask,
+                None,
+                cx,
+            )
+        });
+        while window("alt2", cx).is_none() {
+            assert!(cx.executor().tick());
+        }
+    };
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
-        let alone = accounts(manager, &["main", "alt8"]);
+        unfake(cx);
+        let alone = accounts(manager, &["alt8", "main"]);
         manager.launch(alone, cx);
     });
     start(cx);
-    let shared = window("alt8", cx).unwrap();
+    let shared = cx
+        .update(|_, cx| client::home_window(&Home::Shared, cx))
+        .unwrap()
+        .window_id();
     let setup = window("alt2", cx).unwrap();
     assert_ne!(setup, shared);
     assert_eq!(window("main", cx), Some(shared));
@@ -1282,7 +1335,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
             farm,
             saved.list(),
             Start::Continue,
-            None,
+            Conflicts::Ask,
             Attention::Front,
             cx,
         )
@@ -1292,6 +1345,19 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     assert!(app.foreground_executor().block_test(started));
     assert_eq!(held("alt2", app), Some(setup), "starting needs no Manager");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn start_until_its_window_opens(
+    manager: &gpui::Entity<Manager>,
+    setup: SetupId,
+    cx: &mut gpui::VisualTestContext,
+) {
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(setup, Start::Fresh, Conflicts::Ask, None, cx);
+    });
+    while cx.update(|_, cx| super::setup_started(setup, cx).is_none()) {
+        assert!(cx.executor().tick());
+    }
 }
 
 impl Manager {
@@ -1309,13 +1375,13 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
 ) {
     let (manager, cx, dir) = open_manager("rename-opening", None, cx);
     init_client(&dir, cx);
-    let farm = cx.update(|window, cx| {
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    start_until_its_window_opens(&manager, farm, cx);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.fake = None;
-            let farm = manager.id_of("Warlord farm");
-            manager.start_setup(farm, Start::Fresh, None, None, cx);
-            manager.rename(farm, "Boss farm", window, cx);
-            farm
+            manager.rename(farm, "Boss farm", window, cx)
         })
     });
     cx.run_until_parked();
@@ -1328,7 +1394,7 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
     manager.update(cx, |manager, cx| {
         let members = accounts(manager, &["main", "alt2"]);
         manager.close_now(members, cx);
-        manager.start_setup(farm, Start::Fresh, None, None, cx);
+        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -1343,14 +1409,12 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
 fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("delete-opening", None, cx);
     init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
     let mut start_then_delete = |name: &str| {
+        let setup = manager.read_with(cx, |manager, _| manager.id_of(name));
+        start_until_its_window_opens(&manager, setup, cx);
         cx.update(|window, cx| {
-            manager.update(cx, |manager, cx| {
-                manager.fake = None;
-                let setup = manager.id_of(name);
-                manager.start_setup(setup, Start::Fresh, None, None, cx);
-                manager.delete_setup(setup, window, cx);
-            })
+            manager.update(cx, |manager, cx| manager.delete_setup(setup, window, cx))
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -1374,10 +1438,10 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     init_client(&dir, cx);
     let start = |setup: SetupId, cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.fake = None;
+            unfake(cx);
             let members = accounts(manager, &["main", "alt2"]);
             manager.close_now(members, cx);
-            manager.start_setup(setup, Start::Fresh, None, None, cx);
+            manager.start_setup(setup, Start::Fresh, Conflicts::Ask, None, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| client::holding(&id("alt2"), cx)).unwrap()
@@ -1390,7 +1454,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
             let members = ["main", "alt2"].map(|username| crate::setups::Member {
                 username: username.into(),
             });
-            manager.create_setup(Some(script("warlord.ts")), members.into(), window, cx);
+            manager.create_setup(Some(dir.join("warlord.ts")), members.into(), window, cx);
             let created = manager.editing.as_ref().unwrap().setup;
             manager.rename(created, "Warlord farm", window, cx);
             manager.set_launch(created, |launch| launch.new_window = true, cx);
@@ -1401,6 +1465,205 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     assert_ne!(start(created, cx), old);
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_, cx, dir) = open_manager("conflicts", None, cx);
+    cx.update(|_, cx| {
+        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
+        cx.set_global(Fake {
+            presences: HashMap::from([(
+                id("main"),
+                online("main", "yulgar", "Enter", Some(hunting)),
+            )]),
+            finished: HashMap::new(),
+        });
+    });
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
+    let mut runs = |conflicts| {
+        cx.update(|_, cx| {
+            super::prepare_saved_setup(farm, saved.list(), Start::Fresh, conflicts, cx)
+                .map(|work| {
+                    let runs = work.runs.iter();
+                    runs.map(|(account, replace)| (account.id(), *replace))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|unstartable| match unstartable {
+                    super::Unstartable::Conflicts(accounts) => {
+                        accounts.iter().map(Account::id).collect::<Vec<_>>()
+                    }
+                    _ => panic!("only the conflict can refuse this start"),
+                })
+        })
+    };
+    assert_eq!(runs(Conflicts::Ask), Err(vec![id("main")]));
+    assert_eq!(
+        runs(Conflicts::Replace),
+        Ok(vec![(id("alt2"), false), (id("main"), true)])
+    );
+    assert_eq!(runs(Conflicts::Leave), Ok(vec![(id("alt2"), false)]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_manager_starts_a_setup_as_the_file_holds_it_and_says_when_it_cannot(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("saved-file", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let start = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        cx.run_until_parked();
+        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        (started, notice(&manager, cx))
+    };
+    let path = dir.join("accounts.json");
+    let saved = std::fs::read(&path).unwrap();
+
+    let mut without: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let setups = without["setups"].as_array_mut().unwrap();
+    setups.retain(|setup| setup["name"] != "Warlord farm");
+    std::fs::write(&path, without.to_string()).unwrap();
+    let gone = "This setup is no longer in the saved setups.";
+    assert_eq!(start(cx), (false, Some(gone.into())));
+
+    std::fs::write(&path, "{").unwrap();
+    let unreadable = "Couldn't read the saved setups.";
+    assert_eq!(start(cx), (false, Some(unreadable.into())));
+
+    std::fs::write(&path, saved).unwrap();
+    assert_eq!(start(cx), (true, None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_manager_says_when_the_saved_setup_has_no_script(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("no-script", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let path = dir.join("accounts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for setup in saved["setups"].as_array_mut().unwrap() {
+        if setup["name"] == "Warlord farm" {
+            setup.as_object_mut().unwrap().remove("script");
+        }
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some("This setup has no script. Choose one, then start again.")
+    );
+    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("unkept", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let chosen = dir.join("chosen.ts");
+    std::fs::write(&chosen, "export default function* () {}").unwrap();
+    let blocker = dir.join("accounts.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+
+    manager.update(cx, |manager, cx| manager.start_with(farm, chosen, cx));
+    cx.run_until_parked();
+    let said = notice(&manager, cx).unwrap();
+    assert!(said.starts_with("couldn't save the setups"), "{said}");
+    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const BROKEN: &str = "Army.\nexport default function* () {}";
+const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {}"#;
+
+#[gpui::test]
+fn the_manager_refuses_a_script_that_is_broken_or_needs_inputs_and_says_why(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("unready", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let start_with = |source: &str, cx: &mut gpui::VisualTestContext| {
+        let script = dir.join("farm.ts");
+        std::fs::write(&script, source).unwrap();
+        manager.update(cx, |manager, cx| {
+            manager.set_setup_script(farm, Some(script), cx);
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        cx.run_until_parked();
+        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        let windows = cx.update(|_, cx| client::clients(cx).len());
+        (started, windows, notice(&manager, cx))
+    };
+
+    assert_eq!(
+        start_with(BROKEN, cx),
+        (
+            false,
+            0,
+            Some(
+                "This setup's script has an error, so it can't start. Open it in Scripts to see it."
+                    .into()
+            )
+        )
+    );
+    assert_eq!(
+        start_with(NEEDS_KILLS, cx),
+        (
+            false,
+            0,
+            Some("This setup's script inputs aren't ready. Set or recover them in Scripts, then start again.".into())
+        )
+    );
+    cx.update(|_, cx| {
+        let kills = serde_json::json!({ "kills": 5 });
+        crate::script_inputs::save(&dir.join("farm.ts"), kills.as_object().unwrap().clone(), cx);
+    });
+    assert_eq!(start_with(NEEDS_KILLS, cx), (true, 1, None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing() {
+    for (name, source, result) in [
+        ("broken", BROKEN, "scriptBroken"),
+        ("needs-inputs", NEEDS_KILLS, "needsInputs"),
+    ] {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("unready-{name}"), &mut cx);
+        std::fs::write(&scheduled.warlord, source).unwrap();
+        assert_warlord_farm_never_starts(&scheduled, &mut cx);
+        assert_eq!(
+            scheduled.saved(scheduled.farm, "last"),
+            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": result })
+        );
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+    }
 }
 
 fn farm_home(dir: &std::path::Path) -> Home {
@@ -1419,9 +1682,10 @@ fn start_farm(
 ) -> gpui::WindowHandle<client::Client> {
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
-    let Ok(started) =
-        cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), start, None, attention, cx))
-    else {
+    let Ok(started) = cx.update(|_, cx| {
+        unfake(cx);
+        super::start_saved_setup(farm, saved.list(), start, Conflicts::Ask, attention, cx)
+    }) else {
         panic!("the setup should start");
     };
     assert!(cx.foreground_executor().block_test(started));
@@ -1537,7 +1801,7 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
             saved.setup_named("Hunt").unwrap(),
             saved.list(),
             Start::Fresh,
-            Some(true),
+            Conflicts::Replace,
             Attention::Front,
             cx,
         )
@@ -1558,11 +1822,19 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
 #[gpui::test]
 fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_manager("saved-opening", None, cx);
+    cx.update(|_, cx| unfake(cx));
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
     let start = |cx: &mut gpui::VisualTestContext| {
         let Ok(started) = cx.update(|_, cx| {
-            super::start_saved_setup(farm, saved.list(), Start::Fresh, None, Attention::Front, cx)
+            super::start_saved_setup(
+                farm,
+                saved.list(),
+                Start::Fresh,
+                Conflicts::Ask,
+                Attention::Front,
+                cx,
+            )
         }) else {
             panic!("the setup should start");
         };
@@ -1597,7 +1869,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         )
     });
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         let first = accounts(manager, &["alt8"]);
         manager.launch(first, cx);
     });
@@ -1626,7 +1898,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
             farm,
             saved.list(),
             Start::Continue,
-            None,
+            Conflicts::Ask,
             Attention::Front,
             cx,
         )
@@ -1788,10 +2060,13 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
             cx,
         );
         let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        cx.set_global(FakePresences(HashMap::from([(
-            id("main"),
-            online("main", "yulgar", "Enter", Some(hunting)),
-        )])));
+        cx.set_global(Fake {
+            presences: HashMap::from([(
+                id("main"),
+                online("main", "yulgar", "Enter", Some(hunting)),
+            )]),
+            finished: HashMap::new(),
+        });
         let executor = cx.background_executor().clone();
         let since = executor.now();
         crate::schedules::init(
@@ -1863,6 +2138,234 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
         last(retired_farm()),
         outcome("2026-12-11T05:30:00Z", "noSetup")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn started_once_by_two_sources(
+    name: &str,
+    other: impl Fn(&Scheduled, &mut gpui::TestAppContext) -> Box<dyn FnMut() -> bool>,
+) {
+    let mut together = 0;
+    for ahead in 0.. {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("{name}-{ahead}"), &mut cx);
+        cx.update(unfake);
+        for _ in 0..ahead {
+            assert!(cx.executor().tick());
+        }
+        let started =
+            |cx: &mut gpui::TestAppContext| cx.read(|cx| super::setup_started(scheduled.farm, cx));
+        let late = started(&mut cx).is_some();
+        let mut reached = other(&scheduled, &mut cx);
+        let mut first = started(&mut cx);
+        let mut landed = queued("alt2", &mut cx).is_some();
+        while cx.executor().tick() {
+            let now = started(&mut cx);
+            assert!(
+                first.is_none() || now == first || landed,
+                "started again {ahead} ticks in, while its window was opening"
+            );
+            first = first.or(now);
+            landed = queued("alt2", &mut cx).is_some();
+        }
+        assert!(landed && reached());
+        assert!(cx.read(|cx| super::setup_starting(scheduled.farm, cx).is_none()));
+        assert_eq!(
+            scheduled.saved(scheduled.farm, "last"),
+            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": "started" })
+        );
+        together += usize::from(started(&mut cx) == first);
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+        if late {
+            break;
+        }
+    }
+    assert!(together > 0, "the two starts never met");
+}
+
+#[test]
+fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
+    started_once_by_two_sources("manager-and-schedule", |scheduled, cx| {
+        let path = scheduled.dir.join("accounts.json");
+        let farm = scheduled.farm;
+        let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        let cx = cx.clone();
+        Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
+    });
+}
+
+#[test]
+fn a_dashboard_start_and_a_schedule_coming_due_start_the_same_setup_once() {
+    started_once_by_two_sources("dashboard-and-schedule", |scheduled, cx| {
+        let mut sent = cx.update(|cx| {
+            let phone = [("Phone", "https://phone.test", 0)];
+            crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+            crate::remote::start_fresh("Warlord farm", cx)
+        });
+        Box::new(move || sent.reply() == Some(Ok(())))
+    });
+}
+
+fn shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
+    name: &str,
+    front: impl Fn(&Scheduled, &mut gpui::TestAppContext) -> Box<dyn FnMut() -> bool>,
+) {
+    let mut joined = 0;
+    for ahead in 0.. {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("{name}-{ahead}"), &mut cx);
+        cx.update(unfake);
+        for _ in 0..ahead {
+            assert!(cx.executor().tick());
+        }
+        let home = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| client::home_window(&farm_home(&scheduled.dir), cx))
+        };
+        let late = home(&mut cx).is_some();
+        let opening = cx.read(|cx| super::setup_starting(scheduled.farm, cx).is_some());
+        joined += usize::from(opening);
+        let mut reached = front(&scheduled, &mut cx);
+        cx.run_until_parked();
+        let home = home(&mut cx).unwrap();
+        assert!(reached());
+        assert!(
+            cx.read(|cx| client::was_shown(home.window_id(), cx)),
+            "left hidden by a start {ahead} ticks in"
+        );
+        if opening || late {
+            assert_eq!(cx.update(|cx| cx.active_window()), Some(home.into()));
+        }
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+        if late {
+            break;
+        }
+    }
+    assert!(joined > 0, "the front start never met the scheduled one");
+}
+
+#[test]
+fn a_manager_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_opening() {
+    shown_by_a_front_start_at_each_moment_of_a_scheduled_one("manager-reveals", |scheduled, cx| {
+        let path = scheduled.dir.join("accounts.json");
+        let farm = scheduled.farm;
+        let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        let cx = cx.clone();
+        Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
+    });
+}
+
+#[test]
+fn a_dashboard_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_opening() {
+    shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
+        "dashboard-reveals",
+        |scheduled, cx| {
+            let mut sent = cx.update(|cx| {
+                let phone = [("Phone", "https://phone.test", 0)];
+                crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+                crate::remote::start_fresh("Warlord farm", cx)
+            });
+            Box::new(move || sent.reply() == Some(Ok(())))
+        },
+    );
+}
+
+#[gpui::test]
+fn a_background_start_that_joins_another_leaves_the_window_hidden(cx: &mut gpui::TestAppContext) {
+    use futures::FutureExt as _;
+    let (_, cx, dir) = open_manager("background-join", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let path = dir.join("accounts.json");
+    let saved = Accounts::open(path.clone()).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
+    let Ok(first) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            farm,
+            saved.list(),
+            Start::Fresh,
+            Conflicts::Ask,
+            Attention::Background,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    let request = crate::schedules::Request {
+        setup: crate::schedules::SavedSetup::Id(farm.id()),
+        start: Start::Fresh,
+        conflicts: Conflicts::Replace,
+        attention: Attention::Background,
+        script: None,
+    };
+    let mut app = cx.to_async();
+    let Some(Ok(joined)) =
+        crate::schedules::start_as_saved(&path, request, |_| true, &mut app).now_or_never()
+    else {
+        panic!("a start in flight is joined at once");
+    };
+    assert!(cx.foreground_executor().block_test(joined));
+    assert!(cx.foreground_executor().block_test(first));
+    cx.run_until_parked();
+    let home = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
+    assert!(!cx.update(|_, cx| client::was_shown(home.unwrap().window_id(), cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_foreground_start_that_joins_another_shows_the_window_that_start_opens(
+    cx: &mut gpui::TestAppContext,
+) {
+    use futures::FutureExt as _;
+    let (_, cx, dir) = open_manager("foreground-join-moved", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let shared = cx.update(|_, cx| client::open(Home::Shared, false, Attention::Background, cx));
+    let shared = cx.foreground_executor().block_test(shared).unwrap();
+    let path = dir.join("accounts.json");
+    let mut saved = Accounts::open(path.clone()).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap().clone();
+    let Ok(first) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            &farm,
+            saved.list(),
+            Start::Fresh,
+            Conflicts::Ask,
+            Attention::Background,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    saved
+        .edit_setup(farm.id(), |setup| setup.launch.new_window = false)
+        .unwrap();
+    let request = crate::schedules::Request {
+        setup: crate::schedules::SavedSetup::Id(farm.id()),
+        start: Start::Fresh,
+        conflicts: Conflicts::Replace,
+        attention: Attention::Front,
+        script: None,
+    };
+    let mut app = cx.to_async();
+    let Some(Ok(joined)) =
+        crate::schedules::start_as_saved(&path, request, |_| true, &mut app).now_or_never()
+    else {
+        panic!("a start in flight is joined at once");
+    };
+    assert!(cx.foreground_executor().block_test(joined));
+    assert!(cx.foreground_executor().block_test(first));
+    cx.run_until_parked();
+    let home = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
+    assert!(cx.update(|_, cx| client::was_shown(home.unwrap().window_id(), cx)));
+    assert!(!cx.update(|_, cx| client::was_shown(shared.window_id(), cx)));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2036,7 +2539,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
     assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
 
-    write_accounts(&dir);
+    write_accounts(&dir, &dir);
     manager.update(cx, |manager, cx| manager.reload_accounts(cx));
     assert_eq!(
         manager.read_with(cx, |manager, _| manager.account_list().len()),
@@ -2235,7 +2738,7 @@ fn snapshot_stress() {
                 .collect();
             cx.new(|cx| {
                 let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                manager.fake = Some(Fake {
+                cx.set_global(Fake {
                     presences,
                     finished: HashMap::new(),
                 });
@@ -2561,7 +3064,8 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
     let dir = std::env::temp_dir().join(format!("mira-manager-unpinned-{}", std::process::id()));
     let locked = dir.join("locked");
     std::fs::create_dir_all(&locked).unwrap();
-    let path = write_accounts(&locked);
+    write_scripts(&dir);
+    let path = write_accounts(&locked, &dir);
     let before = std::fs::read(&path).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
@@ -2581,7 +3085,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
         .add_window_view(|_, cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx));
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
-        manager.start_setup(farm, Start::Fresh, None, None, cx);
+        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
         farm
     });
     cx.run_until_parked();
@@ -2645,8 +3149,8 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-card-updates", None, cx);
-    manager.update(cx, |manager, _| {
-        manager.fake = Some(Fake {
+    cx.update(|_, cx| {
+        cx.set_global(Fake {
             presences: HashMap::new(),
             finished: HashMap::new(),
         });

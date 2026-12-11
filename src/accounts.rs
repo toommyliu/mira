@@ -164,6 +164,10 @@ impl Accounts {
         })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn list(&self) -> &[Account] {
         &self.list
     }
