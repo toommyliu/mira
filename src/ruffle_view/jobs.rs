@@ -547,10 +547,20 @@ impl<R> Default for Jobs<R> {
 }
 
 impl<R> Jobs<R> {
-    pub(super) fn disable(&mut self) {
-        let stopping = match self.current.take() {
-            Some(Current::Running { run, .. } | Current::Stopping { run, .. }) => Some(run),
-            _ => None,
+    pub(super) fn disable(&mut self) -> Option<PathBuf> {
+        let (stopping, stopped) = match self.current.take() {
+            Some(Current::Running { run, job, .. } | Current::Stopping { run, job, .. }) => {
+                (Some(run), Some(job.script))
+            }
+            Some(
+                Current::Starting {
+                    job,
+                    step: Step::Retreating { .. } | Step::Launching { .. },
+                    ..
+                }
+                | Current::Held { job, .. },
+            ) => (None, Some(job.script)),
+            _ => (None, None),
         };
         self.queue.pause();
         self.leaving = None;
@@ -559,6 +569,7 @@ impl<R> Jobs<R> {
             last: self.status.left.clone(),
         });
         self.publish();
+        stopped
     }
 
     pub(super) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {

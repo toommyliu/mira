@@ -595,6 +595,9 @@ impl RuffleView {
         if self.status.is_err() {
             return;
         }
+        if let Some(entry) = self.script.disable(cx) {
+            self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
+        }
         self.status = Err(error);
         self.bar.located(None);
         self.bar.identified(None);
@@ -610,7 +613,6 @@ impl RuffleView {
         self.sync_frame = SyncFrame::Idle;
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
-        self.script.disable(cx);
         cx.emit(TabRequest::CancelLogin);
         self.changed(cx);
     }

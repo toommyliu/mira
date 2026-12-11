@@ -177,6 +177,7 @@ impl Budget {
 pub(super) enum Event {
     Started { place: Option<(usize, usize)> },
     Ended { outcome: Outcome, took: Duration },
+    PlayerFailed(String),
     Interrupted,
     NotRestarted,
     CharacterChanged,
@@ -217,6 +218,11 @@ impl Event {
                     None,
                 ),
             },
+            Event::PlayerFailed(error) => (
+                Level::Error,
+                "stopped because the player failed".into(),
+                Some(error.clone()),
+            ),
             Event::Interrupted => warn("lost the connection and restarts after reconnecting"),
             Event::NotRestarted => warn("didn't restart because a different account signed in"),
             Event::CharacterChanged => warn("is stopping because a different character signed in"),

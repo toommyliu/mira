@@ -67,7 +67,7 @@ struct Dialogs {
 }
 
 impl Script {
-    pub(super) fn disable(&mut self, cx: &mut App) {
+    pub(super) fn disable(&mut self, cx: &mut App) -> Option<PathBuf> {
         self.walk = None;
         self.forget_reads();
         if let Some(inputs) = self.inputs.take() {
@@ -80,7 +80,7 @@ impl Script {
             run.refuse_game_calls();
             run.stop();
         }
-        self.jobs.disable();
+        self.jobs.disable()
     }
 
     pub(super) fn status(&self) -> &Arc<ScriptStatus> {
@@ -398,7 +398,7 @@ impl RuffleView {
         });
     }
 
-    fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
+    pub(super) fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
         let script = script_names::name(entry, cx);
         self.script_log
             .update(cx, |log, cx| log.run(script, event, cx));
@@ -965,6 +965,21 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
     }
 
     #[gpui::test]
+    fn player_failure_while_asking_for_inputs_does_not_log_a_stop(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, KILLS).unwrap();
+        tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
+        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        tab.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx);
+            assert!(!tab.script.asking_inputs(cx));
+            assert!(logged(tab, cx).is_empty());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn player_failure_cancels_a_pending_start_and_blocks_new_work(cx: &mut gpui::TestAppContext) {
         let (tab, _, player, cx) = safe_tab(cx);
         tab.update(cx, |tab, cx| {
@@ -977,6 +992,10 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
             );
             tab.player_failed("Renderer failed".into(), cx);
             assert!(walk.try_send(Ok(true)).is_err());
+            assert_eq!(
+                logged(tab, cx).last().unwrap(),
+                "hunt.ts stopped because the player failed"
+            );
 
             tab.start_script(with_no_inputs("unasked.ts".into()), cx);
             tab.load_script("replacement.ts".into(), true, cx);
@@ -1010,6 +1029,10 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
             let late = fired(tab, Action::Restart);
             assert!(offers(&crate::remote::sent(tab, cx), "replace"));
             tab.player_failed("Renderer failed".into(), cx);
+            let log = tab.script_log.read(cx).page(None);
+            let stop = log.lines.last().unwrap();
+            assert_eq!(stop.text, "hunt.ts stopped because the player failed");
+            assert_eq!(stop.detail.as_deref(), Some("Renderer failed"));
             tab.watchdog_fired(late, cx);
             assert!(tab.watched_run().is_none());
             assert!(tab.seat.viewer().get("main").is_none());
@@ -1029,6 +1052,7 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
             );
             assert_eq!(status.waiting, 1);
             assert_eq!(starts(tab, cx), 1);
+            assert_eq!(logged(tab, cx).len(), 2);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
