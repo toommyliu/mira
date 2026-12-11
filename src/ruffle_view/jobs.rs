@@ -1756,6 +1756,20 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_that_fails_before_a_run_is_logged_for_that_run_and_the_run_launches() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.run("hunt.ts");
+
+        let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
+        tab.send(Event::Retreated { walk, failed });
+
+        let failed = r#"hunt.ts RetreatFailed("no way out")"#;
+        assert_eq!(tab.log, ["hunt.ts started", failed]);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+    }
+
+    #[test]
     fn a_walk_that_fails_is_logged_for_the_script_it_followed() {
         let mut tab = Scene::online("main");
         tab.tab.safe = true;
@@ -2088,6 +2102,12 @@ mod tests {
         Supplied::Values(Values::new())
     }
 
+    struct Walk {
+        id: RetreatId,
+        script: PathBuf,
+        follows_a_run: bool,
+    }
+
     struct World {
         jobs: Jobs<u32>,
         tab: Tab,
@@ -2099,7 +2119,9 @@ mod tests {
         bound: HashMap<EntryId, AccountId>,
         checks: Vec<EntryId>,
         retreats: Vec<RetreatId>,
-        walks: Vec<RetreatId>,
+        walks: Vec<Walk>,
+        started: Option<PathBuf>,
+        blocked: Vec<(PathBuf, String)>,
         asked: Option<PathBuf>,
         relogging: bool,
         did: u64,
@@ -2135,6 +2157,8 @@ mod tests {
                 checks: Vec::new(),
                 retreats: Vec::new(),
                 walks: Vec::new(),
+                started: None,
+                blocked: Vec::new(),
                 asked: None,
                 relogging: false,
                 did: 0,
@@ -2170,12 +2194,16 @@ mod tests {
         }
 
         fn send(&mut self, event: Event<u32>) {
+            let effects = self.handle(event);
+            self.carry_out(effects);
+        }
+
+        fn handle(&mut self, event: Event<u32>) -> Vec<Effect> {
             let who = format!("{:?}", self.who());
             if let Some(trail) = &mut self.trail {
                 trail.push(format!("{event:?} as {who}"));
             }
-            let effects = self.jobs.handle(event, &self.tab);
-            self.carry_out(effects);
+            self.jobs.handle(event, &self.tab)
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
@@ -2188,6 +2216,16 @@ mod tests {
         }
 
         fn carry_out(&mut self, effects: Vec<Effect>) {
+            let any = |wanted: fn(&Effect) -> bool| effects.iter().any(wanted);
+            let begins = any(|effect| matches!(effect, Effect::Log(_, Logged::Started { .. })));
+            let ends = any(|effect| matches!(effect, Effect::Ended { .. }));
+            let walks = any(|effect| matches!(effect, Effect::Retreat(_)));
+            if walks && !self.tab.safe {
+                self.fail("retreated on a tab not set to");
+            }
+            if begins && !ends && !walks && self.tab.safe {
+                self.fail("a job began on a tab set to retreat and the player did not walk first");
+            }
             for effect in effects {
                 if let Some(trail) = &mut self.trail {
                     trail.push(format!("    {effect:?}"));
@@ -2199,23 +2237,39 @@ mod tests {
                         self.accepted.insert(id);
                         self.checks.push(id);
                     }
-                    Effect::Log(_, Logged::Started { .. }) => {
+                    Effect::Log(script, Logged::Started { .. }) => {
                         self.started("a start");
                         let began = self.started_job();
                         self.accepted.extend(began);
                         self.began.extend(began);
+                        self.started = Some(script);
                     }
                     Effect::Log(_, Logged::NotRestarted) => self.reach("restart refused"),
-                    Effect::Retreat(walk) => {
-                        self.retreats.push(walk);
-                        self.walks.push(walk);
+                    Effect::Log(script, Logged::RetreatFailed(error)) => {
+                        self.blocked.push((script, error));
+                    }
+                    Effect::Retreat(id) => {
+                        self.retreats.push(id);
+                        let script = self.started.clone().unwrap_or_default();
+                        self.walks.push(Walk {
+                            id,
+                            script,
+                            follows_a_run: !begins,
+                        });
                     }
                     Effect::Recall(walk) => {
                         self.reach("walk recalled");
-                        if !self.walks.contains(&walk) {
-                            self.fail(format!("recalled {walk:?}, which the player does not walk"));
+                        match self.take_walk(walk) {
+                            Some(walk) if walk.follows_a_run && !begins => {
+                                let script = walk.script.display();
+                                self.fail(format!(
+                                    "ended the walk after {script} and no run began"
+                                ));
+                            }
+                            Some(_) => {}
+                            None => self
+                                .fail(format!("recalled {walk:?}, which the player does not walk")),
                         }
-                        self.walks.retain(|sent| *sent != walk);
                     }
                     Effect::Launch(_) => self.launch(),
                     Effect::Ended {
@@ -2251,6 +2305,11 @@ mod tests {
             if !start || !shows {
                 self.showed = Some((script, None));
             }
+        }
+
+        fn take_walk(&mut self, walk: RetreatId) -> Option<Walk> {
+            let at = self.walks.iter().position(|sent| sent.id == walk)?;
+            Some(self.walks.remove(at))
         }
 
         fn started(&mut self, what: &str) {
@@ -2399,17 +2458,37 @@ mod tests {
 
         fn arrive(&mut self, walk: RetreatId) {
             let failed = self.dice.chance(1, 6).then(|| "blocked".to_owned());
-            let arrived = Event::Retreated { walk, failed };
-            if self.walks.contains(&walk) {
-                self.walks.retain(|sent| *sent != walk);
-                return self.send(arrived);
-            }
-            self.reach("an earlier retreat answered");
-            let (before, did) = (self.jobs.clone(), self.did);
+            let arrived = Event::Retreated {
+                walk,
+                failed: failed.clone(),
+            };
+            let Some(walked) = self.take_walk(walk) else {
+                self.reach("an earlier retreat answered");
+                let (before, did) = (self.jobs.clone(), self.did);
+                self.send(arrived);
+                if self.jobs != before || self.did != did {
+                    self.fail(format!(
+                        "an answer to {walk:?}, which nothing waits for, changed the tab"
+                    ));
+                }
+                return;
+            };
             self.send(arrived);
-            if self.jobs != before || self.did != did {
+            if failed.is_some() {
+                self.reach(if walked.follows_a_run {
+                    "walk after the run failed"
+                } else {
+                    "walk before the run failed"
+                });
+            }
+            let expected: Vec<_> = failed
+                .map(|error| (walked.script, error))
+                .into_iter()
+                .collect();
+            let logged = std::mem::take(&mut self.blocked);
+            if logged != expected {
                 self.fail(format!(
-                    "an answer to {walk:?}, which nothing waits for, changed the tab"
+                    "a walk logged the failures {logged:?}, not {expected:?}"
                 ));
             }
         }
@@ -2535,7 +2614,9 @@ mod tests {
                 current => return self.fail(format!("a run is live under {current:?}")),
             };
             let outcome = self.dice.outcome(why.is_some());
-            if matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab) {
+            let left =
+                matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab);
+            if left {
                 if self.jobs.queue.playing && !self.jobs.queue.waiting.is_empty() {
                     self.reach("list halted by a script that left");
                 }
@@ -2544,7 +2625,17 @@ mod tests {
             if let Some(Why::Replaced { by, start }) = &why {
                 self.replacing = Some((by.clone(), *start));
             }
-            self.send(Event::RunEnded(outcome.clone()));
+            let effects = self.handle(Event::RunEnded(outcome.clone()));
+            let rests = !self.jobs.seen(false).busy && self.tab.safe && self.tab.online;
+            self.carry_out(effects);
+            let walks = self.walks.iter().any(|walk| walk.follows_a_run);
+            let expected = rests && !left;
+            if walks != expected {
+                self.fail(format!(
+                    "after a run ended {outcome:?} the player walks somewhere safe: {walks}, \
+                     expected {expected}"
+                ));
+            }
             let after = &self.jobs.current;
             let fault = match &why {
                 Some(Why::Replaced { by, start: true }) => !matches!(
@@ -2671,10 +2762,10 @@ mod tests {
             }
 
             let pending = self.jobs.retreat();
-            if self.walks != pending.as_slice() {
-                let walks = format!("{:?}", self.walks);
+            let walks: Vec<RetreatId> = self.walks.iter().map(|walk| walk.id).collect();
+            if walks != pending.as_slice() {
                 self.fail(format!(
-                    "the player walks {walks} and the tab waits for {pending:?}"
+                    "the player walks {walks:?} and the tab waits for {pending:?}"
                 ));
             }
 
@@ -2807,6 +2898,8 @@ mod tests {
             "list paused for another character",
             "list halted by a script that left",
             "walk recalled",
+            "walk before the run failed",
+            "walk after the run failed",
             "an earlier retreat answered",
             "question closed by the tab",
         ] {
