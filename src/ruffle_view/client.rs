@@ -3277,6 +3277,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_late_change_cannot_put_a_closed_tab_back_on_the_roster(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("closed-roster", cx);
+        let tab = opened_by_hand(&client, cx);
+        let roster = tab.update(cx, |tab, cx| {
+            tab.signed_in(online_as("main"), cx);
+            tab.seat.viewer()
+        });
+        assert!(roster.get("main").unwrap().own);
+        cx.update(|window, cx| client.update(cx, |client, cx| client.close_session(0, window, cx)));
+        assert!(roster.get("main").is_none());
+        tab.update(cx, |tab, cx| tab.changed(cx));
+        assert!(roster.get("main").is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn another_window_can_switch_tabs_while_a_player_is_stopping(cx: &mut gpui::TestAppContext) {
         use crate::ruffle::{Msg, Runtime};
         use std::sync::mpsc;
