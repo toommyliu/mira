@@ -97,10 +97,6 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    pub(super) fn waits_for(&self, script: &Path) -> bool {
-        self.waiting.iter().any(|job| job.script == script)
-    }
-
     pub(super) fn next(&self) -> Option<&Path> {
         self.waiting.first().map(|job| job.script.as_path())
     }
@@ -114,10 +110,15 @@ impl Queue {
         if replace {
             self.waiting.retain(|job| job.script != script);
             self.insert(0, Job::asked(script, values, true));
-        } else if !self.waits_for(&script) {
+        } else if !self.claim(&script) {
             self.insert(self.waiting.len(), Job::asked(script, values, false));
         }
         self.play();
+    }
+
+    fn claim(&mut self, script: &Path) -> bool {
+        let listed = self.waiting.iter_mut().find(|job| job.script == script);
+        listed.map(|job| job.for_account = true).is_some()
     }
 
     pub(super) fn take(&mut self, asked: Queue) {
@@ -125,7 +126,7 @@ impl Queue {
             asked.waiting.into_iter().partition(|job| job.ahead);
         self.waiting
             .retain(|job| !ahead.iter().any(|asked| asked.script == job.script));
-        behind.retain(|job| !self.waits_for(&job.script));
+        behind.retain(|job| !self.claim(&job.script));
         self.waiting.splice(0..0, ahead);
         self.waiting.append(&mut behind);
         self.play();
@@ -2516,6 +2517,32 @@ mod tests {
     }
 
     #[test]
+    fn a_script_the_tab_already_lists_leaves_with_the_account_it_is_then_asked_for() {
+        let mut tab = Scene::offline();
+        tab.send(Event::SigningIn(AccountId::of("main")));
+        tab.edit(|queue| {
+            queue.add("farm.ts".into(), kills(1));
+            queue.add("hunt.ts".into(), kills(1));
+            queue.add("own.ts".into(), kills(1));
+        });
+        tab.edit(|queue| queue.ask(asked("farm.ts", 2, false)));
+        let mut carried = Queue::default();
+        carried.ask(asked("hunt.ts", 3, false));
+        tab.edit(|queue| queue.take(carried));
+
+        tab.come_online("alt");
+
+        let [Effect::Return { asked, .. }] = &tab.done[..] else {
+            panic!("the tab did {:?}", tab.done);
+        };
+        assert_eq!(
+            waiting(asked),
+            [("farm.ts", Some(kills(1))), ("hunt.ts", Some(kills(1)))]
+        );
+        assert_eq!(waiting(&tab.jobs.queue), [("own.ts", Some(kills(1)))]);
+    }
+
+    #[test]
     fn a_script_asked_to_replace_runs_before_the_ones_already_waiting() {
         let mut tab = Scene::online("main");
         tab.queue(&["a.ts", "b.ts"]);
@@ -3096,6 +3123,9 @@ mod tests {
                 self.inputs.insert(*id, Supplied::Values(values.clone()));
                 self.asked_for.insert(*id, self.expected.clone());
             }
+            if let Some(claimed) = before.first().filter(|_| !replace) {
+                self.asked_for.insert(*claimed, self.expected.clone());
+            }
             let replaced = before.iter().filter(|id| !after.contains(id));
             self.removed.extend(replaced);
             self.carry_out(effects, false);
@@ -3140,6 +3170,8 @@ mod tests {
                     self.inputs
                         .extend(job.supplied().map(|inputs| (job.id, inputs)));
                     self.asked_for.insert(job.id, self.expected.clone());
+                } else if let Some(claimed) = before.first() {
+                    self.asked_for.insert(*claimed, self.expected.clone());
                 }
                 let replaced = |id: &EntryId| !after.iter().any(|listed| listed.id == *id);
                 self.removed.extend(before.into_iter().filter(replaced));
