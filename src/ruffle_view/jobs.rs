@@ -2301,13 +2301,14 @@ mod tests {
             if let Some(trail) = &mut self.trail {
                 trail.push(format!("{event:?} as {who}"));
             }
+            let ran = matches!(event, Event::RunEnded(_)) && self.ran.is_some();
             let effects = self.jobs.handle(event, &self.tab);
-            self.carry_out(effects);
+            self.carry_out(effects, ran);
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
             let effects = self.edited(what, edit);
-            self.carry_out(effects);
+            self.carry_out(effects, false);
         }
 
         fn edited(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) -> Vec<Effect> {
@@ -2324,10 +2325,10 @@ mod tests {
             self.accepted.extend(added);
             let listed = added.map(|id| (id, Supplied::Values(values)));
             self.inputs.extend(listed);
-            self.carry_out(effects);
+            self.carry_out(effects, false);
         }
 
-        fn carry_out(&mut self, effects: Vec<Effect>) {
+        fn carry_out(&mut self, effects: Vec<Effect>, ran: bool) {
             let any = |wanted: fn(&Effect) -> bool| effects.iter().any(wanted);
             let begins = any(|effect| matches!(effect, Effect::Log(_, Logged::Started { .. })));
             let ends = any(|effect| matches!(effect, Effect::Ended { .. }));
@@ -2335,7 +2336,7 @@ mod tests {
             if walks && !self.tab.safe {
                 self.fail("retreated on a tab not set to");
             }
-            if begins && !ends && !walks && self.tab.safe {
+            if begins && !(ran && ends) && !walks && self.tab.safe {
                 self.fail("a job began on a tab set to retreat and the player did not walk first");
             }
             for effect in effects {
