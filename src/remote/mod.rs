@@ -28,6 +28,8 @@ use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
 #[cfg(test)]
+pub(crate) use setups::start_fresh;
+#[cfg(test)]
 pub(crate) use tabs::sent;
 use tailscale::Problem;
 

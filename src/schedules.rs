@@ -1,7 +1,7 @@
 mod schedule;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs, future, io,
     path::{Path, PathBuf},
     ptr::NonNull,
@@ -11,7 +11,7 @@ use std::{
 use block2::RcBlock;
 use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
-use gpui::{App, AsyncApp, Global, Task};
+use gpui::{App, AsyncApp, Global};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -24,7 +24,7 @@ use self::schedule::{Due, Schedule};
 use crate::{
     accounts::{Account, Accounts},
     data_file,
-    ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, Reached, SetupConflicts, SetupStart, Unready, Unstartable},
     script_inputs,
     setups::{Setup, SetupId},
 };
@@ -32,7 +32,6 @@ use crate::{
 struct Store {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
-    starting: HashSet<SetupId>,
     unsaved: bool,
     unconverted: bool,
 }
@@ -61,7 +60,6 @@ impl Store {
         let mut store = Self {
             path,
             schedules: BTreeMap::new(),
-            starting: HashSet::new(),
             unsaved: false,
             unconverted: false,
         };
@@ -137,7 +135,6 @@ impl Store {
     }
 
     fn forget(&mut self, setup: SetupId) -> bool {
-        self.starting.remove(&setup);
         let forgotten = self.schedules.remove(&setup).is_some();
         if forgotten {
             self.save();
@@ -146,18 +143,15 @@ impl Store {
     }
 
     fn awaits(&self, due: &Due) -> bool {
-        self.starting.contains(&due.setup)
-            && self
-                .schedules
-                .get(&due.setup)
-                .is_some_and(|schedule| schedule.through == due.at)
+        self.schedules
+            .get(&due.setup)
+            .is_some_and(|schedule| schedule.through == due.at)
     }
 
     fn record(&mut self, due: &Due, result: RunResult) {
         if !self.awaits(due) {
             return;
         }
-        self.starting.remove(&due.setup);
         if let Some(schedule) = self.schedules.get_mut(&due.setup) {
             schedule.last = Some(Outcome { at: due.at, result });
             self.save();
@@ -343,9 +337,6 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    for due in &step.due {
-        scheduler.store.starting.insert(due.setup);
-    }
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
     }
@@ -417,7 +408,7 @@ pub(crate) enum Unstarted {
 
 enum Step {
     Read(PathBuf),
-    Started(Task<bool>),
+    Started(Reached),
 }
 
 #[derive(Clone, Copy)]
@@ -453,7 +444,7 @@ pub(crate) async fn start_as_saved(
     request: Request<'_>,
     wanted: impl Fn(&App) -> bool,
     cx: &mut AsyncApp,
-) -> Result<Task<bool>, Unstarted> {
+) -> Result<Reached, Unstarted> {
     let Request {
         setup,
         start,
@@ -473,6 +464,9 @@ pub(crate) async fn start_as_saved(
                 Unstarted::Unreadable
             })?;
             let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
+            if let Some(reached) = ruffle_view::setup_starting(setup.id(), cx) {
+                return Ok(Step::Started(reached));
+            }
             if let Some(chosen) = &chosen {
                 setup.script = Some(chosen.clone());
             }

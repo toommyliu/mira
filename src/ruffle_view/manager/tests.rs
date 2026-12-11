@@ -2040,6 +2040,75 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn started_once_by_two_sources(
+    name: &str,
+    other: impl Fn(&Scheduled, &mut gpui::TestAppContext) -> Box<dyn FnMut() -> bool>,
+) {
+    let mut together = 0;
+    for ahead in 0.. {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("{name}-{ahead}"), &mut cx);
+        cx.update(unfake);
+        for _ in 0..ahead {
+            assert!(cx.executor().tick());
+        }
+        let started =
+            |cx: &mut gpui::TestAppContext| cx.read(|cx| super::setup_started(scheduled.farm, cx));
+        let late = started(&mut cx).is_some();
+        let mut reached = other(&scheduled, &mut cx);
+        let mut first = started(&mut cx);
+        let mut landed = queued("alt2", &mut cx).is_some();
+        while cx.executor().tick() {
+            let now = started(&mut cx);
+            assert!(
+                first.is_none() || now == first || landed,
+                "started again {ahead} ticks in, while its window was opening"
+            );
+            first = first.or(now);
+            landed = queued("alt2", &mut cx).is_some();
+        }
+        assert!(landed && reached());
+        assert!(cx.read(|cx| super::setup_starting(scheduled.farm, cx).is_none()));
+        assert_eq!(
+            scheduled.saved(scheduled.farm, "last"),
+            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": "started" })
+        );
+        together += usize::from(started(&mut cx) == first);
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+        if late {
+            break;
+        }
+    }
+    assert!(together > 0, "the two starts never met");
+}
+
+#[test]
+fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
+    started_once_by_two_sources("manager-and-schedule", |scheduled, cx| {
+        let path = scheduled.dir.join("accounts.json");
+        let farm = scheduled.farm;
+        let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        let cx = cx.clone();
+        Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
+    });
+}
+
+#[test]
+fn a_dashboard_start_and_a_schedule_coming_due_start_the_same_setup_once() {
+    started_once_by_two_sources("dashboard-and-schedule", |scheduled, cx| {
+        let mut sent = cx.update(|cx| {
+            let phone = [("Phone", "https://phone.test", 0)];
+            crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+            crate::remote::start_fresh("Warlord farm", cx)
+        });
+        Box::new(move || sent.reply() == Some(Ok(())))
+    });
+}
+
 #[gpui::test]
 fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::TestAppContext) {
     let Scheduled { dir, .. } = open_with_due_schedules("reopen-hidden", cx);

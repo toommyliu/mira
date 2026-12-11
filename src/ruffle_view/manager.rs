@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures::FutureExt as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, KeyBinding,
     KeyDownEvent, ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions,
@@ -16,7 +17,7 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
-pub(crate) use self::run::{Conflicts, Runs, Start};
+pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
 use self::run::{Filter, Reach, Stoppable, plan, reach, setup_work, stoppable};
 use self::schedule::ScheduleForm;
 use super::{
@@ -338,7 +339,7 @@ pub(crate) fn start_saved_setup(
     conflicts: Conflicts,
     attention: Attention,
     cx: &mut App,
-) -> Result<Task<bool>, Unstartable> {
+) -> Result<Reached, Unstartable> {
     let work = prepare_saved_setup(setup, accounts, start, conflicts, cx)?;
     Ok(begin_saved_setup(work, attention, cx))
 }
@@ -389,6 +390,10 @@ fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
+pub(crate) fn setup_starting(setup: SetupId, cx: &App) -> Option<Reached> {
+    cx.try_global::<Runs>()?.starting(setup)
+}
+
 pub(crate) fn prepare_saved_setup(
     setup: &Setup,
     accounts: &[Account],
@@ -432,7 +437,7 @@ pub(crate) fn prepare_saved_setup(
     })
 }
 
-pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
+pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Reached {
     let runs = cx.default_global::<Runs>();
     if work.fresh || runs.started(work.setup).is_none() {
         runs.start(work.setup, Instant::now());
@@ -455,7 +460,7 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         .map(|(account, _)| account)
         .chain(logins)
         .collect();
-    act_on(
+    let acted = act_on(
         targets,
         Some(home),
         attention,
@@ -475,7 +480,19 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
             }
         },
         cx,
-    )
+    );
+    if acted.is_ready() {
+        return acted.shared();
+    }
+    let reached = cx
+        .spawn(async move |cx| {
+            let reached = acted.await;
+            cx.update(|cx| cx.global_mut::<Runs>().land(setup));
+            reached
+        })
+        .shared();
+    cx.global_mut::<Runs>().open(setup, reached.clone());
+    reached
 }
 
 fn act_on(
@@ -863,7 +880,7 @@ impl Manager {
         self.report(acted, cx);
     }
 
-    fn report(&mut self, acted: Task<bool>, cx: &mut Context<Self>) {
+    fn report(&mut self, acted: impl Future<Output = bool> + 'static, cx: &mut Context<Self>) {
         self.settle(Topic::Actions);
         cx.notify();
         cx.spawn(async move |this, cx| {

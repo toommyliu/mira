@@ -4,7 +4,8 @@ use std::{
     time::Instant,
 };
 
-use gpui::Global;
+use futures::future::Shared;
+use gpui::{Global, Task};
 
 use super::super::account_card::{Presence, Status};
 use crate::{
@@ -12,22 +13,39 @@ use crate::{
     setups::{Setup, SetupId},
 };
 
+pub(crate) type Reached = Shared<Task<bool>>;
+
 #[derive(Default)]
-pub(crate) struct Runs(HashMap<SetupId, Instant>);
+pub(crate) struct Runs {
+    started: HashMap<SetupId, Instant>,
+    starting: HashMap<SetupId, Reached>,
+}
 
 impl Global for Runs {}
 
 impl Runs {
     pub(super) fn started(&self, setup: SetupId) -> Option<Instant> {
-        self.0.get(&setup).copied()
+        self.started.get(&setup).copied()
     }
 
     pub(super) fn start(&mut self, setup: SetupId, now: Instant) {
-        self.0.insert(setup, now);
+        self.started.insert(setup, now);
     }
 
     pub(super) fn forget(&mut self, setup: SetupId) {
-        self.0.remove(&setup);
+        self.started.remove(&setup);
+    }
+
+    pub(super) fn starting(&self, setup: SetupId) -> Option<Reached> {
+        self.starting.get(&setup).cloned()
+    }
+
+    pub(super) fn open(&mut self, setup: SetupId, reached: Reached) {
+        self.starting.insert(setup, reached);
+    }
+
+    pub(super) fn land(&mut self, setup: SetupId) {
+        self.starting.remove(&setup);
     }
 }
 
