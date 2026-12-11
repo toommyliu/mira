@@ -27,12 +27,12 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, join_names, plural,
+    Problem, StartSetup, View, finished_at, join_names, plural,
     run::{
         Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, setup_work, stoppable,
     },
     schedule::{CardRow, card_rows},
-    shared,
+    setup_done, shared,
 };
 use crate::{
     accounts::{Account, AccountId},
@@ -499,7 +499,7 @@ impl Manager {
         let presences = self.presences(cx);
         let done = self
             .setup()
-            .map(|setup| self.done(setup, cx))
+            .map(|setup| setup_done(setup, cx))
             .unwrap_or_default();
         let cards = self
             .view_accounts()
@@ -881,7 +881,7 @@ impl Manager {
                     setup
                         .members
                         .iter()
-                        .filter_map(|member| self.finished_at(&member.id(), script, cx))
+                        .filter_map(|member| finished_at(&member.id(), script, cx))
                         .max()
                 })
                 .filter(|_| complete);
@@ -963,7 +963,7 @@ impl Manager {
     fn start_label(&self, setup: &Setup, cx: &App) -> Option<StartLabel> {
         let script = setup.script.as_deref()?;
         let name = script_names::name(script, cx);
-        let done = self.done(setup, cx).len();
+        let done = setup_done(setup, cx).len();
         Some(match self.primary_start(setup, cx) {
             Some(Start::Fresh) => StartLabel {
                 verb: "Start",

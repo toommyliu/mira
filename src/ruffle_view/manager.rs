@@ -118,8 +118,6 @@ pub(crate) struct Manager {
     grid_scroll: ScrollHandle,
     focus: FocusHandle,
     clock: Option<Task<()>>,
-    #[cfg(test)]
-    fake: Option<Fake>,
     watching: HashMap<EntityId, [Subscription; 2]>,
     _subscriptions: [Subscription; 3],
 }
@@ -158,10 +156,7 @@ struct Fake {
 }
 
 #[cfg(test)]
-struct FakePresences(HashMap<AccountId, Presence>);
-
-#[cfg(test)]
-impl gpui::Global for FakePresences {}
+impl gpui::Global for Fake {}
 
 struct Servers {
     list: Vec<net::Server>,
@@ -336,9 +331,7 @@ pub(crate) fn start_saved_setup(
     cx: &mut App,
 ) -> Result<Task<bool>, Unstartable> {
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let done = done_by(setup, cx, |account, script| {
-        client::finished_at(account, script, cx)
-    });
+    let done = setup_done(setup, cx);
     let work = prepare_start(setup, accounts, &presences, &done, start, replace, cx)?;
     Ok(begin_start(work, attention, cx))
 }
@@ -355,9 +348,24 @@ pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
 }
 
 pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
-    done_by(setup, cx, |account, script| {
-        client::finished_at(account, script, cx)
-    })
+    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(setup.id(), cx))
+    else {
+        return HashSet::new();
+    };
+    setup
+        .members
+        .iter()
+        .map(Member::id)
+        .filter(|id| finished_at(id, script, cx).is_some_and(|at| at >= started))
+        .collect()
+}
+
+fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
+    #[cfg(test)]
+    if let Some(fake) = cx.try_global::<Fake>() {
+        return fake.finished.get(account).copied();
+    }
+    client::finished_at(account, script, cx)
 }
 
 pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
@@ -546,11 +554,12 @@ fn presences_of(
     cx: &App,
 ) -> HashMap<AccountId, Presence> {
     #[cfg(test)]
-    if let Some(FakePresences(fake)) = cx.try_global::<FakePresences>() {
+    if let Some(fake) = cx.try_global::<Fake>() {
         return accounts
             .into_iter()
             .map(|account| {
                 let presence = fake
+                    .presences
                     .get(&account)
                     .cloned()
                     .unwrap_or(Presence::Closed(None));
@@ -565,23 +574,6 @@ fn presences_of(
             let presence = presence_across(&clients, &account, cx);
             (account, presence)
         })
-        .collect()
-}
-
-fn done_by(
-    setup: &Setup,
-    cx: &App,
-    finished_at: impl Fn(&AccountId, &Path) -> Option<Instant>,
-) -> HashSet<AccountId> {
-    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(setup.id(), cx))
-    else {
-        return HashSet::new();
-    };
-    setup
-        .members
-        .iter()
-        .map(Member::id)
-        .filter(|id| finished_at(id, script).is_some_and(|at| at >= started))
         .collect()
 }
 
@@ -737,8 +729,6 @@ impl Manager {
             grid_scroll: ScrollHandle::new(),
             focus,
             clock: None,
-            #[cfg(test)]
-            fake: None,
             watching,
             _subscriptions: subscriptions,
         }
@@ -842,37 +832,7 @@ impl Manager {
     }
 
     fn presences(&self, cx: &App) -> HashMap<AccountId, Presence> {
-        #[cfg(test)]
-        if let Some(fake) = &self.fake {
-            return self
-                .account_list()
-                .iter()
-                .map(|account| {
-                    let id = account.id();
-                    let presence = fake
-                        .presences
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or(Presence::Closed(None));
-                    (id, presence)
-                })
-                .collect();
-        }
         presences_of(self.account_list().iter().map(Account::id), cx)
-    }
-
-    fn finished_at(&self, account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
-        #[cfg(test)]
-        if let Some(fake) = &self.fake {
-            return fake.finished.get(account).copied();
-        }
-        client::finished_at(account, script, cx)
-    }
-
-    fn done(&self, setup: &Setup, cx: &App) -> HashSet<AccountId> {
-        done_by(setup, cx, |account, script| {
-            self.finished_at(account, script, cx)
-        })
     }
 
     fn checked_accounts(&self) -> Vec<Account> {
@@ -1226,7 +1186,7 @@ impl Manager {
         let presences = self.presences(cx);
         let done = self
             .setup()
-            .map(|setup| self.done(setup, cx))
+            .map(|setup| setup_done(setup, cx))
             .unwrap_or_default();
         let query = self.search.read(cx).text().to_owned();
         let now = Instant::now();
@@ -1401,7 +1361,7 @@ impl Manager {
 
     fn primary_start(&self, setup: &Setup, cx: &App) -> Option<Start> {
         setup.script.as_ref()?;
-        let done = self.done(setup, cx);
+        let done = setup_done(setup, cx);
         let complete = !setup.members.is_empty()
             && setup
                 .members
@@ -1445,7 +1405,7 @@ impl Manager {
             setup.script = Some(script.clone());
         }
         let presences = self.presences(cx);
-        let done = self.done(&setup, cx);
+        let done = setup_done(&setup, cx);
         let accounts = self.account_list();
         let work = match prepare_start(&setup, &accounts, &presences, &done, start, replace, cx) {
             Ok(work) => work,

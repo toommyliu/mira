@@ -9,7 +9,7 @@ use mira_ui::{Tone, primitives::text_field::Find};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Fake, FakePresences, Manager, View, games, presence_across,
+    Ask, Fake, Manager, View, games, presence_across,
     run::{Runs, Start},
     schedule::{Kind, Part},
 };
@@ -346,7 +346,7 @@ fn shoot_with(
             let (fake, started) = fake(scene, now);
             cx.new(|cx| {
                 let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                manager.fake = Some(fake);
+                cx.set_global(fake);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
                     cx.global_mut::<Runs>()
@@ -573,17 +573,15 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
-            if let Some(fake) = &mut manager.fake {
-                fake.presences.insert(
-                    id("main"),
-                    online(
-                        "main",
-                        "yulgar",
-                        "Enter",
-                        Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
-                    ),
-                );
-            }
+            cx.global_mut::<Fake>().presences.insert(
+                id("main"),
+                online(
+                    "main",
+                    "yulgar",
+                    "Enter",
+                    Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
+                ),
+            );
             manager.start_current(cx)
         },
     );
@@ -803,7 +801,7 @@ fn snapshot_every_card_state() {
             .collect();
         cx.new(|cx| {
             let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-            manager.fake = Some(Fake {
+            cx.set_global(Fake {
                 presences,
                 finished: HashMap::from([
                     (id("done"), minutes(5)),
@@ -843,7 +841,7 @@ fn open_manager<'a>(
     });
     let (manager, cx) = cx.add_window_view(|_, cx| {
         let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
-        manager.fake = Some(fake(Scene::MidRun, Instant::now()).0);
+        cx.set_global(fake(Scene::MidRun, Instant::now()).0);
         manager.view = view.map_or(View::All, |name| View::Setup(manager.id_of(name)));
         manager
     });
@@ -951,13 +949,12 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| crate::ruffle_view::script_names::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
-    manager.update(cx, |manager, cx| {
+    cx.update(|_, cx| {
         let mut running = ScriptState::queued(&hunt, cx);
         running.shown.phase = ScriptPhase::Running;
-        if let Some(fake) = &mut manager.fake {
-            fake.presences
-                .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
-        }
+        cx.global_mut::<Fake>()
+            .presences
+            .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
     });
     cx.run_until_parked();
     let title = manager.update(cx, |manager, cx| {
@@ -1113,7 +1110,7 @@ fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::Test
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
         let (fake, started) = fake(Scene::Done, Instant::now());
-        manager.fake = Some(fake);
+        cx.set_global(fake);
         cx.global_mut::<Runs>()
             .start(manager.id_of("Daily"), started.unwrap());
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
@@ -1129,6 +1126,12 @@ fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::Test
         "the truncated label keeps again inside the button: {again:?} in {end:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn unfake(cx: &mut gpui::App) {
+    if cx.has_global::<Fake>() {
+        cx.remove_global::<Fake>();
+    }
 }
 
 fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
@@ -1153,8 +1156,9 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         let hunt = script("hunt.ts");
         let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
         let dropped = Presence::Open(Summary::test(Login::Disconnected, Some(held)));
-        let fake = manager.fake.as_mut().unwrap();
-        fake.presences.insert(id("main"), dropped);
+        cx.global_mut::<Fake>()
+            .presences
+            .insert(id("main"), dropped);
         manager.run(accounts(manager, &["main"]), hunt, cx);
         assert!(manager.confirm.is_none());
     });
@@ -1176,7 +1180,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
     let (manager, cx, dir) = open_manager("opening", None, cx);
     init_client(&dir, cx);
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         let main = accounts(manager, &["main"]);
         manager.launch(main, cx);
         let alt8 = accounts(manager, &["alt8"]);
@@ -1206,7 +1210,7 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
     init_client(&dir, cx);
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         for home in [Home::Shared, farm_home(&dir)] {
             let main = accounts(manager, &["main"]);
             let calls = calls.clone();
@@ -1248,7 +1252,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         cx.update(|_, cx| client::holding(&id(username), cx).map(|game| game.window_id()))
     };
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         let alone = accounts(manager, &["main", "alt8"]);
         manager.launch(alone, cx);
     });
@@ -1311,7 +1315,7 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
     init_client(&dir, cx);
     let farm = cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.fake = None;
+            unfake(cx);
             let farm = manager.id_of("Warlord farm");
             manager.start_setup(farm, Start::Fresh, None, None, cx);
             manager.rename(farm, "Boss farm", window, cx);
@@ -1346,7 +1350,7 @@ fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestA
     let mut start_then_delete = |name: &str| {
         cx.update(|window, cx| {
             manager.update(cx, |manager, cx| {
-                manager.fake = None;
+                unfake(cx);
                 let setup = manager.id_of(name);
                 manager.start_setup(setup, Start::Fresh, None, None, cx);
                 manager.delete_setup(setup, window, cx);
@@ -1374,7 +1378,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     init_client(&dir, cx);
     let start = |setup: SetupId, cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.fake = None;
+            unfake(cx);
             let members = accounts(manager, &["main", "alt2"]);
             manager.close_now(members, cx);
             manager.start_setup(setup, Start::Fresh, None, None, cx);
@@ -1419,9 +1423,10 @@ fn start_farm(
 ) -> gpui::WindowHandle<client::Client> {
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
-    let Ok(started) =
-        cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), start, None, attention, cx))
-    else {
+    let Ok(started) = cx.update(|_, cx| {
+        unfake(cx);
+        super::start_saved_setup(farm, saved.list(), start, None, attention, cx)
+    }) else {
         panic!("the setup should start");
     };
     assert!(cx.foreground_executor().block_test(started));
@@ -1558,6 +1563,7 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
 #[gpui::test]
 fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_manager("saved-opening", None, cx);
+    cx.update(|_, cx| unfake(cx));
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
     let start = |cx: &mut gpui::VisualTestContext| {
@@ -1597,7 +1603,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         )
     });
     manager.update(cx, |manager, cx| {
-        manager.fake = None;
+        unfake(cx);
         let first = accounts(manager, &["alt8"]);
         manager.launch(first, cx);
     });
@@ -1788,10 +1794,13 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
             cx,
         );
         let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        cx.set_global(FakePresences(HashMap::from([(
-            id("main"),
-            online("main", "yulgar", "Enter", Some(hunting)),
-        )])));
+        cx.set_global(Fake {
+            presences: HashMap::from([(
+                id("main"),
+                online("main", "yulgar", "Enter", Some(hunting)),
+            )]),
+            finished: HashMap::new(),
+        });
         let executor = cx.background_executor().clone();
         let since = executor.now();
         crate::schedules::init(
@@ -2235,7 +2244,7 @@ fn snapshot_stress() {
                 .collect();
             cx.new(|cx| {
                 let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                manager.fake = Some(Fake {
+                cx.set_global(Fake {
                     presences,
                     finished: HashMap::new(),
                 });
@@ -2645,8 +2654,8 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-card-updates", None, cx);
-    manager.update(cx, |manager, _| {
-        manager.fake = Some(Fake {
+    cx.update(|_, cx| {
+        cx.set_global(Fake {
             presences: HashMap::new(),
             finished: HashMap::new(),
         });
