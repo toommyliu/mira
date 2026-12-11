@@ -35,7 +35,7 @@ use crate::{
     domain::{
         player::Identity,
         profiles,
-        world::{Location, PADS},
+        world::{Arrival, Location, PADS},
     },
     ruffle::Command,
     shortcuts,
@@ -336,6 +336,7 @@ pub(crate) struct ToggleOption(pub(crate) GameOption);
 pub(super) struct BarState {
     inputs: Inputs,
     location: Option<Location>,
+    map_revision: u64,
     identity: Option<Identity>,
     toggle_panel: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
@@ -361,14 +362,28 @@ impl BarState {
         Self {
             inputs,
             location: None,
+            map_revision: 0,
             identity: None,
             toggle_panel: None,
             _subscriptions: subscriptions,
         }
     }
 
-    pub(super) fn located(&mut self, location: Option<Location>) {
-        self.location = location;
+    pub(super) fn located(&mut self, arrival: Option<Arrival>) -> Option<Identity> {
+        let Some(arrival) = arrival else {
+            self.location = None;
+            return None;
+        };
+        if arrival.joined
+            || self
+                .location
+                .as_ref()
+                .is_none_or(|old| !old.same_map(&arrival.location))
+        {
+            self.map_revision += 1;
+        }
+        self.location = Some(arrival.location);
+        arrival.identity
     }
 
     pub(super) fn location(&self) -> Option<&Location> {
@@ -602,7 +617,66 @@ enum JumpKey {
     },
 }
 
-fn current_spot(location: &Location) -> Spot {
+#[derive(Default)]
+struct JumpMenu {
+    cell: Option<String>,
+    cells: Option<Rc<[String]>>,
+    pads: Rc<[String]>,
+    loading: Option<gpui::Task<()>>,
+}
+
+impl JumpMenu {
+    fn load(&mut self, here: &Location, cx: &mut Context<Self>) -> Command {
+        let (reply, answer) = async_channel::bounded(1);
+        let command = Command::JumpChoices {
+            here: here.clone(),
+            include_cells: self.cells.is_none(),
+            reply,
+        };
+        self.cell = Some(here.cell.clone());
+        self.pads = Rc::default();
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let result = answer.recv().await;
+            let _ = this.update(cx, |menu, cx| {
+                menu.loading = None;
+                if let Ok(Some(choices)) = result {
+                    if let Some(cells) = choices.cells {
+                        menu.cells = Some(cells.into());
+                    }
+                    menu.pads = choices.pads.into();
+                }
+                cx.notify();
+            });
+        }));
+        command
+    }
+
+    fn choices(&self, here: Location) -> Result<JumpList, &'static str> {
+        let Some(cells) = &self.cells else {
+            return Err(if self.loading.is_some() {
+                "Loading cells…"
+            } else {
+                "Couldn’t load cells"
+            });
+        };
+        Ok(JumpList {
+            cell: here.cell,
+            pad: here.pad,
+            cells: cells.clone(),
+            cell_pads: self.pads.clone(),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct JumpList {
+    cell: String,
+    pad: String,
+    cells: Rc<[String]>,
+    cell_pads: Rc<[String]>,
+}
+
+fn current_spot(location: &JumpList) -> Spot {
     if location.cells.is_empty() {
         let row = PADS
             .iter()
@@ -623,7 +697,7 @@ fn current_spot(location: &Location) -> Spot {
 }
 
 fn jump_key(
-    location: &Location,
+    location: &JumpList,
     at: Option<Spot>,
     event: &KeyDownEvent,
     typeahead: &mut Typeahead,
@@ -933,11 +1007,23 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
             {
                 let this = this.clone();
                 move |close, window, cx| {
-                    let location = this
-                        .read_with(cx, |view, _| view.bar.location.clone())
-                        .ok()
-                        .flatten();
-                    jump_panel(location, &this, close, window, cx)
+                    let Some(view) = this.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let bar = &view.read(cx).bar;
+                    let Some(here) = bar.location.clone() else {
+                        return note("Log in to travel", cx);
+                    };
+                    let map = bar.map_revision;
+                    let menu =
+                        window.use_keyed_state(("jump-menu", map), cx, |_, _| JumpMenu::default());
+                    if menu.read(cx).cell.as_ref() != Some(&here.cell) {
+                        menu.update(cx, |menu, cx| {
+                            let command = menu.load(&here, cx);
+                            view.read(cx).session.command(command);
+                        });
+                    }
+                    jump_panel(menu.read(cx).choices(here), map, &this, close, window, cx)
                 }
             },
         )
@@ -1515,22 +1601,34 @@ fn tab() -> KeyDownEvent {
 }
 
 fn jump_panel(
-    location: Option<Location>,
+    location: Result<JumpList, &'static str>,
+    map: u64,
     this: &WeakEntity<RuffleView>,
     close: &PopoverClose,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let layout = cx.theme().layout;
-    let Some(location) = location else {
-        return note("Log in to travel", cx);
+    let focus = nav::focus_handle("jump", window, cx).tab_stop(true);
+    let location = match location {
+        Ok(location) => location,
+        Err(message) => {
+            return div()
+                .id("jump")
+                .track_focus(&focus)
+                .w(px(300.0))
+                .max_w_full()
+                .child(note(message, cx))
+                .into_any_element();
+        }
     };
     let theme = cx.theme().clone();
-    let spot = window.use_keyed_state("jump-spot", cx, |_, _| current_spot(&location));
-    let typeahead = window.use_keyed_state("jump-typeahead", cx, |_, _| Typeahead::default());
+    let spot = window.use_keyed_state(("jump-spot", map), cx, |_, _| current_spot(&location));
+    let typeahead =
+        window.use_keyed_state(("jump-typeahead", map), cx, |_, _| Typeahead::default());
     let start = *spot.read(cx);
     let cells_scroll = window
-        .use_keyed_state("jump-cells", cx, |_, _| {
+        .use_keyed_state(("jump-cells", map), cx, |_, _| {
             let scroll = ScrollHandle::new();
             // scroll_to_item is dropped on the first frame, before the list has measured its viewport.
             let above = (start.row as f32 + 0.5 - VISIBLE_CELLS / 2.0)
@@ -1542,7 +1640,6 @@ fn jump_panel(
         })
         .read(cx)
         .clone();
-    let focus = nav::focus_handle("jump", window, cx);
     let location = Rc::new(location);
     let travel = {
         let this = this.clone();
@@ -1689,7 +1786,7 @@ fn jump_panel(
         .items_start()
         .w(px(300.0))
         .max_w_full()
-        .track_focus(&focus.tab_stop(true))
+        .track_focus(&focus)
         .on_key_down(move |event, window, cx| {
             if keys(event, window, cx) {
                 cx.stop_propagation();
@@ -1772,7 +1869,98 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn press(location: &Location, at: Option<Spot>, key: &'static str) -> Option<JumpKey> {
+    #[gpui::test]
+    fn jump_loads_only_while_open_and_keeps_keyboard_focus_across_replies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            domain::world::JumpChoices,
+            ruffle::{Msg, Runtime},
+        };
+
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            RuffleView::detached(window, cx)
+        });
+        let (session, player) = Runtime::observed();
+        tab.update(cx, |view, _| view.session = session);
+        let move_to = |map: &str, cell: &str, cx: &mut gpui::VisualTestContext| {
+            tab.update(cx, |view, cx| {
+                view.bar.located(Some(Arrival {
+                    location: Location {
+                        map: map.into(),
+                        room: None,
+                        house: None,
+                        cell: cell.into(),
+                        pad: "Left".into(),
+                    },
+                    identity: None,
+                    joined: false,
+                }));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let next = || {
+            player.try_iter().find_map(|message| match message {
+                Msg::Command(command) => Some(command),
+                _ => None,
+            })
+        };
+        let request = |cell: &str, cells: bool| {
+            let Some(Command::JumpChoices {
+                here,
+                include_cells,
+                reply,
+            }) = next()
+            else {
+                panic!("expected Jump choices for {cell}");
+            };
+            assert_eq!(here.cell, cell);
+            assert_eq!(include_cells, cells);
+            reply
+        };
+
+        move_to("battleon", "r2", cx);
+        assert!(next().is_none());
+        tab.update(cx, |view, cx| view.toggle_panel("jump", cx));
+        cx.run_until_parked();
+        let first = request("r2", true);
+        move_to("battleon", "r2", cx);
+        assert!(next().is_none());
+        first
+            .try_send(Some(JumpChoices {
+                cells: Some(vec!["Enter".into(), "r2".into(), "r3".into()]),
+                pads: vec!["Left".into()],
+            }))
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down shift-enter");
+        cx.run_until_parked();
+        assert!(
+            matches!(next(), Some(Command::Jump { cell, pad }) if cell == "r3" && pad == "Left")
+        );
+
+        move_to("battleon", "r3", cx);
+        let old_cell = request("r3", false);
+        move_to("battleon", "Enter", cx);
+        let old_map = request("Enter", false);
+        assert!(old_cell.is_closed());
+        move_to("dage", "Enter", cx);
+        let current = request("Enter", true);
+        assert!(old_map.is_closed());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(current.is_closed());
+        move_to("dage", "Boss", cx);
+        assert!(next().is_none());
+    }
+
+    fn press(location: &JumpList, at: Option<Spot>, key: &'static str) -> Option<JumpKey> {
         let event = KeyDownEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap().with_simulated_ime(),
             is_held: false,
@@ -1783,14 +1971,11 @@ mod tests {
 
     #[test]
     fn jump_moves_between_cells_and_pads_from_the_keyboard() {
-        let location = Location {
-            map: "battleon".into(),
-            room: None,
-            house: None,
+        let location = JumpList {
             cell: "r2".into(),
             pad: "Left".into(),
-            cells: vec!["Enter".into(), "r2".into(), "r3".into()],
-            cell_pads: vec!["Left".into()],
+            cells: ["Enter".into(), "r2".into(), "r3".into()].into(),
+            cell_pads: ["Left".into()].into(),
         };
         let spot = |column, row| Some(Spot { column, row });
         let moved = |column, row| Some(JumpKey::Move(Spot { column, row }));
@@ -2602,22 +2787,34 @@ mod tests {
 
     #[test]
     fn snapshot_jump() {
+        snapshot("game-jump-loading", 180.0, |_| Scene {
+            title: "Jump",
+            rows: false,
+            panel: Rc::new(|close, window, cx| {
+                jump_panel(
+                    Err("Loading cells…"),
+                    0,
+                    &WeakEntity::new_invalid(),
+                    close,
+                    window,
+                    cx,
+                )
+            }),
+        });
         snapshot("game-jump", 420.0, |_| {
-            let location = Location {
-                map: "battleon".into(),
-                room: None,
-                house: None,
+            let location = JumpList {
                 cell: "r16".into(),
                 pad: "Left".into(),
                 cells: (1..=24).map(|cell| format!("r{cell}")).collect(),
-                cell_pads: vec!["Left".into(), "Right".into()],
+                cell_pads: ["Left".into(), "Right".into()].into(),
             };
             Scene {
                 title: "Jump",
                 rows: false,
                 panel: Rc::new(move |close, window, cx| {
                     jump_panel(
-                        Some(location.clone()),
+                        Ok(location.clone()),
+                        0,
                         &WeakEntity::new_invalid(),
                         close,
                         window,

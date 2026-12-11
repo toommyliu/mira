@@ -221,6 +221,8 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getAvailableMonstersHere",
     "world.getCellPads",
     "world.getCells",
+    "world.getJumpChoices",
+    "world.getLocation",
     "world.getMapItem",
     "world.getMonster",
     "world.getMonsters",
@@ -2042,6 +2044,21 @@ pub(crate) mod world {
         let call_args = vec![];
         let reply = loader.call("world.getCells", call_args)?;
         Ok(decode("world.getCells", reply)?)
+    }
+
+    pub(crate) fn get_jump_choices(
+        loader: &impl Loader,
+        include_cells: bool,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![Value::Bool(include_cells)];
+        let reply = loader.call("world.getJumpChoices", call_args)?;
+        Ok(decode("world.getJumpChoices", reply)?)
+    }
+
+    pub(crate) fn get_location(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getLocation", call_args)?;
+        Ok(decode("world.getLocation", reply)?)
     }
 
     pub(crate) fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<(), CallError> {

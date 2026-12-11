@@ -1,12 +1,12 @@
-use std::{cmp::Reverse, time::Duration};
+use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    Readiness, State, arrive,
+    POLL, Readiness, State, arrive,
     auras::{self, Aura},
     events::{GameEvent, Kind, Myself},
-    ready, wait_for_action, wait_until_ready,
+    player, poll, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
@@ -137,37 +137,79 @@ pub(crate) struct Location {
     pub(crate) house: Option<String>,
     pub(crate) cell: String,
     pub(crate) pad: String,
-    pub(crate) cells: Vec<String>,
-    pub(crate) cell_pads: Vec<String>,
-}
-
-pub(crate) fn location(loader: &impl Loader) -> Result<Option<Location>, CallError> {
-    if !ready(loader)? {
-        return Ok(None);
-    }
-    let map = bridge::player::get_map(loader)?.unwrap_or_default();
-    Ok(Some(Location {
-        house: house_owner(loader, &map)?,
-        map,
-        room: room_number(loader)?,
-        cell: bridge::player::get_cell(loader)?.unwrap_or_default(),
-        pad: bridge::player::get_pad(loader)?.unwrap_or_default(),
-        cells: cells(loader)?,
-        cell_pads: cell_pads(loader)?,
-    }))
 }
 
 pub(crate) const HOUSE: &str = "house";
 
-pub(crate) fn house_owner(loader: &impl Loader, map: &str) -> Result<Option<String>, CallError> {
-    if !map.eq_ignore_ascii_case(HOUSE) {
-        return Ok(None);
+impl Location {
+    fn read(fields: &BTreeMap<String, Value>) -> Option<Self> {
+        let text = |key| match fields.get(key) {
+            Some(Value::String(text)) => Some(text),
+            _ => None,
+        };
+        Some(Self {
+            map: text("map")?.clone(),
+            room: text("area").and_then(|area| room_in(area)),
+            house: text("house").filter(|owner| !owner.is_empty()).cloned(),
+            cell: text("cell")?.clone(),
+            pad: text("pad").cloned().unwrap_or_default(),
+        })
     }
-    Ok(
-        bridge::flash::get_game_object(loader, "world.objHouseData.unm")?
-            .and_then(|json| serde_json::from_str::<Option<String>>(&json).ok().flatten())
-            .filter(|owner| !owner.is_empty()),
-    )
+
+    pub(crate) fn same_map(&self, other: &Self) -> bool {
+        self.map == other.map && self.room == other.room && self.house == other.house
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Arrival {
+    pub(crate) location: Location,
+    pub(crate) identity: Option<player::Identity>,
+    pub(crate) joined: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct JumpChoices {
+    pub(crate) cells: Option<Vec<String>>,
+    pub(crate) pads: Vec<String>,
+}
+
+pub(crate) async fn jump_choices(
+    loader: &impl Loader,
+    here: &Location,
+    include_cells: bool,
+) -> Result<Option<JumpChoices>, CallError> {
+    let choices = poll(POLL, MOVE_TIMEOUT, || {
+        let mut fields = match bridge::world::get_jump_choices(loader, include_cells) {
+            Ok(Value::Null) => return Ok(Some(None)),
+            Ok(Value::Object(fields)) => fields,
+            Ok(_) | Err(CallError::Threw { .. } | CallError::NotReady(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(at) = Location::read(&fields) else {
+            return Ok(None);
+        };
+        if !at.same_map(here) || at.cell != here.cell {
+            return Ok(None);
+        }
+        let Some(pads @ Value::List(_)) = fields.remove("pads") else {
+            return Ok(None);
+        };
+        let cells = if include_cells {
+            let Some(cells @ Value::List(_)) = fields.remove("cells") else {
+                return Ok(None);
+            };
+            Some(texts(cells))
+        } else {
+            None
+        };
+        Ok(Some(Some(JumpChoices {
+            cells,
+            pads: texts(pads),
+        })))
+    })
+    .await?;
+    Ok(choices.flatten())
 }
 
 pub(crate) fn moves(event: &Event) -> bool {
@@ -178,15 +220,24 @@ pub(crate) fn moves(event: &Event) -> bool {
 }
 
 enum Settle {
-    Anywhere,
-    At { cell: String, pad: String },
+    Map {
+        name: String,
+        at: Option<(String, String)>,
+    },
+    At {
+        cell: String,
+        pad: String,
+    },
     Left,
 }
 
 impl Settle {
     fn then(self, later: Settle) -> Settle {
         match (self, later) {
-            (Settle::Anywhere, Settle::At { .. }) => Settle::Anywhere,
+            (Settle::Map { name, .. }, Settle::At { cell, pad }) => Settle::Map {
+                name,
+                at: Some((cell, pad)),
+            },
             (_, later) => later,
         }
     }
@@ -229,7 +280,12 @@ fn own_move(loader: &impl Loader, next: Result<Event, Lagged>) -> Option<Settle>
     let event = match next {
         Ok(event) if disconnected(&event) => return Some(Settle::Left),
         Ok(event) => event,
-        Err(_) => return Some(Settle::Anywhere),
+        Err(_) => {
+            return Some(Settle::Map {
+                name: String::new(),
+                at: None,
+            });
+        }
     };
     if let Event::SmartFoxDebug { .. } = event {
         return sent_move(&event);
@@ -238,7 +294,10 @@ fn own_move(loader: &impl Loader, next: Result<Event, Lagged>) -> Option<Settle>
     Kind::MapJoined.read(&event, &Myself(loader), &mut moved);
     Kind::CellChanged.read(&event, &Myself(loader), &mut moved);
     moved.into_iter().find_map(|event| match event {
-        GameEvent::MapJoined { .. } => Some(Settle::Anywhere),
+        GameEvent::MapJoined { map } => Some(Settle::Map {
+            name: map,
+            at: None,
+        }),
         GameEvent::CellChanged {
             is_self: true,
             cell,
@@ -251,53 +310,73 @@ fn own_move(loader: &impl Loader, next: Result<Event, Lagged>) -> Option<Settle>
 
 pub(super) fn left_cell(loader: &impl Loader, event: Event, here: &str) -> bool {
     match own_move(loader, Ok(event)) {
-        Some(Settle::Left | Settle::Anywhere) => true,
+        Some(Settle::Left | Settle::Map { .. }) => true,
         Some(Settle::At { cell, .. }) => !cell.eq_ignore_ascii_case(here),
         None => false,
     }
 }
 
-fn shows(
-    loader: &impl Loader,
-    readiness: Readiness,
-    at: Option<(&str, &str)>,
-) -> Result<bool, CallError> {
-    let flag = |path| {
-        Ok::<_, CallError>(bridge::flash::get_game_object(loader, path)?.as_deref() == Some("true"))
+fn shows(fields: &BTreeMap<String, Value>, settle: &Settle) -> bool {
+    let (Some(Value::String(here)), Some(Value::String(label))) =
+        (fields.get("cell"), fields.get("label"))
+    else {
+        return false;
     };
-    if readiness != Readiness::Ready || !flag("world.mapEntered")? || flag("world.map.isPlaying")? {
-        return Ok(false);
+    if !label.eq_ignore_ascii_case(here) {
+        return false;
     }
-    let here = bridge::player::get_cell(loader)?.unwrap_or_default();
-    let label = bridge::flash::get_game_object(loader, "world.map.currentLabel")?
-        .and_then(|json| serde_json::from_str::<String>(&json).ok());
-    if !label.is_some_and(|label| label.eq_ignore_ascii_case(&here)) {
-        return Ok(false);
-    }
-    let Some((cell, pad)) = at else {
-        return Ok(true);
+    let (cell, pad) = match settle {
+        Settle::Left => return false,
+        Settle::At { cell, pad } => (cell, pad),
+        Settle::Map { name, at } => {
+            if !name.is_empty()
+                && !matches!(fields.get("map"), Some(Value::String(map)) if name.eq_ignore_ascii_case(map))
+            {
+                return false;
+            }
+            let Some((cell, pad)) = at else {
+                return true;
+            };
+            (cell, pad)
+        }
     };
-    Ok(here.eq_ignore_ascii_case(cell)
-        && bridge::player::get_pad(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(pad)))
+    here.eq_ignore_ascii_case(cell)
+        && matches!(fields.get("pad"), Some(Value::String(at)) if at.eq_ignore_ascii_case(pad))
 }
 
-async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Location>, CallError> {
-    let (at, within) = match settle {
+async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, CallError> {
+    let within = match settle {
         Settle::Left => return Ok(None),
-        Settle::Anywhere => (None, LOAD_TIMEOUT),
-        Settle::At { cell, pad } => (Some((cell.as_str(), pad.as_str())), MOVE_TIMEOUT),
+        Settle::Map { .. } => LOAD_TIMEOUT,
+        Settle::At { .. } => MOVE_TIMEOUT,
     };
-    arrive(loader, within, |readiness| {
-        Ok(shows(loader, readiness, at)?.then_some(true))
+    let mut last = Ok(Value::Null);
+    poll(POLL, within, || {
+        last = bridge::world::get_location(loader);
+        let done = match &last {
+            Ok(Value::Object(fields)) => shows(fields, settle),
+            Err(CallError::Threw { .. } | CallError::NotReady(_)) => false,
+            _ => true,
+        };
+        Ok(done.then_some(()))
     })
     .await?;
-    location(loader)
+    // A refused move can time out with the previous cell still on screen.
+    let value = last?;
+    let Value::Object(fields) = &value else {
+        return Ok(None);
+    };
+    Ok(Location::read(fields).map(|location| Arrival {
+        location,
+        identity: player::identity_of(&value),
+        joined: matches!(settle, Settle::Map { .. }),
+    }))
 }
 
 pub(crate) async fn track_location(
     loader: impl Loader,
     events: Subscription,
-    report: impl Fn(Option<Location>),
+    report: impl Fn(Option<Arrival>),
 ) {
     let mut next = None;
     loop {
@@ -308,18 +387,22 @@ pub(crate) async fn track_location(
                 None => continue,
             },
         };
+        if matches!(settle, Settle::Left) {
+            report(None);
+            continue;
+        }
         let outcome = {
             let settling = settled(&loader, &settle);
             tokio::pin!(settling);
             loop {
                 tokio::select! {
                     biased;
-                    read = &mut settling => break Ok(read),
                     event = events.next() => {
                         if let Some(later) = own_move(&loader, event) {
                             break Err(later);
                         }
                     }
+                    read = &mut settling => break Ok(read),
                 }
             }
         };
@@ -340,10 +423,12 @@ pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, CallError> {
 pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, CallError> {
     let area = bridge::flash::get_game_object(loader, "world.strAreaName")?
         .and_then(|json| serde_json::from_str::<String>(&json).ok());
-    Ok(area.and_then(|area| {
-        let (_, number) = area.rsplit_once('-')?;
-        number.parse().ok()
-    }))
+    Ok(area.as_deref().and_then(room_in))
+}
+
+fn room_in(area: &str) -> Option<u32> {
+    let (_, number) = area.rsplit_once('-')?;
+    number.parse().ok()
 }
 
 pub(crate) fn monsters(
@@ -751,7 +836,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Event, Events},
-        domain::testing::{FakeLoader, debug_logs, readiness},
+        domain::testing::{FakeLoader, debug_logs, readiness, value},
     };
 
     const LAIR: [(f64, &str, &str, f64, bool); 4] = [
@@ -1011,86 +1096,31 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_location_follows_your_own_moves_until_the_connection_drops() {
-        struct Place {
-            map: &'static str,
-            cell: &'static str,
-            pad: &'static str,
-            shown: &'static str,
-            playing: bool,
-        }
-        let at = |map, cell, pad| Place {
-            map,
-            cell,
-            pad,
-            shown: cell,
-            playing: false,
+        let at = |map: &str, cell: &str, pad: &str| {
+            json!({
+                "map": map, "area": format!("{map}-1234"), "cell": cell, "pad": pad, "label": cell,
+                "strUsername": "player1", "intLevel": "40", "strClassName": " Mage ",
+                "guild": { "Name": "Guild One" }
+            })
         };
         let place = Rc::new(RefCell::new(at("battleon", "Enter", "Spawn")));
         let current = place.clone();
-        let loader = FakeLoader::new(move |callback, args| {
-            let place = current.borrow();
-            let texts = |texts: &[&str]| {
-                Value::List(
-                    texts
-                        .iter()
-                        .map(|text| Value::String((*text).into()))
-                        .collect(),
-                )
-            };
-            let json = |text: String| Value::String(json!(text).to_string());
+        let loader = Rc::new(FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "player.getReadiness" => readiness(true, true, true),
-                "world.isCellReady" => Value::Bool(false),
-                "flash.getGameObjectS" => json("player1".into()),
-                "flash.getGameObject" => match &args[0] {
-                    Value::String(path) if path == "world.strAreaName" => {
-                        json(format!("{}-1234", place.map))
-                    }
-                    Value::String(path) if path == "world.mapEntered" => {
-                        Value::String("true".into())
-                    }
-                    Value::String(path) if path == "world.map.isPlaying" => {
-                        Value::String(place.playing.to_string())
-                    }
-                    Value::String(path) if path == "world.map.currentLabel" => {
-                        json(place.shown.into())
-                    }
-                    other => panic!("unexpected path {other:?}"),
-                },
-                "player.getMap" => Value::String(place.map.into()),
-                "player.getCell" => Value::String(place.cell.into()),
-                "player.getPad" => Value::String(place.pad.into()),
-                "world.getCells" if place.map == "battleon" => texts(&["Enter", "r2", "r3"]),
-                "world.getCells" => texts(&["Enter", "Boss"]),
-                "world.getCellPads" if place.shown == "Enter" => texts(&["Spawn", "Right"]),
-                "world.getCellPads" => texts(&["Spawn", "Left"]),
+                "flash.getGameObjectS" => Value::String(json!("player1").to_string()),
+                "world.getLocation" => value(current.borrow().clone()),
                 other => panic!("unexpected call {other}"),
             })
-        });
+        }));
         let events = Rc::new(Events::default());
         let reports = Rc::new(RefCell::new(Vec::new()));
         let seen = reports.clone();
-        let pads = Rc::new(RefCell::new(Vec::new()));
-        let last_pads = pads.clone();
         LocalSet::new()
             .run_until(async {
                 tokio::task::spawn_local(track_location(
-                    loader,
+                    loader.clone(),
                     events.subscribe(moves),
-                    move |location| {
-                        if let Some(location) = &location {
-                            *last_pads.borrow_mut() = location.cell_pads.clone();
-                        }
-                        seen.borrow_mut().push(location.map(|location| {
-                            (
-                                location.map,
-                                location.room,
-                                location.cell,
-                                location.pad,
-                                location.cells,
-                            )
-                        }))
-                    },
+                    move |arrival| seen.borrow_mut().push(arrival),
                 ));
                 let settle = || tokio::time::sleep(Duration::from_millis(150));
                 let publish = |packet: serde_json::Value| {
@@ -1109,15 +1139,23 @@ mod tests {
                 let moved = |name: &str, cell: &str, pad: &str| {
                     json!({ "type": "str", "dataObj": ["uotls", "-1", name, format!("strFrame:{cell},strPad:{pad}")] })
                 };
-                let texts = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect();
-                let battleon = |cell: &str, pad: &str| {
-                    Some((
-                        "battleon".into(),
-                        Some(1234),
-                        cell.into(),
-                        pad.into(),
-                        texts(&["Enter", "r2", "r3"]),
-                    ))
+                let battleon = |cell: &str, pad: &str, level| {
+                    Some(Arrival {
+                        location: Location {
+                            map: "battleon".into(),
+                            room: Some(1234),
+                            house: None,
+                            cell: cell.into(),
+                            pad: pad.into(),
+                        },
+                        identity: Some(player::Identity {
+                            name: "player1".into(),
+                            level: Some(level),
+                            class: Some("Mage".into()),
+                            guild: Some("Guild One".into()),
+                        }),
+                        joined: false,
+                    })
                 };
 
                 publish(moved("player2", "r2", "Left")).await;
@@ -1125,53 +1163,166 @@ mod tests {
 
                 *place.borrow_mut() = at("battleon", "r2", "Left");
                 publish(moved("player1", "r2", "Left")).await;
-                assert_eq!(*reports.borrow(), [battleon("r2", "Left")]);
+                assert_eq!(*reports.borrow(), [battleon("r2", "Left", 40)]);
 
-                *place.borrow_mut() = Place {
-                    shown: "r2",
-                    ..at("battleon", "Enter", "Right")
-                };
+                *place.borrow_mut() = at("battleon", "Enter", "Right");
+                place.borrow_mut()["label"] = json!("r2");
                 send("Enter", "Right");
                 settle().await;
                 assert_eq!(reports.borrow().len(), 1);
-                *place.borrow_mut() = Place {
-                    playing: true,
-                    ..at("battleon", "Enter", "Right")
-                };
+                place.borrow_mut()["label"] = json!(null);
                 settle().await;
                 assert_eq!(reports.borrow().len(), 1);
-                place.borrow_mut().playing = false;
+                place.borrow_mut()["label"] = json!("ENTER");
                 settle().await;
-                assert_eq!(reports.borrow().last(), Some(&battleon("Enter", "Right")));
-                assert_eq!(*pads.borrow(), ["Spawn", "Right"]);
+                assert_eq!(reports.borrow().last(), Some(&battleon("Enter", "Right", 40)));
 
+                for level in 41..=43 {
+                    let start = loader.total_calls();
+                    send("r3", "Left");
+                    *place.borrow_mut() = at("battleon", "r3", "Left");
+                    place.borrow_mut()["intLevel"] = json!(level);
+                    settle().await;
+                    assert_eq!(reports.borrow().last(), Some(&battleon("r3", "Left", level)));
+                    assert_eq!(loader.total_calls() - start, 1);
+                }
+
+                let start = loader.total_calls();
                 send("r2", "Spawn");
                 send("r3", "Left");
                 *place.borrow_mut() = at("battleon", "r3", "Left");
                 settle().await;
-                assert_eq!(reports.borrow().last(), Some(&battleon("r3", "Left")));
+                assert_eq!(reports.borrow().last(), Some(&battleon("r3", "Left", 40)));
+                assert_eq!(loader.total_calls() - start, 1);
 
-                *place.borrow_mut() = at("dage", "Enter", "Spawn");
-                publish(json!({ "type": "json", "dataObj": { "cmd": "moveToArea", "strMapName": "dage" } }))
+                *place.borrow_mut() = at("house", "Enter", "Spawn");
+                place.borrow_mut()["house"] = json!("Player Two");
+                place.borrow_mut()["guild"] = json!(null);
+                publish(json!({ "type": "json", "dataObj": { "cmd": "moveToArea", "strMapName": "house" } }))
                     .await;
-                assert_eq!(
-                    reports.borrow().last(),
-                    Some(&Some((
-                        "dage".into(),
-                        Some(1234),
-                        "Enter".into(),
-                        "Spawn".into(),
-                        texts(&["Enter", "Boss"])
-                    )))
-                );
+                {
+                    let reports = reports.borrow();
+                    let arrival = reports.last().unwrap().as_ref().unwrap();
+                    assert!(arrival.joined);
+                    assert_eq!(arrival.location.map, "house");
+                    assert_eq!(arrival.location.house.as_deref(), Some("Player Two"));
+                    assert_eq!(arrival.identity.as_ref().unwrap().guild, None);
+                }
 
+                let before = reports.borrow().len();
+                *place.borrow_mut() = at("house", "Boss", "Left");
+                let loading = publish(json!({ "type": "json", "dataObj": { "cmd": "moveToArea", "strMapName": "dage" } }));
+                send("Boss", "Left");
+                loading.await;
+                assert_eq!(reports.borrow().len(), before);
+                *place.borrow_mut() = at("dage", "Enter", "Spawn");
+                settle().await;
+                assert_eq!(reports.borrow().len(), before);
+                *place.borrow_mut() = at("dage", "Boss", "Left");
+                settle().await;
+                {
+                    let reports = reports.borrow();
+                    let arrival = reports.last().unwrap().as_ref().unwrap();
+                    assert!(arrival.joined);
+                    assert_eq!(arrival.location.cell, "Boss");
+                }
+
+                send("Enter", "Left");
+                settle().await;
+                let start = loader.total_calls();
                 events.publish(&Event::Connection {
                     status: "OnConnectionLost".into(),
                 });
                 settle().await;
                 assert_eq!(reports.borrow().last(), Some(&None));
+                tokio::time::sleep(MOVE_TIMEOUT).await;
+                assert_eq!(loader.total_calls(), start);
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn location_probes_retry_until_the_requested_pad_is_visible_or_the_player_leaves() {
+        let target = Settle::At {
+            cell: "r3".into(),
+            pad: "Left".into(),
+        };
+        let mut replies = [
+            Err(CallError::NotReady("world.getLocation")),
+            Ok(value(json!({}))),
+            Ok(value(
+                json!({"map":"battleon","cell":"r3","label":"r3","pad":"Right"}),
+            )),
+            Ok(value(
+                json!({"map":"battleon","cell":"R3","label":"r3","pad":"LEFT"}),
+            )),
+            Ok(Value::Null),
+        ]
+        .into_iter();
+        let loader = FakeLoader::new(move |_, _| replies.next().unwrap());
+        let at = settled(&loader, &target).await.unwrap().unwrap();
+        assert_eq!(at.location.pad, "LEFT");
+        assert_eq!(at.identity, None);
+        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(settled(&loader, &target).await.unwrap(), None);
+        assert_eq!(loader.total_calls(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_move_reports_the_actual_cell_without_an_extra_read_at_timeout() {
+        let loader = FakeLoader::new(|_, _| {
+            Ok(value(json!({
+                "map":"battleon", "cell":"Enter", "label":"Enter", "pad":"Spawn"
+            })))
+        });
+        let target = Settle::At {
+            cell: "r3".into(),
+            pad: "Left".into(),
+        };
+        let at = settled(&loader, &target).await.unwrap().unwrap();
+        assert_eq!(at.location.cell, "Enter");
+        assert_eq!(
+            loader.total_calls(),
+            1 + (MOVE_TIMEOUT.as_millis() / POLL.as_millis()) as usize
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jump_choices_reject_stale_maps_and_cells_and_refresh_only_pads_inside_a_map() {
+        let here = Location {
+            map: "battleon".into(),
+            room: Some(1234),
+            house: None,
+            cell: "r3".into(),
+            pad: "Left".into(),
+        };
+        let mut replies = [
+            json!({"map":"dage","area":"dage-1234","cell":"r3","cells":["Boss"],"pads":[]}),
+            json!({"map":"battleon","area":"battleon-1234","cell":"r2","cells":["r2"],"pads":["Right"]}),
+            json!({"map":"battleon","area":"battleon-1234","cell":"r3","cells":["r2","r3"],"pads":["Left"]}),
+            json!({"map":"battleon","area":"battleon-1234","cell":"r2","pads":["Spawn"]}),
+            json!(null),
+        ].into_iter();
+        let loader = FakeLoader::new(move |callback, args| {
+            assert_eq!(callback, "world.getJumpChoices");
+            let reply = replies.next().unwrap();
+            assert_eq!(args, [Value::Bool(reply.get("cells").is_some())]);
+            Ok(value(reply))
+        });
+        let choices = jump_choices(&loader, &here, true).await.unwrap().unwrap();
+        assert_eq!(choices.cells.unwrap(), ["r2", "r3"]);
+        assert_eq!(choices.pads, ["Left"]);
+        assert_eq!(loader.total_calls(), 3);
+        let there = Location {
+            cell: "r2".into(),
+            ..here
+        };
+        let choices = jump_choices(&loader, &there, false).await.unwrap().unwrap();
+        assert_eq!(choices.cells, None);
+        assert_eq!(choices.pads, ["Spawn"]);
+        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(jump_choices(&loader, &there, false).await.unwrap(), None);
+        assert_eq!(loader.total_calls(), 5);
     }
 
     #[tokio::test(start_paused = true)]
