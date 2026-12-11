@@ -2931,6 +2931,7 @@ impl Render for ScriptsWindow {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let has_tab = self.shown.is_some();
+        let available = self.view().is_some_and(|view| view.read(cx).status.is_ok());
         let page = self.shown_page(cx);
         let (rows, chosen, target) = if let Page::Library(source) = &page {
             let rows = self.rows(cx);
@@ -3183,14 +3184,14 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue", "Add to queue")
                             .end_slot(mira_ui::primitives::Kbd::hint("⌘⏎"))
-                            .disabled(!has_tab || !valid)
+                            .disabled(!available || !valid)
                             .on_click(cx.listener(|this, _, _, cx| this.add_to_queue(cx))),
                     )
                     .child(
                         Button::new("run", "Run")
                             .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
                             .variant(Variant::Primary)
-                            .disabled(!has_tab || !valid || !can_run)
+                            .disabled(!available || !valid || !can_run)
                             .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
                     ),
             ),
@@ -3199,7 +3200,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear-finished", "Clear finished")
                             .variant(Variant::Ghost)
-                            .disabled(!finished)
+                            .disabled(!available || !finished)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear_finished);
                             })),
@@ -3207,7 +3208,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear", "Clear queue")
                             .variant(Variant::Ghost)
-                            .disabled(queue.len() == usize::from(underway))
+                            .disabled(!available || queue.len() == usize::from(underway))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear);
                             })),
@@ -3229,7 +3230,7 @@ impl Render for ScriptsWindow {
                             } else {
                                 Button::new("queue-start", "Start queue")
                                     .variant(Variant::Primary)
-                                    .disabled(!has_tab || !waiting || !startable)
+                                    .disabled(!available || !waiting || !startable)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.edit_queue(cx, Queue::play)
                                     }))

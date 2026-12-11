@@ -365,9 +365,7 @@ impl LoaderGrabber {
     ) -> Option<async_channel::Receiver<Result<T, CallError>>> {
         let view = self.shown.as_ref()?.view.upgrade()?;
         let (reply, answer) = async_channel::bounded(1);
-        view.update(cx, |view, _| {
-            view.session.command(Command::Grabber(job(reply)))
-        });
+        view.update(cx, |view, _| view.command(Command::Grabber(job(reply))));
         Some(answer)
     }
 
@@ -401,8 +399,7 @@ impl LoaderGrabber {
         let (changed, changes) = async_channel::bounded(1);
         let source = self.source;
         view.update(cx, |view, _| {
-            view.session
-                .command(Command::Grabber(Job::Watch { source, changed }))
+            view.command(Command::Grabber(Job::Watch { source, changed }))
         });
         self.watching = Some(cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {

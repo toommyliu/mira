@@ -372,7 +372,7 @@ impl Environment {
     ) -> Option<Answer<T>> {
         let view = self.shown.as_ref()?.view.upgrade()?;
         let (reply, answer) = async_channel::bounded(1);
-        view.update(cx, |view, _| view.session.command(command(reply)));
+        view.update(cx, |view, _| view.command(command(reply)));
         Some(answer)
     }
 

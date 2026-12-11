@@ -246,7 +246,7 @@ impl CoreBotsPage {
         };
         let (reply, answer) = async_channel::bounded(1);
         view.update(cx, |view, _| {
-            view.session.command(Command::Grabber(Job::Items { reply }))
+            view.command(Command::Grabber(Job::Items { reply }))
         });
         self.wardrobe = Reading::Waiting {
             _task: cx.spawn(async move |this, cx| {

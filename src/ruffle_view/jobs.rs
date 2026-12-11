@@ -203,6 +203,10 @@ impl Queue {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Current<R> {
+    Disabled {
+        stopping: Option<R>,
+        last: Option<Shown>,
+    },
     Loaded {
         script: PathBuf,
     },
@@ -237,7 +241,7 @@ enum Current<R> {
 impl<R> Current<R> {
     fn job(&self) -> Option<&Job> {
         match self {
-            Current::Loaded { .. } => None,
+            Current::Disabled { .. } | Current::Loaded { .. } => None,
             Current::Starting { job, .. }
             | Current::Running { job, .. }
             | Current::Stopping { job, .. }
@@ -543,7 +547,27 @@ impl<R> Default for Jobs<R> {
 }
 
 impl<R> Jobs<R> {
+    pub(super) fn disable(&mut self) {
+        let stopping = match self.current.take() {
+            Some(Current::Running { run, .. } | Current::Stopping { run, .. }) => Some(run),
+            _ => None,
+        };
+        self.queue.pause();
+        self.leaving = None;
+        self.current = Some(Current::Disabled {
+            stopping,
+            last: self.status.left.clone(),
+        });
+        self.publish();
+    }
+
     pub(super) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {
+        if let Some(Current::Disabled { stopping, .. }) = &mut self.current {
+            if matches!(event, Event::RunEnded(_)) {
+                *stopping = None;
+            }
+            return Vec::new();
+        }
         let named = matches!(event, Event::Identified(_)).then_some(self.queue.playing);
         let mut walking = self.retreat();
         let mut effects = Vec::new();
@@ -597,6 +621,9 @@ impl<R> Jobs<R> {
     }
 
     pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Queue), tab: &Tab) -> Vec<Effect> {
+        if matches!(self.current, Some(Current::Disabled { .. })) {
+            return Vec::new();
+        }
         let walking = self.retreat();
         let mut effects = Vec::new();
         edit(&mut self.queue);
@@ -635,6 +662,15 @@ impl<R> Jobs<R> {
             since,
         };
         let (current, left) = match &self.current {
+            Some(Current::Disabled { last, .. }) => {
+                return ScriptStatus {
+                    shown: last.clone(),
+                    left: last.clone(),
+                    waiting: self.queue.waiting.len(),
+                    can_run: false,
+                    ..ScriptStatus::default()
+                };
+            }
             None => (None, None),
             Some(Current::Loaded { script }) => {
                 let loaded = Shown {
@@ -3482,6 +3518,7 @@ mod tests {
         fn stage(&self) -> &'static str {
             match &self.jobs.current {
                 None => "nothing loaded",
+                Some(Current::Disabled { .. }) => "disabled",
                 Some(Current::Loaded { .. }) => "loaded",
                 Some(Current::Starting { step, .. }) => match step {
                     Step::Checking { .. } => "checking inputs",

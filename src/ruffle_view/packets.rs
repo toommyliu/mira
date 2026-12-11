@@ -306,7 +306,7 @@ impl Packets {
         };
         let (sent, reply) = async_channel::bounded(1);
         view.update(cx, |view, _| {
-            view.session.command(Command::SendPacket {
+            view.command(Command::SendPacket {
                 target,
                 packet: text,
                 sent,

@@ -489,7 +489,7 @@ impl RuffleView {
 
     fn open_bank(&mut self, _: &mut Context<Self>) {
         if self.in_game() {
-            self.session.command(Command::OpenBank);
+            self.command(Command::OpenBank);
         }
     }
 
@@ -898,6 +898,9 @@ impl ScriptControl {
 }
 
 pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
+    if view.status.is_err() {
+        return ScriptControl::Start(None);
+    }
     let status = view.script.status();
     let Some(shown) = &status.shown else {
         return ScriptControl::Start(None);
@@ -1020,7 +1023,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                     if menu.read(cx).cell.as_ref() != Some(&here.cell) {
                         menu.update(cx, |menu, cx| {
                             let command = menu.load(&here, cx);
-                            view.read(cx).session.command(command);
+                            view.read(cx).command(command);
                         });
                     }
                     jump_panel(menu.read(cx).choices(here), map, &this, close, window, cx)
@@ -1432,7 +1435,7 @@ fn options_panel(
             .disabled(!live)
             .on_click(move |_, window, cx| {
                 let command = command.clone();
-                update(&this, cx, |view, _| view.session.command(command));
+                update(&this, cx, |view, _| view.command(command));
                 close.close(window, cx);
             })
     };
@@ -1647,7 +1650,7 @@ fn jump_panel(
         Rc::new(
             move |cell: String, pad: String, keep_open: bool, window: &mut Window, cx: &mut App| {
                 update(&this, cx, |view, _| {
-                    view.session.command(Command::Jump { cell, pad })
+                    view.command(Command::Jump { cell, pad })
                 });
                 if !keep_open {
                     close.close(window, cx);

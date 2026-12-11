@@ -72,6 +72,11 @@ impl Presence {
         self.live().is_some_and(|summary| summary.script.live)
     }
 
+    pub(super) fn broken(&self) -> bool {
+        self.live()
+            .is_some_and(|tab| matches!(tab.login, Login::Broken(_)))
+    }
+
     pub(super) fn signed_out(&self) -> bool {
         self.live()
             .is_some_and(|summary| matches!(summary.login, Login::Disconnected | Login::Failed(_)))

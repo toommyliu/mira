@@ -67,6 +67,22 @@ struct Dialogs {
 }
 
 impl Script {
+    pub(super) fn disable(&mut self, cx: &mut App) {
+        self.walk = None;
+        self.forget_reads();
+        if let Some(inputs) = self.inputs.take() {
+            inputs.view.update(cx, |view, cx| view.close(cx));
+        }
+        if let Some(dialogs) = self.dialogs.take() {
+            dialogs.view.update(cx, |view, cx| view.end(cx));
+        }
+        if let Some(run) = self.jobs.run() {
+            run.refuse_game_calls();
+            run.stop();
+        }
+        self.jobs.disable();
+    }
+
     pub(super) fn status(&self) -> &Arc<ScriptStatus> {
         self.jobs.status()
     }
@@ -226,6 +242,9 @@ impl RuffleView {
     }
 
     pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+        if self.status.is_err() {
+            return;
+        }
         let load = Event::Load {
             script: entry.clone(),
             start,
@@ -306,6 +325,9 @@ impl RuffleView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
+                if this.status.is_err() {
+                    return;
+                }
                 let latest = this.script.latest(issued);
                 if this.script.read(&entry, declares_inputs(&read), issued) {
                     this.changed(cx);
@@ -352,7 +374,7 @@ impl RuffleView {
 
     fn retreat(&mut self, walk: RetreatId, cx: &mut Context<Self>) {
         let (moved, arrived) = async_channel::bounded(1);
-        self.session.command(Command::Retreat(moved));
+        self.command(Command::Retreat(moved));
         let span = self.span.clone();
         let answer = arrived.clone();
         let arriving = cx.spawn(async move |this, cx| {
@@ -361,7 +383,8 @@ impl RuffleView {
                     span.in_scope(|| tracing::warn!(%error, "couldn't move somewhere safe"));
                     Some(error.to_string())
                 }
-                _ => None,
+                Ok(Ok(_)) => None,
+                Err(_) => return,
             };
             let _ = this.update(cx, |this, cx| {
                 this.script_event(Event::Retreated { walk, failed }, cx);
@@ -539,9 +562,9 @@ impl RuffleView {
 
     pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
         let event = match &self.status {
-            Some(Status::Online { .. }) => Event::Online,
+            Ok(Some(Status::Online { .. })) => Event::Online,
             status => Event::Offline {
-                lost: matches!(status, Some(Status::Offline))
+                lost: matches!(status, Ok(Some(Status::Offline)))
                     && self.automation.scripts().restart_after_reconnect
                     && self.linked_account().is_some(),
             },
@@ -939,6 +962,75 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
         });
         settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_cancels_a_pending_start_and_blocks_new_work(cx: &mut gpui::TestAppContext) {
+        let (tab, _, player, cx) = safe_tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            tab.queue_script("farm.ts".into(), Values::default(), false, cx);
+            let walk = walks(&player).pop().unwrap();
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Starting))
+            );
+            tab.player_failed("Renderer failed".into(), cx);
+            assert!(walk.try_send(Ok(true)).is_err());
+
+            tab.start_script(with_no_inputs("unasked.ts".into()), cx);
+            tab.load_script("replacement.ts".into(), true, cx);
+            tab.edit_queue(cx, Queue::play);
+            tab.toggle_script(cx);
+            tab.command(Command::OpenBank);
+            assert!(!player.try_iter().any(|msg| matches!(msg, Msg::Command(_))));
+            let status = tab.script.status();
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Stopped))
+            );
+            assert!(!status.playing && !status.running && !status.can_skip);
+            assert_eq!(status.waiting, 1);
+            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn player_failure_stops_a_live_run_without_restarting_or_advancing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.queue_script(hunt, Values::new(), false, cx);
+            tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
+            let late = fired(tab, Action::Restart);
+            assert!(offers(&crate::remote::sent(tab, cx), "replace"));
+            tab.player_failed("Renderer failed".into(), cx);
+            tab.watchdog_fired(late, cx);
+            assert!(tab.watched_run().is_none());
+            assert!(tab.seat.viewer().get("main").is_none());
+            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        });
+        settle(&tab, cx, |_, _| {
+            player
+                .try_iter()
+                .any(|msg| matches!(msg, Msg::Script(crate::scripting::ToPlayer::Ended(_))))
+        });
+        tab.read_with(cx, |tab, cx| {
+            let status = tab.script.status();
+            assert!(!status.engaged && !status.keeps && !status.live && !status.playing);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Stopped))
+            );
+            assert_eq!(status.waiting, 1);
+            assert_eq!(starts(tab, cx), 1);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

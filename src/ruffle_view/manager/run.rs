@@ -132,6 +132,9 @@ pub(in crate::ruffle_view) enum Reach<'a> {
 }
 
 pub(in crate::ruffle_view) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
+    if presence.broken() {
+        return Reach::Leave;
+    }
     match presence.busy_with() {
         None => Reach::Start,
         Some(kept) if kept != script => Reach::Replace(kept),
@@ -409,6 +412,25 @@ mod tests {
 
         runs.begin(daily, Path::new("/s/hunt.ts"), true, first);
         assert_eq!(runs.started(daily), Some(first));
+    }
+
+    #[test]
+    fn player_failure_leaves_the_broken_tab_out_of_a_setup_start() {
+        let setup = setup(&["main", "alt"]);
+        let presences = HashMap::from([
+            (
+                id("main"),
+                signing_in(Login::Broken("Renderer failed".into())),
+            ),
+            (id("alt"), Presence::Closed(None)),
+        ]);
+        assert_eq!(
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            Plan {
+                start: vec![id("alt")],
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]

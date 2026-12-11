@@ -133,6 +133,8 @@ impl Inbox {
     }
 }
 
+pub(crate) struct Shutdown;
+
 pub(crate) struct Runtime {
     inbox: Inbox,
     thread: Option<thread::JoinHandle<()>>,
@@ -145,7 +147,7 @@ impl Runtime {
         preferences: crate::settings::Player,
         storage: PathBuf,
         device: reqwest::header::HeaderValue,
-        failures: async_channel::Sender<String>,
+        exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
         outputs: async_channel::Sender<Output>,
         captured: packet_capture::Outbox,
         stats: tokio::sync::watch::Sender<Option<stats::Report>>,
@@ -166,7 +168,7 @@ impl Runtime {
             .name("mira-player".into())
             .spawn(move || {
                 let _session = span.entered();
-                if let Err(error) = run(
+                let result = run(
                     surface,
                     preferences,
                     storage,
@@ -181,10 +183,11 @@ impl Runtime {
                     profiles,
                     armies,
                     roster,
-                ) {
+                );
+                if let Err(error) = &result {
                     tracing::error!(%error, "player failed");
-                    let _ = failures.try_send(error.to_string());
                 }
+                let _ = exited.send(result);
             })?;
         Ok(Self {
             inbox,
@@ -288,7 +291,7 @@ fn run(
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
     roster: Viewer,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Shutdown> {
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
     let mut full_screen = false;
@@ -299,7 +302,7 @@ fn run(
             Msg::View(ViewEvent::Throttle(throttle)) => {
                 pacing.set_throttle(throttle, Instant::now())
             }
-            Msg::Stop => return Ok(()),
+            Msg::Stop => return Ok(Shutdown),
             Msg::FullScreen(full) => full_screen = full,
             message @ Msg::SignIn { .. } => early.push(message),
             _ => {}
@@ -610,7 +613,7 @@ fn run(
         inbox.post(message);
     }
     let mut signing_in = None;
-    'running: loop {
+    let result = 'running: loop {
         let mut frame_shown_at = None;
         let mut resized_request: Option<Option<FrameRequest>> = None;
         let mut viewport_changed = false;
@@ -618,12 +621,12 @@ fn run(
         let message = match rx.recv_timeout(wait) {
             Ok(msg) => Some(msg),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error @ mpsc::RecvTimeoutError::Disconnected) => break Err(error.into()),
         };
         let mut message = message;
         loop {
             match message {
-                Some(Msg::Stop) => break 'running,
+                Some(Msg::Stop) => break 'running Ok(Shutdown),
                 Some(Msg::Poll(task)) => {
                     task.run();
                 }
@@ -834,7 +837,7 @@ fn run(
         if !pacing.minimal && pacing.visible && waiting_for_frame.is_some() {
             wait = wait.min(Duration::from_millis(8));
         }
-    }
+    };
     drop(scripts);
     tasks.borrow_mut().clear();
     while let Ok(message) = rx.try_recv() {
@@ -842,7 +845,7 @@ fn run(
             task.run();
         }
     }
-    Ok(())
+    result
 }
 
 fn renderer(
