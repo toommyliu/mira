@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, TimeZone as _};
+use chrono::{DateTime, Local, NaiveTime, TimeZone as _};
 use objc2::rc::Retained;
 use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSString};
 
@@ -60,6 +60,39 @@ fn format(formatter: &NSDateFormatter, at: DateTime<Local>) -> String {
         .replace('\u{202f}', " ")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hours {
+    Twelve,
+    TwentyFour,
+}
+
+impl Hours {
+    pub(crate) fn of_this_mac() -> Self {
+        Self::of(&NSLocale::autoupdatingCurrentLocale())
+    }
+
+    fn of(locale: &NSLocale) -> Self {
+        let pattern = NSDateFormatter::dateFormatFromTemplate_options_locale(
+            &NSString::from_str("j"),
+            0,
+            Some(locale),
+        );
+        if pattern.is_some_and(|pattern| pattern.to_string().contains(['h', 'K'])) {
+            Hours::Twelve
+        } else {
+            Hours::TwentyFour
+        }
+    }
+
+    pub(crate) fn time(self, time: NaiveTime) -> String {
+        match self {
+            Hours::Twelve => time.format("%-I:%M %p"),
+            Hours::TwentyFour => time.format("%H:%M"),
+        }
+        .to_string()
+    }
+}
+
 pub(crate) fn time(at: DateTime<Local>) -> String {
     TIMES.with(|clock| clock.time(at))
 }
@@ -95,6 +128,25 @@ mod tests {
         let uk = clock("en_GB");
         assert_eq!(uk.time(at), "23:59:59.903");
         assert_eq!(uk.day(at), "Tuesday 24 November");
+    }
+
+    #[test]
+    fn a_clock_time_follows_the_locales_hour_cycle() {
+        let locale = |name: &str| NSLocale::localeWithLocaleIdentifier(&NSString::from_str(name));
+        let evening = NaiveTime::from_hms_opt(18, 30, 0).unwrap();
+        let morning = NaiveTime::from_hms_opt(6, 5, 0).unwrap();
+        let us = Hours::of(&locale("en_US"));
+        assert_eq!(
+            (us.time(evening), us.time(morning)),
+            ("6:30 PM".into(), "6:05 AM".into())
+        );
+        let uk = Hours::of(&locale("en_GB"));
+        assert_eq!(
+            (uk.time(evening), uk.time(morning)),
+            ("18:30".into(), "06:05".into())
+        );
+        let us_on_24 = Hours::of(&locale("en_US@hours=h23"));
+        assert_eq!(us_on_24.time(evening), "18:30");
     }
 
     #[test]

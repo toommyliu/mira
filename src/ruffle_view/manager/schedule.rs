@@ -1,22 +1,29 @@
 use chrono::{DateTime, Datelike as _, NaiveTime, Utc, Weekday, WeekdaySet};
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Subscription,
-    div, prelude::FluentBuilder as _, px,
+    Task, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     Theme, Tone,
-    primitives::{Button, Dialog, Field, Input, InputEvent, ToggleGroup, button::Variant},
+    primitives::{Alert, Button, Dialog, Field, Input, InputEvent, ToggleGroup, button::Variant},
     v_flex,
 };
 
 use super::{Manager, Topic, input};
 use crate::{
+    clock::Hours,
+    ruffle_view::{self, Unready},
     schedules::{self, Days, Planned, RunResult, Trigger},
-    setups::SetupId,
+    script_inputs,
+    setups::{Setup, SetupId},
 };
 
-const TIME: &str = "Enter a time as HH:MM, like 18:30.";
+const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";
 const DAYS: &str = "Choose at least one day.";
+const NO_SCRIPT: &str = "Choose a script for this setup before scheduling it.";
+const SCRIPT_BROKEN: &str = "This setup's script has an error, so a scheduled run couldn't start. Open it in Scripts to see it.";
+const INPUTS_UNREADY: &str = "This setup's script inputs aren't ready, so a scheduled run couldn't start. Set them in Scripts first.";
+const INPUTS_UNREADABLE: &str = "Saved script inputs can't be read, so a scheduled run couldn't start. Open Scripts to recover them.";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -48,6 +55,8 @@ impl Kind {
 pub(super) enum Part {
     Time,
     Days,
+    When,
+    Setup,
 }
 
 pub(super) struct ScheduleForm {
@@ -57,6 +66,7 @@ pub(super) struct ScheduleForm {
     pub(super) days: WeekdaySet,
     pub(super) time: Entity<Input>,
     pub(super) error: Option<(Part, SharedString)>,
+    checking: Option<Task<()>>,
     _time: Subscription,
 }
 
@@ -65,30 +75,20 @@ impl ScheduleForm {
         let days = Days::of(self.days).ok_or((Part::Days, DAYS))?;
         Ok(match self.kind {
             Kind::Reset => Trigger::Reset { days },
-            Kind::Time => {
-                let text = self.time.read(cx).text().trim().to_owned();
-                let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-                let at = text
-                    .split_once(':')
-                    .filter(|(hour, minute)| {
-                        matches!(hour.len(), 1 | 2)
-                            && minute.len() == 2
-                            && digits(hour)
-                            && digits(minute)
-                    })
-                    .and_then(|(hour, minute)| {
-                        NaiveTime::from_hms_opt(hour.parse().ok()?, minute.parse().ok()?, 0)
-                    })
-                    .ok_or((Part::Time, TIME))?;
-                Trigger::Daily { at, days }
-            }
+            Kind::Time => Trigger::Daily {
+                at: parse_time(self.time.read(cx).text()).ok_or((Part::Time, TIME))?,
+                days,
+            },
         })
     }
 
-    pub(super) fn next_reset(&self, cx: &App) -> Option<String> {
+    pub(super) fn next_reset(&self, hours: Hours, cx: &App) -> Option<String> {
         let days = Days::of(self.days).filter(|_| self.kind == Kind::Reset)?;
         let next = schedules::next(Trigger::Reset { days }, cx)?;
-        Some(format!("Next run {}", when(next, schedules::now(cx))))
+        Some(format!(
+            "Next run {}",
+            when(next, schedules::now(cx), hours)
+        ))
     }
 
     fn error(&self, part: Part) -> Option<SharedString> {
@@ -99,18 +99,50 @@ impl ScheduleForm {
     }
 }
 
-fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let local = schedules::local(at);
-    if local.year() == schedules::local(now).year() {
-        local.format("%b %-d at %H:%M").to_string()
-    } else {
-        local.format("%b %-d, %Y at %H:%M").to_string()
+fn parse_time(text: &str) -> Option<NaiveTime> {
+    let text = text.trim().to_ascii_lowercase();
+    let (clock, afternoon) = match (text.strip_suffix("am"), text.strip_suffix("pm")) {
+        (Some(clock), _) => (clock.trim_end(), Some(false)),
+        (_, Some(clock)) => (clock.trim_end(), Some(true)),
+        _ => (text.as_str(), None),
+    };
+    if !clock.is_ascii() {
+        return None;
     }
+    let (hour, minute) = match clock.split_once(':') {
+        Some((hour, minute)) if hour.len() <= 2 && minute.len() == 2 => (hour, minute),
+        Some(_) => return None,
+        None if afternoon.is_some() && clock.len() <= 2 => (clock, "00"),
+        None if matches!(clock.len(), 3 | 4) => clock.split_at(clock.len() - 2),
+        None => return None,
+    };
+    let number = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let (hour, minute) = (number(hour)?, number(minute)?);
+    let hour = match afternoon {
+        None => hour,
+        Some(_) if !(1..=12).contains(&hour) => return None,
+        Some(afternoon) => hour % 12 + if afternoon { 12 } else { 0 },
+    };
+    NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
-fn summary(trigger: Trigger) -> String {
+fn when(at: DateTime<Utc>, now: DateTime<Utc>, hours: Hours) -> String {
+    let local = schedules::local(at);
+    let day = if local.year() == schedules::local(now).year() {
+        local.format("%b %-d")
+    } else {
+        local.format("%b %-d, %Y")
+    };
+    format!("{day} at {}", hours.time(local.time()))
+}
+
+fn summary(trigger: Trigger, hours: Hours) -> String {
     let (days, when) = match trigger {
-        Trigger::Daily { at, days } => (days, format!("at {}", at.format("%H:%M"))),
+        Trigger::Daily { at, days } => (days, format!("at {}", hours.time(at))),
         Trigger::Reset { days } => (days, "at daily reset".to_owned()),
     };
     let days = days.set();
@@ -140,10 +172,10 @@ fn result_word(result: RunResult) -> &'static str {
 
 pub(super) type CardRow = (&'static str, String, Tone);
 
-pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>) -> Vec<CardRow> {
-    let mut rows = vec![("Schedule", summary(planned.trigger), Tone::Neutral)];
+pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
+    let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
     if let Some(next) = planned.next {
-        rows.push(("Next run", when(next, now), Tone::Neutral));
+        rows.push(("Next run", when(next, now, hours), Tone::Neutral));
     }
     if let Some(last) = planned.last {
         let tone = match last.result {
@@ -152,7 +184,11 @@ pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>) -> Vec<CardRow> {
         };
         rows.push((
             "Last run",
-            format!("{} · {}", result_word(last.result), when(last.at, now)),
+            format!(
+                "{} · {}",
+                result_word(last.result),
+                when(last.at, now, hours)
+            ),
             tone,
         ));
     }
@@ -161,15 +197,15 @@ pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>) -> Vec<CardRow> {
 
 impl Manager {
     pub(super) fn edit_schedule(&mut self, setup: SetupId, cx: &mut Context<Self>) {
+        let hours = Hours::of_this_mac();
         let (kind, days, time) = match schedules::planned(setup, cx).map(|planned| planned.trigger)
         {
             None => (Kind::Reset, WeekdaySet::ALL, String::new()),
             Some(Trigger::Reset { days }) => (Kind::Reset, days.set(), String::new()),
-            Some(Trigger::Daily { at, days }) => {
-                (Kind::Time, days.set(), at.format("%H:%M").to_string())
-            }
+            Some(Trigger::Daily { at, days }) => (Kind::Time, days.set(), hours.time(at)),
         };
-        let time = input(time, |cx| Input::new("Time", cx).placeholder("HH:MM"), cx);
+        let example = hours.time(NaiveTime::from_hms_opt(18, 30, 0).unwrap_or_default());
+        let time = input(time, |cx| Input::new("Time", cx).placeholder(example), cx);
         let subscription = cx.subscribe(&time, Self::schedule_input_event);
         self.schedule = Some(ScheduleForm {
             open: true,
@@ -178,6 +214,7 @@ impl Manager {
             days,
             time,
             error: None,
+            checking: None,
             _time: subscription,
         });
         cx.notify();
@@ -192,10 +229,11 @@ impl Manager {
         match event {
             InputEvent::Submitted => self.save_schedule(cx),
             InputEvent::Changed => {
-                if let Some(form) = &mut self.schedule
-                    && form.error.take().is_some()
-                {
-                    cx.notify();
+                if let Some(form) = &mut self.schedule {
+                    form.checking = None;
+                    if form.error.take().is_some() {
+                        cx.notify();
+                    }
                 }
             }
         }
@@ -205,6 +243,7 @@ impl Manager {
         if let Some(form) = &mut self.schedule {
             edit(form);
             form.error = None;
+            form.checking = None;
             cx.notify();
         }
     }
@@ -212,42 +251,114 @@ impl Manager {
     pub(super) fn close_schedule(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.schedule {
             form.open = false;
+            form.checking = None;
             cx.notify();
         }
     }
 
     pub(super) fn save_schedule(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.schedule.as_mut().filter(|form| form.open) else {
+        let Some(form) = self.schedule.as_ref().filter(|form| form.open) else {
             return;
         };
-        match form.trigger(cx) {
-            Ok(trigger) => {
-                form.open = false;
-                match schedules::save(form.setup, trigger, cx) {
-                    Ok(()) => self.settle(Topic::Edits),
-                    Err(error) => {
-                        self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"));
-                    }
-                }
-            }
-            Err((part, message)) => form.error = Some((part, message.into())),
+        let Some(setup) = self.setup_by(form.setup) else {
+            return self.close_schedule(cx);
+        };
+        let checked = form.trigger(cx).and_then(|trigger| {
+            let script = setup.script.clone().ok_or((Part::Setup, NO_SCRIPT))?;
+            Ok((trigger, script))
+        });
+        let (trigger, script) = match checked {
+            Ok(checked) => checked,
+            Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
+        };
+        if let Some(shared) = self.sharing_a_start(setup, trigger, cx) {
+            return self.refuse_schedule(Part::When, shared, cx);
         }
-        cx.notify();
+        let read = ruffle_view::read_inputs(script.clone(), cx);
+        let checking = cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                let refused =
+                    match ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)) {
+                        Err(Unready::Broken) => Some(SCRIPT_BROKEN),
+                        Err(Unready::Inputs) => Some(INPUTS_UNREADY),
+                        Ok(()) if script_inputs::unreadable(cx) => Some(INPUTS_UNREADABLE),
+                        Ok(()) => None,
+                    };
+                match refused {
+                    Some(message) => this.refuse_schedule(Part::Setup, message.into(), cx),
+                    None => this.store_schedule(trigger, cx),
+                }
+            })
+            .ok();
+        });
+        if let Some(form) = &mut self.schedule {
+            form.checking = Some(checking);
+        }
+    }
+
+    fn sharing_a_start(&self, setup: &Setup, trigger: Trigger, cx: &App) -> Option<SharedString> {
+        let accounts = self.account_list();
+        schedules::sharing_a_start(setup.id(), trigger, cx)
+            .into_iter()
+            .filter_map(|other| self.setup_by(other))
+            .find_map(|other| {
+                let shared = setup.members.iter().find(|member| {
+                    other
+                        .members
+                        .iter()
+                        .any(|theirs| theirs.id() == member.id())
+                })?;
+                let account = accounts
+                    .iter()
+                    .find(|account| account.id() == shared.id())?;
+                Some(
+                    format!(
+                        "{} is also in {}, which is scheduled to start at the same time.",
+                        account.name, other.name
+                    )
+                    .into(),
+                )
+            })
+    }
+
+    fn refuse_schedule(&mut self, part: Part, message: SharedString, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.schedule {
+            form.checking = None;
+            form.error = Some((part, message));
+            cx.notify();
+        }
+    }
+
+    fn store_schedule(&mut self, trigger: Trigger, cx: &mut Context<Self>) {
+        let Some(setup) = self.schedule.as_ref().map(|form| form.setup) else {
+            return;
+        };
+        self.close_schedule(cx);
+        match schedules::save(setup, trigger, cx) {
+            Ok(()) => self.settle(Topic::Edits),
+            Err(error) => self.warn(Topic::Edits, format!("couldn't save the schedule: {error}")),
+        }
     }
 
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.schedule.as_mut().filter(|form| form.open) else {
+        let Some(setup) = self
+            .schedule
+            .as_ref()
+            .filter(|form| form.open)
+            .map(|form| form.setup)
+        else {
             return;
         };
-        form.open = false;
-        schedules::forget(form.setup, cx);
-        cx.notify();
+        self.close_schedule(cx);
+        schedules::forget(setup, cx);
     }
 
     pub(super) fn schedule_dialog(
         &self,
         theme: &Theme,
         form: &ScheduleForm,
+        hours: Hours,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
@@ -296,14 +407,22 @@ impl Manager {
         let body = v_flex()
             .gap(layout.space(4.0))
             .child(Field::new("Days", days).error(form.error(Part::Days)))
-            .child(Field::new("When", kind).when_some(form.next_reset(cx), Field::description))
+            .child(
+                Field::new("When", kind)
+                    .when_some(form.next_reset(hours, cx), Field::description)
+                    .error(form.error(Part::When)),
+            )
             .when(form.kind == Kind::Time, |body| {
                 body.child(
                     Field::new("Time", div().w(px(120.0)).child(form.time.clone()))
                         .inline()
                         .error(form.error(Part::Time)),
                 )
-            });
+            })
+            .children(
+                form.error(Part::Setup)
+                    .map(|error| Alert::new("schedule-refused", Tone::Danger, error)),
+            );
         let exists = schedules::planned(form.setup, cx).is_some();
         let name = self
             .setup_by(form.setup)

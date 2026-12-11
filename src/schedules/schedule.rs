@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, iter};
 
 use chrono::{
     DateTime, Datelike as _, NaiveDateTime, NaiveTime, SubsecRound as _, TimeDelta, TimeZone, Utc,
@@ -163,6 +163,24 @@ fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
     after
 }
 
+pub(super) fn first_shared(
+    one: Trigger,
+    other: Trigger,
+    from: DateTime<Utc>,
+    within: TimeDelta,
+    local: &impl TimeZone,
+) -> Option<DateTime<Utc>> {
+    let until = from + within;
+    let runs = |trigger: Trigger| {
+        iter::successors(trigger.after(from, local), move |at| {
+            trigger.after(*at, local)
+        })
+        .take_while(move |at| *at <= until)
+    };
+    let others: Vec<_> = runs(other).collect();
+    runs(one).find(|at| others.contains(at))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Due {
     pub(super) setup: SetupId,
@@ -207,8 +225,6 @@ pub(super) fn step(
 
 #[cfg(test)]
 mod tests {
-    use std::iter;
-
     use chrono::Weekday::*;
     use chrono_tz::{America::Los_Angeles, Europe::London, Tz};
 
