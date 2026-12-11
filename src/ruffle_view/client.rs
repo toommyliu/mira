@@ -1130,20 +1130,58 @@ impl Client {
     }
 
     #[cfg(test)]
-    pub(super) fn hold(&mut self, view: Entity<RuffleView>, cx: &mut App) {
-        let quiet = || Subscription::new(|| {});
+    pub(super) fn hold(
+        &mut self,
+        view: Entity<RuffleView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         view.update(cx, |view, _| view.seat = self.roster.seat());
+        self.add_session(view, window, cx);
+    }
+
+    fn add_session(
+        &mut self,
+        view: Entity<RuffleView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.numbered += 1;
         self.sessions.push(Session {
             number: self.numbered,
             player: view.read(cx).session.inbox(),
-            view,
             unseen: false,
-            _changes: quiet(),
-            _moved: quiet(),
-            _identified: quiet(),
-            _finished: quiet(),
-            _tab_requests: quiet(),
+            _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
+            _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
+            _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
+                this.link(&view, name, cx)
+            }),
+            _finished: cx.subscribe(&view, |this, view, Finished(entry), cx| {
+                let shown = this.sessions.get(this.active).map(|session| &session.view);
+                if this.layout == Layout::Single
+                    && shown != Some(&view)
+                    && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
+                {
+                    session.unseen = true;
+                }
+                if let Some(account) = view.read(cx).account_id() {
+                    this.record_finished(account, entry.clone(), cx);
+                }
+            }),
+            _tab_requests: cx.subscribe_in(&view, window, |this, view, request, window, cx| {
+                if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
+                    match request {
+                        TabRequest::Select => this.select(index, window, cx),
+                        TabRequest::Close => this.close_session(index, window, cx),
+                        TabRequest::CancelLogin => {
+                            if let Some(account) = view.read(cx).account_id() {
+                                this.cancel_launch(&account, cx);
+                            }
+                        }
+                    }
+                }
+            }),
+            view,
         });
     }
 
@@ -1182,40 +1220,8 @@ impl Client {
             view.bar_inset = inset;
             view.seed_layout(player, window);
         });
-        let player = view.read(cx).session.inbox();
         let selects = attention.selects_new_tab(self.sessions.len());
-        self.numbered += 1;
-        self.sessions.push(Session {
-            number: self.numbered,
-            view: view.clone(),
-            player,
-            unseen: false,
-            _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
-            _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
-            _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
-                this.link(&view, name, cx)
-            }),
-            _finished: cx.subscribe(&view, |this, view, Finished(entry), cx| {
-                let shown = this.sessions.get(this.active).map(|session| &session.view);
-                if this.layout == Layout::Single
-                    && shown != Some(&view)
-                    && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
-                {
-                    session.unseen = true;
-                }
-                if let Some(account) = view.read(cx).account_id() {
-                    this.record_finished(account, entry.clone(), cx);
-                }
-            }),
-            _tab_requests: cx.subscribe_in(&view, window, |this, view, request, window, cx| {
-                if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
-                    match request {
-                        TabRequest::Select => this.select(index, window, cx),
-                        TabRequest::Close => this.close_session(index, window, cx),
-                    }
-                }
-            }),
-        });
+        self.add_session(view.clone(), window, cx);
         cx.emit(SessionsChanged);
         if selects {
             self.active = self.sessions.len() - 1;
@@ -1307,8 +1313,8 @@ impl Client {
         });
         if signed_out {
             self.wait_to_launch(id, None, attention, window, cx);
-        } else if self.launches.remove(&id) {
-            launches_changed(cx);
+        } else {
+            self.cancel_launch(&id, cx);
         }
     }
 
@@ -1375,6 +1381,12 @@ impl Client {
         let wait = self.launches.wait(Instant::now());
         self.pacing = wait.is_some();
         wait
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.launches.skip_the_gap();
+        self.launch_due(window, cx);
     }
 
     fn open_waiting(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
@@ -1451,13 +1463,17 @@ impl Client {
     }
 
     pub(crate) fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        if self.launches.remove(account) {
-            launches_changed(cx);
-        }
+        self.cancel_launch(account, cx);
         if let Some(index) = self.session_of(account, cx) {
             self.sessions[index]
                 .view
-                .update(cx, |view, cx| view.stop_script(cx));
+                .update(cx, |view, cx| view.halt_script(cx));
+        }
+    }
+
+    fn cancel_launch(&mut self, account: &AccountId, cx: &mut Context<Self>) {
+        if self.launches.remove(account) {
+            launches_changed(cx);
         }
     }
 
@@ -1498,9 +1514,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.launches.remove(account) {
-            launches_changed(cx);
-        }
+        self.cancel_launch(account, cx);
         if let Some(index) = self.session_of(account, cx) {
             self.close_session(index, window, cx);
         }
@@ -1819,10 +1833,8 @@ impl Client {
             replacing.open = false;
         }
         let account = session.view.read(cx).account_id();
-        if let Some(account) = &account
-            && self.launches.remove(account)
-        {
-            launches_changed(cx);
+        if let Some(account) = &account {
+            self.cancel_launch(account, cx);
         }
         if let Some(account) = account
             && let Some(last) = session.view.read(cx).closed(cx)
@@ -2958,12 +2970,7 @@ mod tests {
     }
 
     fn take_turn(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| {
-            client.update(cx, |client, cx| {
-                client.launches.skip_the_gap();
-                client.launch_due(window, cx)
-            })
-        });
+        cx.update(|window, cx| client.update(cx, |client, cx| client.take_turn(window, cx)));
         cx.run_until_parked();
     }
 

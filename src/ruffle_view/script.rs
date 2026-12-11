@@ -535,6 +535,11 @@ impl RuffleView {
     }
 
     pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
+        self.halt_script(cx);
+        cx.emit(super::TabRequest::CancelLogin);
+    }
+
+    pub(super) fn halt_script(&mut self, cx: &mut Context<Self>) {
         self.script.forget_reads();
         self.script_event(Event::Stop, cx);
         self.changed(cx);
@@ -1574,7 +1579,7 @@ export default function* () {
     ) -> Entity<RuffleView> {
         let tab = game.update(cx, |client, window, cx| {
             let tab = cx.new(|cx| RuffleView::detached(window, cx));
-            client.hold(tab.clone(), cx);
+            client.hold(tab.clone(), window, cx);
             tab
         });
         let tab = tab.unwrap();
@@ -1831,7 +1836,7 @@ export default function* () {
 
         let unlinked = game.update(cx, |client, window, cx| {
             let tab = cx.new(|cx| RuffleView::detached(window, cx));
-            client.hold(tab.clone(), cx);
+            client.hold(tab.clone(), window, cx);
             tab
         });
         let unlinked = unlinked.unwrap();
@@ -1841,6 +1846,86 @@ export default function* () {
         let mut sent = cx.update(|cx| crate::remote::send(&unlinked, "stop", None, cx));
         assert_eq!(sent.reply(), Some(Ok(())));
         assert!(!unlinked.read_with(cx, |tab, _| tab.script.status().playing));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn every_stop_cancels_a_signed_out_tabs_login_and_leaves_its_script_paused(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let hunt = folder.join("hunt.ts");
+        let stops = ["bar", "window", "manager", "dashboard"];
+        let accounts: Vec<_> = ["first", "untouched"]
+            .iter()
+            .chain(&stops)
+            .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }))
+            .collect();
+        let saved = json!({ "accounts": accounts, "setups": [] });
+        std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+        game.update(cx, |client, window, cx| {
+            client.launch(&account("first"), client::Attention::Background, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let signed_out_and_asked = |name: &str, cx: &mut gpui::TestAppContext| {
+            let tab = held_tab(game, name, Status::Offline, cx);
+            game.update(cx, |client, window, cx| {
+                let asked = Asked {
+                    script: hunt.clone(),
+                    values: Values::default(),
+                    replace: false,
+                };
+                let attention = client::Attention::Background;
+                client.run_script(&account(name), asked, attention, window, cx);
+            })
+            .unwrap();
+            tab
+        };
+        let [bar, window, manager, dashboard] = stops.map(|name| signed_out_and_asked(name, cx));
+        let untouched = signed_out_and_asked("untouched", cx);
+        let left = |tab: &Entity<RuffleView>, cx: &mut gpui::TestAppContext| {
+            let waits = waits_for_a_launch(game, tab, cx);
+            tab.read_with(cx, |tab, _| {
+                let listed: Vec<_> = tab.script.entries().into_iter().map(|e| e.script).collect();
+                let playing = tab.script.status().playing;
+                (waits, tab.signed_out(), listed, playing)
+            })
+        };
+        let asked = (true, true, vec![hunt.clone()], true);
+        for tab in [&bar, &window, &manager, &dashboard, &untouched] {
+            assert_eq!(left(tab, cx), asked);
+        }
+
+        bar.update(cx, |tab, cx| tab.toggle_script(cx));
+        let client = game.entity(cx).unwrap();
+        cx.update(|cx| {
+            let pinned = super::super::Target::Pinned(window.entity_id());
+            scripts::open(client, folder.clone(), folder.clone(), pinned, cx);
+        });
+        cx.run_until_parked();
+        let scripts = cx.update(|cx| crate::single_window::shown::<scripts::ScriptsWindow>(cx));
+        let scripts = scripts.expect("the Scripts window opened");
+        scripts
+            .update(cx, |scripts, _, cx| scripts.stop(cx))
+            .unwrap();
+        cx.update(|cx| super::super::stop_accounts(&[AccountId::of("manager")], cx));
+        let mut sent = cx.update(|cx| crate::remote::send(&dashboard, "stop", None, cx));
+        assert_eq!(sent.reply(), Some(Ok(())));
+        cx.run_until_parked();
+        for _ in 0..=stops.len() {
+            game.update(cx, |client, window, cx| client.take_turn(window, cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        let stopped = (false, true, vec![hunt], false);
+        assert_eq!(left(&bar, cx), stopped, "the game bar's Stop");
+        assert_eq!(left(&window, cx), stopped, "the Scripts window's Stop");
+        assert_eq!(left(&manager, cx), stopped, "the Manager's Stop");
+        assert_eq!(left(&dashboard, cx), stopped, "the dashboard's Stop");
+        let logged_in = untouched.read_with(cx, |tab, _| !tab.signed_out());
+        assert!(logged_in, "a login nobody stopped takes its turn");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

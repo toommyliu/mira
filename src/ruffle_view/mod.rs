@@ -121,6 +121,7 @@ const HIDDEN_TAB_FRAME: std::time::Duration = std::time::Duration::from_secs(5);
 enum TabRequest {
     Select,
     Close,
+    CancelLogin,
 }
 
 impl gpui::EventEmitter<TabRequest> for RuffleView {}
