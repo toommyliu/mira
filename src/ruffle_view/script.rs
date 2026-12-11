@@ -4,13 +4,13 @@ use std::{
     time::Instant,
 };
 
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 
 use super::{
     RuffleView, ScriptPhase, ScriptState,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
-    jobs::{Effect, Event, Jobs, Queue, Seen, Stage, Tab},
+    jobs::{Effect, Event, Jobs, Queue, RetreatId, Seen, Stage, Tab},
     queue::{Entry, EntryId},
     script_dialog::ScriptDialogs,
     script_log::Event as Logged,
@@ -39,6 +39,7 @@ pub(super) struct Script {
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
     reads: u64,
+    walk: Option<(RetreatId, Task<()>)>,
 }
 
 struct Inputs {
@@ -217,7 +218,10 @@ impl RuffleView {
                         inputs.view.update(cx, |view, cx| view.close(cx));
                     }
                 }
-                Effect::Retreat(id) => self.retreat(id, cx),
+                Effect::Retreat(walk) => self.retreat(walk, cx),
+                Effect::Recall(walk) => {
+                    self.script.walk.take_if(|(sent, _)| *sent == walk);
+                }
                 Effect::Launch(launch) => {
                     let run = self.launch(launch, cx);
                     let launched = Event::Launched(run);
@@ -379,11 +383,11 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    fn retreat(&mut self, id: EntryId, cx: &mut Context<Self>) {
+    fn retreat(&mut self, walk: RetreatId, cx: &mut Context<Self>) {
         let (moved, arrived) = async_channel::bounded(1);
         self.session.command(Command::Retreat(moved));
         let span = self.span.clone();
-        cx.spawn(async move |this, cx| {
+        let arriving = cx.spawn(async move |this, cx| {
             let failed = match arrived.recv().await {
                 Ok(Err(error)) => {
                     span.in_scope(|| tracing::warn!(%error, "couldn't move somewhere safe"));
@@ -392,17 +396,11 @@ impl RuffleView {
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| {
-                if !this.script.jobs.retreating(id) {
-                    return;
-                }
-                if let (Some(error), Some(entry)) = (failed, this.script.entry()) {
-                    this.log_run(entry, Logged::RetreatFailed(error), cx);
-                }
-                this.script_event(Event::Retreated(id), cx);
+                this.script_event(Event::Retreated { walk, failed }, cx);
                 this.changed(cx);
             });
-        })
-        .detach();
+        });
+        self.script.walk = Some((walk, arriving));
     }
 
     fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
@@ -846,6 +844,131 @@ export default function* () {
             });
         });
         (tab, folder, cx)
+    }
+
+    type Walk = async_channel::Sender<Result<bool, crate::bridge::CallError>>;
+
+    fn safe_tab(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<RuffleView>,
+        PathBuf,
+        std::sync::mpsc::Receiver<Msg>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        tab.update(cx, |tab, _| {
+            tab.session = session;
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = true);
+        });
+        (tab, folder, player, cx)
+    }
+
+    fn walks(player: &std::sync::mpsc::Receiver<Msg>) -> Vec<Walk> {
+        let retreat = |message| match message {
+            Msg::Command(Command::Retreat(moved)) => Some(moved),
+            _ => None,
+        };
+        player.try_iter().filter_map(retreat).collect()
+    }
+
+    fn with_no_inputs(entry: PathBuf) -> Launch {
+        let inputs = Supplied::Values(Values::new());
+        Launch { entry, inputs }
+    }
+
+    #[gpui::test]
+    fn leaving_the_retreat_before_a_run_ends_the_walk(cx: &mut gpui::TestAppContext) {
+        let (tab, _, player, cx) = safe_tab(cx);
+        type Way = fn(&mut RuffleView, &mut Context<RuffleView>);
+        let ways: [(&str, Way); 5] = [
+            ("Stop", |tab, cx| tab.stop_script(cx)),
+            ("loading another file", |tab, cx| {
+                tab.load_script("farm.ts".into(), false, cx)
+            }),
+            ("Skip", |tab, cx| tab.skip_script(cx)),
+            ("a lost connection", |tab, cx| {
+                tab.signed_in(Status::Offline, cx)
+            }),
+            ("another character signing in", |tab, cx| {
+                tab.signed_in(online_as("alt"), cx)
+            }),
+        ];
+        for (way, leave) in ways {
+            tab.update(cx, |tab, cx| {
+                tab.signed_in(online_as("main"), cx);
+                tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            });
+            let walk = walks(&player)
+                .pop()
+                .expect("the tab retreats before the run");
+            assert!(!walk.is_closed(), "the player walks until {way}");
+            tab.update(cx, leave);
+            cx.run_until_parked();
+            assert!(walk.is_closed(), "the player still walks after {way}");
+        }
+    }
+
+    #[gpui::test]
+    fn starting_a_script_ends_the_walk_that_followed_the_last_run(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let quick = folder.join("quick.ts");
+        std::fs::write(&quick, "export default function* () {}").unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(quick), cx));
+        let before = walks(&player)
+            .pop()
+            .expect("the tab retreats before the run");
+        before.try_send(Ok(true)).unwrap();
+        let leaving = Some(("quick.ts".into(), ScriptPhase::Stopping));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == leaving);
+        let walk = walks(&player)
+            .pop()
+            .expect("the tab retreats after the run");
+        tab.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs("hunt.ts".into()), cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            walk.is_closed(),
+            "the walk after quick.ts goes on under the next run"
+        );
+    }
+
+    #[gpui::test]
+    fn a_retreat_from_before_a_lost_connection_does_not_launch_the_restart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(hunt, Values::default(), false, cx)
+        });
+        let earlier = walks(&player)
+            .pop()
+            .expect("the tab retreats before the run");
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(online_as("main"), cx);
+        });
+        let own = walks(&player).pop().expect("the restart retreats again");
+        let _ = earlier.try_send(Ok(true));
+        cx.run_until_parked();
+        let early = tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some());
+        own.try_send(Ok(true)).unwrap();
+        cx.run_until_parked();
+        let launched = tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some());
+        end_runs(&tab, cx);
+        assert!(
+            !early,
+            "the restart launched on the answer to a retreat from before the drop"
+        );
+        assert!(
+            launched,
+            "the restart launches once its own retreat answers"
+        );
     }
 
     #[gpui::test]

@@ -241,16 +241,22 @@ impl Runtime {
 #[cfg(test)]
 impl Runtime {
     pub(crate) fn detached() -> Self {
-        let (messages, received) = mpsc::channel();
+        let (runtime, received) = Self::observed();
         std::mem::forget(received);
-        Self {
+        runtime
+    }
+
+    pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
+        let (messages, received) = mpsc::channel();
+        let runtime = Self {
             inbox: Inbox {
                 messages,
                 shown_at: Arc::default(),
             },
             thread: None,
             viewport: None,
-        }
+        };
+        (runtime, received)
     }
 }
 
