@@ -483,6 +483,7 @@ impl<R> Jobs<R> {
         let mut walking = self.retreat();
         let mut effects = Vec::new();
         let (mut ended, mut unwalked) = (None, None);
+        let mut named_a_run = false;
         match event {
             Event::Load { script, start } => self.load(script, start, tab, &mut effects),
             Event::Start { again } => self.start_loaded(again, tab, &mut effects),
@@ -503,7 +504,9 @@ impl<R> Jobs<R> {
             Event::Skip => self.stop(Why::Skipped, tab, &mut effects),
             Event::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
             Event::SigningIn(account) => self.owner = Some(account),
-            Event::Identified(character) => self.identified(character, tab, &mut effects),
+            Event::Identified(character) => {
+                named_a_run = self.identified(character, tab, &mut effects);
+            }
             Event::Offline { lost } => self.offline(lost, tab, &mut effects),
             Event::Online => {}
         }
@@ -519,8 +522,8 @@ impl<R> Jobs<R> {
         }
         self.recall(walking, &mut effects);
         // The game names the character on every move packet. Naming it changes the status only
-        // through an effect or by pausing the list.
-        if !effects.is_empty() || named != Some(self.queue.playing) {
+        // through an effect, by pausing the list, or by naming a run that had no character.
+        if !effects.is_empty() || named != Some(self.queue.playing) || named_a_run {
             self.publish();
         }
         effects
@@ -1121,7 +1124,7 @@ impl<R> Jobs<R> {
         }
     }
 
-    fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) -> bool {
         if self
             .owner
             .replace(who.clone())
@@ -1135,10 +1138,11 @@ impl<R> Jobs<R> {
             | Current::Stopping { job, character, .. },
         ) = &mut self.current
         else {
-            return;
+            return false;
         };
+        let unnamed = character.is_none();
         if *character.get_or_insert_with(|| who.clone()) == who {
-            return;
+            return unnamed;
         }
         effects.push(Effect::Log(job.script.clone(), Logged::CharacterChanged));
         if self.run().is_some() {
@@ -1146,6 +1150,7 @@ impl<R> Jobs<R> {
         }
         self.queue.pause();
         self.stop(Why::CharacterChanged, tab, effects);
+        false
     }
 
     fn offline(&mut self, lost: bool, tab: &Tab, effects: &mut Vec<Effect>) {
@@ -1760,6 +1765,22 @@ mod tests {
             ["hunt.ts started", "hunt.ts watchdog", "hunt.ts started"]
         );
         assert_eq!(tab.launches[1], tab.launches[0]);
+    }
+
+    #[test]
+    fn naming_the_character_of_a_run_the_watchdog_is_restarting_publishes_that_it_stays() {
+        let mut tab = Scene::offline();
+        tab.tab.online = true;
+        tab.run("hunt.ts");
+        tab.watchdog(Action::Restart);
+        assert!(!tab.jobs.status.keeps);
+
+        tab.send(Event::Identified(AccountId::of("main")));
+
+        assert!(tab.jobs.status.keeps);
+        assert_eq!(*tab.jobs.status, tab.jobs.fresh());
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
