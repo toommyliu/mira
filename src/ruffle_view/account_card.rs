@@ -39,7 +39,7 @@ impl Presence {
 
     pub(super) fn busy_with(&self) -> Option<&Path> {
         let script = &self.live()?.script;
-        let shown = script.shown.as_ref().filter(|_| !script.can_run)?;
+        let shown = script.shown.as_ref().filter(|_| script.keeps)?;
         Some(&shown.entry)
     }
 
@@ -705,6 +705,23 @@ pub(super) mod tests {
                 ];
                 let allowed: Vec<Action> = allowed.into_iter().flatten().collect();
                 assert_eq!(card.actions, allowed, "{phase:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_is_busy_with_its_script_exactly_when_the_status_says_it_keeps_it() {
+        for phase in phases() {
+            for keeps in [true, false] {
+                let script = ScriptState::test("/s/daily.ts", phase.clone(), None);
+                let mut summary = Summary::test(Login::Online, Some(script));
+                summary.script = Arc::new(ScriptStatus {
+                    keeps,
+                    ..(*summary.script).clone()
+                });
+                let presence = Presence::Open(summary);
+                let kept = keeps.then_some(Path::new("/s/daily.ts"));
+                assert_eq!(presence.busy_with(), kept, "{phase:?}");
             }
         }
     }

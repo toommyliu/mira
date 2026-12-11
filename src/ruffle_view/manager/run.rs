@@ -182,10 +182,12 @@ pub(super) fn setup_work(setup: &Setup, presences: &HashMap<AccountId, Presence>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         ruffle_view::{
-            Login, ScriptPhase,
+            Login, ScriptPhase, ScriptStatus,
             account_card::tests::{online, queued, signing_in},
         },
         setups::Member,
@@ -258,24 +260,36 @@ mod tests {
     }
 
     #[test]
-    fn starting_does_not_queue_behind_a_script_that_is_stopping_or_waits_to_restart() {
-        let setup = setup(&["main", "alt1", "alt2", "alt3", "alt4"]);
+    fn starting_reaches_a_script_on_its_way_out_and_leaves_one_the_tab_will_restart() {
+        let setup = setup(&["main", "alt1", "alt2", "alt3", "alt4", "alt5", "alt6"]);
         let Presence::Open(mut dropped) = online("/s/daily.ts", ScriptPhase::Held) else {
             unreachable!()
         };
         dropped.login = Login::Disconnected;
+        let restarting = |entry: &str| {
+            let Presence::Open(mut summary) = online(entry, ScriptPhase::Stopping) else {
+                unreachable!()
+            };
+            summary.script = Arc::new(ScriptStatus {
+                keeps: true,
+                ..(*summary.script).clone()
+            });
+            Presence::Open(summary)
+        };
         let presences = HashMap::from([
             (id("main"), online("/s/daily.ts", ScriptPhase::Stopping)),
             (id("alt1"), online("/s/hunt.ts", ScriptPhase::Stopping)),
             (id("alt2"), Presence::Open(dropped)),
             (id("alt3"), online("/s/hunt.ts", ScriptPhase::Held)),
             (id("alt4"), online("/s/hunt.ts", ScriptPhase::Queued)),
+            (id("alt5"), restarting("/s/daily.ts")),
+            (id("alt6"), restarting("/s/hunt.ts")),
         ]);
         assert_eq!(
             plan(&setup, &presences, &HashSet::new(), Start::Fresh),
             Plan {
-                start: vec![id("alt4")],
-                conflicts: vec![id("alt1"), id("alt3")],
+                start: vec![id("main"), id("alt1"), id("alt4")],
+                conflicts: vec![id("alt3"), id("alt6")],
                 login: vec![id("alt2")],
             }
         );

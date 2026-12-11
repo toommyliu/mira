@@ -252,6 +252,10 @@ impl Why {
             Why::User | Why::CharacterChanged | Why::Replaced { start: false, .. }
         )
     }
+
+    fn restarts(&self) -> bool {
+        matches!(self, Why::Watchdog(_) | Why::ConnectionLost)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -378,6 +382,7 @@ pub(crate) struct ScriptStatus {
     pub(crate) playing: bool,
     pub(crate) running: bool,
     pub(crate) engaged: bool,
+    pub(crate) keeps: bool,
     pub(crate) live: bool,
     pub(crate) asks: bool,
     pub(crate) can_run: bool,
@@ -397,6 +402,7 @@ impl Default for ScriptStatus {
             playing: false,
             running: false,
             engaged: false,
+            keeps: false,
             live: false,
             asks: false,
             can_run: true,
@@ -431,6 +437,7 @@ impl ScriptStatus {
         Self {
             running: starting || run || stopping,
             engaged: starting || run,
+            keeps: starting || run || phase == ScriptPhase::Held,
             live: run || stopping,
             asks: matches!(phase, ScriptPhase::Asking | ScriptPhase::NeedsInput),
             can_run: !busy,
@@ -635,6 +642,10 @@ impl<R> Jobs<R> {
             _ => false,
         };
         let ended = matches!(self.current, Some(Current::Ended(_)));
+        let keeps = match &self.current {
+            Some(Current::Stopping { why, character, .. }) => why.restarts() && character.is_some(),
+            _ => busy,
+        };
         let can_stop = (busy && !halted) || next.is_some();
         ScriptStatus {
             shown: queued.or(current),
@@ -647,6 +658,7 @@ impl<R> Jobs<R> {
                 self.current,
                 Some(Current::Starting { .. } | Current::Running { .. })
             ),
+            keeps,
             live: self.run().is_some(),
             asks,
             can_run: !busy,
@@ -3284,6 +3296,22 @@ mod tests {
                 let can_run = status.can_run;
                 self.fail(format!(
                     "can run is {can_run} and running another script starts it: {starts}"
+                ));
+            }
+            let mut settled = self.jobs.clone();
+            if matches!(settled.current, Some(Current::Stopping { .. })) {
+                settled.handle(Event::RunEnded(Outcome::Stopped), &self.tab);
+            }
+            let busy_with = |jobs: &Jobs<u32>| {
+                let job = jobs.current.as_ref().and_then(Current::job);
+                job.filter(|_| jobs.busy()).map(|job| job.id)
+            };
+            let job = busy_with(&self.jobs);
+            let kept = job.is_some() && busy_with(&settled) == job;
+            if status.keeps != kept {
+                let keeps = status.keeps;
+                self.fail(format!(
+                    "keeps is {keeps} and the tab still holds its job once any stop ends: {kept}"
                 ));
             }
             let mut again = self.jobs.clone();

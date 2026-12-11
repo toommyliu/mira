@@ -1502,9 +1502,6 @@ export default function* () {
                     assert_eq!(start, can_run, "the game bar, {phase:?}");
                     let dashboard = crate::remote::sent(tab, cx);
                     assert_eq!(offers(&dashboard, "run"), can_run, "{phase:?}");
-                    let manager = account_card::Presence::Open(tab.summary(cx));
-                    let starts = manager.busy_with().is_none();
-                    assert_eq!(starts, can_run, "the Manager, {phase:?}");
                 });
             }
         }
@@ -1576,6 +1573,73 @@ export default function* () {
             tab.script_ended(Outcome::Stopped, cx);
             let stopped = Some(("hunt.ts".into(), ScriptPhase::Stopped));
             assert_eq!(shown(tab, cx), stopped, "the watchdog restarted it");
+        });
+    }
+
+    #[gpui::test]
+    fn a_manager_run_of_a_script_that_is_stopping_starts_it_once_the_stop_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let forever = folder.join("forever.ts");
+        std::fs::write(&forever, FOREVER).unwrap();
+        let started = |tab: &RuffleView, cx: &App| {
+            let started = |line: &&String| line.starts_with("forever.ts started");
+            logged(tab, cx).iter().filter(started).count()
+        };
+        for (replace, runs) in [(false, 1), (true, 3)] {
+            tab.update(cx, |tab, cx| {
+                tab.edit_queue(cx, Queue::clear);
+                tab.queue_script(forever.clone(), Values::new(), false, cx);
+            });
+            settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+            tab.update(cx, |tab, cx| {
+                assert_eq!(started(tab, cx), runs);
+                tab.stop_script(cx);
+                let stopping = Some(("forever.ts".into(), ScriptPhase::Stopping));
+                assert_eq!(shown(tab, cx), stopping);
+                let manager = account_card::Presence::Open(tab.summary(cx));
+                assert_eq!(manager.busy_with(), None, "the Manager skips the tab");
+                tab.queue_script(forever.clone(), Values::new(), replace, cx);
+                assert_eq!(started(tab, cx), runs, "it started before the stop ended");
+            });
+            settle(&tab, cx, |tab, cx| {
+                started(tab, cx) > runs && tab.script.jobs.run().is_some()
+            });
+            cx.run_until_parked();
+            tab.update(cx, |tab, cx| {
+                assert_eq!(started(tab, cx), runs + 1, "replace: {replace}");
+                let running = Some(("forever.ts".into(), ScriptPhase::Running));
+                assert_eq!(shown(tab, cx), running);
+                assert_eq!(tab.script.status().waiting, 0, "a second copy waits");
+                let rows: Vec<bool> = tab.script.entries().iter().map(Entry::underway).collect();
+                assert_eq!(rows, [false, true], "the stopped run, then the new one");
+            });
+            end_runs(&tab, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn the_manager_leaves_a_script_alone_while_the_tab_will_restart_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, _, cx) = running_tab(cx);
+        let busy_with = |tab: &RuffleView, cx: &App| {
+            let manager = account_card::Presence::Open(tab.summary(cx));
+            manager.busy_with().map(Path::to_path_buf)
+        };
+        tab.update(cx, |tab, cx| {
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            tab.signed_in(Status::Offline, cx);
+            let stopping = Some(("hunt.ts".into(), ScriptPhase::Stopping));
+            assert_eq!(shown(tab, cx), stopping);
+            assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
+            tab.script_ended(Outcome::Stopped, cx);
+            let held = Some(("hunt.ts".into(), ScriptPhase::Held));
+            assert_eq!(shown(tab, cx), held);
+            assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
+            tab.stop_script(cx);
+            assert_eq!(busy_with(tab, cx), None);
         });
     }
 
