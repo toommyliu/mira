@@ -17,7 +17,7 @@ fn id(number: u64) -> SetupId {
 }
 
 fn open(folder: &std::path::Path) -> Store {
-    Store::open(folder.join("schedules.json"), &folder.join("accounts.json"))
+    Store::open(folder.join("schedules.json"))
 }
 
 fn save_setups(folder: &std::path::Path, names: &[&str]) {
@@ -75,50 +75,6 @@ const WRITTEN: &str = r#"{
 }
 "#;
 
-const NAMED: &str = r#"{
-  "Bosses": {
-    "enabled": false,
-    "trigger": {
-      "kind": "once",
-      "at": "2026-12-24T18:00:00Z"
-    },
-    "graceMinutes": 0,
-    "through": "2026-12-01T09:00:00Z"
-  },
-  "Daily": {
-    "enabled": true,
-    "trigger": {
-      "kind": "daily",
-      "at": "03:00:00",
-      "days": [
-        "Mon",
-        "Wed",
-        "Fri"
-      ]
-    },
-    "graceMinutes": 30,
-    "through": "2026-12-09T03:00:00Z",
-    "last": {
-      "at": "2026-12-09T03:00:00Z",
-      "result": "started"
-    }
-  },
-  "Warlord farm": {
-    "enabled": true,
-    "trigger": {
-      "kind": "reset",
-      "afterMinutes": 15
-    },
-    "graceMinutes": 60,
-    "through": "2026-12-09T05:15:00Z",
-    "last": {
-      "at": "2026-12-09T05:15:00Z",
-      "result": "missed"
-    }
-  }
-}
-"#;
-
 #[test]
 fn a_written_file_loads_and_saves_back_unchanged() {
     let folder = scratch("schedules-round-trip");
@@ -166,133 +122,6 @@ fn a_schedule_goes_when_its_setup_is_deleted() {
         reopened.schedules.keys().copied().collect::<Vec<_>>(),
         [id(2), id(3)]
     );
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn schedules_saved_by_setup_name_move_to_the_ids_of_those_setups() {
-    let folder = scratch("schedules-named");
-    let path = folder.join("schedules.json");
-    fs::write(&path, NAMED).unwrap();
-    save_setups(&folder, &["Warlord farm", "Bosses", "Daily"]);
-    let store = open(&folder);
-    let triggers = |store: &Store| -> Vec<_> {
-        store
-            .schedules
-            .iter()
-            .map(|(setup, schedule)| (*setup, schedule.trigger))
-            .collect()
-    };
-    let moved = triggers(&store);
-    assert_eq!(moved.len(), 3);
-    assert_eq!(moved[0], (id(1), Trigger::Reset { after_minutes: 15 }));
-    assert!(matches!(moved[1], (setup, Trigger::Once { .. }) if setup == id(2)));
-    assert!(matches!(moved[2], (setup, Trigger::Daily { .. }) if setup == id(3)));
-    assert_eq!(triggers(&open(&folder)), moved);
-    assert!(!data_file::backed_up(&folder, NAMED));
-
-    let setups: serde_json::Value =
-        serde_json::from_slice(&fs::read(folder.join("accounts.json")).unwrap()).unwrap();
-    let ids: Vec<_> = setups["setups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|setup| {
-            (
-                setup["name"].as_str().unwrap(),
-                setup["id"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(ids, [("Warlord farm", 1), ("Bosses", 2), ("Daily", 3)]);
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn a_schedule_saved_under_a_name_no_setup_has_stays_in_a_copy_of_the_file() {
-    let keys =
-        |folder: &std::path::Path| -> Vec<_> { open(folder).schedules.keys().copied().collect() };
-
-    let folder = scratch("schedules-named-unmatched");
-    fs::write(folder.join("schedules.json"), NAMED).unwrap();
-    save_setups(&folder, &["Daily"]);
-    assert_eq!(keys(&folder), [id(1)]);
-    assert!(data_file::backed_up(&folder, NAMED));
-    assert_eq!(keys(&folder), [id(1)]);
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn schedules_saved_by_setup_name_wait_until_the_setups_can_be_read() {
-    let folder = scratch("schedules-named-unreadable");
-    let path = folder.join("schedules.json");
-    fs::write(&path, NAMED).unwrap();
-    fs::write(folder.join("accounts.json"), "not json").unwrap();
-    assert!(open(&folder).schedules.is_empty());
-    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
-    assert!(!data_file::backed_up(&folder, NAMED));
-
-    save_setups(&folder, &["Warlord farm", "Bosses", "Daily"]);
-    let moved: Vec<_> = open(&folder).schedules.keys().copied().collect();
-    assert_eq!(moved, [id(1), id(2), id(3)]);
-    assert!(!data_file::backed_up(&folder, NAMED));
-    fs::remove_dir_all(folder).unwrap();
-}
-
-fn set_acl(path: &std::path::Path, arguments: &[&str]) {
-    let changed = std::process::Command::new("chmod")
-        .args(arguments)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(changed.success());
-}
-
-#[gpui::test]
-fn schedules_that_cannot_be_copied_aside_stay_in_the_file_until_they_can(
-    cx: &mut gpui::TestAppContext,
-) {
-    let folder = scratch("schedules-named-uncopied");
-    let path = folder.join("schedules.json");
-    fs::write(&path, NAMED).unwrap();
-    save_setups(&folder, &["Daily"]);
-    set_acl(&path, &["+a", "everyone deny readattr,readextattr"]);
-    let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
-    cx.update(|cx| super::init(path.clone(), folder.join("accounts.json"), move || now, cx));
-    cx.run_until_parked();
-    let refused = cx.update(|cx| super::save(id(1), daily_at(chrono::NaiveTime::MIN), cx));
-    assert!(refused.is_err());
-    cx.run_until_parked();
-    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
-    assert_eq!(cx.read(|cx| super::planned(id(1), cx)), None);
-
-    set_acl(&path, &["-N"]);
-    let converted = open(&folder);
-    assert_eq!(
-        converted.schedules.keys().copied().collect::<Vec<_>>(),
-        [id(1)]
-    );
-    assert!(data_file::backed_up(&folder, NAMED));
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn schedules_stay_in_the_file_while_the_ids_of_their_setups_cannot_be_saved() {
-    let folder = scratch("schedules-named-unpinned");
-    let path = folder.join("schedules.json");
-    fs::write(&path, NAMED).unwrap();
-    let locked = folder.join("locked");
-    fs::create_dir(&locked).unwrap();
-    save_setups(&locked, &["Warlord farm", "Bosses", "Daily"]);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
-    let mut held = Store::open(path.clone(), &locked.join("accounts.json"));
-    held.save();
-    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
-    assert!(held.schedules.is_empty());
-
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-    let converted = Store::open(path, &locked.join("accounts.json"));
-    assert_eq!(converted.schedules.len(), 3);
     fs::remove_dir_all(folder).unwrap();
 }
 
