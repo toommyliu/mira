@@ -436,6 +436,9 @@ async fn landed(loader: &impl Loader, flying: &world::Departure) {
     match flying {
         world::Departure::Cell { cell, .. } => {
             let ready = poll(POLL, JUMP_TIMEOUT, || {
+                if loader.moves().guarded() {
+                    return Ok(None);
+                }
                 Ok(bridge::world::is_cell_ready(loader, cell, None)?.then_some(()))
             });
             if let Err(error) = ready.await {
@@ -1530,6 +1533,33 @@ mod tests {
                 drop(moving);
                 tokio::time::sleep(POLL / 2).await;
                 assert!(loader.moves().moving());
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_landing_poll_rests_while_one_of_miras_own_moves_is_under_way() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched {
+                    loader,
+                    events,
+                    in_r2,
+                    ..
+                } = watched().await;
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::task::yield_now().await;
+                assert_eq!(loader.count("world.isCellReady"), 1);
+
+                let moving = loader.moves().begin();
+                tokio::time::sleep(POLL * 2 + POLL / 2).await;
+                assert_eq!(loader.count("world.isCellReady"), 1);
+
+                drop(moving);
+                in_r2.set(true);
+                tokio::time::sleep(POLL).await;
+                assert!(!loader.moves().moving());
+                assert_eq!(loader.count("world.isCellReady"), 2);
             })
             .await;
     }

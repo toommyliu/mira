@@ -57,6 +57,10 @@ impl Moves {
         });
     }
 
+    pub(crate) fn guarded(&self) -> bool {
+        self.0.borrow().in_flight > 0
+    }
+
     pub(crate) async fn unguarded(&self) {
         let mut moves = self.0.subscribe();
         let _ = moves.wait_for(|count| count.in_flight == 0).await;
