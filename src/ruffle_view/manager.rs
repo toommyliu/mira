@@ -166,7 +166,7 @@ fn load(path: PathBuf) -> Result<Accounts, Unloaded> {
 #[cfg(test)]
 struct Fake {
     presences: HashMap<AccountId, Presence>,
-    finished: HashMap<AccountId, Instant>,
+    finished: HashMap<(AccountId, PathBuf), Instant>,
 }
 
 #[cfg(test)]
@@ -392,7 +392,8 @@ fn done_with_saved_script(setup: &Setup, cx: &App) -> HashSet<AccountId> {
 fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
     #[cfg(test)]
     if let Some(fake) = cx.try_global::<Fake>() {
-        return fake.finished.get(account).copied();
+        let run = (account.clone(), script.to_path_buf());
+        return fake.finished.get(&run).copied();
     }
     client::finished_at(account, script, cx)
 }

@@ -180,13 +180,13 @@ fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<
                     Presence::Closed(Some(ended("daily.ts", ScriptPhase::Finished, minutes(20)))),
                 ),
             ]);
-            finished.insert(id("alt4"), minutes(20));
+            finished.insert((id("alt4"), scripts.join("daily.ts")), minutes(20));
             Some(minutes(32))
         }
         Scene::Done => {
             for (index, username) in DAILY.into_iter().enumerate() {
                 let at = minutes(3 + index as u64 * 5);
-                finished.insert(id(username), at);
+                finished.insert((id(username), scripts.join("daily.ts")), at);
                 let state = ended("daily.ts", ScriptPhase::Finished, at);
                 presences.insert(
                     id(username),
@@ -832,8 +832,8 @@ fn snapshot_every_card_state() {
             cx.set_global(Fake {
                 presences,
                 finished: HashMap::from([
-                    (id("done"), minutes(5)),
-                    (id("finished-before-run"), minutes(90)),
+                    ((id("done"), script("daily.ts")), minutes(5)),
+                    ((id("finished-before-run"), script("daily.ts")), minutes(90)),
                 ]),
             });
             start_run(&manager, "Every state", minutes(30), cx);
@@ -1138,9 +1138,11 @@ fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let (fake, started) = fake(Scene::Done, Instant::now(), &dir);
-        cx.set_global(fake);
+        let (mut fake, started) = fake(Scene::Done, Instant::now(), &dir);
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
+        let with_long = |((account, _), at)| ((account, long.clone()), at);
+        fake.finished = fake.finished.into_iter().map(with_long).collect();
+        cx.set_global(fake);
         manager.set_setup_script(manager.id_of("Daily"), Some(long), cx);
         start_run(manager, "Daily", started.unwrap(), cx);
         cx.notify();
