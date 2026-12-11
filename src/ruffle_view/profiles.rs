@@ -4,11 +4,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::FluentBuilder as _, px, size,
+    Subscription, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -23,9 +22,7 @@ use mira_ui::{
 };
 
 use super::{
-    client::{
-        CloseSession, bar_separator, bar_title, drag_area, refocus_root_when_lost, window_bar,
-    },
+    client::{CloseSession, bar_separator, bar_title, drag_area, window_bar},
     form,
     profile_form::{Form, FormStep, FormTrigger, Item, Rule, Subject},
 };
@@ -36,7 +33,7 @@ use crate::{
         profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name, same_name},
         rotation::Lane,
     },
-    single_window,
+    single_window::{self, Spec},
 };
 
 actions!(mira, [OpenCombatProfiles, SaveProfile, NewProfile]);
@@ -82,36 +79,20 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn open(selected: Option<String>, cx: &mut App) {
-    if let Some(editor) = single_window::shown::<Editor>(cx)
-        && editor
-            .update(cx, |editor, window, cx| {
-                window.activate_window();
-                if let Some(name) = &selected {
-                    editor.select_named(name, window, cx);
-                }
-            })
-            .is_ok()
-    {
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Combat profiles".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
+    let reselect = selected.clone();
     single_window::open(
-        "combat profiles",
-        options,
+        Spec {
+            name: "combat profiles",
+            title: "Combat profiles",
+            size: size(px(WIDTH), px(HEIGHT)),
+            min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
+            root: |editor: &Editor| &editor.focus,
+        },
+        move |editor, window, cx| {
+            if let Some(name) = &reselect {
+                editor.select_named(name, window, cx);
+            }
+        },
         move |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
             editor.update(cx, |editor, cx| {
@@ -119,9 +100,6 @@ pub(crate) fn open(selected: Option<String>, cx: &mut App) {
                     editor.select_named(name, window, cx);
                 }
             });
-            let root = editor.read(cx).focus.clone();
-            window.focus(&root, cx);
-            refocus_root_when_lost(&editor, root, window, cx);
             let weak = editor.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 weak.update(cx, |editor, cx| editor.may_close(cx))

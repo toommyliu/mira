@@ -1,9 +1,8 @@
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -20,7 +19,7 @@ use mira_ui::{
 
 use super::{
     Client,
-    client::{CloseSession, refocus_root_when_lost},
+    client::CloseSession,
     form::{choices_row, note, row, section},
     shown_tab::{self, ShownTab, Target, watch_changes},
 };
@@ -35,7 +34,7 @@ use crate::{
     bridge::CallError,
     domain::{inventory::ItemQuery, player::Boost},
     ruffle::Command,
-    single_window,
+    single_window::Spec,
 };
 
 const WIDTH: f32 = 800.0;
@@ -52,46 +51,20 @@ pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
 }
 
 pub(crate) fn open(client: Entity<Client>, target: Target, cx: &mut App) {
-    let open = single_window::shown::<Environment>(cx);
-    if shown_tab::reuse(
-        open,
-        &client,
-        |environment: &Environment| &environment.client,
-        |environment, _, cx| {
-            environment.retarget(target, cx);
+    shown_tab::open(
+        Spec {
+            name: "the environment",
+            title: "Environment",
+            size: size(px(WIDTH), px(HEIGHT)),
+            min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
+            root: |environment: &Environment| &environment.focus,
         },
+        client,
+        |environment| &environment.client,
+        move |environment, _, cx| environment.retarget(target, cx),
+        move |client, window, cx| cx.new(|cx| Environment::new(client, target, window, cx)),
         cx,
-    ) {
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Environment".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
-    single_window::open(
-        "the environment",
-        options,
-        move |window, cx| {
-            let environment = cx.new(|cx| Environment::new(client, target, window, cx));
-            let root = environment.read(cx).focus.clone();
-            window.focus(&root, cx);
-            refocus_root_when_lost(&environment, root, window, cx);
-            environment
-        },
-        cx,
-    )
-    .detach();
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2044,7 +2017,7 @@ mod tests {
         });
         cx.run_until_parked();
         let handle = cx
-            .update(|cx| single_window::shown::<Environment>(cx))
+            .update(|cx| crate::single_window::shown::<Environment>(cx))
             .unwrap();
         let environment = handle.root(cx).unwrap();
         let cx = VisualTestContext::from_window(handle.into(), cx).into_mut();

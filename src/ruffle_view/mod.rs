@@ -83,7 +83,7 @@ pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
     bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window,
-    open_tabs, refocus_root_when_lost, show as show_client, tabs, window_bar,
+    open_tabs, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,

@@ -5,11 +5,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder as _, px, relative, size,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, relative, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -27,7 +26,7 @@ use mira_ui::{
 
 use super::{
     Client, RuffleView,
-    client::{CloseSession, refocus_root_when_lost},
+    client::CloseSession,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
     shown_tab::{self, ShownTab, watch_changes},
@@ -42,7 +41,7 @@ use crate::{
     domain::packets::{self as packet, Delivery, Problem, Target},
     file_panel,
     ruffle::Command,
-    single_window,
+    single_window::Spec,
 };
 
 const WIDTH: f32 = 900.0;
@@ -63,46 +62,20 @@ pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
 }
 
 pub(crate) fn open(client: Entity<Client>, target: shown_tab::Target, cx: &mut App) {
-    let open = single_window::shown::<Packets>(cx);
-    if shown_tab::reuse(
-        open,
-        &client,
-        |packets: &Packets| &packets.client,
-        |packets, _, cx| {
-            packets.retarget(target, cx);
+    shown_tab::open(
+        Spec {
+            name: "packets",
+            title: "Packets",
+            size: size(px(WIDTH), px(HEIGHT)),
+            min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
+            root: |packets: &Packets| &packets.focus,
         },
+        client,
+        |packets| &packets.client,
+        move |packets, _, cx| packets.retarget(target, cx),
+        move |client, window, cx| cx.new(|cx| Packets::new(client, target, window, cx)),
         cx,
-    ) {
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Packets".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
-    single_window::open(
-        "packets",
-        options,
-        move |window, cx| {
-            let packets = cx.new(|cx| Packets::new(client, target, window, cx));
-            let root = packets.read(cx).focus.clone();
-            window.focus(&root, cx);
-            refocus_root_when_lost(&packets, root, window, cx);
-            packets
-        },
-        cx,
-    )
-    .detach();
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

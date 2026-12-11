@@ -7,11 +7,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu,
-    MenuItem, ParentElement as _, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowOptions, actions, div, linear_color_stop,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, WindowAppearance, actions, div, linear_color_stop,
     linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -35,9 +34,9 @@ mod previews;
 use crate::{
     data_file, packages, remote,
     ruffle::extras::Extras,
-    ruffle_view::{CloseSession, bar_title, drag_area, refocus_root_when_lost, window_bar},
+    ruffle_view::{CloseSession, bar_title, drag_area, window_bar},
     shortcuts::{self, Category, Overrides, Shortcut, Taken},
-    single_window,
+    single_window::{self, Spec},
     updates::Channel,
 };
 
@@ -930,41 +929,21 @@ fn colors(
 }
 
 fn open(cx: &mut App) {
-    if let Some(window) = single_window::shown::<SettingsWindow>(cx)
-        && window
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT))),
-        ..Default::default()
-    };
     single_window::open(
-        "settings",
-        options,
-        move |window, cx| {
-            let view = cx.new(|cx| {
+        Spec {
+            name: "settings",
+            title: "Settings",
+            size: size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
+            min_size: size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT)),
+            root: |settings: &SettingsWindow| &settings.focus,
+        },
+        |_, _, _| {},
+        |_, cx| {
+            cx.new(|cx| {
                 let settings = SettingsWindow::new(cx);
                 settings.load_fonts(cx);
                 settings
-            });
-            let root = view.read(cx).focus.clone();
-            window.focus(&root, cx);
-            refocus_root_when_lost(&view, root, window, cx);
-            view
+            })
         },
         cx,
     )

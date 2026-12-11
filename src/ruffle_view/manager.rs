@@ -10,9 +10,9 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable as _,
-    KeyBinding, KeyDownEvent, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowOptions, actions, px, size,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, KeyBinding,
+    KeyDownEvent, ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions,
+    px, size,
 };
 use reqwest::header::HeaderValue;
 
@@ -31,7 +31,7 @@ use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
     characters, file_panel, net, schedules, script_inputs,
     setups::{Launch, Member, Setup},
-    single_window,
+    single_window::{self, Spec},
 };
 
 actions!(
@@ -72,41 +72,22 @@ pub(crate) fn open(
     device: HeaderValue,
     cx: &mut App,
 ) -> Task<Option<WindowHandle<Manager>>> {
-    if let Some(manager) = single_window::shown::<Manager>(cx)
-        && manager
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return Task::ready(Some(manager));
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1000.0), px(600.0)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Manager".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(720.0), px(420.0))),
-        ..Default::default()
-    };
     single_window::open(
-        "the manager",
-        options,
+        Spec {
+            name: "the manager",
+            title: "Manager",
+            size: size(px(1000.0), px(600.0)),
+            min_size: size(px(720.0), px(420.0)),
+            root: |manager: &Manager| &manager.focus,
+        },
+        |_, _, _| {},
         move |window, cx| {
             crate::settings::follow_system(window);
-            let manager = cx.new(|cx| {
-                let mut manager = Manager::new(path, device, window, cx);
+            cx.new(|cx| {
+                let mut manager = Manager::new(path, device, cx);
                 manager.check_servers(cx);
                 manager
-            });
-            let focus = manager.read(cx).focus.clone();
-            window.focus(&focus, cx);
-            manager
+            })
         },
         cx,
     )
@@ -140,7 +121,7 @@ pub(crate) struct Manager {
     #[cfg(test)]
     fake: Option<Fake>,
     watching: HashMap<EntityId, [Subscription; 2]>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 3],
 }
 
 struct Unloaded {
@@ -662,12 +643,7 @@ fn plural(count: usize, word: &str) -> String {
 }
 
 impl Manager {
-    fn new(
-        path: PathBuf,
-        device: HeaderValue,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(path: PathBuf, device: HeaderValue, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
@@ -693,7 +669,6 @@ impl Manager {
                     .update(cx, |manager, cx| manager.watch(&client, cx))
                     .ok();
             }),
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
                     this.checked.clear();
