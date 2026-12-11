@@ -200,7 +200,9 @@ pub(super) fn attach(
     {
         return Ok(worker.clone());
     }
-    let worker = spawn(clock, startup).map_err(|message| {
+    let setup = super::setup().map_err(Halt::Failed)?;
+    let process = super::runner(setup, &|| clock.stop_requested())?;
+    let worker = spawn(process, clock, startup).map_err(|message| {
         if clock.stop_requested() {
             Halt::Stopped
         } else {
@@ -212,11 +214,13 @@ pub(super) fn attach(
     Ok(worker)
 }
 
-fn spawn(clock: &Clock, startup: &Startup) -> Result<Arc<Worker>, String> {
-    let setup = super::setup()?;
+fn spawn(
+    mut process: std::process::Command,
+    clock: &Clock,
+    startup: &Startup,
+) -> Result<Arc<Worker>, String> {
     let (ours, theirs) = UnixStream::pair()
         .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
-    let mut process = super::runner(setup)?;
     process
         .arg("worker")
         .stdout(Stdio::piped())
