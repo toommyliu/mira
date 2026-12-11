@@ -83,24 +83,24 @@ impl Store {
         if named.is_empty() {
             return true;
         }
-        let mut accounts = Accounts::open(accounts.to_path_buf())
-            .inspect_err(|error| tracing::error!(%error, "couldn't read the saved setups"))
-            .ok();
+        let mut accounts = match Accounts::open(accounts.to_path_buf()) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::error!(%error, "left the schedules as they were: couldn't read the saved setups");
+                return false;
+            }
+        };
         let mut placed = BTreeMap::new();
         let mut unmatched = Vec::new();
         for (name, schedule) in named {
-            let setup = accounts
-                .as_ref()
-                .and_then(|accounts| accounts.setup_named(&name));
-            match setup {
+            match accounts.setup_named(&name) {
                 Some(setup) => {
                     placed.insert(setup.id(), schedule);
                 }
                 None => unmatched.push(name),
             }
         }
-        if let Some(accounts) = &mut accounts
-            && !placed.is_empty()
+        if !placed.is_empty()
             && let Err(error) = accounts.save_setup_ids()
         {
             tracing::error!(%error, "left the schedules as they were: couldn't save the setups' ids");

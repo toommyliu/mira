@@ -220,12 +220,22 @@ fn a_schedule_saved_under_a_name_no_setup_has_stays_in_a_copy_of_the_file() {
     assert!(data_file::backed_up(&folder, NAMED));
     assert_eq!(keys(&folder), [id(1)]);
     fs::remove_dir_all(folder).unwrap();
+}
 
+#[test]
+fn schedules_saved_by_setup_name_wait_until_the_setups_can_be_read() {
     let folder = scratch("schedules-named-unreadable");
-    fs::write(folder.join("schedules.json"), NAMED).unwrap();
+    let path = folder.join("schedules.json");
+    fs::write(&path, NAMED).unwrap();
     fs::write(folder.join("accounts.json"), "not json").unwrap();
-    assert_eq!(keys(&folder), []);
-    assert!(data_file::backed_up(&folder, NAMED));
+    assert!(open(&folder).schedules.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), NAMED);
+    assert!(!data_file::backed_up(&folder, NAMED));
+
+    save_setups(&folder, &["Warlord farm", "Bosses", "Daily"]);
+    let moved: Vec<_> = open(&folder).schedules.keys().copied().collect();
+    assert_eq!(moved, [id(1), id(2), id(3)]);
+    assert!(!data_file::backed_up(&folder, NAMED));
     fs::remove_dir_all(folder).unwrap();
 }
 
