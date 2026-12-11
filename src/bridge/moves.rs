@@ -42,6 +42,11 @@ impl Moves {
         self.0.borrow().departed
     }
 
+    pub(crate) fn departed_since(&self, before: u64) -> Option<u64> {
+        let departed = self.departed();
+        (departed > before).then_some(departed)
+    }
+
     pub(crate) fn departing(&self) -> bool {
         let count = self.0.borrow();
         count.departed > count.landed
@@ -58,6 +63,12 @@ impl Moves {
     pub(crate) async fn unguarded(&self) {
         let mut moves = self.0.subscribe();
         let _ = moves.wait_for(|count| count.in_flight == 0).await;
+    }
+
+    pub(crate) fn land_sent(&self, sent: Option<u64>) {
+        if let Some(sent) = sent {
+            self.land(sent);
+        }
     }
 
     pub(crate) fn land(&self, through: u64) {
