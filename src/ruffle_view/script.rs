@@ -253,7 +253,10 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn restart_script(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retry_script(&mut self, cx: &mut Context<Self>) {
+        if !self.script.status().can_retry {
+            return;
+        }
         self.script_event(Event::Start { again: true }, cx);
         self.changed(cx);
     }
@@ -1089,7 +1092,7 @@ export default function* () {
             tab.signed_in(Status::Offline, cx);
             let held = Some(("hunt.ts".into(), ScriptPhase::Held));
             assert_eq!(shown(tab, cx), held);
-            tab.restart_script(cx);
+            tab.retry_script(cx);
             assert_eq!(shown(tab, cx), held);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
@@ -1335,7 +1338,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             assert!(!tab.script.asking_inputs(cx), "the saved inputs resolve");
             script_inputs::save(&hunt, Values::new(), cx);
-            tab.restart_script(cx);
+            tab.request_start(cx);
         });
         cx.run_until_parked();
         tab.update(cx, |tab, cx| {
@@ -1643,29 +1646,53 @@ export default function* () {
         });
     }
 
+    const BROKEN: &str = "export default function* () {\n  throw new Error(\"bank is full\");\n}\n";
+
     #[gpui::test]
-    fn a_card_offers_restart_once_its_script_has_ended_and_restarting_runs_it_again(
+    fn a_card_offers_restart_only_after_a_failure_and_restarting_runs_the_script_again(
         cx: &mut gpui::TestAppContext,
     ) {
         let (tab, folder, cx) = running_tab(cx);
-        let (quick, kills) = (folder.join("quick.ts"), folder.join("kills.ts"));
+        let (quick, broken) = (folder.join("quick.ts"), folder.join("broken.ts"));
+        let (forever, kills) = (folder.join("forever.ts"), folder.join("kills.ts"));
         std::fs::write(&quick, QUICK).unwrap();
+        std::fs::write(&broken, BROKEN).unwrap();
+        std::fs::write(&forever, FOREVER).unwrap();
         std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
-        let finishes = |tab: &RuffleView, cx: &App| {
-            let finished = |line: &&String| line.starts_with("quick.ts finished");
-            logged(tab, cx).iter().filter(finished).count()
+        let logged = |tab: &RuffleView, cx: &App, event: &str| {
+            let lines = logged(tab, cx);
+            lines.iter().filter(|line| line.starts_with(event)).count()
         };
+        let show = [account_card::Action::Show];
         tab.update(cx, |tab, cx| {
             tab.load_script(quick.clone(), false, cx);
-            assert_eq!(readers(tab, cx).card.2, [account_card::Action::Show]);
+            assert_eq!(readers(tab, cx).card.2, show);
             tab.start_script(with_no_inputs(quick), cx);
         });
-        settle(&tab, cx, |tab, cx| finishes(tab, cx) == 1);
-        tab.update(cx, |tab, cx| {
-            assert_eq!(readers(tab, cx).card.2, [account_card::Action::Restart]);
-            tab.restart_script(cx);
+        settle(&tab, cx, |tab, cx| {
+            logged(tab, cx, "quick.ts finished") == 1
         });
-        settle(&tab, cx, |tab, cx| finishes(tab, cx) == 2);
+        tab.update(cx, |tab, cx| {
+            assert_eq!(readers(tab, cx).card.2, show, "a finished script");
+            tab.retry_script(cx);
+            assert_eq!(logged(tab, cx, "quick.ts started"), 1, "it ran again");
+            tab.start_script(with_no_inputs(forever), cx);
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        end_runs(&tab, cx);
+        tab.update(cx, |tab, cx| {
+            assert_eq!(readers(tab, cx).card.2, show, "a stopped script");
+            tab.retry_script(cx);
+            assert_eq!(logged(tab, cx, "forever.ts started"), 1, "it ran again");
+            tab.start_script(with_no_inputs(broken), cx);
+        });
+        settle(&tab, cx, |tab, cx| logged(tab, cx, "broken.ts failed") == 1);
+        tab.update(cx, |tab, cx| {
+            let restart = [account_card::Action::Restart];
+            assert_eq!(readers(tab, cx).card.2, restart, "a failed script");
+            tab.retry_script(cx);
+        });
+        settle(&tab, cx, |tab, cx| logged(tab, cx, "broken.ts failed") == 2);
         tab.update(cx, |tab, cx| {
             tab.edit_queue(cx, |queue| {
                 let id = queue.add(kills, Values::new());
@@ -1675,6 +1702,8 @@ export default function* () {
             let queued = readers(tab, cx).card;
             assert_eq!(queued.1, "kills.ts");
             assert_eq!(queued.2, [account_card::Action::Stop]);
+            tab.retry_script(cx);
+            assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");
         });
     }
 
@@ -1721,7 +1750,7 @@ export default function* () {
             assert!(!walk.is_closed(), "the player has arrived");
             assert_eq!(readers.sidebar, "Stopping · forever.ts");
             assert_eq!(readers.card.0, "Stopping");
-            assert_eq!(readers.card.2, [account_card::Action::Restart]);
+            assert_eq!(readers.card.2, [account_card::Action::Show]);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
             let can_run = tab.script.status().can_run;

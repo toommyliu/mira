@@ -1146,7 +1146,7 @@ impl Manager {
     fn restart(&mut self, account: &Account, cx: &mut Context<Self>) {
         let id = account.id();
         if let Some(game) = client::holding(&id, cx) {
-            game.update(cx, |client, _, cx| client.restart_script(&id, cx))
+            game.update(cx, |client, _, cx| client.retry_script(&id, cx))
                 .ok();
         }
     }

@@ -374,7 +374,7 @@ fn actions(summary: &Summary) -> Vec<Action> {
         .into_iter()
         .chain(script.asks.then_some(Action::Show))
         .chain(script.can_stop.then_some(Action::Stop))
-        .chain(script.can_restart.then_some(Action::Restart))
+        .chain(script.can_retry.then_some(Action::Restart))
         .collect();
     actions.dedup();
     if actions.is_empty() && summary.login == Login::Online && script.can_run {
@@ -686,14 +686,13 @@ pub(super) mod tests {
         let now = Instant::now();
         for phase in phases() {
             for flags in 0..8 {
-                let (asks, can_stop, can_restart) =
-                    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                let (asks, can_stop, can_retry) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
                 let script = ScriptState::test("/s/daily.ts", phase.clone(), None);
                 let mut summary = Summary::test(Login::Online, Some(script));
                 summary.script = Arc::new(ScriptStatus {
                     asks,
                     can_stop,
-                    can_restart,
+                    can_retry,
                     can_run: false,
                     ..(*summary.script).clone()
                 });
@@ -701,7 +700,7 @@ pub(super) mod tests {
                 let allowed = [
                     asks.then_some(Action::Show),
                     can_stop.then_some(Action::Stop),
-                    can_restart.then_some(Action::Restart),
+                    can_retry.then_some(Action::Restart),
                 ];
                 let allowed: Vec<Action> = allowed.into_iter().flatten().collect();
                 assert_eq!(card.actions, allowed, "{phase:?}");
@@ -722,6 +721,29 @@ pub(super) mod tests {
                 let presence = Presence::Open(summary);
                 let kept = keeps.then_some(Path::new("/s/daily.ts"));
                 assert_eq!(presence.busy_with(), kept, "{phase:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_offers_restart_only_for_a_script_that_failed() {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: None,
+        };
+        let now = Instant::now();
+        for phase in phases() {
+            let failed = phase.failure().is_some();
+            let ended = matches!(
+                phase,
+                ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped
+            );
+            let actions = card(&account, &online("/s/daily.ts", phase.clone()), false, now).actions;
+            assert_eq!(actions.contains(&Action::Restart), failed, "{phase:?}");
+            if ended {
+                assert_eq!(actions, [Action::Show], "{phase:?}");
             }
         }
     }
@@ -757,7 +779,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             actions(Login::Failed("x".into()), Some(ScriptPhase::Finished)),
-            [Action::EditLogin, Action::Restart]
+            [Action::EditLogin]
         );
         assert_eq!(
             actions(Login::ChooseServer, Some(ScriptPhase::Asking)),

@@ -386,7 +386,7 @@ pub(crate) struct ScriptStatus {
     pub(crate) live: bool,
     pub(crate) asks: bool,
     pub(crate) can_run: bool,
-    pub(crate) can_restart: bool,
+    pub(crate) can_retry: bool,
     pub(crate) can_stop: bool,
     pub(crate) can_skip: bool,
     pub(crate) can_stop_queue: bool,
@@ -406,7 +406,7 @@ impl Default for ScriptStatus {
             live: false,
             asks: false,
             can_run: true,
-            can_restart: false,
+            can_retry: false,
             can_stop: false,
             can_skip: false,
             can_stop_queue: false,
@@ -426,14 +426,6 @@ impl ScriptStatus {
         let stopping = phase == ScriptPhase::Stopping;
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
         let busy = starting || run || stopping || phase == ScriptPhase::Held;
-        let ended = matches!(
-            phase,
-            ScriptPhase::Finished
-                | ScriptPhase::Exited
-                | ScriptPhase::Stopped
-                | ScriptPhase::Failed(_)
-                | ScriptPhase::Killed(_)
-        );
         Self {
             running: starting || run || stopping,
             engaged: starting || run,
@@ -441,7 +433,7 @@ impl ScriptStatus {
             live: run || stopping,
             asks: matches!(phase, ScriptPhase::Asking | ScriptPhase::NeedsInput),
             can_run: !busy,
-            can_restart: ended,
+            can_retry: phase.failure().is_some(),
             can_stop: starting || run || waits,
             shown: Some(Shown {
                 entry: entry.into(),
@@ -641,7 +633,13 @@ impl<R> Jobs<R> {
             Some(Current::Running { .. }) => self.asked,
             _ => false,
         };
-        let ended = matches!(self.current, Some(Current::Ended(_)));
+        let failed = matches!(
+            &self.current,
+            Some(Current::Ended(Ending {
+                outcome: Outcome::Failed { .. } | Outcome::Killed(_),
+                ..
+            }))
+        );
         let keeps = match &self.current {
             Some(Current::Stopping { why, character, .. }) => why.restarts() && character.is_some(),
             _ => busy,
@@ -662,7 +660,7 @@ impl<R> Jobs<R> {
             live: self.run().is_some(),
             asks,
             can_run: !busy,
-            can_restart: ended && next.is_none(),
+            can_retry: failed && next.is_none(),
             can_stop,
             can_skip: self.queue.playing && listed,
             can_stop_queue: can_stop && (self.queue.playing || listed),
@@ -3321,15 +3319,18 @@ mod tests {
                     (&again.current, &status.shown),
                     (Some(Current::Starting { job, .. }), Some(shown)) if job.script == shown.entry
                 );
-            let ran = !matches!(
-                status.shown.as_ref().map(|shown| &shown.phase),
-                Some(ScriptPhase::Loaded | ScriptPhase::Queued)
+            let failed = matches!(
+                (&self.jobs.current, &self.showed),
+                (Some(Current::Ended(_)), Some((_, Some(last))))
+                    if matches!(last.outcome, Outcome::Failed { .. } | Outcome::Killed(_))
             );
-            if status.can_restart != (restarts && ran) {
-                let can_restart = status.can_restart;
+            let retries = restarts && failed && !queued;
+            if status.can_retry != retries {
+                let can_retry = status.can_retry;
                 self.fail(format!(
-                    "can restart is {can_restart} and starting the shown script again starts it: \
-                     {restarts}"
+                    "can retry is {can_retry}, the shown script failed: {}, and starting it \
+                     again starts it: {restarts}",
+                    failed && !queued
                 ));
             }
             let waits = matches!(

@@ -1440,11 +1440,11 @@ impl Client {
         unqueued.map_or(Ok(()), Err)
     }
 
-    pub(crate) fn restart_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
+    pub(crate) fn retry_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
         if let Some(index) = self.session_of(account, cx) {
             self.sessions[index]
                 .view
-                .update(cx, |view, cx| view.restart_script(cx));
+                .update(cx, |view, cx| view.retry_script(cx));
         }
     }
 
