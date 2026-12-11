@@ -60,6 +60,12 @@ fn script(name: &str) -> PathBuf {
     shown_scripts().join(name)
 }
 
+fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
+    let id = manager.id_of(setup);
+    let script = manager.setup_by(id).unwrap().script.clone().unwrap();
+    cx.global_mut::<Runs>().start(id, script, at);
+}
+
 fn id(username: &str) -> AccountId {
     AccountId::of(username)
 }
@@ -174,13 +180,13 @@ fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<
                     Presence::Closed(Some(ended("daily.ts", ScriptPhase::Finished, minutes(20)))),
                 ),
             ]);
-            finished.insert(id("alt4"), minutes(20));
+            finished.insert((id("alt4"), scripts.join("daily.ts")), minutes(20));
             Some(minutes(32))
         }
         Scene::Done => {
             for (index, username) in DAILY.into_iter().enumerate() {
                 let at = minutes(3 + index as u64 * 5);
-                finished.insert(id(username), at);
+                finished.insert((id(username), scripts.join("daily.ts")), at);
                 let state = ended("daily.ts", ScriptPhase::Finished, at);
                 presences.insert(
                     id(username),
@@ -360,8 +366,7 @@ fn shoot_with(
                 cx.set_global(fake);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
-                    cx.global_mut::<Runs>()
-                        .start(manager.id_of("Daily"), started);
+                    start_run(&manager, "Daily", started, cx);
                 }
                 if let Some(view) = &view {
                     manager.view = View::Setup(manager.id_of(view));
@@ -827,12 +832,11 @@ fn snapshot_every_card_state() {
             cx.set_global(Fake {
                 presences,
                 finished: HashMap::from([
-                    (id("done"), minutes(5)),
-                    (id("finished-before-run"), minutes(90)),
+                    ((id("done"), script("daily.ts")), minutes(5)),
+                    ((id("finished-before-run"), script("daily.ts")), minutes(90)),
                 ]),
             });
-            cx.global_mut::<Runs>()
-                .start(manager.id_of("Every state"), minutes(30));
+            start_run(&manager, "Every state", minutes(30), cx);
             manager.view = View::Setup(manager.id_of("Every state"));
             manager
         })
@@ -1134,12 +1138,13 @@ fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let (fake, started) = fake(Scene::Done, Instant::now(), &dir);
-        cx.set_global(fake);
-        cx.global_mut::<Runs>()
-            .start(manager.id_of("Daily"), started.unwrap());
+        let (mut fake, started) = fake(Scene::Done, Instant::now(), &dir);
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
+        let with_long = |((account, _), at)| ((account, long.clone()), at);
+        fake.finished = fake.finished.into_iter().map(with_long).collect();
+        cx.set_global(fake);
         manager.set_setup_script(manager.id_of("Daily"), Some(long), cx);
+        start_run(manager, "Daily", started.unwrap(), cx);
         cx.notify();
     });
     cx.simulate_resize(size(px(720.0), px(420.0)));
@@ -1258,6 +1263,45 @@ fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
         cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[gpui::test]
+fn a_setup_whose_script_changes_mid_run_keeps_the_runs_stop_and_done_marks(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("script-changed-mid-run", Some("Daily"), cx);
+    let began = Instant::now() - Duration::from_secs(32 * 60);
+    let read = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, cx| {
+            let setup = manager.setup().unwrap();
+            let work = super::prepare_saved_setup(
+                setup,
+                &manager.account_list(),
+                Start::Continue,
+                Conflicts::Leave,
+                cx,
+            );
+            let starts = work.ok().unwrap().runs;
+            let starts_alt4 = starts.iter().any(|(account, _)| account.id() == id("alt4"));
+            (
+                super::setup_at_work(setup, cx),
+                super::setup_done(setup, cx),
+                starts_alt4,
+            )
+        })
+    };
+    manager.update(cx, |manager, cx| start_run(manager, "Daily", began, cx));
+    let (at_work, done, starts_alt4) = read(cx);
+    assert_ne!(at_work, (0, 0));
+    assert_eq!(done, std::collections::HashSet::from([id("alt4")]));
+    assert!(!starts_alt4);
+
+    manager.update(cx, |manager, cx| {
+        manager.set_setup_script(manager.id_of("Daily"), Some(dir.join("hunt.ts")), cx);
+    });
+
+    assert_eq!(read(cx), (at_work, done, true));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -2793,8 +2837,7 @@ fn snapshot_stress() {
                     presences,
                     finished: HashMap::new(),
                 });
-                cx.global_mut::<Runs>()
-                    .start(manager.id_of(long_setup), minutes(60 * 30));
+                start_run(&manager, long_setup, minutes(60 * 30), cx);
                 if let Some(view) = &view {
                     manager.view = View::Setup(manager.id_of(view));
                 }

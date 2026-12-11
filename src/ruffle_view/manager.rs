@@ -18,7 +18,7 @@ use gpui::{
 use reqwest::header::HeaderValue;
 
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Starting, Stoppable, plan, setup_work, stoppable};
+use self::run::{Filter, Run, Starting, Stoppable, plan, setup_work, stoppable};
 pub(super) use self::run::{Reach, reach};
 use self::schedule::ScheduleForm;
 use super::{
@@ -166,7 +166,7 @@ fn load(path: PathBuf) -> Result<Accounts, Unloaded> {
 #[cfg(test)]
 struct Fake {
     presences: HashMap<AccountId, Presence>,
-    finished: HashMap<AccountId, Instant>,
+    finished: HashMap<(AccountId, PathBuf), Instant>,
 }
 
 #[cfg(test)]
@@ -352,32 +352,48 @@ pub(crate) fn start_saved_setup(
 
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    stop_accounts(&setup_work(setup, &presences).all(), cx);
+    stop_accounts(&work_of(setup, &presences, cx).all(), cx);
 }
 
 pub(crate) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let work = setup_work(setup, &presences);
+    let work = work_of(setup, &presences, cx);
     (work.running.len(), work.waiting.len())
 }
 
+fn work_of(setup: &Setup, presences: &HashMap<AccountId, Presence>, cx: &App) -> Stoppable {
+    let script = match setup_run(setup.id(), cx) {
+        Some(run) => Some(run.script.as_path()),
+        None => setup.script.as_deref(),
+    };
+    setup_work(setup, script, presences)
+}
+
 pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
-    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(setup.id(), cx))
-    else {
+    let Some(run) = setup_run(setup.id(), cx) else {
         return HashSet::new();
     };
     setup
         .members
         .iter()
         .map(Member::id)
-        .filter(|id| finished_at(id, script, cx).is_some_and(|at| at >= started))
+        .filter(|id| finished_at(id, &run.script, cx).is_some_and(|at| at >= run.started))
         .collect()
+}
+
+fn done_with_saved_script(setup: &Setup, cx: &App) -> HashSet<AccountId> {
+    let saved = setup.script.as_deref();
+    match setup_run(setup.id(), cx) {
+        Some(run) if saved == Some(run.script.as_path()) => setup_done(setup, cx),
+        _ => HashSet::new(),
+    }
 }
 
 fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
     #[cfg(test)]
     if let Some(fake) = cx.try_global::<Fake>() {
-        return fake.finished.get(account).copied();
+        let run = (account.clone(), script.to_path_buf());
+        return fake.finished.get(&run).copied();
     }
     client::finished_at(account, script, cx)
 }
@@ -394,6 +410,10 @@ pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
 
 fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
+}
+
+fn setup_run(setup: SetupId, cx: &App) -> Option<&Run> {
+    cx.try_global::<Runs>()?.run(setup)
 }
 
 fn setup_starting(setup: SetupId, cx: &App) -> Option<&Starting> {
@@ -441,7 +461,7 @@ pub(crate) fn prepare_saved_setup(
 ) -> Result<Work, Unstartable> {
     let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let plan = plan(setup, &presences, &setup_done(setup, cx), start);
+    let plan = plan(setup, &presences, &done_with_saved_script(setup, cx), start);
     let replaced = match conflicts {
         Conflicts::Ask if !plan.conflicts.is_empty() => {
             return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
@@ -475,10 +495,8 @@ fn asked_values(script: &Path, runs: bool, cx: &App) -> Result<Values, Unstartab
 }
 
 pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Reached {
-    let runs = cx.default_global::<Runs>();
-    if work.fresh || runs.started(work.setup).is_none() {
-        runs.start(work.setup, Instant::now());
-    }
+    cx.default_global::<Runs>()
+        .begin(work.setup, &work.script, work.fresh, Instant::now());
     let Work {
         setup,
         script,
@@ -1072,7 +1090,7 @@ impl Manager {
             return;
         };
         let presences = self.presences(cx);
-        let found = setup_work(&setup, &presences);
+        let found = work_of(&setup, &presences, cx);
         self.ask_stop(found, Some(&setup), &presences, cx);
     }
 
@@ -1444,7 +1462,7 @@ impl Manager {
 
     fn primary_start(&self, setup: &Setup, cx: &App) -> Option<Start> {
         setup.script.as_ref()?;
-        let done = setup_done(setup, cx);
+        let done = done_with_saved_script(setup, cx);
         let complete = !setup.members.is_empty()
             && setup
                 .members
