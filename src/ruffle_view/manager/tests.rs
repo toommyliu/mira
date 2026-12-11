@@ -1227,21 +1227,24 @@ fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
     for start_setup in [false, true] {
         let (manager, cx, dir) = open_manager("asked-inputs", None, cx);
         init_client(&dir, cx);
-        let hunt = script("warlord.ts");
+        let hunt = dir.join("warlord.ts");
         cx.update(|_, cx| {
             cx.set_global(client::DetachedTabs);
             crate::characters::init(dir.join("characters"), cx);
             crate::script_inputs::save(&hunt, kills(1), cx);
         });
+        let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
         manager.update(cx, |manager, cx| {
-            manager.fake = None;
+            unfake(cx);
             if start_setup {
-                let farm = manager.id_of("Warlord farm");
-                manager.start_setup(farm, Start::Fresh, None, None, cx);
+                manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
             } else {
                 manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
             }
         });
+        while start_setup && cx.update(|_, cx| super::setup_started(farm, cx).is_none()) {
+            assert!(cx.executor().tick());
+        }
         cx.update(|_, cx| crate::script_inputs::save(&hunt, kills(2), cx));
         cx.run_until_parked();
 
