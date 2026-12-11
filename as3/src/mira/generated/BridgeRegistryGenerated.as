@@ -138,6 +138,7 @@ package mira.generated
       external.externalize("quests.accept", Quests.accept);
       external.externalize("quests.canComplete", Quests.canComplete);
       external.externalize("quests.complete", Quests.complete);
+      external.externalize("quests.completeMax", Quests.completeMax);
       external.externalize("quests.fakeComplete", Quests.fakeComplete);
       external.externalize("quests.get", Quests.get);
       external.externalize("quests.getAccepted", Quests.getAccepted);

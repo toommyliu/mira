@@ -216,9 +216,8 @@ package mira.game {
           actions.push({id: id, action: "load"});
         }
         else if (isInProgress(id)) {
-          var count:int = maxTurnIns(quest);
-          if (count > 0) {
-            actions.push({id: id, action: "complete", turnIns: count, needsChoice: needsRewardChoice(quest)});
+          if (maxTurnIns(quest) > 0) {
+            actions.push({id: id, action: "complete", needsChoice: needsRewardChoice(quest)});
           }
         }
         else if (canAccept(quest)) {
@@ -378,11 +377,26 @@ package mira.game {
       return true;
     }
 
-    // Mirrors the quest window's complete button, which requires a reward pick when the quest offers one.
     [BridgeExport]
     public static function complete(questId:int, turnIns:int, rewardItemId:int):Boolean {
+      return submit(questId, rewardItemId, turnIns);
+    }
+
+    // A previous registered quest may have consumed some of the same items.
+    [BridgeExport]
+    public static function completeMax(questId:int, rewardItemId:int):Boolean {
+      return submit(questId, rewardItemId);
+    }
+
+    private static function submit(questId:int, rewardItemId:int, requested:* = null):Boolean {
       var quest:Object = find(questId);
-      if (!quest || !isInProgress(questId) || turnIns < 1 || turnIns > maxTurnIns(quest)) {
+      if (!quest || !isInProgress(questId)) {
+        return false;
+      }
+
+      var maximum:int = maxTurnIns(quest);
+      var turnIns:int = requested === null ? maximum : int(requested);
+      if (turnIns < 1 || turnIns > maximum) {
         return false;
       }
 

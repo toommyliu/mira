@@ -234,10 +234,7 @@ async fn advance(
                 let accept = quests::accept(loader, subscribe, quest_id, true);
                 unless_changed(state, accept).await?
             }
-            Action::Complete {
-                turn_ins,
-                needs_choice,
-            } => {
+            Action::Complete { needs_choice } => {
                 if reward_item_id.is_none() && needs_choice {
                     if !memory.warned.contains(&quest_id) {
                         memory.warned.push(quest_id);
@@ -248,8 +245,13 @@ async fn advance(
                     }
                     continue;
                 }
-                let complete =
-                    quests::complete(loader, subscribe, quest_id, turn_ins, reward_item_id);
+                let complete = quests::complete(
+                    loader,
+                    subscribe,
+                    quest_id,
+                    quests::TurnIns::Maximum,
+                    reward_item_id,
+                );
                 unless_changed(state, complete).await?
             }
         };
@@ -303,7 +305,7 @@ mod tests {
         defer_load: bool,
         loads: u32,
         accepted: u32,
-        completed: Vec<(f64, f64)>,
+        completed: Vec<f64>,
     }
 
     fn packet(data: serde_json::Value) -> Event {
@@ -337,9 +339,7 @@ mod tests {
                     } else if !log.in_progress {
                         value(json!([{ "id": 7, "action": "accept" }]))
                     } else if log.has_items {
-                        value(
-                            json!([{ "id": 7, "action": "complete", "turnIns": 3, "needsChoice": log.choice }]),
-                        )
+                        value(json!([{ "id": 7, "action": "complete", "needsChoice": log.choice }]))
                     } else {
                         Value::List(vec![])
                     }
@@ -363,11 +363,11 @@ mod tests {
                     ));
                     Value::Bool(true)
                 }
-                "quests.complete" => {
-                    let [_, Value::Number(turn_ins), Value::Number(reward)] = args else {
-                        panic!("complete needs turn-ins and a reward: {args:?}");
+                "quests.completeMax" => {
+                    let [_, Value::Number(reward)] = args else {
+                        panic!("completeMax needs a quest and a reward: {args:?}");
                     };
-                    log.completed.push((*turn_ins, *reward));
+                    log.completed.push(*reward);
                     if log.refuse_complete {
                         publisher.publish(&packet(
                             json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }),
@@ -505,7 +505,7 @@ mod tests {
                 gain_items(&events);
                 settle().await;
                 let log = log.borrow();
-                assert_eq!(log.completed, [(3.0, -1.0)]);
+                assert_eq!(log.completed, [-1.0]);
                 assert_eq!(log.accepted, 2, "the repeatable quest is accepted again");
             })
             .await;
@@ -547,7 +547,7 @@ mod tests {
 
                 register(&state, Some(50));
                 settle().await;
-                assert_eq!(log.borrow().completed, [(3.0, 50.0)]);
+                assert_eq!(log.borrow().completed, [50.0]);
             })
             .await;
     }

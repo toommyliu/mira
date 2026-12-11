@@ -103,7 +103,7 @@ pub(super) async fn serve(
                 loader,
                 subscribe,
                 quest_id,
-                turn_ins.unwrap_or(1),
+                quests::TurnIns::Exact(turn_ins.unwrap_or(1)),
                 reward_item_id
             )
             .await?

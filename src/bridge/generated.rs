@@ -117,6 +117,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.accept",
     "quests.canComplete",
     "quests.complete",
+    "quests.completeMax",
     "quests.fakeComplete",
     "quests.get",
     "quests.getAccepted",
@@ -1161,6 +1162,19 @@ pub(crate) mod quests {
         ];
         let reply = loader.call("quests.complete", call_args)?;
         Ok(decode("quests.complete", reply)?)
+    }
+
+    pub(crate) fn complete_max(
+        loader: &impl Loader,
+        quest_id: i32,
+        reward_item_id: i32,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![
+            Value::Number(f64::from(quest_id)),
+            Value::Number(f64::from(reward_item_id)),
+        ];
+        let reply = loader.call("quests.completeMax", call_args)?;
+        Ok(decode("quests.completeMax", reply)?)
     }
 
     pub(crate) fn fake_complete(loader: &impl Loader, quest_id: i32) -> Result<bool, CallError> {
