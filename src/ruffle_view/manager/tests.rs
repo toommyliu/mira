@@ -18,7 +18,7 @@ use crate::{
     ruffle_view::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
-        account_card::Presence,
+        account_card::{Presence, Waits},
         client::{self, Attention, Home},
     },
     setups::SetupId,
@@ -167,10 +167,7 @@ fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<
                 (id("alt3"), signing_in(Login::Loading(Some(46)))),
                 (
                     id("accountwithalongname"),
-                    Presence::Waiting {
-                        script: Some(waiting("daily.ts")),
-                        open: None,
-                    },
+                    Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
                 ),
                 (
                     id("alt4"),
@@ -715,10 +712,7 @@ fn snapshot_every_card_state() {
         ),
         (
             "queued-to-log-in",
-            Presence::Waiting {
-                script: Some(waiting("daily.ts")),
-                open: None,
-            },
+            Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
         ),
         ("loading", signing_in(Login::Loading(Some(46)))),
         (
@@ -1200,10 +1194,70 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
     };
     let main = id("main");
     let asked = client.read_with(cx, |client, cx| {
-        client.holds(&main, cx) || client.unopened(&main).is_some()
+        client.holds(&main, cx) || client::unopened(&main, cx).is_some()
     });
     assert!(asked, "the window was not asked to open the account");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn listed_in(
+    client: &gpui::Entity<crate::ruffle_view::Client>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<(PathBuf, Option<crate::scripting::Values>)> {
+    client.read_with(cx, |client, cx| {
+        let [tab] = client.views().try_into().expect("one tab opened");
+        let entries = tab.read(cx).script.entries();
+        entries
+            .into_iter()
+            .map(|entry| (entry.script, entry.values))
+            .collect()
+    })
+}
+
+fn kills(count: u32) -> crate::scripting::Values {
+    let mut values = crate::scripting::Values::new();
+    values.insert("kills".into(), count.into());
+    values
+}
+
+#[gpui::test]
+fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
+    cx: &mut gpui::TestAppContext,
+) {
+    for start_setup in [false, true] {
+        let (manager, cx, dir) = open_manager("asked-inputs", None, cx);
+        init_client(&dir, cx);
+        let hunt = dir.join("warlord.ts");
+        cx.update(|_, cx| {
+            cx.set_global(client::DetachedTabs);
+            crate::characters::init(dir.join("characters"), cx);
+            crate::script_inputs::save(&hunt, kills(1), cx);
+        });
+        let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+        manager.update(cx, |manager, cx| {
+            unfake(cx);
+            if start_setup {
+                manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            } else {
+                manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
+            }
+        });
+        while start_setup && cx.update(|_, cx| super::setup_started(farm, cx).is_none()) {
+            assert!(cx.executor().tick());
+        }
+        cx.update(|_, cx| crate::script_inputs::save(&hunt, kills(2), cx));
+        cx.run_until_parked();
+
+        let [client] = cx.update(|_, cx| client::clients(cx)).try_into().unwrap();
+        assert_eq!(listed_in(&client, cx), [(hunt, Some(kills(1)))]);
+        cx.update(|_, cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        cx.run_until_parked();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[gpui::test]
@@ -2607,10 +2661,7 @@ fn snapshot_stress() {
         (
             "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
             "wide",
-            Presence::Waiting {
-                script: Some(waiting(long_script)),
-                open: None,
-            },
+            Presence::Waiting(Waits::ToOpen(Some(waiting(long_script)))),
         ),
         (
             "needs a server",

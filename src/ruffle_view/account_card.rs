@@ -11,22 +11,37 @@ use crate::accounts::Account;
 #[derive(Clone, Debug)]
 pub(super) enum Presence {
     Open(Summary),
-    Waiting {
-        script: Option<ScriptState>,
-        open: Option<Summary>,
-    },
+    Waiting(Waits),
     Unopened(SharedString),
     Closed(Option<ScriptState>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Waits {
+    ToOpen(Option<ScriptState>),
+    ToLogIn(Summary),
+}
+
+impl Waits {
+    fn queued(&self) -> Option<(&SharedString, &Path)> {
+        match self {
+            Waits::ToOpen(script) => {
+                let script = script.as_ref()?;
+                Some((&script.name, &script.shown.entry))
+            }
+            Waits::ToLogIn(summary) => {
+                let script = summary.script.shown.as_ref()?;
+                let name = summary.name.as_ref()?;
+                (script.phase == ScriptPhase::Queued).then_some((name, script.entry.as_path()))
+            }
+        }
+    }
 }
 
 impl Presence {
     pub(super) fn live(&self) -> Option<&Summary> {
         match self {
-            Presence::Open(summary)
-            | Presence::Waiting {
-                open: Some(summary),
-                ..
-            } => Some(summary),
+            Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
             _ => None,
         }
     }
@@ -44,11 +59,7 @@ impl Presence {
     }
 
     pub(super) fn queued(&self) -> Option<&Path> {
-        if let Presence::Waiting {
-            script: Some(script),
-            ..
-        } = self
-        {
+        if let Presence::Waiting(Waits::ToOpen(Some(script))) = self {
             return Some(&script.shown.entry);
         }
         let script = &self.live()?.script;
@@ -67,7 +78,7 @@ impl Presence {
     }
 
     pub(super) fn opened(&self) -> bool {
-        matches!(self, Presence::Open(_) | Presence::Waiting { .. })
+        matches!(self, Presence::Open(_) | Presence::Waiting(_))
     }
 }
 
@@ -102,7 +113,7 @@ impl Status {
 
 pub(super) fn status(presence: &Presence, done: bool) -> Status {
     let status = match presence {
-        Presence::Waiting { .. } => Status::Starting,
+        Presence::Waiting(_) => Status::Starting,
         Presence::Unopened(_) => Status::Failed,
         Presence::Closed(_) => Status::NotOpen,
         Presence::Open(summary) => open_status(summary),
@@ -285,12 +296,10 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
     };
     match presence {
         Presence::Open(summary) => open(summary, status, saved, now),
-        Presence::Waiting { script, .. } => closed(
+        Presence::Waiting(waits) => closed(
             "Queued",
-            Job::Line(match script {
-                Some(script) => {
-                    Line::new(script.name.clone(), Mood::Quiet).path(&script.shown.entry)
-                }
+            Job::Line(match waits.queued() {
+                Some((name, entry)) => Line::new(name.clone(), Mood::Quiet).path(entry),
                 None => Line::new("", Mood::Quiet),
             }),
             None,
@@ -835,13 +844,7 @@ pub(super) mod tests {
         let failed = ScriptPhase::Failed("Bank is full".into());
         let cases = [
             (Presence::Closed(None), Status::NotOpen),
-            (
-                Presence::Waiting {
-                    script: None,
-                    open: None,
-                },
-                Status::Starting,
-            ),
+            (Presence::Waiting(Waits::ToOpen(None)), Status::Starting),
             (Presence::Unopened("No player".into()), Status::Failed),
             (signing_in(Login::Loading(Some(40))), Status::Starting),
             (
@@ -910,10 +913,7 @@ pub(super) mod tests {
             Job::Loading(_) => (String::new(), None),
         };
         assert_eq!(job(&ended).0, "daily.ts finished 20m ago");
-        let queued = Presence::Waiting {
-            script: Some(queued("/s/daily.ts")),
-            open: None,
-        };
+        let queued = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
         assert_eq!(job(&queued), ("daily.ts".to_owned(), None));
         let held = online("/s/daily.ts", ScriptPhase::Held);
         assert_eq!(job(&held).0, "Waiting to restart daily.ts");
