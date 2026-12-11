@@ -61,21 +61,11 @@ fn id(username: &str) -> AccountId {
 }
 
 fn ended(name: &str, phase: ScriptPhase, at: Instant) -> ScriptState {
-    ScriptState {
-        entry: script(name),
-        name: name.into(),
-        phase,
-        since: Some(at),
-    }
+    ScriptState::test(script(name).to_str().unwrap(), phase, Some(at))
 }
 
 fn waiting(name: &str) -> ScriptState {
-    ScriptState {
-        entry: script(name),
-        name: name.into(),
-        phase: ScriptPhase::Queued,
-        since: None,
-    }
+    ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)
 }
 
 fn online(username: &str, area: &str, cell: &str, script: Option<ScriptState>) -> Presence {
@@ -85,7 +75,6 @@ fn online(username: &str, area: &str, cell: &str, script: Option<ScriptState>) -
         .copied()
         .unwrap();
     Presence::Open(Summary {
-        login: Login::Online,
         place: Some(Place {
             server: Some(server.into()),
             area: Some(area.to_owned().into()),
@@ -95,17 +84,12 @@ fn online(username: &str, area: &str, cell: &str, script: Option<ScriptState>) -
             level: Some(level),
             class: Some(class.into()),
         }),
-        script,
+        ..Summary::test(Login::Online, script)
     })
 }
 
 fn signing_in(login: Login) -> Presence {
-    Presence::Open(Summary {
-        login,
-        place: None,
-        character: None,
-        script: None,
-    })
+    Presence::Open(Summary::test(login, None))
 }
 
 #[derive(Clone, Copy)]
@@ -134,10 +118,8 @@ fn fake(scene: Scene, now: Instant) -> (Fake, Option<Instant>) {
             None
         }
         Scene::MidRun => {
-            let running = |minutes_ago| ScriptState {
-                since: Some(minutes(minutes_ago)),
-                ..ended("daily.ts", ScriptPhase::Running, now)
-            };
+            let running =
+                |minutes_ago| ended("daily.ts", ScriptPhase::Running, minutes(minutes_ago));
             presences.extend([
                 (
                     id("main"),
@@ -460,6 +442,14 @@ fn snapshot_manager_hover_states() {
         |_, _, _| {},
     );
     shoot_with(
+        "manager-hover-two-actions",
+        opening(),
+        Scene::MidRun,
+        Some("Daily"),
+        hover_at(700.0, 222.0),
+        |_, _, _| {},
+    );
+    shoot_with(
         "manager-hover-long-name",
         opening(),
         Scene::MidRun,
@@ -677,7 +667,6 @@ fn snapshot_every_card_state() {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let playing = |script: Option<ScriptState>| {
         Presence::Open(Summary {
-            login: Login::Online,
             place: Some(Place {
                 server: Some("Twig".into()),
                 area: Some("battleon".into()),
@@ -687,7 +676,7 @@ fn snapshot_every_card_state() {
                 level: Some(100),
                 class: Some("ArchPaladin".into()),
             }),
-            script,
+            ..Summary::test(Login::Online, script)
         })
     };
     let daily = |phase, at| Some(ended("daily.ts", phase, at));
@@ -719,12 +708,24 @@ fn snapshot_every_card_state() {
         ),
         ("reconnecting", signing_in(Login::Reconnecting)),
         ("script-queued", playing(daily(ScriptPhase::Queued, now))),
+        (
+            "waiting-to-restart",
+            playing(daily(ScriptPhase::Held, minutes(2))),
+        ),
         ("running", playing(daily(ScriptPhase::Running, minutes(14)))),
         (
             "stopping",
             playing(daily(ScriptPhase::Stopping, minutes(14))),
         ),
         ("idle", playing(None)),
+        (
+            "script-loaded",
+            playing(Some(ScriptState::test(
+                script("daily.ts").to_str().unwrap(),
+                ScriptPhase::Loaded,
+                None,
+            ))),
+        ),
         (
             "finished-before-run",
             playing(daily(ScriptPhase::Finished, minutes(90))),
@@ -737,6 +738,20 @@ fn snapshot_every_card_state() {
         ),
         ("choose-server", signing_in(Login::ChooseServer)),
         ("disconnected", signing_in(Login::Disconnected)),
+        (
+            "disconnected-held",
+            Presence::Open(Summary::test(
+                Login::Disconnected,
+                daily(ScriptPhase::Held, minutes(2)),
+            )),
+        ),
+        (
+            "reconnecting-held",
+            Presence::Open(Summary::test(
+                Login::Reconnecting,
+                daily(ScriptPhase::Held, minutes(2)),
+            )),
+        ),
         (
             "script-failed",
             playing(daily(
@@ -779,7 +794,7 @@ fn snapshot_every_card_state() {
         .unwrap(),
     )
     .unwrap();
-    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1040.0)), |_, cx| {
+    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
@@ -937,10 +952,8 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
     manager.update(cx, |manager, cx| {
-        let running = ScriptState {
-            phase: ScriptPhase::Running,
-            ..ScriptState::queued(&hunt, cx)
-        };
+        let mut running = ScriptState::queued(&hunt, cx);
+        running.shown.phase = ScriptPhase::Running;
         if let Some(fake) = &mut manager.fake {
             fake.presences
                 .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
@@ -1128,6 +1141,34 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
             cx,
         )
     });
+}
+
+#[gpui::test]
+fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("run-held", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        let hunt = script("hunt.ts");
+        let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
+        let dropped = Presence::Open(Summary::test(Login::Disconnected, Some(held)));
+        let fake = manager.fake.as_mut().unwrap();
+        fake.presences.insert(id("main"), dropped);
+        manager.run(accounts(manager, &["main"]), hunt, cx);
+        assert!(manager.confirm.is_none());
+    });
+    cx.run_until_parked();
+    let clients = cx.update(|_, cx| client::clients(cx));
+    let [client] = clients.as_slice() else {
+        panic!("{} windows opened to log the account in", clients.len());
+    };
+    let main = id("main");
+    let asked = client.read_with(cx, |client, cx| {
+        client.holds(&main, cx) || client.unopened(&main).is_some()
+    });
+    assert!(asked, "the window was not asked to open the account");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -2018,7 +2059,6 @@ fn snapshot_stress() {
     let long_script = "legion-revenant-fealty-and-exalted-crown-farm.ts";
     let playing = |class: &str, area: &str, script: Option<ScriptState>| {
         Presence::Open(Summary {
-            login: Login::Online,
             place: Some(Place {
                 server: Some("Swordhaven (EU)".into()),
                 area: Some(area.to_owned().into()),
@@ -2028,7 +2068,7 @@ fn snapshot_stress() {
                 level: Some(100),
                 class: Some(class.to_owned().into()),
             }),
-            script,
+            ..Summary::test(Login::Online, script)
         })
     };
     let state = |phase, at| Some(ended(long_script, phase, at));
@@ -2827,7 +2867,7 @@ fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui:
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
         let alt8 = accounts(manager, &["alt8"]);
-        manager.run_now(alt8, script("hunt.ts"), cx);
+        manager.run_now(alt8, Vec::new(), script("hunt.ts"), cx);
     });
     cx.run_until_parked();
     assert_eq!(

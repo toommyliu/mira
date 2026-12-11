@@ -78,7 +78,7 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
-pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, Summary, Updated};
+pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updated};
 #[cfg(test)]
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
@@ -91,6 +91,9 @@ pub(crate) use game_bar::{
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
 pub(crate) use inputs_form::read as read_inputs;
+#[cfg(test)]
+pub(crate) use jobs::ScriptStatus;
+pub(crate) use jobs::{ScriptPhase, Shown};
 pub(crate) use manager::{
     Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
     open as open_manager, open_manager_entity, saved_setups, setup_at_work, setup_done,

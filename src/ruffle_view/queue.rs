@@ -1,9 +1,10 @@
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use super::ScriptPhase;
 use crate::scripting::{Outcome, Values};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,7 +28,7 @@ pub(super) struct Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum State {
     Waiting,
-    Running { started: Instant },
+    Underway(ScriptPhase),
     Ended { outcome: Outcome, took: Duration },
 }
 
@@ -36,7 +37,7 @@ impl Entry {
         matches!(self.state, State::Waiting)
     }
 
-    pub(super) fn running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+    pub(super) fn underway(&self) -> bool {
+        matches!(self.state, State::Underway(_))
     }
 }

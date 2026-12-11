@@ -1350,13 +1350,13 @@ impl Manager {
             }
         };
         let fix = card.status.needs_you();
-        let action = card.action.map(|action| {
+        let mut actions = card.actions.iter().enumerate().map(|(at, &action)| {
             let target = account.clone();
             Button::new(
-                SharedString::from(format!("card-action-{}", account.username)),
+                SharedString::from(format!("card-action-{at}-{}", account.username)),
                 action.label(),
             )
-            .variant(if fix {
+            .variant(if fix && at == 0 {
                 Variant::Outline
             } else {
                 Variant::Ghost
@@ -1364,7 +1364,8 @@ impl Manager {
             .size(Size::XSmall)
             .on_click(cx.listener(move |this, _, _, cx| this.perform(action, &target, cx)))
         });
-        let (pinned, quick) = if fix { (action, None) } else { (None, action) };
+        let pinned = fix.then(|| actions.next()).flatten();
+        let quick: Vec<Button> = actions.collect();
         let text = |line: &Line| {
             div()
                 .min_w_0()
@@ -1378,6 +1379,36 @@ impl Manager {
                 .font_features(tabular())
                 .text_color(theme.muted_foreground)
                 .child(text)
+        };
+        let shown = |id: &'static str, line: &Line| {
+            let id = SharedString::from(format!("{id}-{}", account.username));
+            h_flex()
+                .gap(layout.space(2.0))
+                .child(match (&line.detail, &line.path) {
+                    (Some((title, message)), path) => HoverCard::new(id, title.clone())
+                        .placement(Placement::new(Side::Bottom, Align::Start))
+                        .when_some(path.clone(), |card, path| card.path_row("Script", path))
+                        .row("Error", message.clone(), Tone::Danger)
+                        .child({
+                            let ink = mood_color(theme, line.mood);
+                            text(line)
+                                .border_b_1()
+                                .border_dashed()
+                                .border_color(ink.opacity(0.5))
+                                .hover(move |style| style.border_color(ink))
+                        })
+                        .into_any_element(),
+                    (None, Some(path)) => HoverCard::new(id, account.name.clone())
+                        .placement(Placement::new(Side::Bottom, Align::Start))
+                        .path_row("Script", path.clone())
+                        .child(text(line).id("script-name").aria_description(path.clone()))
+                        .into_any_element(),
+                    (None, None) => text(line).into_any_element(),
+                })
+                .when(line.path.is_none() && line.detail.is_none(), |row| {
+                    row.child(div().flex_1())
+                })
+                .children(line.time.clone().map(aside))
         };
         let job = match &card.job {
             Job::Loading(Some(percent)) => h_flex()
@@ -1394,36 +1425,7 @@ impl Manager {
                 )
                 .child(aside(format!("{percent}%").into())),
             Job::Loading(None) => h_flex().child(aside("Loading".into())),
-            Job::Line(line) => h_flex()
-                .gap(layout.space(2.0))
-                .child({
-                    let id = SharedString::from(format!("card-line-{}", account.username));
-                    match (&line.detail, &line.path) {
-                        (Some((title, message)), path) => HoverCard::new(id, title.clone())
-                            .placement(Placement::new(Side::Bottom, Align::Start))
-                            .when_some(path.clone(), |card, path| card.path_row("Script", path))
-                            .row("Error", message.clone(), Tone::Danger)
-                            .child({
-                                let ink = mood_color(theme, line.mood);
-                                text(line)
-                                    .border_b_1()
-                                    .border_dashed()
-                                    .border_color(ink.opacity(0.5))
-                                    .hover(move |style| style.border_color(ink))
-                            })
-                            .into_any_element(),
-                        (None, Some(path)) => HoverCard::new(id, account.name.clone())
-                            .placement(Placement::new(Side::Bottom, Align::Start))
-                            .path_row("Script", path.clone())
-                            .child(text(line).id("script-name").aria_description(path.clone()))
-                            .into_any_element(),
-                        (None, None) => text(line).into_any_element(),
-                    }
-                })
-                .when(line.path.is_none() && line.detail.is_none(), |row| {
-                    row.child(div().flex_1())
-                })
-                .children(line.time.clone().map(aside)),
+            Job::Line(line) => shown("card-line", line),
         };
         let status = div()
             .flex_none()
@@ -1447,6 +1449,23 @@ impl Manager {
                 .gap(layout.space(1.5))
                 .child(fact_icon(theme, glyph, label))
                 .child(body)
+        };
+        let held = card.held.as_ref().map(|held| {
+            let held = shown("card-held", held);
+            fact(Icon::FileCode, "Script", held.flex_1().min_w_0())
+        });
+        let place = (!card.place.text.is_empty())
+            .then(|| fact(Icon::MapPin, "Location", text(&card.place)));
+        let who = card.who.clone().map(|who| {
+            fact(
+                Icon::User,
+                "Character",
+                div().min_w_0().truncate().child(who),
+            )
+        });
+        let (place, last) = match who {
+            None if held.is_some() => (None, place),
+            who => (place, who),
         };
         let clicked = id.clone();
         let element = v_flex()
@@ -1508,25 +1527,16 @@ impl Manager {
                         };
                         facts.child(fact(glyph, label, job.flex_1().min_w_0()))
                     })
-                    .when(!card.place.text.is_empty(), |facts| {
-                        facts.child(fact(Icon::MapPin, "Location", text(&card.place)))
-                    })
-                    .when(card.who.is_some() || pinned.is_some(), |facts| {
+                    .children(held)
+                    .children(place)
+                    .when(last.is_some() || pinned.is_some(), |facts| {
                         facts.child(
                             h_flex()
                                 .min_w_0()
                                 .h(line)
                                 .gap(layout.space(2.0))
-                                .when(card.who.is_none(), |row| row.mt_auto())
-                                .child(div().flex_1().min_w_0().children(card.who.clone().map(
-                                    |who| {
-                                        fact(
-                                            Icon::User,
-                                            "Character",
-                                            div().min_w_0().truncate().child(who),
-                                        )
-                                    },
-                                )))
+                                .when(last.is_none(), |row| row.mt_auto())
+                                .child(div().flex_1().min_w_0().children(last))
                                 .children(pinned),
                         )
                     }),
@@ -2297,8 +2307,10 @@ impl Render for Manager {
             .is_some_and(|setup| cx.global::<Runs>().started(setup.id()).is_some())
             || frame.presences.values().any(|presence| {
                 match presence {
-                    Presence::Closed(last) => last.as_ref(),
-                    other => other.live().and_then(|summary| summary.script.as_ref()),
+                    Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
+                    other => other
+                        .live()
+                        .and_then(|summary| summary.script.shown.as_ref()),
                 }
                 .is_some_and(|script| script.since.is_some())
             });

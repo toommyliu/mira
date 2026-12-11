@@ -62,17 +62,31 @@ pub(super) fn plan(
         if start == Start::Continue && done.contains(&id) {
             continue;
         }
-        match presence.running() {
-            Some(running) if running == script => {
-                if presence.signed_out() {
-                    plan.login.push(id);
-                }
-            }
-            Some(_) => plan.conflicts.push(id),
-            None => plan.start.push(id),
+        match reach(presence, script) {
+            Reach::Start => plan.start.push(id),
+            Reach::Replace(_) => plan.conflicts.push(id),
+            Reach::LogIn => plan.login.push(id),
+            Reach::Leave => {}
         }
     }
     plan
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reach<'a> {
+    Start,
+    Replace(&'a Path),
+    LogIn,
+    Leave,
+}
+
+pub(super) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
+    match presence.busy_with() {
+        None => Reach::Start,
+        Some(kept) if kept != script => Reach::Replace(kept),
+        Some(_) if presence.signed_out() => Reach::LogIn,
+        Some(_) => Reach::Leave,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -182,10 +196,12 @@ pub(super) fn setup_work(setup: &Setup, presences: &HashMap<AccountId, Presence>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         ruffle_view::{
-            Login, ScriptPhase,
+            Login, ScriptPhase, ScriptStatus,
             account_card::tests::{online, queued, signing_in},
         },
         setups::Member,
@@ -245,13 +261,49 @@ mod tests {
                     open: Some(dropped),
                 },
             ),
-            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Stopping)),
+            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Finished)),
         ]);
         assert_eq!(
             plan(&setup, &presences, &HashSet::new(), Start::Fresh),
             Plan {
                 start: vec![id("alt3")],
                 conflicts: vec![id("alt1")],
+                login: vec![id("alt2")],
+            }
+        );
+    }
+
+    #[test]
+    fn starting_reaches_a_script_on_its_way_out_and_leaves_one_the_tab_will_restart() {
+        let setup = setup(&["main", "alt1", "alt2", "alt3", "alt4", "alt5", "alt6"]);
+        let Presence::Open(mut dropped) = online("/s/daily.ts", ScriptPhase::Held) else {
+            unreachable!()
+        };
+        dropped.login = Login::Disconnected;
+        let restarting = |entry: &str| {
+            let Presence::Open(mut summary) = online(entry, ScriptPhase::Stopping) else {
+                unreachable!()
+            };
+            summary.script = Arc::new(ScriptStatus {
+                keeps: true,
+                ..(*summary.script).clone()
+            });
+            Presence::Open(summary)
+        };
+        let presences = HashMap::from([
+            (id("main"), online("/s/daily.ts", ScriptPhase::Stopping)),
+            (id("alt1"), online("/s/hunt.ts", ScriptPhase::Stopping)),
+            (id("alt2"), Presence::Open(dropped)),
+            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Held)),
+            (id("alt4"), online("/s/hunt.ts", ScriptPhase::Queued)),
+            (id("alt5"), restarting("/s/daily.ts")),
+            (id("alt6"), restarting("/s/hunt.ts")),
+        ]);
+        assert_eq!(
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            Plan {
+                start: vec![id("main"), id("alt1"), id("alt4")],
+                conflicts: vec![id("alt3"), id("alt6")],
                 login: vec![id("alt2")],
             }
         );
