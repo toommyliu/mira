@@ -11,7 +11,7 @@ use crate::{
     },
     bridge::{CallError, Drained, Event, Loader, Packets, Subscription},
     domain::{
-        events::{GameEvent, Kind, Me, TargetType},
+        events::{GameEvent, Kind, KnownPlayer, TargetType},
         taunt::{self, Readiness, Sighted},
         world::MonsterQuery,
     },
@@ -59,18 +59,6 @@ const WATCHED: [Kind; 7] = [
 
 fn watched(event: &Event) -> bool {
     WATCHED.iter().any(|kind| kind.wants(event))
-}
-
-struct Anyone;
-
-impl Me for Anyone {
-    fn username(&self) -> Option<String> {
-        None
-    }
-
-    fn user_id(&self) -> Option<i32> {
-        None
-    }
 }
 
 pub(super) async fn join(
@@ -326,7 +314,7 @@ impl Taunting {
         let mut seen = Vec::new();
         for event in &drained.events {
             for kind in WATCHED.iter().filter(|kind| kind.wants(event)) {
-                kind.read(event, &Anyone, &mut seen);
+                kind.read(event, &KnownPlayer::default(), &mut seen);
             }
         }
         if seen

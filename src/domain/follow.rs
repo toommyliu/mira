@@ -8,7 +8,7 @@ use tokio::{
 
 use super::{
     auth::{self, Logins, SwitchError},
-    events::{GameEvent, Kind, Me},
+    events::{GameEvent, Kind, KnownPlayer},
     player::{self, Arrival, Refusal},
     players, world,
 };
@@ -167,18 +167,6 @@ enum Heard {
     Nothing,
     Me,
     Leader,
-}
-
-struct Named<'a>(&'a str);
-
-impl Me for Named<'_> {
-    fn username(&self) -> Option<String> {
-        Some(self.0.to_owned())
-    }
-
-    fn user_id(&self) -> Option<i32> {
-        None
-    }
 }
 
 struct Failure {
@@ -397,8 +385,12 @@ impl Follow {
             return Heard::Leader;
         };
         let mut read = Vec::new();
+        let me = KnownPlayer {
+            username: Some(&self.me),
+            user_id: None,
+        };
         for kind in WATCHED {
-            kind.read(&event, &Named(&self.me), &mut read);
+            kind.read(&event, &me, &mut read);
         }
         let mut heard = Heard::Nothing;
         for event in read {

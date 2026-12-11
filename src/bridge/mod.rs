@@ -3,7 +3,7 @@ mod game_action;
 mod generated;
 mod moves;
 #[cfg(test)]
-mod packet_bench;
+pub(crate) mod packet_bench;
 pub(crate) mod packets;
 
 use std::{

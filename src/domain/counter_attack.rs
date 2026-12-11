@@ -18,13 +18,6 @@ use crate::bridge::{CallError, Event, Loader};
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
 
-const FIGHT_KINDS: [Kind; 4] = [
-    Kind::Message,
-    Kind::AuraAdded,
-    Kind::AuraRemoved,
-    Kind::MonsterDeath,
-];
-
 struct Triggers {
     warnings: Vec<Regex>,
     monster_auras: Vec<Regex>,
@@ -76,60 +69,59 @@ pub(crate) fn signals(event: &Event, me: &impl Me) -> Vec<Signal> {
             _ => Vec::new(),
         };
     };
-    let mut read = Vec::new();
-    let fight = packet.read::<CtPacket>();
-    if let Some(fight) = &fight {
-        for kind in FIGHT_KINDS {
-            kind.read_fight(fight, me, &mut read);
-        }
-    } else {
+    let Some(fight) = packet.read::<CtPacket>() else {
+        let mut read = Vec::new();
         Kind::MonsterRespawn.read(event, me, &mut read);
         Kind::MapJoined.read(event, me, &mut read);
+        return read
+            .into_iter()
+            .filter_map(|event| match event {
+                GameEvent::MonsterRespawn { mon_map_id } => Some(Signal::End { mon_map_id }),
+                GameEvent::MapJoined { .. } => Some(Signal::Reset),
+                _ => None,
+            })
+            .collect();
+    };
+
+    let mut signals = Vec::new();
+    for (text, mon_map_id) in fight.messages() {
+        if let Some(mon_map_id) = mon_map_id
+            && matches(&TRIGGERS.warnings, text)
+        {
+            signals.push(Signal::Begin {
+                mon_map_id,
+                lasts: cast_time(&fight, mon_map_id) + GRACE,
+            });
+        }
     }
-    read.into_iter()
-        .filter_map(|event| match event {
-            GameEvent::Message {
-                text,
-                mon_map_id: Some(mon_map_id),
-            } if matches(&TRIGGERS.warnings, &text) => {
-                let cast = fight
-                    .as_ref()
-                    .map_or(Duration::ZERO, |fight| cast_time(fight, mon_map_id));
-                Some(Signal::Begin {
-                    mon_map_id,
-                    lasts: cast + GRACE,
-                })
+    for (kind, id, aura) in fight.auras(true) {
+        if kind == TargetType::Monster && matches(&TRIGGERS.monster_auras, &aura.name) {
+            signals.push(Signal::Begin {
+                mon_map_id: id,
+                lasts: seconds(aura.duration) + GRACE,
+            });
+        }
+    }
+    for (kind, id, aura) in fight.auras(false) {
+        match kind {
+            TargetType::Monster if matches(&TRIGGERS.monster_auras, &aura.name) => {
+                signals.push(Signal::End { mon_map_id: id });
             }
-            GameEvent::AuraAdded {
-                name,
-                target_type: TargetType::Monster,
-                target_id,
-                duration,
-                ..
-            } if matches(&TRIGGERS.monster_auras, &name) => Some(Signal::Begin {
-                mon_map_id: target_id,
-                lasts: seconds(duration) + GRACE,
-            }),
-            GameEvent::AuraRemoved {
-                name,
-                target_type: TargetType::Monster,
-                target_id,
-                ..
-            } if matches(&TRIGGERS.monster_auras, &name) => Some(Signal::End {
-                mon_map_id: target_id,
-            }),
-            GameEvent::AuraRemoved {
-                name,
-                is_self: true,
-                ..
-            } if matches(&TRIGGERS.self_auras, &name) => Some(Signal::SelfAuraFaded),
-            GameEvent::MonsterDeath { mon_map_id } | GameEvent::MonsterRespawn { mon_map_id } => {
-                Some(Signal::End { mon_map_id })
+            TargetType::Player
+                if matches(&TRIGGERS.self_auras, &aura.name) && me.user_id(packet) == Some(id) =>
+            {
+                signals.push(Signal::SelfAuraFaded);
             }
-            GameEvent::MapJoined { .. } => Some(Signal::Reset),
-            _ => None,
-        })
-        .collect()
+            _ => {}
+        }
+    }
+    signals.extend(
+        fight
+            .deaths()
+            .into_iter()
+            .map(|mon_map_id| Signal::End { mon_map_id }),
+    );
+    signals
 }
 
 fn seconds(value: Option<f64>) -> Duration {
@@ -271,22 +263,22 @@ mod tests {
     use tokio::time::advance;
 
     use super::*;
-    use crate::{bridge::Value, domain::testing::FakeLoader};
-
-    struct Player1;
-
-    impl Me for Player1 {
-        fn username(&self) -> Option<String> {
-            Some("Player1".into())
-        }
-
-        fn user_id(&self) -> Option<i32> {
-            Some(1)
-        }
-    }
+    use crate::{
+        bridge::Value,
+        domain::{
+            events::{KnownPlayer, Myself},
+            testing::FakeLoader,
+        },
+    };
 
     fn read(event: &Event) -> Vec<Signal> {
-        signals(event, &Player1)
+        signals(
+            event,
+            &KnownPlayer {
+                username: Some("Player1"),
+                user_id: Some(1),
+            },
+        )
     }
 
     fn server(packet: serde_json::Value) -> Event {
@@ -329,6 +321,46 @@ mod tests {
         assert!(read(&server(warning(1, "<mon> prepares an attack"))).is_empty());
         assert!(read(&aura("aura+", "m:2", "Focus")).is_empty());
         assert!(read(&aura("aura+", "p:1", "Counter Attack")).is_empty());
+    }
+
+    #[test]
+    fn only_a_self_trigger_fading_needs_the_player_id() {
+        let mut replies = [
+            Err(CallError::Stopped),
+            Ok(Value::Number(1.0)),
+            Ok(Value::Number(3.0)),
+        ]
+        .into_iter();
+        let loader = FakeLoader::new(move |callback, _| {
+            assert_eq!(callback, "player.getUserId");
+            replies.next().unwrap()
+        });
+        let me = Myself(&loader);
+        let irrelevant = server(json!({ "cmd": "ct", "a": [
+            { "cmd": "aura+", "tInf": "p:1", "auras": [{"nam": "Sun's Heat"}] },
+            { "cmd": "aura-", "tInf": "p:1", "aura": {"nam": "Focus"} },
+            { "cmd": "aura--", "tInf": "p:1", "aura": {"nam": "Sun's Heat", "stk": 1} }
+        ] }));
+        assert!(signals(&irrelevant, &me).is_empty());
+        assert_eq!(loader.total_calls(), 0);
+
+        for is_self in [false, true, false] {
+            let event = aura("aura-", "p:1,p:2", "Sun's Heat");
+            assert_eq!(
+                signals(&event, &me),
+                is_self.then_some(Signal::SelfAuraFaded).as_slice()
+            );
+            let mut read = Vec::new();
+            Kind::AuraRemoved.read(&event, &me, &mut read);
+            let removed = |target_id, is_self| GameEvent::AuraRemoved {
+                name: "Sun's Heat".into(),
+                target_type: TargetType::Player,
+                target_id,
+                is_self,
+            };
+            assert_eq!(read, [removed(1, is_self), removed(2, false)]);
+        }
+        assert_eq!(loader.total_calls(), 3);
     }
 
     #[test]
