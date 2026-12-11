@@ -173,25 +173,18 @@ impl Budget {
     }
 }
 
-pub(super) enum Event<'a> {
-    Started {
-        place: Option<(usize, usize)>,
-    },
-    Ended {
-        outcome: &'a Outcome,
-        took: Duration,
-    },
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Event {
+    Started { place: Option<(usize, usize)> },
+    Ended { outcome: Outcome, took: Duration },
     Interrupted,
     NotRestarted,
     CharacterChanged,
-    RetreatFailed(&'a str),
-    Watchdog {
-        fired: Fired,
-        action: Action,
-    },
+    RetreatFailed(String),
+    Watchdog { fired: Fired, action: Action },
 }
 
-impl Event<'_> {
+impl Event {
     fn describe(&self) -> (Level, String, Option<String>) {
         let info = |says: &str| (Level::Info, says.to_owned(), None);
         let warn = |says: &str| (Level::Warn, says.to_owned(), None);
@@ -575,11 +568,10 @@ mod tests {
         sink.push(Level::Info, "killed 1/5");
         settle(cx);
         log.update(cx, |log, cx| {
-            let ended = Outcome::Completed;
             log.run(
                 "Hunt".into(),
                 Event::Ended {
-                    outcome: &ended,
+                    outcome: Outcome::Completed,
                     took: Duration::from_secs(192),
                 },
                 cx,
@@ -613,7 +605,7 @@ mod tests {
             log.run(
                 "Hunt".into(),
                 Event::Ended {
-                    outcome: &failed,
+                    outcome: failed,
                     took: Duration::ZERO,
                 },
                 cx,

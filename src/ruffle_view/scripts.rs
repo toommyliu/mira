@@ -5192,7 +5192,7 @@ export default function* () {}"#,
         use super::super::script_log::Event;
         use crate::scripting::{Level, Limit};
         let sink = log.sink();
-        fn ended(outcome: &Outcome) -> Event<'_> {
+        fn ended(outcome: Outcome) -> Event {
             Event::Ended {
                 outcome,
                 took: Duration::from_secs(192),
@@ -5226,7 +5226,7 @@ export default function* () {}"#,
         for kill in 3..=5 {
             sink.push(Level::Info, &format!("killed {kill}/5"));
         }
-        log.run("Hunt".into(), ended(&Outcome::Completed), cx);
+        log.run("Hunt".into(), ended(Outcome::Completed), cx);
         log.run(
             "Daily quests".into(),
             Event::Started {
@@ -5246,7 +5246,7 @@ export default function* () {}"#,
         sink.push(Level::Info, "accepting Bounty Hunter's Drone Parts");
         log.run(
             "Daily quests".into(),
-            ended(&Outcome::Failed {
+            ended(Outcome::Failed {
                 message:
                     "Couldn't find Ultra Avatar Tyndarius in r4 of ultratyndarius after 30 seconds."
                         .into(),
@@ -5259,7 +5259,7 @@ export default function* () {}"#,
             Level::Error,
             "Error: no quest 9999\n    at accept (farm.ts:12:3)",
         );
-        log.run("Farm".into(), ended(&Outcome::Killed(Limit::Turn)), cx);
+        log.run("Farm".into(), ended(Outcome::Killed(Limit::Turn)), cx);
     }
 
     fn show_log(

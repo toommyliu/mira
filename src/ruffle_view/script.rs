@@ -594,7 +594,7 @@ impl RuffleView {
             };
             let _ = this.update(cx, |this, cx| {
                 if let (Some(error), Some(entry)) = (&failed, this.script.entry()) {
-                    this.log_run(entry, Event::RetreatFailed(error), cx);
+                    this.log_run(entry, Event::RetreatFailed(error.clone()), cx);
                 }
                 then(this, cx)
             });
@@ -745,7 +745,7 @@ impl RuffleView {
         if let Some(loaded) = &self.script.loaded {
             let event = match restart.as_ref().map(|restart| restart.resume) {
                 None => Some(Event::Ended {
-                    outcome: &outcome,
+                    outcome: outcome.clone(),
                     took: loaded.since.elapsed(),
                 }),
                 Some(Resume::Reconnected) => Some(Event::Interrupted),
@@ -824,7 +824,7 @@ impl RuffleView {
             self.script.end(Outcome::Stopped, false);
             if let Some(entry) = self.script.entry() {
                 let ended = Event::Ended {
-                    outcome: &Outcome::Stopped,
+                    outcome: Outcome::Stopped,
                     took: Duration::ZERO,
                 };
                 self.log_run(entry, ended, cx);
