@@ -17,8 +17,8 @@ use gpui::{
 };
 
 use super::{
-    Changed, Identified, RuffleView, ScriptState, Summary, TabRequest, Target, Tool, Updated,
-    account_card::{self, Glance},
+    Changed, Identified, RuffleView, ScriptState, TabRequest, Target, Tool, Updated,
+    account_card::{self, Glance, Presence, Waits},
     clock,
     jobs::{Asked, Queue},
     launches::{self, Launch, Launches, Pace},
@@ -699,6 +699,54 @@ pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
     live(cx).map(|(_, client)| client).collect()
 }
 
+pub(super) fn presences_across(
+    clients: &[&Client],
+    accounts: impl IntoIterator<Item = AccountId>,
+    cx: &App,
+) -> HashMap<AccountId, Presence> {
+    let mut presences: HashMap<_, _> = accounts
+        .into_iter()
+        .map(|id| {
+            let presence = unopened(&id, cx).map_or(Presence::Closed(None), Presence::Unopened);
+            (id, presence)
+        })
+        .collect();
+    if presences.is_empty() {
+        return presences;
+    }
+    for client in clients {
+        let mut waiting = client.launches.waiting_scripts();
+        for session in &client.sessions {
+            let view = session.view.read(cx);
+            if let Some(id) = view.account_id()
+                && let Some(presence) = presences.get_mut(&id)
+                && !presence.opened()
+            {
+                let summary = view.summary(cx);
+                *presence = if waiting.remove(&id).is_some() {
+                    Presence::Waiting(Waits::ToLogIn(summary))
+                } else {
+                    Presence::Open(summary)
+                };
+            }
+        }
+        for (id, script) in waiting {
+            if let Some(presence) = presences.get_mut(id)
+                && !presence.opened()
+            {
+                let queued = script.map(|entry| ScriptState::queued(entry, cx));
+                *presence = Presence::Waiting(Waits::ToOpen(queued));
+            }
+        }
+        for (id, script) in &client.ended {
+            if let Some(Presence::Closed(last @ None)) = presences.get_mut(id) {
+                *last = Some(script.clone());
+            }
+        }
+    }
+    presences
+}
+
 pub(crate) struct Tab {
     pub(crate) setup: Option<SharedString>,
     pub(crate) title: SharedString,
@@ -1281,11 +1329,6 @@ impl Client {
             .any(|session| session.view.read(cx).settings_account.as_ref() == Some(account))
     }
 
-    pub(crate) fn summary(&self, account: &AccountId, cx: &App) -> Option<Summary> {
-        let index = self.session_of(account, cx)?;
-        Some(self.sessions[index].view.read(cx).summary(cx))
-    }
-
     pub(crate) fn launch(
         &mut self,
         account: &Account,
@@ -1334,14 +1377,6 @@ impl Client {
 
     pub(crate) fn waiting(&self, account: &AccountId) -> Option<(usize, usize)> {
         self.launches.position(account)
-    }
-
-    pub(crate) fn waiting_script(&self, account: &AccountId) -> Option<PathBuf> {
-        self.launches.script(account).map(Path::to_path_buf)
-    }
-
-    pub(crate) fn ended(&self, account: &AccountId) -> Option<ScriptState> {
-        self.ended.get(account).cloned()
     }
 
     fn record_finished(&mut self, account: AccountId, entry: PathBuf, cx: &mut Context<Self>) {
@@ -3043,6 +3078,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn manager_presences_use_the_first_window_holding_each_account(cx: &mut gpui::TestAppContext) {
+        use super::super::ScriptPhase;
+
+        let (front, cx, folder) = launching("manager-presences", cx);
+        let back = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
+        let id = AccountId::of;
+        signed_out_tab(&front, &account("Main"), cx);
+        signed_out_tab(&back, &account("alt"), cx);
+        signed_out_tab(&back, &account("login"), cx);
+        signed_out_tab(&back, &account("other"), cx);
+        let hunt = folder.join("hunt.ts");
+        run(&front, &account("alt"), &hunt, false, cx);
+        let last = ScriptState::test("last.ts", ScriptPhase::Finished, None);
+        front.update(cx, |client, _| {
+            for name in ["login", "broken", "closed"] {
+                client.ended.insert(id(name), last.clone());
+            }
+        });
+        back.update(cx, |client, _| {
+            for name in ["main", "login", "pending"] {
+                client.launches.add(id(name), None, Attention::Background);
+            }
+            client.ended.insert(
+                id("closed"),
+                ScriptState::test("older.ts", ScriptPhase::Finished, None),
+            );
+        });
+        let accounts = [
+            "main", "alt", "login", "pending", "broken", "closed", "idle",
+        ];
+        let states = cx.update(|_, cx| {
+            for name in ["main", "login", "broken"] {
+                cx.default_global::<Unopened>()
+                    .0
+                    .insert(id(name), "failed".into());
+            }
+            presences_across(&[front.read(cx), back.read(cx)], accounts.map(id), cx)
+        });
+        assert_eq!(states.len(), accounts.len());
+        assert!(matches!(states[&id("main")], Presence::Open(_)));
+        assert!(matches!(
+            states[&id("alt")],
+            Presence::Waiting(Waits::ToOpen(_))
+        ));
+        assert_eq!(states[&id("alt")].queued(), Some(hunt.as_path()));
+        assert!(matches!(
+            states[&id("login")],
+            Presence::Waiting(Waits::ToLogIn(_))
+        ));
+        assert!(matches!(
+            states[&id("pending")],
+            Presence::Waiting(Waits::ToOpen(None))
+        ));
+        assert!(matches!(&states[&id("broken")], Presence::Unopened(error) if error == "failed"));
+        assert!(
+            matches!(&states[&id("closed")], Presence::Closed(Some(script)) if script == &last)
+        );
+        assert!(matches!(states[&id("idle")], Presence::Closed(None)));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn a_signed_out_tab_lists_a_script_as_soon_as_it_is_asked_for(cx: &mut gpui::TestAppContext) {
         let (client, cx, folder) = launching("signed-out-entry", cx);
         let main = account("main");
@@ -3072,7 +3169,7 @@ mod tests {
     ) {
         use super::super::{
             account_card::{self, Job},
-            manager::{self, Reach, reach},
+            manager::{Reach, reach},
         };
 
         let (client, cx, folder) = launching("waiting-readers", cx);
@@ -3085,8 +3182,9 @@ mod tests {
 
         let read = |account: &Account, cx: &mut gpui::VisualTestContext| {
             client.read_with(cx, |client, cx| {
-                let presence = manager::presence(client, &account.id(), cx);
-                let card = account_card::card(&main, &presence, false, Instant::now());
+                let states = presences_across(&[client], [account.id()], cx);
+                let presence = &states[&account.id()];
+                let card = account_card::card(&main, presence, false, Instant::now());
                 let line = match &card.job {
                     Job::Line(line) => line.text.to_string(),
                     Job::Loading(_) => String::new(),
@@ -3095,8 +3193,8 @@ mod tests {
                     (card.status, card.state.to_string(), line, card.actions),
                     presence.queued().map(Path::to_path_buf),
                     presence.busy_with().map(Path::to_path_buf),
-                    reach(&presence, &hunt) == Reach::Start,
-                    reach(&presence, &farm) == Reach::Start,
+                    reach(presence, &hunt) == Reach::Start,
+                    reach(presence, &farm) == Reach::Start,
                 )
             })
         };
@@ -3200,7 +3298,7 @@ mod tests {
     ) -> (bool, usize) {
         client.read_with(cx, |client, cx| {
             let id = account.id();
-            let carried = client.waiting_script(&id).as_deref() == Some(script);
+            let carried = client.launches.waiting_scripts().get(&id) == Some(&Some(script));
             let listed = client.session_of(&id, cx).map_or(0, |tab| {
                 let entries = client.sessions[tab].view.read(cx).script.entries();
                 entries.iter().filter(|e| e.script == script).count()
@@ -3214,15 +3312,12 @@ mod tests {
         account: &Account,
         cx: &mut gpui::VisualTestContext,
     ) -> [Option<String>; 3] {
-        use super::super::{
-            account_card::{self, Job},
-            manager,
-        };
+        use super::super::account_card::{self, Job};
 
         client.read_with(cx, |client, cx| {
             let id = account.id();
-            let presence = manager::presence(client, &id, cx);
-            let card = match account_card::card(account, &presence, false, Instant::now()).job {
+            let states = presences_across(&[client], [id.clone()], cx);
+            let card = match account_card::card(account, &states[&id], false, Instant::now()).job {
                 Job::Line(line) => Some(line.text.to_string()),
                 Job::Loading(_) => None,
             };
@@ -3488,7 +3583,7 @@ mod tests {
                     client.ended.clear();
                     client.sessions.push(session(tab, cx));
                     client.close_session(0, window, cx);
-                    client.ended(&main.id())
+                    client.ended.get(&main.id()).cloned()
                 })
             })
         };
