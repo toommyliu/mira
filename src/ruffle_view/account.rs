@@ -512,7 +512,10 @@ mod tests {
         tab.update(cx, |tab, cx| {
             tab.signed_in(online_as("main"), cx);
             tab.signed_in(Status::Offline, cx);
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            tab.edit_queue(cx, |queue| {
+                queue.add("hunt.ts".into(), Values::default());
+                queue.play();
+            });
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);

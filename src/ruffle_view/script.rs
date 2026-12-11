@@ -219,6 +219,9 @@ impl RuffleView {
                         cx.emit(super::TabRequest::Close);
                     }
                 }
+                Effect::Return { account, asked } => {
+                    cx.emit(super::TabRequest::Return { account, asked });
+                }
             }
         }
     }

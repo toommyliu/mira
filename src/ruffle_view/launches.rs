@@ -67,11 +67,19 @@ impl Launches {
     }
 
     pub(super) fn unload(&mut self, account: &AccountId) -> Queue {
-        let launch = self
-            .waiting
+        self.waiting_mut(account)
+            .map_or_else(Queue::default, |launch| mem::take(&mut launch.asked))
+    }
+
+    pub(super) fn reload(&mut self, account: &AccountId, asked: Queue) -> bool {
+        let launch = self.waiting_mut(account);
+        launch.map(|launch| launch.asked.take(asked)).is_some()
+    }
+
+    fn waiting_mut(&mut self, account: &AccountId) -> Option<&mut Launch> {
+        self.waiting
             .iter_mut()
-            .find(|launch| &launch.account == account);
-        launch.map_or_else(Queue::default, |launch| mem::take(&mut launch.asked))
+            .find(|launch| &launch.account == account)
     }
 
     pub(super) fn remove(&mut self, account: &AccountId) -> bool {

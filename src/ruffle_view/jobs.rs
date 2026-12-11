@@ -1,4 +1,5 @@
 use std::{
+    mem,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -21,6 +22,7 @@ struct Job {
     id: EntryId,
     script: PathBuf,
     inputs: Inputs,
+    for_account: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +38,18 @@ impl Job {
             id: EntryId::next(),
             script,
             inputs,
+            for_account: false,
+        }
+    }
+
+    fn added(script: PathBuf, values: Values) -> Self {
+        Self::new(script, Inputs::Listed(Some(values)))
+    }
+
+    fn asked(script: PathBuf, values: Values) -> Self {
+        Self {
+            for_account: true,
+            ..Self::added(script, values)
         }
     }
 
@@ -96,9 +110,9 @@ impl Queue {
         } = asked;
         if replace {
             self.waiting.retain(|job| job.script != script);
-            self.add_next(script, values);
+            self.insert(0, Job::asked(script, values));
         } else if !self.waits_for(&script) {
-            self.add(script, values);
+            self.insert(self.waiting.len(), Job::asked(script, values));
         }
         self.play();
     }
@@ -109,16 +123,22 @@ impl Queue {
         self.play();
     }
 
+    fn release(&mut self) -> Queue {
+        let (asked, own) = mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|job| job.for_account);
+        self.waiting = own;
+        Queue {
+            waiting: asked,
+            ..Queue::default()
+        }
+    }
+
     pub(super) fn add(&mut self, script: PathBuf, values: Values) -> EntryId {
-        self.insert(self.waiting.len(), script, values)
+        self.insert(self.waiting.len(), Job::added(script, values))
     }
 
-    pub(super) fn add_next(&mut self, script: PathBuf, values: Values) -> EntryId {
-        self.insert(0, script, values)
-    }
-
-    fn insert(&mut self, at: usize, script: PathBuf, values: Values) -> EntryId {
-        let job = Job::new(script, Inputs::Listed(Some(values)));
+    fn insert(&mut self, at: usize, job: Job) -> EntryId {
         let id = job.id;
         self.waiting.insert(at, job);
         id
@@ -350,6 +370,10 @@ pub(super) enum Effect {
         script: PathBuf,
         outcome: Outcome,
     },
+    Return {
+        account: AccountId,
+        asked: Queue,
+    },
 }
 
 pub(super) struct Tab {
@@ -535,7 +559,9 @@ impl<R> Jobs<R> {
             }
             Event::Skip => self.stop(Why::Skipped, tab, &mut effects),
             Event::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
-            Event::SigningIn(account) => self.owner = Some(account),
+            Event::SigningIn(account) => {
+                self.change_hands(&account, &mut effects);
+            }
             Event::Identified(character) => {
                 named_a_run = self.identified(character, tab, &mut effects);
             }
@@ -1156,12 +1182,25 @@ impl<R> Jobs<R> {
         }
     }
 
+    fn change_hands(&mut self, to: &AccountId, effects: &mut Vec<Effect>) -> bool {
+        if self.owner.as_ref() == Some(to) {
+            return false;
+        }
+        let Some(from) = self.owner.replace(to.clone()) else {
+            return false;
+        };
+        let asked = self.queue.release();
+        if asked.next().is_some() {
+            effects.push(Effect::Return {
+                account: from,
+                asked,
+            });
+        }
+        true
+    }
+
     fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) -> bool {
-        if self
-            .owner
-            .replace(who.clone())
-            .is_some_and(|was| was != who)
-        {
+        if self.change_hands(&who, effects) {
             self.queue.pause();
         }
         let Some(
@@ -2416,12 +2455,42 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_put_next_runs_before_the_ones_already_waiting() {
+    fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
+        let mut tab = Scene::offline();
+        tab.send(Event::SigningIn(AccountId::of("main")));
+        tab.edit(|queue| {
+            queue.add("own.ts".into(), kills(1));
+        });
+        tab.edit(|queue| queue.ask(asked("hunt.ts", 2, false)));
+        let mut carried = Queue::default();
+        carried.ask(asked("farm.ts", 3, false));
+        tab.edit(|queue| queue.take(carried));
+
+        tab.send(Event::Identified(AccountId::of("main")));
+        assert_eq!(tab.done, []);
+        assert_eq!(tab.jobs.queue.waiting.len(), 3);
+
+        tab.come_online("alt");
+
+        let [Effect::Return { account, asked }] = &tab.done[..] else {
+            panic!("the tab did {:?}", tab.done);
+        };
+        assert_eq!(*account, AccountId::of("main"));
+        assert_eq!(
+            waiting(asked),
+            [("hunt.ts", Some(kills(2))), ("farm.ts", Some(kills(3)))]
+        );
+        assert_eq!(waiting(&tab.jobs.queue), [("own.ts", Some(kills(1)))]);
+        assert!(!tab.jobs.queue.playing);
+        assert_eq!(tab.runs, 0);
+        assert_eq!(*tab.jobs.status, tab.jobs.fresh());
+    }
+
+    #[test]
+    fn a_script_asked_to_replace_runs_before_the_ones_already_waiting() {
         let mut tab = Scene::online("main");
         tab.queue(&["a.ts", "b.ts"]);
-        tab.edit(|queue| {
-            queue.add_next("first.ts".into(), Values::new());
-        });
+        tab.edit(|queue| queue.ask(asked("first.ts", 1, true)));
 
         tab.end(Outcome::Completed);
 
@@ -2572,6 +2641,7 @@ mod tests {
         waiting: Vec<EntryId>,
         halted: bool,
         list_halted: Option<&'static str>,
+        asked_for: HashMap<EntryId, Option<AccountId>>,
         reached: BTreeMap<&'static str, u64>,
         trail: Option<Vec<String>>,
         fault: Option<String>,
@@ -2616,6 +2686,7 @@ mod tests {
                 waiting: Vec::new(),
                 halted: false,
                 list_halted: None,
+                asked_for: HashMap::new(),
                 reached: BTreeMap::new(),
                 trail: trace.then(Vec::new),
                 fault: None,
@@ -2808,6 +2879,18 @@ mod tests {
                         }
                     }
                     Effect::Relog => self.relogging = true,
+                    Effect::Return { account, asked } => {
+                        self.reach("scripts left with their account");
+                        for job in asked.waiting {
+                            if self.asked_for.get(&job.id) != Some(&Some(account.clone())) {
+                                let script = job.script.display();
+                                self.fail(format!(
+                                    "{script} left with {account:?}, which it was not asked for"
+                                ));
+                            }
+                            self.removed.insert(job.id);
+                        }
+                    }
                     Effect::Stop | Effect::Refuse => {}
                     Effect::Log(..) => {}
                 }
@@ -2857,6 +2940,12 @@ mod tests {
                 let fault = format!("a job first run as {first:?} launched as {who:?}");
                 self.fail(fault);
             }
+            if let (Some(who), Some(Some(account))) = (self.who(), self.asked_for.get(&id))
+                && account != who
+            {
+                let fault = format!("a script asked for {account:?} launched as {who:?}");
+                self.fail(fault);
+            }
             self.began.insert(id);
             if !self.launched.insert(id) {
                 self.reach("restarted");
@@ -2896,8 +2985,17 @@ mod tests {
             self.send(event);
         }
 
+        fn own(&mut self, account: AccountId) -> Option<AccountId> {
+            if self.expected.is_none() {
+                for asked_for in self.asked_for.values_mut() {
+                    asked_for.get_or_insert_with(|| account.clone());
+                }
+            }
+            self.expected.replace(account)
+        }
+
         fn identify(&mut self, character: AccountId) {
-            let known = self.expected.replace(character.clone());
+            let known = self.own(character.clone());
             if known.is_some_and(|known| known != character) {
                 if self.jobs.queue.playing && !self.jobs.queue.waiting.is_empty() {
                     self.reach("list paused for another character");
@@ -2921,7 +3019,7 @@ mod tests {
         fn sign_in(&mut self) {
             let account = self.dice.character();
             self.tab.online = false;
-            self.expected = Some(account.clone());
+            self.own(account.clone());
             self.send(Event::SigningIn(account));
             if self.dice.chance(1, 2) {
                 self.take();
@@ -2967,6 +3065,7 @@ mod tests {
             for id in after.iter().filter(|id| !before.contains(id)) {
                 self.accepted.insert(*id);
                 self.inputs.insert(*id, Supplied::Values(values.clone()));
+                self.asked_for.insert(*id, self.expected.clone());
             }
             let replaced = before.iter().filter(|id| !after.contains(id));
             self.removed.extend(replaced);
@@ -3010,6 +3109,7 @@ mod tests {
                     self.accepted.insert(job.id);
                     self.inputs
                         .extend(job.supplied().map(|inputs| (job.id, inputs)));
+                    self.asked_for.insert(job.id, self.expected.clone());
                 }
             }
             self.carry_out(effects, false);
@@ -3194,16 +3294,11 @@ mod tests {
                 30..=33 => self.come_online(),
                 34..=36 => {
                     let (script, play) = (self.dice.script(), self.dice.chance(1, 2));
-                    let next = self.dice.chance(1, 4);
                     if play {
                         self.played();
                     }
                     self.add("add to the list", |queue, values| {
-                        let added = if next {
-                            queue.add_next(script, values)
-                        } else {
-                            queue.add(script, values)
-                        };
+                        let added = queue.add(script, values);
                         if play {
                             queue.play();
                         }
@@ -3638,6 +3733,7 @@ mod tests {
             "asked again for a script that waits",
             "asked to replace a script that waits",
             "a launch carried a script that waits",
+            "scripts left with their account",
         ] {
             let times = reached.get(stage).copied().unwrap_or(0);
             assert!(

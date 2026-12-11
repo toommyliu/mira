@@ -122,6 +122,10 @@ enum TabRequest {
     Select,
     Close,
     CancelLogin,
+    Return {
+        account: AccountId,
+        asked: jobs::Queue,
+    },
 }
 
 impl gpui::EventEmitter<TabRequest> for RuffleView {}

@@ -1178,6 +1178,11 @@ impl Client {
                                 this.cancel_launch(&account, cx);
                             }
                         }
+                        TabRequest::Return { account, asked } => {
+                            if this.launches.reload(account, asked.clone()) {
+                                launches_changed(cx);
+                            }
+                        }
                     }
                 }
             }),
@@ -3302,6 +3307,49 @@ mod tests {
         assert_eq!(scripts(&alt, cx), [farm.clone(), hunt.clone()]);
         take_turn(&client, cx);
         assert_eq!(scripts(&alt, cx), [farm, hunt]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_script_asked_for_an_account_follows_it_when_another_character_takes_its_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("asked-follows-account", cx);
+        let (main, alt) = (account("main"), account("alt"));
+        let (hunt, own) = (folder.join("hunt.ts"), folder.join("own.ts"));
+        let tab = opened_by_hand(&client, cx);
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&main, Queue::default(), cx);
+            tab.signed_in(crate::automation::sign_in::Status::Offline, cx);
+            tab.edit_queue(cx, |queue| {
+                queue.add(own.clone(), Values::new());
+            });
+        });
+        cx.update(|_, cx| script_inputs::save(&hunt, kills(1), cx));
+        run(&client, &main, &hunt, false, cx);
+        let both = [
+            (own.clone(), Some(Values::new())),
+            (hunt.clone(), Some(kills(1))),
+        ];
+        assert_eq!(listed(&client, &main, cx), both);
+
+        tab.update(cx, |tab, cx| tab.signed_in(online_as("alt"), cx));
+
+        let own_paused = (vec![(own, Some(Values::new()))], false, None);
+        let alts = |cx: &mut gpui::VisualTestContext| {
+            let playing = tab.read_with(cx, |tab, _| {
+                let status = tab.script.status();
+                (status.playing, status.shown.clone())
+            });
+            (listed(&client, &alt, cx), playing.0, playing.1)
+        };
+        assert_eq!(alts(cx), own_paused);
+        assert_eq!(places(&client, &main, &hunt, cx), (true, 0));
+
+        take_turn(&client, cx);
+
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(1)))]);
+        assert_eq!(alts(cx), own_paused);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
