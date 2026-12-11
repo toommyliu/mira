@@ -3143,11 +3143,13 @@ fn item_requests_reach_the_player_typed() {
         r#"import { Bank, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
+  const requirement = { itemId: 3, name: "Gem", quantity: 50 };
   yield* Inventory.getItems();
   yield* Inventory.getItem("Potion");
   yield* Inventory.getQuantity({ itemId: 7 });
   yield* Inventory.contains("Potion");
   yield* Inventory.contains("Potion", 5);
+  yield* Inventory.contains(requirement);
   yield* Inventory.isEquipped("Helm");
   yield* Inventory.getSlots();
   yield* Inventory.getUsedSlots();
@@ -3161,12 +3163,12 @@ export default function* () {
   yield* TempInventory.getItems();
   yield* TempInventory.getItem("Scale");
   yield* TempInventory.getQuantity("Scale");
-  yield* TempInventory.contains("Scale", 10);
+  yield* TempInventory.contains({ name: "Scale", quantity: 10 });
   yield* Bank.load();
   yield* Bank.getItems();
   yield* Bank.getItem("Gem");
   yield* Bank.getQuantity({ itemId: 3 });
-  yield* Bank.contains("Gem", 2);
+  yield* Bank.contains({ itemId: 3, quantity: 2 });
   yield* Bank.getSlots();
   yield* Bank.getUsedSlots();
   yield* Bank.getAvailableSlots();
@@ -3180,16 +3182,19 @@ export default function* () {
   yield* House.getItems();
   yield* House.getItem("Chair");
   yield* House.getQuantity({ itemId: 4 });
-  yield* House.contains("Chair", 2);
+  yield* House.contains({ name: "Chair", quantity: 2 });
   yield* House.getSlots();
   yield* House.getUsedSlots();
   yield* House.getAvailableSlots();
   yield* Items.contains("Gem");
   yield* Items.contains({ itemId: 3 }, 2);
+  yield* Items.contains(requirement);
+  yield* Items.contains(requirement, 1);
+  yield* Items.ensure(requirement);
   yield* Items.ensure("Scale", 10);
   yield* Drops.getItems();
   yield* Drops.getItem({ itemId: 45230 });
-  yield* Drops.contains("Gem", 2);
+  yield* Drops.contains({ name: "Gem", quantity: 2 });
   yield* Drops.accept("Gem");
   yield* Drops.reject({ itemId: 45230 });
   yield* Shops.load(2114);
@@ -3239,6 +3244,10 @@ export default function* () {
         I::Contains {
             query: name("Potion"),
             quantity: Some(5),
+        },
+        I::Contains {
+            query: id(3),
+            quantity: Some(50),
         },
         I::Equipped {
             query: name("Helm"),
@@ -3297,7 +3306,7 @@ export default function* () {
             B::Item { query: name("Gem") },
             B::Quantity { query: id(3) },
             B::Contains {
-                query: name("Gem"),
+                query: id(3),
                 quantity: Some(2),
             },
             B::Slots,
@@ -3343,6 +3352,18 @@ export default function* () {
             IT::Contains {
                 query: id(3),
                 quantity: Some(2),
+            },
+            IT::Contains {
+                query: id(3),
+                quantity: Some(50),
+            },
+            IT::Contains {
+                query: id(3),
+                quantity: Some(1),
+            },
+            IT::Ensure {
+                query: id(3),
+                quantity: Some(50),
             },
             IT::Ensure {
                 query: name("Scale"),
