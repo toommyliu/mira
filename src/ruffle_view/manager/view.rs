@@ -31,6 +31,7 @@ use super::{
     run::{
         Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, setup_work, stoppable,
     },
+    schedule::{CardRow, card_rows},
     shared,
 };
 use crate::{
@@ -42,6 +43,7 @@ use crate::{
         script_names,
         scripts::{fit_path_to, home_relative},
     },
+    schedules,
     setups::Setup,
 };
 
@@ -495,6 +497,8 @@ struct SetupRow {
     name: SharedString,
     statuses: Vec<Status>,
     script: Option<SharedString>,
+    card: Vec<CardRow>,
+    scheduled: bool,
 }
 
 impl Manager {
@@ -569,9 +573,8 @@ impl Manager {
             }
         };
         let all_statuses: Rc<[Status]> = base(&mut accounts.iter().map(Account::id)).into();
-        let all_marked = marked.clone();
         let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
-            all_marked(Tab::new("All accounts"), &all_statuses)
+            marked(Tab::new("All accounts"), &all_statuses)
         })
         .page_sidebar()
         .small()
@@ -591,17 +594,28 @@ impl Manager {
             View::All => None,
             View::Setup(name) => setups.iter().position(|setup| &setup.name == name),
         };
+        let now = schedules::now(cx);
         let rows: Rc<[SetupRow]> = setups
             .iter()
-            .map(|setup| SetupRow {
-                name: setup.name.clone().into(),
-                statuses: base(&mut setup.members.iter().map(|member| member.id())),
-                script: setup.script.as_deref().map(home_relative),
+            .map(|setup| {
+                let planned = schedules::planned(&setup.name, cx);
+                SetupRow {
+                    name: setup.name.clone().into(),
+                    statuses: base(&mut setup.members.iter().map(|member| member.id())),
+                    script: setup.script.as_deref().map(home_relative),
+                    card: planned
+                        .as_ref()
+                        .map(|planned| card_rows(planned, now))
+                        .unwrap_or_default(),
+                    scheduled: planned.is_some_and(|planned| planned.next.is_some()),
+                }
             })
             .collect();
         let choices = rows.clone();
         let this = cx.weak_entity();
+        let row_theme = theme.clone();
         let list = Tabs::new("setups", "Setups", setups.len(), move |index| {
+            let theme = &row_theme;
             let row = &rows[index];
             let this = this.clone();
             let menu_name = row.name.clone();
@@ -610,14 +624,42 @@ impl Manager {
                 .text_caption(typography)
                 .text_color(tertiary)
                 .child(Marquee::new(("setup-script", index), description.clone()));
-            marked(
-                Tab::new(row.name.clone())
-                    .description(description)
-                    .child(div().truncate().child(row.name.clone()))
-                    .detail(caption)
-                    .menu(move |_, _| setup_menu(&this, &menu_name)),
-                &row.statuses,
-            )
+            let scheduled = row.scheduled.then(|| {
+                let name = row.name.clone();
+                div()
+                    .id("scheduled")
+                    .role(Role::Image)
+                    .aria_label("Scheduled")
+                    .debug_selector(move || format!("scheduled-{name}"))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(icon(Icon::Clock, tertiary).size(px(12.0)))
+            });
+            let mark = attention(theme, &row.statuses);
+            let tab = Tab::new(row.name.clone())
+                .description(description)
+                .child(div().truncate().child(row.name.clone()))
+                .detail(caption)
+                .menu(move |_, _| setup_menu(&this, &menu_name));
+            let tab = if scheduled.is_some() || mark.is_some() {
+                tab.end_slot(
+                    h_flex()
+                        .gap(theme.space(1.5))
+                        .children(scheduled)
+                        .children(mark),
+                )
+            } else {
+                tab
+            };
+            if row.card.is_empty() {
+                tab
+            } else {
+                tab.hover_card(row.card.iter().fold(
+                    HoverCard::new(("setup-card", index), row.name.clone()),
+                    |card, (label, text, tone)| card.row(*label, text.clone(), *tone),
+                ))
+            }
         })
         .page_sidebar()
         .small()
@@ -971,12 +1013,13 @@ impl Manager {
         let started = cx.global::<Runs>().started(&setup.name).is_some();
         let scripts = scripts.to_vec();
         let empty = setup.members.is_empty();
+        let scheduled = schedules::planned(&setup.name, cx).is_some();
         let items = move |window: &mut Window, cx: &mut App| {
             let mut items = Vec::new();
             if let Some(when) = &when {
                 items.push(MenuItem::header(when.clone()));
             }
-            if started && current.is_some() {
+            if started && current.is_some() && !empty {
                 let this = this.clone();
                 let name = name.clone();
                 items.push(MenuItem::action("Start over", move |_, cx| {
@@ -987,7 +1030,7 @@ impl Manager {
                 }));
                 items.push(MenuItem::separator());
             }
-            if current.is_none() {
+            if current.is_none() && !empty {
                 let start_name = name.clone();
                 let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
                     Some(script) => manager.start_with(&start_name, script, cx),
@@ -1026,6 +1069,17 @@ impl Manager {
             items.push(toggle("Show in grid view", launch.grid, |launch| {
                 launch.grid = !launch.grid
             }));
+            items.push(MenuItem::separator());
+            let label = if scheduled {
+                "Edit schedule…"
+            } else {
+                "Schedule…"
+            };
+            let (this, name) = (this.clone(), name.clone());
+            items.push(MenuItem::action(label, move |_, cx| {
+                this.update(cx, |manager, cx| manager.edit_schedule(&name, cx))
+                    .ok();
+            }));
             items
         };
         let menu = |label: Option<&'static str>| {
@@ -1045,7 +1099,7 @@ impl Manager {
                 .width(SCRIPT_MENU_WIDTH)
                 .max_height(px(360.0))
                 .align(Align::End)
-                .trigger(trigger.disabled(empty))
+                .trigger(trigger.disabled(empty && !scheduled))
                 .items(items.clone())
         };
         let Some(label) = label else {
@@ -2410,6 +2464,10 @@ impl Render for Manager {
             }
         };
         let form = self.form.as_ref().map(|form| self.form(&theme, form, cx));
+        let schedule = self
+            .schedule
+            .as_ref()
+            .map(|form| self.schedule_dialog(&theme, form, cx));
         let confirmation = self
             .confirm
             .as_ref()
@@ -2456,6 +2514,7 @@ impl Render for Manager {
                     .child(content),
             )
             .children(form)
+            .children(schedule)
             .children(confirmation)
     }
 }

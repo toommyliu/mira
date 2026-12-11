@@ -584,6 +584,18 @@ pub(crate) enum Home {
     Setup(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Attention {
+    Front,
+    Background,
+}
+
+impl Attention {
+    fn selects_new_tab(self, open_tabs: usize) -> bool {
+        self == Attention::Front || open_tabs == 0
+    }
+}
+
 impl Home {
     fn title(&self) -> SharedString {
         match self {
@@ -597,6 +609,7 @@ struct GameWindow {
     home: Home,
     handle: WindowHandle<Client>,
     client: WeakEntity<Client>,
+    shown: bool,
 }
 
 #[derive(Clone)]
@@ -737,8 +750,8 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
                     account,
                     script: None,
                     replace: false,
-                    server: None,
                     tab: Some(tab),
+                    attention: Attention::Front,
                 },
                 window,
                 cx,
@@ -755,6 +768,14 @@ pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
+    let front = live(cx).next().map(|(game, _)| game.handle);
+    let none_shown = live(cx).all(|(game, _)| !game.shown);
+    if let Some(front) = front.filter(|_| none_shown) {
+        front
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return Task::ready(true);
+    }
     if !cx.windows().is_empty() {
         return Task::ready(true);
     }
@@ -764,7 +785,7 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     let (accounts, device) = (game.shared.accounts.clone(), game.shared.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
-            let opening = open(Home::Shared, true, cx);
+            let opening = open(Home::Shared, true, Attention::Front, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
@@ -786,7 +807,7 @@ pub(crate) fn show(cx: &mut App) {
                 .update(cx, |_, window, _| window.activate_window())
                 .ok();
         }
-        None => open(Home::Shared, true, cx).detach(),
+        None => open(Home::Shared, true, Attention::Front, cx).detach(),
     }
 }
 
@@ -816,9 +837,28 @@ fn activated(window: gpui::WindowId, cx: &mut App) {
         .iter()
         .position(|game| game.handle.window_id() == window)
     {
-        let game = windows.remove(index);
+        let mut game = windows.remove(index);
+        game.shown = true;
         windows.insert(0, game);
     }
+}
+
+pub(crate) fn was_shown(window: gpui::WindowId, cx: &App) -> bool {
+    live(cx).any(|(game, _)| game.handle.window_id() == window && game.shown)
+}
+
+pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
+    let windows = &mut cx.global_mut::<Game>().windows;
+    let Some(game) = windows
+        .iter_mut()
+        .find(|game| game.handle == handle && !game.shown)
+    else {
+        return;
+    };
+    game.shown = true;
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .ok();
 }
 
 pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
@@ -830,9 +870,13 @@ pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>>
 pub(crate) fn open(
     home: Home,
     blank_tab: bool,
+    attention: Attention,
     cx: &mut App,
 ) -> Task<Option<WindowHandle<Client>>> {
     if let Some(handle) = home_window(&home, cx) {
+        if attention == Attention::Front {
+            reveal(handle, cx);
+        }
         return Task::ready(Some(handle));
     }
     let Some(game) = cx.try_global::<Game>() else {
@@ -842,19 +886,26 @@ pub(crate) fn open(
     let opening = match game.opening.iter().find(|(pending, _)| *pending == home) {
         Some((_, opening)) => opening.clone(),
         None => {
-            let opening = open_new(home.clone(), blank_tab, game.shared.clone(), cx);
+            let opening = open_new(home.clone(), blank_tab, attention, game.shared.clone(), cx);
             cx.global_mut::<Game>()
                 .opening
                 .push((home, opening.clone()));
             opening
         }
     };
-    cx.spawn(async move |_| opening.await)
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        if attention == Attention::Front {
+            cx.update(|cx| reveal(handle, cx));
+        }
+        Some(handle)
+    })
 }
 
-fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Opening {
+fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions {
     let chrome = cx.theme().layout.chrome;
-    let options = WindowOptions {
+    let front = attention == Attention::Front;
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(960.0), px(550.0) + chrome),
@@ -865,11 +916,23 @@ fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Openin
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
+        focus: front,
+        show: front,
         window_background: WindowBackgroundAppearance::Transparent,
         window_min_size: Some(size(px(920.0), px(528.0) + chrome)),
         app_owns_titlebar_drag: true,
         ..Default::default()
-    };
+    }
+}
+
+fn open_new(
+    home: Home,
+    blank_tab: bool,
+    attention: Attention,
+    shared: Shared,
+    cx: &mut App,
+) -> Opening {
+    let options = window_options(&home, attention, cx);
     let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
@@ -885,14 +948,19 @@ fn open_new(home: Home, blank_tab: bool, shared: Shared, cx: &mut App) -> Openin
             let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
             match opened {
                 Ok((handle, client)) => {
-                    cx.global_mut::<Game>().windows.insert(
-                        0,
-                        GameWindow {
-                            home,
-                            handle,
-                            client,
-                        },
-                    );
+                    let shown = attention == Attention::Front;
+                    let game = GameWindow {
+                        home,
+                        handle,
+                        client,
+                        shown,
+                    };
+                    let windows = &mut cx.global_mut::<Game>().windows;
+                    if shown {
+                        windows.insert(0, game);
+                    } else {
+                        windows.push(game);
+                    }
                     Some(handle)
                 }
                 Err(error) => {
@@ -985,7 +1053,9 @@ impl Client {
             }
         });
         if blank_tab {
-            client.update(cx, |client, cx| client.open_session(None, window, cx))?;
+            client.update(cx, |client, cx| {
+                client.open_session(None, Attention::Front, window, cx)
+            })?;
         }
         Ok(client)
     }
@@ -1034,6 +1104,7 @@ impl Client {
     fn open_session(
         &mut self,
         account: Option<&Account>,
+        attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<RuffleView>> {
@@ -1060,6 +1131,7 @@ impl Client {
             view.seed_layout(player, window);
         });
         let player = view.read(cx).session.inbox();
+        let selects = attention.selects_new_tab(self.sessions.len());
         self.numbered += 1;
         self.sessions.push(Session {
             number: self.numbered,
@@ -1092,9 +1164,13 @@ impl Client {
                 }
             }),
         });
-        self.active = self.sessions.len() - 1;
         cx.emit(SessionsChanged);
-        self.show(window, cx);
+        if selects {
+            self.active = self.sessions.len() - 1;
+            self.show(window, cx);
+        } else {
+            self.present(window, cx);
+        }
         Ok(view)
     }
 
@@ -1145,7 +1221,7 @@ impl Client {
     pub(crate) fn launch(
         &mut self,
         account: &Account,
-        server: Option<String>,
+        attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1155,8 +1231,8 @@ impl Client {
                     account: account.id(),
                     script: None,
                     replace: false,
-                    server,
                     tab: None,
+                    attention,
                 },
                 window,
                 cx,
@@ -1169,7 +1245,7 @@ impl Client {
         account: &Account,
         script: PathBuf,
         replace: bool,
-        server: Option<String>,
+        attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1196,8 +1272,8 @@ impl Client {
                     account: id,
                     script: Some(script),
                     replace,
-                    server,
                     tab: None,
+                    attention,
                 },
                 window,
                 cx,
@@ -1273,8 +1349,8 @@ impl Client {
             account: id,
             script,
             replace,
-            server,
             tab,
+            attention,
         } = launch;
         let account = match Accounts::open(self.accounts.clone()) {
             Ok(accounts) => accounts.get(&id).cloned(),
@@ -1285,10 +1361,6 @@ impl Client {
         };
         let Some(account) = account else {
             return;
-        };
-        let account = Account {
-            server: server.or(account.server),
-            ..account
         };
         let session = self.session_of(&id, cx);
         let kept = match (session, tab) {
@@ -1316,7 +1388,7 @@ impl Client {
                 });
             }
             None => {
-                if let Err(error) = self.open_account(&account, script, window, cx) {
+                if let Err(error) = self.open_account(&account, script, attention, window, cx) {
                     self.unopened.insert(id, format!("{error:#}").into());
                 }
             }
@@ -1327,11 +1399,12 @@ impl Client {
         &mut self,
         account: &Account,
         script: Option<PathBuf>,
+        attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let queued = queued_script(script, cx);
-        let view = self.open_session(Some(account), window, cx)?;
+        let view = self.open_session(Some(account), attention, window, cx)?;
         let (queued, unqueued) = match queued {
             Ok(queued) => (queued, None),
             Err(error) => (None, Some(error)),
@@ -1814,6 +1887,17 @@ impl Client {
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let requested = self.requested_layout();
         self.layout_change = None;
+        self.present(window, cx);
+        if !self.sessions.is_empty() {
+            reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
+        }
+        self.focus_active(window, cx);
+        if requested != self.layout {
+            self.set_layout(requested, window, cx);
+        }
+    }
+
+    fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tiled = self.layout == Layout::Grid;
         for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
@@ -1825,14 +1909,9 @@ impl Client {
                 .update(cx, |view, cx| view.present(tiled, active, window, cx));
         }
         if !self.sessions.is_empty() {
-            reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
             super::native::present_next_frame_with_players(window);
         }
-        self.focus_active(window, cx);
         cx.notify();
-        if requested != self.layout {
-            self.set_layout(requested, window, cx);
-        }
     }
 
     fn present_native_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2146,7 +2225,9 @@ impl Client {
                     .child(
                         bar_icon_button("new-session", Icon::Plus, "New tab").on_click(
                             cx.listener(|this, _, window, cx| {
-                                if let Err(error) = this.open_session(None, window, cx) {
+                                if let Err(error) =
+                                    this.open_session(None, Attention::Front, window, cx)
+                                {
                                     tracing::error!(%error, "couldn't open a session");
                                 }
                             }),
@@ -2359,7 +2440,9 @@ impl Client {
                     Button::new("open-session", "New tab")
                         .variant(Variant::Outline)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if let Err(error) = this.open_session(None, window, cx) {
+                            if let Err(error) =
+                                this.open_session(None, Attention::Front, window, cx)
+                            {
                                 tracing::error!(%error, "couldn't open a session");
                             }
                         })),
@@ -2409,7 +2492,7 @@ fn tab_items(
         items.push(MenuItem::separator().pinned());
     }
     let new_tab = on_client(client, |client, window, cx| {
-        if let Err(error) = client.open_session(None, window, cx) {
+        if let Err(error) = client.open_session(None, Attention::Front, window, cx) {
             tracing::error!(%error, "couldn't open a session");
         }
     });
@@ -2688,7 +2771,7 @@ impl Client {
                 if this.asking(cx) {
                     return;
                 }
-                if let Err(error) = this.open_session(None, window, cx) {
+                if let Err(error) = this.open_session(None, Attention::Front, window, cx) {
                     tracing::error!(%error, "couldn't open a session");
                 }
             }))
@@ -2838,7 +2921,7 @@ mod tests {
         });
         let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         window
@@ -2874,7 +2957,7 @@ mod tests {
             );
         });
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -2931,7 +3014,7 @@ mod tests {
             assert!(cx.windows().is_empty(), "{} opened a window", tool.name());
         }
         let client = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, cx))
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
@@ -2942,6 +3025,19 @@ mod tests {
         assert_eq!(cx.windows().len(), 2);
         assert!(cx.windows().contains(&client.into()));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(mira_ui::init);
+        let opened = |attention| {
+            cx.update(|cx| {
+                let options = window_options(&Home::Setup("Daily".into()), attention, cx);
+                (options.show, options.focus)
+            })
+        };
+        assert_eq!(opened(Attention::Front), (true, true));
+        assert_eq!(opened(Attention::Background), (false, false));
     }
 
     #[gpui::test]
@@ -4304,6 +4400,92 @@ mod tests {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
         assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+    }
+
+    #[test]
+    fn a_background_tab_takes_the_selection_only_in_a_window_without_tabs() {
+        assert!(Attention::Background.selects_new_tab(0));
+        assert!(!Attention::Background.selects_new_tab(1));
+        assert!(!Attention::Background.selects_new_tab(3));
+        assert!(Attention::Front.selects_new_tab(0));
+        assert!(Attention::Front.selects_new_tab(3));
+    }
+
+    #[gpui::test]
+    async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder =
+            std::env::temp_dir().join(format!("mira-background-grid-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let accounts = folder.join("accounts.json");
+        std::fs::write(
+            &accounts,
+            serde_json::json!({
+                "accounts": [{ "name": "main", "username": "main", "password": "saved" }],
+                "setups": [{
+                    "name": "Farm",
+                    "script": folder.join("farm.ts"),
+                    "members": [{ "username": "main" }],
+                    "launch": { "newWindow": true, "grid": true },
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+            init(
+                folder.clone(),
+                accounts.clone(),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+        });
+        let saved = Accounts::open(accounts).unwrap();
+        let setup = saved.setup("Farm").unwrap();
+        let home = Home::Setup("Farm".into());
+        let start = async |attention, cx: &mut gpui::TestAppContext| {
+            let started = cx.update(|cx| {
+                super::super::start_saved_setup(
+                    setup,
+                    saved.list(),
+                    super::super::SetupStart::Fresh,
+                    None,
+                    attention,
+                    cx,
+                )
+            });
+            let Ok(started) = started else {
+                panic!("the setup should start");
+            };
+            assert!(started.await);
+            let window = cx.update(|cx| home_window(&home, cx)).unwrap();
+            let layout = window
+                .read_with(cx, |client, _| client.requested_layout())
+                .unwrap();
+            (window, layout)
+        };
+
+        let seen = cx
+            .update(|cx| open(home.clone(), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let (window, layout) = start(Attention::Background, cx).await;
+        assert_eq!(window, seen);
+        assert!(layout == Layout::Single);
+        let (_, layout) = start(Attention::Front, cx).await;
+        assert!(layout == Layout::Grid);
+
+        seen.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        let (window, layout) = start(Attention::Background, cx).await;
+        assert_ne!(window, seen);
+        assert!(layout == Layout::Grid);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

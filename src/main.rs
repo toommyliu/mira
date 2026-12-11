@@ -23,6 +23,7 @@ mod remote;
 mod roster;
 mod ruffle;
 mod ruffle_view;
+mod schedules;
 mod script_inputs;
 mod scripting;
 mod settings;
@@ -129,7 +130,10 @@ fn main() -> anyhow::Result<()> {
                     app_menu::set_menus(cx);
                     let accounts = data.join("accounts.json");
                     remote::init(data.clone(), scripts.clone(), accounts.clone(), cx);
+                    let saved_schedules = data.join("schedules.json");
                     ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
+                    schedules::init(saved_schedules, accounts.clone(), chrono::Utc::now, cx);
+                    schedules::wake_on_system_changes(cx);
                     let launched = ruffle_view::open_launch_window(cx);
                     cx.spawn(async move |cx| {
                         if !launched.await {

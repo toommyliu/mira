@@ -31,7 +31,7 @@ async-task = "4.7"
 base64 = "0.22"
 block2 = "0.6"
 cpal = "0.16"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 dirs = "6"
 encoding_rs = "0.8.35"
 flate2 = "1"
@@ -71,6 +71,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 zip = { version = "8", default-features = false, features = ["deflate"] }
+chrono-tz = "0.10"
 
 [features]
 storyboard = []

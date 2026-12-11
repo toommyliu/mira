@@ -8,7 +8,9 @@ use gpui::{
 use mira_ui::{
     FOCUS_SCOPE,
     components::ShortcutRefusal,
-    primitives::{Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, MenuItem, Select},
+    primitives::{
+        Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, MenuItem, Select, ToggleGroup,
+    },
 };
 
 struct Rooms {
@@ -5145,6 +5147,88 @@ fn a_scrolled_path_keeps_its_end_in_view_when_its_box_narrows(cx: &mut TestAppCo
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert!(gap(cx).abs() < gpui::px(1.0), "{:?}", gap(cx));
+}
+
+struct Weekdays {
+    focus: FocusHandle,
+    on: Vec<bool>,
+}
+
+impl Render for Weekdays {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                ToggleGroup::multiple(
+                    "days",
+                    "Days",
+                    ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                    self.on.clone(),
+                )
+                .on_toggle(move |index, on, _, cx| {
+                    this.update(cx, |days, cx| {
+                        days.on[index] = on;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_multiple_toggle_group_moves_with_arrows_and_toggles_with_space(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (days, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Weekdays {
+            focus,
+            on: vec![true, false, false, false, true],
+        }
+    });
+    cx.run_until_parked();
+    for key in ["tab", "right", "right"] {
+        press(cx, key);
+    }
+    let on = |cx: &mut VisualTestContext| days.read_with(cx, |days, _| days.on.clone());
+    assert_eq!(on(cx), [true, false, false, false, true]);
+    press(cx, "space");
+    assert_eq!(on(cx), [true, false, true, false, true]);
+    press(cx, "left");
+    press(cx, "left");
+    press(cx, "enter");
+    assert_eq!(on(cx), [false, false, true, false, true]);
+}
+
+#[gpui::test]
+fn a_held_key_toggles_a_multiple_toggle_group_segment_once(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (days, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Weekdays {
+            focus,
+            on: vec![true, false, false, false, true],
+        }
+    });
+    cx.run_until_parked();
+    press(cx, "tab");
+    for is_held in [false, true, true, true] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    }
+    let on = days.read_with(cx, |days, _| days.on.clone());
+    assert_eq!(on, [false, false, false, false, true]);
 }
 
 struct Composites {

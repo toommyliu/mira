@@ -5,7 +5,7 @@ use tokio::sync::oneshot;
 use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
-    ruffle_view::{self, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
     script_inputs,
     setups::Setup,
 };
@@ -106,15 +106,14 @@ async fn commit(
     let started = cx.update(|cx| {
         let (accounts, setup) = held(&command, &accounts, cx)?;
         ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx))?;
-        ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, cx).map_err(
-            |unstartable| match unstartable {
+        ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, Attention::Front, cx)
+            .map_err(|unstartable| match unstartable {
                 Unstartable::NoScript => Refusal::NoScript,
                 Unstartable::Conflicts(accounts) => {
                     Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())
                 }
                 Unstartable::InputsUnreadable => Refusal::Inputs,
-            },
-        )
+            })
     })?;
     started.await.then_some(()).ok_or(Refusal::Window)
 }
