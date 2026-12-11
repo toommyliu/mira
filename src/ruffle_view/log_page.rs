@@ -460,11 +460,10 @@ mod tests {
             }
             cx.run_until_parked();
             log.update(cx, |log, cx| {
-                let ended = Outcome::Completed;
                 log.run(
                     "Hunt".into(),
                     Event::Ended {
-                        outcome: &ended,
+                        outcome: Outcome::Completed,
                         took: Duration::from_secs(61),
                     },
                     cx,
@@ -524,7 +523,7 @@ mod tests {
             log.run(
                 "Hunt".into(),
                 Event::Ended {
-                    outcome: &failed,
+                    outcome: failed,
                     took: Duration::ZERO,
                 },
                 cx,

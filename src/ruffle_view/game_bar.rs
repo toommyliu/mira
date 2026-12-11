@@ -458,12 +458,9 @@ impl RuffleView {
     }
 
     fn toggle_script(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) {
-            return;
-        }
-        if self.script.stoppable() {
+        if self.script.seen().busy {
             self.stop_script(cx);
-        } else {
+        } else if !self.script.asking_inputs(cx) {
             self.request_start(cx);
         }
     }
@@ -823,7 +820,7 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
         .entry()
         .map(|entry| super::script_names::name(entry, cx));
     let script = match loaded {
-        Some(name) if view.script.stoppable() => ScriptControl::Stop(name),
+        Some(name) if view.script.seen().busy => ScriptControl::Stop(name),
         loaded => ScriptControl::Start(loaded),
     };
     let bar = Bar {
@@ -1712,6 +1709,34 @@ fn jump_panel(
 mod tests {
     use super::*;
     use crate::automation::game_settings::RenderingMode;
+
+    #[gpui::test]
+    fn stop_closes_the_question_a_start_is_asking(cx: &mut gpui::TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("mira-bar-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let hunt = folder.join("hunt.ts");
+        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+        std::fs::write(&hunt, kills).unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::characters::init(folder.join("characters"), cx);
+            crate::script_inputs::init(folder.join("inputs.json"), cx);
+        });
+        let (tab, cx) = cx.add_window_view(RuffleView::detached);
+        tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
+        cx.run_until_parked();
+        tab.update(cx, |tab, cx| {
+            assert!(tab.script.asking_inputs(cx));
+            tab.toggle_script(cx);
+            assert!(
+                !tab.script.asking_inputs(cx),
+                "Stop left the inputs question open"
+            );
+            assert!(!tab.can_stop());
+            assert_eq!(tab.script.state(cx), None, "the file is back to loaded");
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     fn press(location: &Location, at: Option<Spot>, key: &'static str) -> Option<JumpKey> {
         let event = KeyDownEvent {

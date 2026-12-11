@@ -124,12 +124,9 @@ impl RuffleView {
         cx: &mut Context<Self>,
     ) {
         self.link(account);
-        if let Some((script, values)) = script {
-            self.queue.add(script, values);
-            self.queue.play();
-        }
-        self.use_account_settings(account.id(), cx);
         self.status = None;
+        self.signing_in(account.id(), script, cx);
+        self.use_account_settings(account.id(), cx);
         self.session
             .sign_in(account.credentials(), account.server.clone());
         self.changed(cx);
@@ -155,15 +152,7 @@ impl RuffleView {
     ) -> bool {
         let unlinked = match &identity {
             Some(identity) => {
-                let player = AccountId::of(&identity.name);
-                if self
-                    .settings_account
-                    .as_ref()
-                    .is_some_and(|last| *last != player)
-                {
-                    self.queue.pause();
-                }
-                self.use_account_settings(player, cx);
+                self.use_account_settings(AccountId::of(&identity.name), cx);
                 self.identify(&identity.name, cx)
             }
             None => self.account.is_none(),
@@ -181,26 +170,17 @@ impl RuffleView {
         if let Some(link) = self.account.take() {
             self.span
                 .in_scope(|| tracing::trace!(account = %link.username, "unlinked the account"));
-            self.queue.pause();
         }
         cx.emit(Identified(player.to_owned()));
         true
     }
 
     pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
-        let lost = matches!(status, Status::Offline);
-        match &status {
-            Status::Online { player, .. } => {
-                self.identified(Some(player.clone()), cx);
-            }
-            _ => self.script.went_offline(),
+        if let Status::Online { player, .. } = &status {
+            self.identified(Some(player.clone()), cx);
         }
         self.status = Some(status);
-        if lost {
-            self.connection_lost(cx);
-        }
-        self.resume_script(cx);
-        self.run_queued(cx);
+        self.connection_changed(cx);
         self.changed(cx);
     }
 
@@ -213,45 +193,7 @@ impl RuffleView {
     }
 
     pub(super) fn watched_run(&self) -> Option<Instant> {
-        self.script.watched().filter(|_| self.online())
-    }
-
-    pub(super) fn queue_script(
-        &mut self,
-        script: PathBuf,
-        values: Values,
-        replace: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if replace {
-            self.queue.add_next(script, values);
-            self.skip_script(cx);
-        } else if !self.queue.waits_for(&script) {
-            self.queue.add(script, values);
-        }
-        self.queue.play();
-        self.run_queued(cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn run_queued(&mut self, cx: &mut Context<Self>) {
-        self.run_next(false, cx);
-    }
-
-    pub(super) fn run_next(&mut self, continuing: bool, cx: &mut Context<Self>) {
-        if !self.online() || self.script.running() || self.script.restarting() {
-            return;
-        }
-        if let Some(launch) = self.queue.start_next(Instant::now()) {
-            self.begin_script(launch, !continuing, cx);
-        }
-    }
-
-    fn waiting(&self) -> Option<&Path> {
-        self.queue
-            .next()
-            .filter(|_| self.queue.playing() && !self.script.running())
-            .map(|entry| entry.script.as_path())
+        self.script.seen().watched.filter(|_| self.online())
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
@@ -334,7 +276,8 @@ impl RuffleView {
                 level: identity.level,
                 class: identity.class.clone().map(Into::into),
             });
-        let queued = self.waiting().map(|script| ScriptState::queued(script, cx));
+        let next = self.script.seen().next;
+        let queued = next.map(|script| ScriptState::queued(script, cx));
         Summary {
             login,
             place,
@@ -357,7 +300,7 @@ impl RuffleView {
             Some((script_names::name(entry, cx), entry.as_path()))
         };
         Glance {
-            queued: self.queue.ahead(),
+            queued: self.script.queue().ahead(),
             ..account_card::glance(&self.summary(cx), loaded, now)
         }
     }
@@ -381,15 +324,15 @@ impl RuffleView {
     }
 
     pub(crate) fn can_run(&self) -> bool {
-        self.online() && !self.script.stoppable() && self.waiting().is_none()
+        self.online() && self.script.seen().free
     }
 
     pub(crate) fn can_replace(&self) -> bool {
-        self.online() && self.script.running()
+        self.online() && self.script.seen().running
     }
 
     pub(crate) fn can_stop(&self) -> bool {
-        self.script.can_stop()
+        self.script.seen().can_stop
     }
 
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
@@ -544,7 +487,7 @@ mod tests {
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);
             tab.signed_in(Status::Offline, cx);
-            tab.queue.play();
+            tab.edit_queue(cx, |queue| queue.play());
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
         });

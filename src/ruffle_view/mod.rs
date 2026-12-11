@@ -9,6 +9,7 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
+mod jobs;
 mod launches;
 mod loader_grabber;
 mod log_page;
@@ -162,7 +163,6 @@ pub struct RuffleView {
     bar_inset: Pixels,
     script: script::Script,
     script_log: Entity<script_log::ScriptLog>,
-    queue: queue::Queue,
     account: Option<account::Link>,
     status: Option<crate::automation::sign_in::Status>,
     seat: crate::roster::Seat,
@@ -570,7 +570,6 @@ impl RuffleView {
                 bar_inset: Pixels::ZERO,
                 script: script::Script::default(),
                 script_log: cx.new(script_log::ScriptLog::new),
-                queue: queue::Queue::default(),
                 account: None,
                 status: None,
                 seat,
@@ -618,7 +617,6 @@ impl RuffleView {
             bar_inset: Pixels::ZERO,
             script: script::Script::default(),
             script_log: cx.new(script_log::ScriptLog::new),
-            queue: queue::Queue::default(),
             account: None,
             status: None,
             seat: crate::roster::Roster::default().seat(),
