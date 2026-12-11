@@ -16,7 +16,7 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
-use self::run::{Filter, Stoppable, plan, setup_work, stoppable};
+use self::run::{Filter, Reach, Stoppable, plan, reach, setup_work, stoppable};
 pub(crate) use self::run::{Runs, Start};
 use self::schedule::ScheduleForm;
 use super::{
@@ -257,6 +257,7 @@ enum Ask {
     },
     Run {
         targets: Vec<Account>,
+        logins: Vec<Account>,
         script: PathBuf,
         conflicts: Vec<(String, String)>,
     },
@@ -948,23 +949,29 @@ impl Manager {
     fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
         let presences = self.presences(cx);
         let mut plan = Vec::new();
+        let mut logins = Vec::new();
         let mut conflicts = Vec::new();
         for account in targets {
-            match presences.get(&account.id()).and_then(Presence::busy_with) {
-                Some(running) if running == script => {}
-                Some(running) => {
-                    conflicts.push((account.name.clone(), script_names::name(running, cx).into()));
+            let reach = presences
+                .get(&account.id())
+                .map_or(Reach::Start, |presence| reach(presence, &script));
+            match reach {
+                Reach::Start => plan.push(account),
+                Reach::Replace(kept) => {
+                    conflicts.push((account.name.clone(), script_names::name(kept, cx).into()));
                     plan.push(account);
                 }
-                None => plan.push(account),
+                Reach::LogIn => logins.push(account),
+                Reach::Leave => {}
             }
         }
         if conflicts.is_empty() {
-            self.run_now(plan, script, cx);
+            self.run_now(plan, logins, script, cx);
         } else {
             self.ask(
                 Ask::Run {
                     targets: plan,
+                    logins,
                     script,
                     conflicts,
                 },
@@ -973,20 +980,31 @@ impl Manager {
         }
     }
 
-    fn run_now(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
+    fn run_now(
+        &mut self,
+        targets: Vec<Account>,
+        logins: Vec<Account>,
+        script: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         self.remember(&script, cx);
-        if script_inputs::unreadable(cx) {
+        if !targets.is_empty() && script_inputs::unreadable(cx) {
             self.warn(Topic::Actions, INPUTS_UNREADABLE);
             cx.notify();
             return;
         }
+        let runs: HashSet<AccountId> = targets.iter().map(Account::id).collect();
         self.act(
-            targets,
+            targets.into_iter().chain(logins).collect(),
             Some(Home::Shared),
             Attention::Front,
             cx,
             move |client, account, window, cx| {
-                client.run_script(account, script.clone(), true, Attention::Front, window, cx)
+                if runs.contains(&account.id()) {
+                    client.run_script(account, script.clone(), true, Attention::Front, window, cx);
+                } else {
+                    client.launch(account, Attention::Front, window, cx);
+                }
             },
         );
     }
@@ -1368,8 +1386,11 @@ impl Manager {
                 setup, start, with, ..
             } => self.start_setup(setup, start, Some(choice), with, cx),
             Ask::Run {
-                targets, script, ..
-            } => self.run_now(targets, script, cx),
+                targets,
+                logins,
+                script,
+                ..
+            } => self.run_now(targets, logins, script, cx),
             Ask::Stop { targets, .. } => self.stop_now(targets, cx),
             Ask::Close { targets, .. } => self.close_now(targets, cx),
             Ask::Delete { setup, .. } => self.delete_setup(setup, window, cx),

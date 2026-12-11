@@ -1144,6 +1144,34 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("run-held", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        let hunt = script("hunt.ts");
+        let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
+        let dropped = Presence::Open(Summary::test(Login::Disconnected, Some(held)));
+        let fake = manager.fake.as_mut().unwrap();
+        fake.presences.insert(id("main"), dropped);
+        manager.run(accounts(manager, &["main"]), hunt, cx);
+        assert!(manager.confirm.is_none());
+    });
+    cx.run_until_parked();
+    let clients = cx.update(|_, cx| client::clients(cx));
+    let [client] = clients.as_slice() else {
+        panic!("{} windows opened to log the account in", clients.len());
+    };
+    let main = id("main");
+    let asked = client.read_with(cx, |client, cx| {
+        client.holds(&main, cx) || client.unopened(&main).is_some()
+    });
+    assert!(asked, "the window was not asked to open the account");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("opening", None, cx);
     init_client(&dir, cx);
@@ -2839,7 +2867,7 @@ fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui:
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
         let alt8 = accounts(manager, &["alt8"]);
-        manager.run_now(alt8, script("hunt.ts"), cx);
+        manager.run_now(alt8, Vec::new(), script("hunt.ts"), cx);
     });
     cx.run_until_parked();
     assert_eq!(

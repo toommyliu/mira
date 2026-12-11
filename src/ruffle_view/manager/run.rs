@@ -62,17 +62,31 @@ pub(super) fn plan(
         if start == Start::Continue && done.contains(&id) {
             continue;
         }
-        match presence.busy_with() {
-            Some(running) if running == script => {
-                if presence.signed_out() {
-                    plan.login.push(id);
-                }
-            }
-            Some(_) => plan.conflicts.push(id),
-            None => plan.start.push(id),
+        match reach(presence, script) {
+            Reach::Start => plan.start.push(id),
+            Reach::Replace(_) => plan.conflicts.push(id),
+            Reach::LogIn => plan.login.push(id),
+            Reach::Leave => {}
         }
     }
     plan
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reach<'a> {
+    Start,
+    Replace(&'a Path),
+    LogIn,
+    Leave,
+}
+
+pub(super) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
+    match presence.busy_with() {
+        None => Reach::Start,
+        Some(kept) if kept != script => Reach::Replace(kept),
+        Some(_) if presence.signed_out() => Reach::LogIn,
+        Some(_) => Reach::Leave,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
