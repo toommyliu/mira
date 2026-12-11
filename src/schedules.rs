@@ -379,7 +379,6 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
             conflicts: SetupConflicts::Replace,
             attention: Attention::Background,
             script: None,
-            readiness: Readiness::Checked,
         },
         |cx| cx.global::<Scheduler>().store.awaits(due),
         cx,
@@ -442,18 +441,11 @@ pub(crate) struct Request<'a> {
     pub(crate) conflicts: SetupConflicts,
     pub(crate) attention: Attention,
     pub(crate) script: Option<Chosen>,
-    pub(crate) readiness: Readiness,
 }
 
 pub(crate) struct Chosen {
     pub(crate) script: PathBuf,
     pub(crate) keep: Box<dyn FnOnce(&mut App) -> bool>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Readiness {
-    Checked,
-    Unchecked,
 }
 
 pub(crate) async fn start_as_saved(
@@ -468,7 +460,6 @@ pub(crate) async fn start_as_saved(
         conflicts,
         attention,
         script: chosen,
-        readiness,
     } = request;
     let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
     let mut read = None;
@@ -486,13 +477,11 @@ pub(crate) async fn start_as_saved(
                 setup.script = Some(chosen.clone());
             }
             let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
-            if readiness == Readiness::Checked {
-                let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
-                    return Ok(Step::Read(script));
-                };
-                ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
-                    .map_err(Unstarted::Unready)?;
-            }
+            let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
+                return Ok(Step::Read(script));
+            };
+            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
+                .map_err(Unstarted::Unready)?;
             let work =
                 ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, conflicts, cx)
                     .map_err(|unstartable| match unstartable {

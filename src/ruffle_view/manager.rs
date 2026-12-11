@@ -20,7 +20,7 @@ pub(crate) use self::run::{Conflicts, Runs, Start};
 use self::run::{Filter, Reach, Stoppable, plan, reach, setup_work, stoppable};
 use self::schedule::ScheduleForm;
 use super::{
-    Client, ScriptState, Updated,
+    Client, ScriptState, Unready, Updated,
     account_card::Presence,
     client::{self, Attention, Home, Layout},
     clock, script_names,
@@ -30,7 +30,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
     characters, file_panel, net,
-    schedules::{self, Chosen, Readiness, Request, SavedSetup, Unstarted},
+    schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
     setups::{Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
@@ -58,6 +58,10 @@ const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "Couldn't open the game window.";
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
+const SCRIPT_BROKEN: &str =
+    "This setup's script has an error, so it can't start. Open it in Scripts to see it.";
+const INPUTS_UNREADY: &str =
+    "This setup's script inputs aren't ready. Set or recover them in Scripts, then start again.";
 const SETUPS_UNREADABLE: &str = "Couldn't read the saved setups.";
 const SETUP_GONE: &str = "This setup is no longer in the saved setups.";
 
@@ -1429,7 +1433,6 @@ impl Manager {
                 conflicts,
                 attention: Attention::Front,
                 script,
-                readiness: Readiness::Unchecked,
             };
             let started = schedules::start_as_saved(&accounts, request, |_| true, cx).await;
             this.update(cx, |this, cx| match started {
@@ -1453,7 +1456,9 @@ impl Manager {
                 Err(Unstarted::InputsUnreadable) => this.refuse(INPUTS_UNREADABLE, cx),
                 Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
-                Err(Unstarted::NoScript | Unstarted::Withdrawn | Unstarted::Unready(_)) => {}
+                Err(Unstarted::Unready(Unready::Broken)) => this.refuse(SCRIPT_BROKEN, cx),
+                Err(Unstarted::Unready(Unready::Inputs)) => this.refuse(INPUTS_UNREADY, cx),
+                Err(Unstarted::NoScript | Unstarted::Withdrawn) => {}
             })
         })
         .detach();

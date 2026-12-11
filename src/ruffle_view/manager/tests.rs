@@ -56,6 +56,19 @@ fn script(name: &str) -> PathBuf {
     std::env::temp_dir().join("aqw/scripts").join(name)
 }
 
+fn write_scripts() {
+    static WRITTEN: std::sync::Once = std::sync::Once::new();
+    WRITTEN.call_once(|| {
+        let scripts = script("");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for name in ["daily.ts", "warlord.ts", "hunt.ts"] {
+            let written = scripts.join(format!("{name}.{}", std::process::id()));
+            std::fs::write(&written, "export default function* () {}").unwrap();
+            std::fs::rename(written, script(name)).unwrap();
+        }
+    });
+}
+
 fn id(username: &str) -> AccountId {
     AccountId::of(username)
 }
@@ -229,6 +242,7 @@ impl Manager {
 }
 
 fn write_accounts(dir: &std::path::Path) -> PathBuf {
+    write_scripts();
     let accounts: Vec<_> = ROSTER
         .iter()
         .map(|(name, server, ..)| {
@@ -341,6 +355,7 @@ fn shoot_with(
         window_size,
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
             let (fake, started) = fake(scene, now);
@@ -1477,6 +1492,77 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
     );
     assert_eq!(runs(Conflicts::Leave), Ok(vec![(id("alt2"), false)]));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+const BROKEN: &str = "Army.\nexport default function* () {}";
+const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {}"#;
+
+#[gpui::test]
+fn the_manager_refuses_a_script_that_is_broken_or_needs_inputs_and_says_why(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("unready", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let start_with = |source: &str, cx: &mut gpui::VisualTestContext| {
+        let script = dir.join("farm.ts");
+        std::fs::write(&script, source).unwrap();
+        manager.update(cx, |manager, cx| {
+            manager.set_setup_script(farm, Some(script), cx);
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        cx.run_until_parked();
+        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        let windows = cx.update(|_, cx| client::clients(cx).len());
+        (started, windows, notice(&manager, cx))
+    };
+
+    assert_eq!(
+        start_with(BROKEN, cx),
+        (
+            false,
+            0,
+            Some(
+                "This setup's script has an error, so it can't start. Open it in Scripts to see it."
+                    .into()
+            )
+        )
+    );
+    assert_eq!(
+        start_with(NEEDS_KILLS, cx),
+        (
+            false,
+            0,
+            Some("This setup's script inputs aren't ready. Set or recover them in Scripts, then start again.".into())
+        )
+    );
+    cx.update(|_, cx| {
+        let kills = serde_json::json!({ "kills": 5 });
+        crate::script_inputs::save(&dir.join("farm.ts"), kills.as_object().unwrap().clone(), cx);
+    });
+    assert_eq!(start_with(NEEDS_KILLS, cx), (true, 1, None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing() {
+    for (name, source, result) in [
+        ("broken", BROKEN, "scriptBroken"),
+        ("needs-inputs", NEEDS_KILLS, "needsInputs"),
+    ] {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("unready-{name}"), &mut cx);
+        std::fs::write(&scheduled.warlord, source).unwrap();
+        assert_warlord_farm_never_starts(&scheduled, &mut cx);
+        assert_eq!(
+            scheduled.saved(scheduled.farm, "last"),
+            serde_json::json!({ "at": "2026-12-10T05:30:00Z", "result": result })
+        );
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+    }
 }
 
 fn farm_home(dir: &std::path::Path) -> Home {

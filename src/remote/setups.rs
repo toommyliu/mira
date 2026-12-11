@@ -8,7 +8,7 @@ use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
     ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready},
-    schedules::{self, Readiness, Request, SavedSetup, Unstarted},
+    schedules::{self, Request, SavedSetup, Unstarted},
     setups::Setup,
 };
 
@@ -99,7 +99,6 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
             },
             attention: Attention::Front,
             script: None,
-            readiness: Readiness::Checked,
         },
         |cx| holds(&command.device, cx),
         cx,
