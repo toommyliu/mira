@@ -1,17 +1,31 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use super::auto_relogin::{self, Phase};
 use crate::{
     bridge::{self, Event, Lagged, Loader, Subscription},
-    domain::auth::{self, Credentials, Logins},
+    domain::{
+        auth::{self, Credentials, Logins},
+        player::{self, Identity},
+    },
 };
+
+const RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Status {
-    LoggingIn { attempt: u32, of: u32 },
-    Retrying { attempt: u32, of: u32 },
+    LoggingIn {
+        attempt: u32,
+        of: u32,
+    },
+    Retrying {
+        attempt: u32,
+        of: u32,
+    },
     ChooseServer,
-    Online(Option<String>),
+    Online {
+        server: Option<String>,
+        player: Identity,
+    },
     Offline,
     LoggedOut,
     Failed(String),
@@ -40,7 +54,7 @@ enum Attempt {
 
 impl State {
     fn online(&self) -> bool {
-        matches!(self.connection, Some(Status::Online(_)))
+        matches!(self.connection, Some(Status::Online { .. }))
     }
 
     fn current(&self) -> Option<&Status> {
@@ -87,7 +101,9 @@ impl Statuses {
 
     fn connection(&self, status: Status) {
         self.update(|state| {
-            if matches!(status, Status::Online(_)) || matches!(state.attempt, Attempt::Joining(_)) {
+            if matches!(status, Status::Online { .. })
+                || matches!(state.attempt, Attempt::Joining(_))
+            {
                 state.attempt = Attempt::Idle;
             }
             state.connection = Some(status);
@@ -162,8 +178,8 @@ pub(crate) async fn watch(
     loop {
         match connections.next().await {
             Ok(Event::Connection { status }) if status == "OnConnection" => {
-                if ready(&loader).await {
-                    statuses.connection(online(&loader));
+                if let Some(online) = online(&loader).await {
+                    statuses.connection(online);
                 }
             }
             Ok(Event::Connection { status }) if status == "OnConnectionLost" => {
@@ -176,10 +192,9 @@ pub(crate) async fn watch(
 }
 
 async fn check(loader: &impl Loader, logins: &Logins) -> Status {
-    if ready(loader).await {
-        online(loader)
-    } else {
-        offline(logins)
+    match online(loader).await {
+        Some(online) => online,
+        None => offline(logins),
     }
 }
 
@@ -191,17 +206,23 @@ fn offline(logins: &Logins) -> Status {
     }
 }
 
-async fn ready(loader: &impl Loader) -> bool {
+async fn online(loader: &impl Loader) -> Option<Status> {
     while bridge::auth::is_logged_in(loader).unwrap_or(false) {
         if auth::player_ready(loader).await.is_ok() {
-            return true;
+            match player::identity(loader) {
+                Ok(Some(player)) => {
+                    return Some(Status::Online {
+                        server: auth::current_server(loader).ok().flatten(),
+                        player,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, "couldn't read the player's name"),
+            }
         }
+        tokio::time::sleep(RETRY).await;
     }
-    false
-}
-
-fn online(loader: &impl Loader) -> Status {
-    Status::Online(auth::current_server(loader).ok().flatten())
+    None
 }
 
 #[cfg(test)]
@@ -211,7 +232,11 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::*;
-    use crate::{automation::auto_relogin::tests::World, domain::testing::FakeLoader};
+    use crate::{
+        automation::auto_relogin::tests::World,
+        bridge::{CallError, Value},
+        domain::testing::FakeLoader,
+    };
 
     struct Running {
         world: World,
@@ -271,6 +296,18 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
+    fn online_in_twilly() -> Status {
+        Status::Online {
+            server: Some("Twilly".into()),
+            player: Identity {
+                name: "player1".into(),
+                guild: None,
+                level: None,
+                class: None,
+            },
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_account_with_a_server_logs_in_joins_it_and_tells_its_own_logouts_from_drops() {
         LocalSet::new()
@@ -297,11 +334,11 @@ mod tests {
                     *running.reports.borrow(),
                     [
                         Status::LoggingIn { attempt: 1, of: 4 },
-                        Status::Online(Some("Twilly".into())),
+                        online_in_twilly(),
                         Status::Offline,
-                        Status::Online(Some("Twilly".into())),
+                        online_in_twilly(),
                         Status::LoggedOut,
-                        Status::Online(Some("Twilly".into())),
+                        online_in_twilly(),
                         Status::Offline,
                         Status::LoggedOut,
                     ]
@@ -321,7 +358,7 @@ mod tests {
                 assert_eq!(reports[0], Status::LoggingIn { attempt: 1, of: 4 });
                 assert_eq!(reports[1], Status::Retrying { attempt: 1, of: 4 });
                 assert_eq!(reports[2], Status::LoggingIn { attempt: 2, of: 4 });
-                assert_eq!(reports.last(), Some(&Status::Online(Some("Twilly".into()))));
+                assert_eq!(reports.last(), Some(&online_in_twilly()));
             })
             .await;
     }
@@ -352,10 +389,7 @@ mod tests {
                 assert_eq!(running.reports.borrow().last(), Some(&Status::ChooseServer));
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(
-                    running.reports.borrow().last(),
-                    Some(&Status::Online(Some("Twilly".into())))
-                );
+                assert_eq!(running.reports.borrow().last(), Some(&online_in_twilly()));
             })
             .await;
     }
@@ -370,10 +404,7 @@ mod tests {
                 assert!(running.world.game.borrow().connects.is_empty());
                 running.world.connect();
                 settle().await;
-                assert_eq!(
-                    running.reports.borrow().last(),
-                    Some(&Status::Online(Some("Twilly".into())))
-                );
+                assert_eq!(running.reports.borrow().last(), Some(&online_in_twilly()));
             })
             .await;
     }
@@ -391,11 +422,7 @@ mod tests {
                 assert!(running.world.game.borrow().logins.is_empty());
                 assert_eq!(
                     *running.reports.borrow(),
-                    [
-                        Status::Offline,
-                        Status::Online(Some("Twilly".into())),
-                        Status::Offline,
-                    ]
+                    [Status::Offline, online_in_twilly(), Status::Offline]
                 );
             })
             .await;
@@ -419,7 +446,7 @@ mod tests {
                 settle().await;
                 assert_eq!(
                     running.reports.borrow()[failed..],
-                    [Status::Online(Some("Twilly".into())), Status::Offline]
+                    [online_in_twilly(), Status::Offline]
                 );
             })
             .await;
@@ -453,10 +480,22 @@ mod tests {
                 settle().await;
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(
-                    *running.reports.borrow(),
-                    [Status::Online(Some("Twilly".into()))]
-                );
+                assert_eq!(*running.reports.borrow(), [online_in_twilly()]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_player_whose_name_cannot_be_read_yet_comes_online_once_it_can() {
+        LocalSet::new()
+            .run_until(async {
+                let running = watching(true, None);
+                running.world.game.borrow_mut().nameless = true;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                assert!(running.reports.borrow().is_empty());
+                running.world.game.borrow_mut().nameless = false;
+                settle().await;
+                assert_eq!(*running.reports.borrow(), [online_in_twilly()]);
             })
             .await;
     }
@@ -500,13 +539,30 @@ mod tests {
                 assert_eq!(
                     *reports.borrow(),
                     [
-                        Status::Online(Some("Twilly".into())),
+                        online_in_twilly(),
                         Status::Offline,
-                        Status::Online(Some("Twilly".into())),
+                        online_in_twilly(),
                         Status::Offline,
                     ]
                 );
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_check_that_keeps_failing_is_retried_at_a_pace() {
+        let mut asked = 0;
+        let loader = FakeLoader::new(move |callback, _| match callback {
+            "auth.isLoggedIn" => {
+                asked += 1;
+                Ok(Value::Bool(asked < 1000))
+            }
+            callback => Err(CallError::Threw {
+                callback,
+                message: "the game isn't ready".into(),
+            }),
+        });
+        let waited = tokio::time::timeout(Duration::from_secs(30), online(&loader)).await;
+        assert!(waited.is_err(), "{waited:?}");
     }
 }
