@@ -1684,6 +1684,44 @@ mod tests {
         tab.end(Outcome::Stopped);
         assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts waiting"]);
         assert_eq!(tab.runs, 2);
+
+        tab.edit(Queue::play);
+        assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts running"]);
+    }
+
+    #[test]
+    fn two_entries_for_one_script_each_run_with_the_values_they_hold_when_they_start() {
+        let kills = |kills: u64| -> Values {
+            let values = serde_json::json!({ "kills": kills });
+            values.as_object().unwrap().clone()
+        };
+        let mut tab = Scene::online("main");
+        let mut second = None;
+        tab.edit(|queue| {
+            queue.add("hunt.ts".into(), kills(1));
+            second = Some(queue.add("hunt.ts".into(), kills(2)));
+            queue.play();
+        });
+        assert_eq!(tab.jobs.queue().ahead(), 1, "the running entry isn't ahead");
+
+        tab.edit(|queue| queue.set_values(second.unwrap(), Some(kills(3))));
+        tab.end(Outcome::Completed);
+
+        let ran: Vec<_> = tab.launches.iter().map(|launch| &launch.inputs).collect();
+        assert_eq!(
+            ran,
+            [&Supplied::Values(kills(1)), &Supplied::Values(kills(3))]
+        );
+        assert_eq!(tab.jobs.queue().ahead(), 0);
+    }
+
+    #[test]
+    fn entries_in_different_tabs_never_share_an_id() {
+        let (mut one, mut other) = (Queue::default(), Queue::default());
+        assert_ne!(
+            one.add("hunt.ts".into(), Values::new()),
+            other.add("hunt.ts".into(), Values::new())
+        );
     }
 
     #[test]
