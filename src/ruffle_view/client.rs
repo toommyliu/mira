@@ -47,6 +47,7 @@ use crate::{
     script_inputs,
     scripting::Values,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
+    setups::SetupId,
     shared_objects,
     shortcuts::keys_for,
 };
@@ -571,10 +572,10 @@ fn grid_shape(count: usize) -> (usize, usize) {
     (columns, count.div_ceil(columns).max(1))
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Home {
     Shared,
-    Setup(String),
+    Setup { id: SetupId, name: SharedString },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -590,11 +591,22 @@ impl Attention {
 }
 
 impl Home {
-    fn title(&self) -> SharedString {
+    fn setup(&self) -> Option<SetupId> {
         match self {
-            Home::Shared => "Mira".into(),
-            Home::Setup(name) => name.clone().into(),
+            Home::Shared => None,
+            Home::Setup { id, .. } => Some(*id),
         }
+    }
+
+    fn name(&self) -> Option<&SharedString> {
+        match self {
+            Home::Shared => None,
+            Home::Setup { name, .. } => Some(name),
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        self.name().cloned().unwrap_or_else(|| "Mira".into())
     }
 }
 
@@ -682,17 +694,11 @@ pub(crate) struct Tab {
 
 pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
     let mut windows: Vec<_> = live(cx).collect();
-    windows.sort_by_key(|(game, _)| match &game.home {
-        Home::Shared => None,
-        Home::Setup(name) => Some(name.clone()),
-    });
+    windows.sort_by_key(|(game, _)| game.home.name().cloned());
     windows
         .into_iter()
         .flat_map(|(game, client)| {
-            let setup = match &game.home {
-                Home::Shared => None,
-                Home::Setup(name) => Some(SharedString::from(name.clone())),
-            };
+            let setup = game.home.name().cloned();
             client
                 .read(cx)
                 .sessions
@@ -804,19 +810,28 @@ pub(crate) fn show(cx: &mut App) {
     }
 }
 
-pub(crate) fn rename_setup(old: &str, name: &str, cx: &mut App) {
+pub(crate) fn rename_setup(id: SetupId, name: &str, cx: &mut App) {
     if !cx.has_global::<Game>() {
         return;
     }
-    let Some(window) = cx
-        .global_mut::<Game>()
+    let game = cx.global_mut::<Game>();
+    let home = Home::Setup {
+        id,
+        name: SharedString::from(name.to_owned()),
+    };
+    for (pending, _) in &mut game.opening {
+        if pending.setup() == Some(id) {
+            *pending = home.clone();
+        }
+    }
+    let Some(window) = game
         .windows
         .iter_mut()
-        .find(|game| game.home == Home::Setup(old.to_owned()))
+        .find(|game| game.home.setup() == Some(id))
     else {
         return;
     };
-    window.home = Home::Setup(name.to_owned());
+    window.home = home;
     let (handle, title, client) = (window.handle, window.home.title(), window.client.clone());
     client.update(cx, |_, cx| cx.emit(SessionsChanged)).ok();
     handle
@@ -856,7 +871,7 @@ pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
 
 pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
     live(cx)
-        .find(|(game, _)| &game.home == home)
+        .find(|(game, _)| game.home.setup() == home.setup())
         .map(|(game, _)| game.handle)
 }
 
@@ -876,7 +891,11 @@ pub(crate) fn open(
         tracing::error!("couldn't open the client: it isn't set up");
         return Task::ready(None);
     };
-    let opening = match game.opening.iter().find(|(pending, _)| *pending == home) {
+    let pending = game
+        .opening
+        .iter()
+        .find(|(pending, _)| pending.setup() == home.setup());
+    let opening = match pending {
         Some((_, opening)) => opening.clone(),
         None => {
             let opening = open_new(home.clone(), blank_tab, attention, game.shared.clone(), cx);
@@ -926,6 +945,7 @@ fn open_new(
     cx: &mut App,
 ) -> Opening {
     let options = window_options(&home, attention, cx);
+    let (setup, opened_as) = (home.setup(), home.title());
     let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
@@ -935,12 +955,20 @@ fn open_new(
     cx.spawn(async move |cx| {
         let window = window.await;
         cx.update(|cx| {
-            cx.global_mut::<Game>()
-                .opening
-                .retain(|(pending, _)| *pending != home);
+            let pending = &mut cx.global_mut::<Game>().opening;
+            let home = pending
+                .iter()
+                .position(|(pending, _)| pending.setup() == setup)
+                .map_or(home, |index| pending.remove(index).0);
             let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
             match opened {
                 Ok((handle, client)) => {
+                    let title = home.title();
+                    if title != opened_as {
+                        handle
+                            .update(cx, |_, window, _| window.set_window_title(&title))
+                            .ok();
+                    }
                     let shown = attention == Attention::Front;
                     let game = GameWindow {
                         home,
@@ -2875,6 +2903,13 @@ mod tests {
         (client, cx)
     }
 
+    fn daily() -> Home {
+        Home::Setup {
+            id: SetupId::numbered(1),
+            name: "Daily".into(),
+        }
+    }
+
     fn session(view: Entity<RuffleView>, cx: &App) -> Session {
         let quiet = || Subscription::new(|| {});
         Session {
@@ -2993,7 +3028,7 @@ mod tests {
         });
         let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         window
@@ -3005,6 +3040,38 @@ mod tests {
         assert!(!cx.windows().contains(&window.into()));
         assert!(cx.update(|cx| clients(cx).is_empty()));
         assert!(cx.update(|cx| finished_at(&account, &entry, cx)).is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_setup_renamed_while_its_window_opens_names_that_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = std::env::temp_dir().join(format!("mira-rename-open-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+        });
+        let opening = cx.update(|cx| {
+            let opening = open(daily(), false, Attention::Front, cx);
+            rename_setup(SetupId::numbered(1), "Bosses", cx);
+            opening
+        });
+        let window = opening.await.unwrap();
+        let named: Vec<_> = cx.update(|cx| {
+            live(cx)
+                .map(|(game, _)| (game.handle, game.home.title()))
+                .collect()
+        });
+        assert_eq!(named, [(window, "Bosses".into())]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -3029,7 +3096,7 @@ mod tests {
             );
         });
         let window = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -3080,7 +3147,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.windows().is_empty(), "Load script opened a window");
         let client = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
@@ -3132,7 +3199,7 @@ mod tests {
             init_tools(folder.join("scripts"), folder.join("types"), cx);
         });
         let client = cx
-            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         type Shows = fn(&App) -> bool;
@@ -3169,7 +3236,7 @@ mod tests {
         cx.update(mira_ui::init);
         let opened = |attention| {
             cx.update(|cx| {
-                let options = window_options(&Home::Setup("Daily".into()), attention, cx);
+                let options = window_options(&daily(), attention, cx);
                 (options.show, options.focus)
             })
         };
@@ -4584,7 +4651,10 @@ mod tests {
         });
         let saved = Accounts::open(accounts).unwrap();
         let setup = saved.setup_named("Farm").unwrap();
-        let home = Home::Setup("Farm".into());
+        let home = Home::Setup {
+            id: setup.id(),
+            name: "Farm".into(),
+        };
         let start = async |attention, cx: &mut gpui::TestAppContext| {
             let started = cx.update(|cx| {
                 super::super::start_saved_setup(

@@ -1150,7 +1150,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
         manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
     });
     cx.run_until_parked();
-    let setup = cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
+    let setup = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
     assert!(setup.is_some());
     assert_ne!(setup, shared);
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
@@ -1166,7 +1166,7 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     manager.update(cx, |manager, cx| {
         manager.fake = None;
-        for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
+        for home in [Home::Shared, farm_home(&dir)] {
             let main = accounts(manager, &["main"]);
             let calls = calls.clone();
             manager.act(
@@ -1194,7 +1194,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
 ) {
     let (manager, cx, dir) = open_manager("new-window", None, cx);
     init_client(&dir, cx);
-    for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
+    for home in [Home::Shared, farm_home(&dir)] {
         cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
     }
     cx.run_until_parked();
@@ -1253,6 +1253,96 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+impl Manager {
+    fn rename(&mut self, id: SetupId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_setup(id, window, cx);
+        let input = self.editing.as_ref().unwrap().name.clone();
+        set_text(&input, name, cx);
+        self.finish_edit(window, cx);
+    }
+}
+
+#[gpui::test]
+fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("rename-opening", None, cx);
+    init_client(&dir, cx);
+    let farm = cx.update(|window, cx| {
+        manager.update(cx, |manager, cx| {
+            manager.fake = None;
+            let farm = manager.id_of("Warlord farm");
+            manager.start_setup(farm, Start::Fresh, None, None, cx);
+            manager.rename(farm, "Boss farm", window, cx);
+            farm
+        })
+    });
+    cx.run_until_parked();
+    let home = Home::Setup {
+        id: farm,
+        name: "Boss farm".into(),
+    };
+    let opened = cx.update(|_, cx| client::home_window(&home, cx)).unwrap();
+
+    manager.update(cx, |manager, cx| {
+        let members = accounts(manager, &["main", "alt2"]);
+        manager.close_now(members, cx);
+        manager.start_setup(farm, Start::Fresh, None, None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| client::holding(&id("alt2"), cx)),
+        Some(opened)
+    );
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("delete-recreate", None, cx);
+    init_client(&dir, cx);
+    let start = |setup: SetupId, cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.fake = None;
+            let members = accounts(manager, &["main", "alt2"]);
+            manager.close_now(members, cx);
+            manager.start_setup(setup, Start::Fresh, None, None, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| client::holding(&id("alt2"), cx)).unwrap()
+    };
+    let deleted = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let old = start(deleted, cx);
+    let created = cx.update(|window, cx| {
+        manager.update(cx, |manager, cx| {
+            manager.delete_setup(deleted, window, cx);
+            let members = ["main", "alt2"].map(|username| crate::setups::Member {
+                username: username.into(),
+            });
+            manager.create_setup(Some(script("warlord.ts")), members.into(), window, cx);
+            let created = manager.editing.as_ref().unwrap().setup;
+            manager.rename(created, "Warlord farm", window, cx);
+            manager.set_launch(created, |launch| launch.new_window = true, cx);
+            created
+        })
+    });
+    assert_ne!(created, deleted);
+    assert_ne!(start(created, cx), old);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn farm_home(dir: &std::path::Path) -> Home {
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    Home::Setup {
+        id: saved.setup_named("Warlord farm").unwrap().id(),
+        name: "Warlord farm".into(),
+    }
+}
+
 fn start_farm(
     start: Start,
     attention: Attention,
@@ -1268,7 +1358,7 @@ fn start_farm(
     };
     assert!(cx.foreground_executor().block_test(started));
     cx.run_until_parked();
-    cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+    cx.update(|_, cx| client::home_window(&farm_home(dir), cx))
         .unwrap()
 }
 
@@ -1419,7 +1509,7 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
     assert!(start(cx));
     let held = cx.update(|_, cx| client::holding(&id("alt2"), cx));
     assert!(held.is_some());
-    let setup = cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
+    let setup = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
     assert_eq!(held, setup);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1678,7 +1768,7 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
         assert!(cx.executor().tick());
     }
     let home = cx
-        .read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .read(|cx| client::home_window(&farm_home(&dir), cx))
         .unwrap();
     assert_eq!(queued("main", cx), Some((home, warlord.clone())));
     assert_eq!(queued("alt2", cx), Some((home, warlord)));
@@ -1719,7 +1809,7 @@ fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::Te
     }
     cx.run_until_parked();
     let home = cx
-        .read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .read(|cx| client::home_window(&farm_home(&dir), cx))
         .unwrap();
     assert_eq!(cx.update(|cx| cx.active_window()), None);
 

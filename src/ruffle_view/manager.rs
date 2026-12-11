@@ -401,7 +401,10 @@ fn prepare_start(
         fresh: start == Start::Fresh,
         script,
         home: if setup.launch.new_window {
-            Home::Setup(setup.name.clone())
+            Home::Setup {
+                id: setup.id(),
+                name: setup.name.clone().into(),
+            }
         } else {
             Home::Shared
         },
@@ -1676,7 +1679,7 @@ impl Manager {
         if let Some(old) = old.filter(|old| *old != name) {
             match accounts.rename_setup(editing.setup, &name) {
                 Ok(()) => {
-                    client::rename_setup(&old, &name, cx);
+                    client::rename_setup(editing.setup, &name, cx);
                     schedules::rename(&old, &name, cx);
                     self.settle(Topic::Edits);
                 }
