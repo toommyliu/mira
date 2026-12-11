@@ -461,7 +461,7 @@ impl RuffleView {
         if self.script.asking_inputs(cx) {
             return;
         }
-        if self.script.stoppable() {
+        if self.script.seen().busy {
             self.stop_script(cx);
         } else {
             self.request_start(cx);
@@ -823,7 +823,7 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
         .entry()
         .map(|entry| super::script_names::name(entry, cx));
     let script = match loaded {
-        Some(name) if view.script.stoppable() => ScriptControl::Stop(name),
+        Some(name) if view.script.seen().busy => ScriptControl::Stop(name),
         loaded => ScriptControl::Start(loaded),
     };
     let bar = Bar {

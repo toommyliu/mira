@@ -48,9 +48,10 @@ use super::{
     core_bots::CoreBotsPage,
     form::{muted, note, row, row_label},
     inputs_form::{self, Edited, FormState, InputsForm, Read, reveal_item},
+    jobs::Queue,
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
-    queue::{self, EntryId, Queue},
+    queue::{self, EntryId},
     script::failure,
     script_form::{ROOM_NOTE, room_text, rows},
     script_log::duration,
@@ -1060,7 +1061,7 @@ impl ScriptsWindow {
 
     fn running(&self, cx: &App) -> bool {
         self.view()
-            .is_some_and(|view| view.read(cx).script.stoppable())
+            .is_some_and(|view| view.read(cx).script.seen().busy)
     }
 
     fn run_status(&self, cx: &App) -> Option<RunStatus> {
@@ -1086,7 +1087,7 @@ impl ScriptsWindow {
             text: script.status(cx)?.into(),
             activity,
             failure,
-            stop: script.can_stop().then_some(state.name),
+            stop: script.seen().can_stop.then_some(state.name),
         })
     }
 
@@ -1328,11 +1329,10 @@ impl ScriptsWindow {
         cx.notify();
     }
 
-    fn skua_selected(&self, cx: &App) -> bool {
+    fn skua_selected(&self, queue: &[queue::Entry], cx: &App) -> bool {
         let script = match self.shown_page(cx) {
             Page::Library(_) => self.target(cx).map(|entry| entry.path),
             Page::Queue => self.shown.as_ref().and_then(|shown| {
-                let queue = shown.view.upgrade()?.read(cx).queue.entries();
                 let index = self.queues.get(&shown.id)?.index(queue)?;
                 Some(queue[index].script.clone())
             }),
@@ -1670,7 +1670,7 @@ impl ScriptsWindow {
         )
     }
 
-    fn sidebar(&self, theme: &Theme, unfinished: usize, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, theme: &Theme, unfinished: usize, skua: bool, cx: &mut Context<Self>) -> Div {
         let layout = theme.layout;
         let current = (!self.searching(cx)).then_some(&self.page);
         let this = cx.weak_entity();
@@ -1832,7 +1832,7 @@ impl ScriptsWindow {
                 v_flex()
                     .flex_none()
                     .p(layout.space(2.0))
-                    .child(self.options_popover(theme, cx))
+                    .child(self.options_popover(theme, skua, cx))
                     .child(self.open_file(theme, cx)),
             )
     }
@@ -2325,10 +2325,8 @@ impl ScriptsWindow {
     }
 
     fn entry_values(&self, id: EntryId, cx: &App) -> Option<Values> {
-        let view = self.view()?;
-        let queue = &view.read(cx).queue;
-        let entry = queue.entries().iter().find(|entry| entry.id == id)?;
-        entry.values.clone()
+        let queue = self.view()?.read(cx).script.entries();
+        queue.into_iter().find(|entry| entry.id == id)?.values
     }
 
     fn launch_values(&self, path: &Path, cx: &App) -> Option<Values> {
@@ -2350,15 +2348,9 @@ impl ScriptsWindow {
 
     fn queue(&self, cx: &App) -> (Vec<queue::Entry>, bool) {
         self.view().map_or_else(Default::default, |view| {
-            let queue = &view.read(cx).queue;
-            (queue.entries().to_vec(), queue.playing())
+            let script = &view.read(cx).script;
+            (script.entries(), script.queue().playing())
         })
-    }
-
-    fn queued_id(&self, index: usize, cx: &App) -> Option<EntryId> {
-        let view = self.view()?;
-        let entry = view.read(cx).queue.entries().get(index)?;
-        Some(entry.id)
     }
 
     fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
@@ -2375,13 +2367,13 @@ impl ScriptsWindow {
         let Some(view) = shown.view.upgrade() else {
             return;
         };
-        let queue = view.read(cx).queue.entries();
+        let queue = view.read(cx).script.entries();
         let navigation = self.queues.entry(shown.id).or_default();
-        let selected = navigation.index(queue);
+        let selected = navigation.index(&queue);
         let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
         view.update(cx, |view, cx| view.edit_queue(cx, remove));
         if let Some(selected) = selected {
-            navigation.after_removal(&previous, selected, view.read(cx).queue.entries());
+            navigation.after_removal(&previous, selected, &view.read(cx).script.entries());
         }
         cx.notify();
     }
@@ -2396,16 +2388,16 @@ impl ScriptsWindow {
     }
 
     fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.queued_id(from, cx) else {
+        let (queue, _) = self.queue(cx);
+        let (Some(moved), Some(target)) = (queue.get(from), queue.get(to)) else {
             return;
         };
+        let (id, to) = (moved.id, target.id);
         self.edit_queue(cx, |queue| queue.move_entry(id, to));
-        if let Some(shown) = &self.shown
-            && let Some(view) = shown.view.upgrade()
-        {
-            let queue = view.read(cx).queue.entries();
+        let (queue, _) = self.queue(cx);
+        if let Some(shown) = &self.shown {
             let index = queue.iter().position(|entry| entry.id == id);
-            self.queues.entry(shown.id).or_default().pick(index, queue);
+            self.queues.entry(shown.id).or_default().pick(index, &queue);
         }
     }
 
@@ -2416,11 +2408,11 @@ impl ScriptsWindow {
         let Some(view) = shown.view.upgrade() else {
             return;
         };
-        let queue = view.read(cx).queue.entries();
+        let queue = view.read(cx).script.entries();
         if let Some(id) = self
             .queues
             .get(&shown.id)
-            .and_then(|navigation| navigation.index(queue))
+            .and_then(|navigation| navigation.index(&queue))
             .map(|index| queue[index].id)
         {
             self.remove_queue_entries(cx, |queue| queue.remove(id));
@@ -2438,7 +2430,7 @@ impl ScriptsWindow {
         cx.notify();
     }
 
-    fn options_popover(&self, theme: &Theme, cx: &mut Context<Self>) -> Popover {
+    fn options_popover(&self, theme: &Theme, skua: bool, cx: &mut Context<Self>) -> Popover {
         let this = cx.entity().downgrade();
         Popover::new("options")
             .trigger(
@@ -2458,7 +2450,7 @@ impl ScriptsWindow {
                     scripts.options(cx),
                     scripts.room.clone(),
                     scripts.minutes.clone(),
-                    scripts.skua_selected(cx),
+                    skua,
                     cx,
                 )
             })
@@ -2717,7 +2709,7 @@ impl ScriptsWindow {
                     this.queues
                         .entry(shown.id)
                         .or_default()
-                        .pick(Some(index), view.read(cx).queue.entries());
+                        .pick(Some(index), &view.read(cx).script.entries());
                     cx.notify();
                 }
             });
@@ -2981,7 +2973,7 @@ impl Render for ScriptsWindow {
             .read(cx)
             .views()
             .iter()
-            .flat_map(|view| view.read(cx).queue.entries().iter().map(|entry| entry.id))
+            .flat_map(|view| view.read(cx).script.entry_ids())
             .collect();
         self.forms.retain(|key, _| match key {
             FormKey::Script(_) => true,
@@ -3027,7 +3019,7 @@ impl Render for ScriptsWindow {
             self.options(cx).map(|options| options.rooms),
             Some(Rooms::Private { .. })
         );
-        let skua = self.skua_selected(cx);
+        let skua = self.skua_selected(&queue, cx);
         self.room
             .update(cx, |room, cx| room.set_disabled(!private || skua, cx));
         let options = self.options(cx);
@@ -3260,7 +3252,7 @@ impl Render for ScriptsWindow {
                 ),
                 Page::CoreBots | Page::Log => None,
             };
-        let sidebar = self.sidebar(&theme, unfinished, cx);
+        let sidebar = self.sidebar(&theme, unfinished, skua, cx);
         v_flex()
             .size_full()
             .window_surface(&theme)
@@ -5577,37 +5569,31 @@ Cells visited: Enter, r1, r2, r3, r4.";
 
     #[test]
     fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
-        let mut queue = Queue::default();
-        let first = queue.add("first.ts".into(), Values::default());
-        let picked = queue.add("picked.ts".into(), Values::default());
-        let last = queue.add("last.ts".into(), Values::default());
+        let waiting = |script: &str| queue::Entry {
+            id: EntryId::next(),
+            script: script.into(),
+            values: Some(Values::new()),
+            state: queue::State::Waiting,
+        };
+        let mut queue = ["first.ts", "picked.ts", "last.ts"].map(waiting).to_vec();
+        let (picked, last) = (queue[1].id, queue[2].id);
         let mut navigation = QueueNavigation::default();
-        navigation.pick(Some(1), queue.entries());
-        let selected = |navigation: &QueueNavigation, queue: &Queue| {
-            navigation
-                .index(queue.entries())
-                .map(|index| queue.entries()[index].id)
+        navigation.pick(Some(1), &queue);
+        let selected = |navigation: &QueueNavigation, queue: &[queue::Entry]| {
+            navigation.index(queue).map(|index| queue[index].id)
         };
 
-        queue.move_entry(first, 2);
+        queue.rotate_left(1);
         assert_eq!(selected(&navigation, &queue), Some(picked));
-        navigation.pick(navigation.index(queue.entries()), queue.entries());
-        queue.remove(picked);
+        navigation.pick(navigation.index(&queue), &queue);
+        queue.retain(|entry| entry.id != picked);
         assert_eq!(selected(&navigation, &queue), Some(last));
 
-        let mut queue = Queue::default();
-        let previous: Vec<_> = ["a.ts", "b.ts", "c.ts", "d.ts"]
-            .map(|path| queue.add(path.into(), Values::new()))
-            .into();
-        let now = Instant::now();
-        queue.play();
-        for _ in 0..2 {
-            queue.start_next(now).unwrap();
-            queue.ended(&Outcome::Completed, now);
-        }
-        navigation.pick(Some(1), queue.entries());
-        queue.clear_finished();
-        navigation.after_removal(&previous, 1, queue.entries());
+        let mut queue = ["a.ts", "b.ts", "c.ts", "d.ts"].map(waiting).to_vec();
+        let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
+        navigation.pick(Some(1), &queue);
+        queue.drain(..2);
+        navigation.after_removal(&previous, 1, &queue);
         assert_eq!(selected(&navigation, &queue), Some(previous[2]));
     }
 
@@ -5626,19 +5612,28 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 include_str!("../../examples/hunt.ts"),
             ),
         ];
-        let mut queue = Queue::default();
-        for (file, contents) in scripts {
+        let now = Instant::now();
+        let states = [
+            queue::State::Ended {
+                outcome: Outcome::Completed,
+                took: Duration::from_secs(150),
+            },
+            queue::State::Running { started: now },
+            queue::State::Waiting,
+            queue::State::Waiting,
+        ];
+        let mut entries = Vec::new();
+        for ((file, contents), state) in scripts.into_iter().zip(states) {
             let path = temp.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, contents).unwrap();
-            queue.add(path, Values::new());
+            entries.push(queue::Entry {
+                id: EntryId::next(),
+                script: path,
+                values: Some(Values::new()),
+                state,
+            });
         }
-        let now = Instant::now();
-        queue.play();
-        queue.start_next(now);
-        queue.ended(&Outcome::Completed, now + Duration::from_secs(150));
-        queue.start_next(now);
-        let entries = queue.entries().to_vec();
         for (name, width, height) in [
             ("scripts-queue", WIDTH - 208.0, HEIGHT - 78.0),
             ("scripts-queue-narrow", MIN_WIDTH - 208.0, MIN_HEIGHT - 78.0),

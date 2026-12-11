@@ -1495,9 +1495,9 @@ impl Client {
         let running = tab
             .script
             .entry()
-            .filter(|_| tab.script.stoppable())
+            .filter(|_| tab.script.seen().busy)
             .map(|entry| super::script_names::name(entry, cx));
-        let queue = tab.queue.playing();
+        let queue = tab.script.queue().playing();
         if running.is_none() && !queue {
             return choose_script(view, false, window, cx);
         }
