@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(reply["server"], json!(null));
         assert_eq!(
             reply["delaySeconds"],
-            json!(auto_relogin::Settings::MAX_DELAY_SECONDS)
+            json!(auto_relogin::Settings::DELAY_SECONDS.1)
         );
         assert_eq!(automation.auto_relogin().server, None);
     }
