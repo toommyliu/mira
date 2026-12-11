@@ -867,7 +867,20 @@ export default function* () {
     #[gpui::test]
     #[ignore = "needs dotnet and scripts/build-skua"]
     fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
-        use std::fs;
+        use std::{env, fs, process::Command, thread};
+
+        // Skua keeps one home and cache for the process. This fixture deletes both.
+        const CHILD: &str = "MIRA_SKUA_LAUNCH_TEST";
+        if env::var_os(CHILD).is_none() {
+            let test = thread::current();
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--ignored", "--exact", test.name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
 
         let (tab, folder, cx) = running_tab(cx);
         let scripts = folder.join("Scripts");
