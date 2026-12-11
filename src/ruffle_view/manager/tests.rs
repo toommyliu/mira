@@ -2599,3 +2599,20 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     assert_eq!(notice(&manager, cx), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("notice-form-save", View::All, cx);
+    let blocker = dir.join("accounts.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    assert!(notice(&manager, cx).is_some());
+    std::fs::remove_dir(&blocker).unwrap();
+    manager.update(cx, |manager, cx| {
+        let alt8 = accounts(manager, &["alt8"]).remove(0);
+        manager.edit(Some(&alt8), cx);
+        manager.save(cx);
+    });
+    assert_eq!(notice(&manager, cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}

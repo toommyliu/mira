@@ -1515,6 +1515,7 @@ impl Manager {
                     self.checked.insert(id);
                 }
                 form.open = false;
+                self.settle(Topic::Edits);
             }
             Err(error) => {
                 let message = SharedString::from(error.to_string());
