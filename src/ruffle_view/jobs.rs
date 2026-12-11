@@ -445,11 +445,11 @@ impl<R> Jobs<R> {
     }
 
     fn open(&mut self, script: PathBuf, start: bool, tab: &Tab, effects: &mut Vec<Effect>) {
-        if start {
-            let job = Job::new(script, Inputs::Saved, false);
-            self.check(job, self.online_as(tab), None, tab, effects);
-        } else {
+        if !start || self.script() != Some(&script) {
             self.current = Some(Current::Loaded { script });
+        }
+        if start {
+            self.start_loaded(false, tab, effects);
         }
     }
 
@@ -1818,6 +1818,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_loaded_to_start_keeps_the_result_it_showed_if_the_start_never_begins() {
+        const KILLED: Outcome = Outcome::Killed(Limit::Turn);
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.end(KILLED);
+        let killed = (Some(Stage::Ended(&KILLED)), tab.jobs.seen(false).since);
+
+        tab.send(load("hunt.ts", true));
+        tab.answer_check(None);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+        tab.send(Event::Unasked("hunt.ts".into()));
+        let seen = tab.jobs.seen(false);
+        assert_eq!((seen.stage, seen.since), killed);
+
+        tab.send(load("hunt.ts", true));
+        tab.send(load("hunt.ts", true));
+        tab.send(Event::Stop);
+        let seen = tab.jobs.seen(false);
+        assert_eq!((seen.stage, seen.since), killed);
+
+        tab.send(load("farm.ts", true));
+        tab.send(Event::Stop);
+        assert_eq!(tab.shows(), Some(("farm.ts", Stage::Loaded)));
+    }
+
+    #[test]
+    fn a_run_replaced_by_its_own_file_keeps_how_it_ended_if_the_start_never_begins() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.send(load("hunt.ts", true));
+        tab.end(Outcome::Completed);
+        tab.answer_check(None);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+
+        tab.send(Event::Stop);
+
+        let completed = Stage::Ended(&Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("hunt.ts", completed)));
+    }
+
+    #[test]
     fn a_script_that_logs_out_or_closes_its_tab_is_not_followed_by_a_retreat_or_the_list() {
         for (logout, close_tab) in [(true, false), (false, true)] {
             let mut tab = Scene::online("main");
@@ -2066,10 +2107,9 @@ mod tests {
         began: HashSet<EntryId>,
         ended: HashMap<EntryId, u32>,
         removed: HashSet<EntryId>,
-        shown: Option<Current<u32>>,
-        unbegun: Option<(EntryId, Current<u32>)>,
+        showed: Option<(PathBuf, Option<(Outcome, Instant)>)>,
+        replacing: Option<(PathBuf, bool)>,
         waiting: Vec<EntryId>,
-        loading: bool,
         halted: bool,
         list_halted: Option<&'static str>,
         reached: BTreeMap<&'static str, u64>,
@@ -2102,10 +2142,9 @@ mod tests {
                 began: HashSet::new(),
                 ended: HashMap::new(),
                 removed: HashSet::new(),
-                shown: None,
-                unbegun: None,
+                showed: None,
+                replacing: None,
                 waiting: Vec::new(),
-                loading: false,
                 halted: false,
                 list_halted: None,
                 reached: BTreeMap::new(),
@@ -2179,9 +2218,17 @@ mod tests {
                         self.walks.retain(|sent| *sent != walk);
                     }
                     Effect::Launch(_) => self.launch(),
-                    Effect::Ended { id, .. } => {
+                    Effect::Ended {
+                        id,
+                        script,
+                        outcome,
+                    } => {
                         self.accepted.insert(id);
                         *self.ended.entry(id).or_default() += 1;
+                        self.showed = Some((script, Some((outcome, self.tab.now))));
+                        if let Some((by, start)) = self.replacing.take() {
+                            self.open(by, start);
+                        }
                     }
                     Effect::Stop | Effect::Refuse if self.live.is_empty() => {
                         self.fail("asked a run to stop when none is live");
@@ -2196,6 +2243,13 @@ mod tests {
                     Effect::Stop | Effect::Refuse => {}
                     Effect::Log(..) => {}
                 }
+            }
+        }
+
+        fn open(&mut self, script: PathBuf, start: bool) {
+            let shows = matches!(&self.showed, Some((shown, _)) if *shown == script);
+            if !start || !shows {
+                self.showed = Some((script, None));
             }
         }
 
@@ -2362,7 +2416,6 @@ mod tests {
 
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
-            self.loading = false;
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
@@ -2370,9 +2423,17 @@ mod tests {
                 0..=1 => {
                     let start = self.dice.chance(1, 2);
                     self.halted = !start;
-                    self.loading = true;
                     let script = self.dice.script();
-                    self.send(Event::Load { script, start });
+                    let load = Event::Load {
+                        script: script.clone(),
+                        start,
+                    };
+                    if self.live.is_empty() {
+                        self.send(load);
+                        self.open(script, start);
+                    } else {
+                        self.send(load);
+                    }
                 }
                 2..=3 => {
                     let again = self.dice.chance(1, 2);
@@ -2479,6 +2540,9 @@ mod tests {
                     self.reach("list halted by a script that left");
                 }
                 self.list_halted = Some("a script logged out or closed its tab");
+            }
+            if let Some(Why::Replaced { by, start }) = &why {
+                self.replacing = Some((by.clone(), *start));
             }
             self.send(Event::RunEnded(outcome.clone()));
             let after = &self.jobs.current;
@@ -2619,43 +2683,22 @@ mod tests {
                 self.fail("a script waits to restart on an online tab that was not asked to relog");
             }
 
-            let unbegun = match &self.jobs.current {
-                Some(Current::Starting {
-                    job,
-                    step: Step::Checking { .. } | Step::Asking { .. },
-                    ..
-                }) => Some(job),
-                _ => None,
-            };
-            let unbegun = unbegun.map(|job| {
-                let before = match (&self.unbegun, &self.shown) {
-                    (Some((id, before)), _) if *id == job.id => before.clone(),
-                    (_, Some(shown @ (Current::Loaded { .. } | Current::Ended(_))))
-                        if !self.loading =>
-                    {
-                        shown.clone()
-                    }
-                    _ => Current::Loaded {
-                        script: job.script.clone(),
-                    },
-                };
-                (job.id, before)
+            let seen = self.jobs.seen(false);
+            let begun = |id| self.began.contains(&id);
+            let showed = self.showed.as_ref().map(|(script, result)| match result {
+                Some((outcome, at)) => (script, (Stage::Ended(outcome), Some(*at))),
+                None => (script, (Stage::Loaded, None)),
             });
-            if let Some((id, before)) = std::mem::replace(&mut self.unbegun, unbegun)
-                && !self.began.contains(&id)
-                && self.started_job() != Some(id)
-                && !self.loading
-            {
-                let listed = |job: &Job| job.listed;
-                let left = self.jobs.current.as_ref();
-                if left != Some(&before) && !left.and_then(Current::job).is_some_and(listed) {
-                    let left = format!("{left:?}");
-                    self.fail(format!(
-                        "a start that never began left {left}, not {before:?}"
-                    ));
-                }
+            let expected = match seen.stage {
+                _ if self.started_job().is_some_and(begun) => None,
+                Some(Stage::Held) => self.jobs.script().zip(Some((Stage::Held, seen.since))),
+                _ => showed,
+            };
+            let leaves = self.jobs.script().zip(seen.settled);
+            if leaves != expected {
+                let fault = format!("a tab closed now would leave {leaves:?}, not {expected:?}");
+                self.fail(fault);
             }
-            self.shown = self.jobs.current.clone();
 
             let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
             let before = std::mem::replace(&mut self.waiting, waiting);

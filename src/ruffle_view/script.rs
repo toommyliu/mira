@@ -1000,6 +1000,47 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn a_file_loaded_to_start_keeps_the_result_it_showed_if_the_start_never_begins(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+        let asks = format!("{KILLS}\nexport default function* () {{}}");
+        std::fs::write(&hunt, &asks).unwrap();
+        std::fs::write(&farm, &asks).unwrap();
+        tab.update(cx, |tab, cx| {
+            let inputs = Supplied::Values(kills(5));
+            let entry = hunt.clone();
+            tab.start_script(Launch { entry, inputs }, cx);
+        });
+        let finished = Some(("hunt.ts".into(), ScriptPhase::Finished));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == finished);
+        let earlier = tab.update(cx, |tab, cx| {
+            let earlier = tab.script.state(cx);
+            tab.load_script(hunt, true, cx);
+            earlier
+        });
+        cx.run_until_parked();
+        let (asked, same) = tab.update(cx, |tab, cx| {
+            let asked = tab.script.asking_inputs(cx);
+            tab.stop_script(cx);
+            let same = tab.script.state(cx);
+            tab.load_script(farm.clone(), true, cx);
+            (asked, same)
+        });
+        cx.run_until_parked();
+        let (asked_other, other) = tab.update(cx, |tab, cx| {
+            let asked = tab.script.asking_inputs(cx);
+            tab.stop_script(cx);
+            (asked, (tab.script.entry().cloned(), tab.script.state(cx)))
+        });
+        assert!(asked && asked_other, "both starts ask for the kills");
+        assert!(earlier.is_some());
+        assert_eq!(same, earlier, "hunt.ts lost the result it showed");
+        assert_eq!(other, (Some(farm), None), "farm.ts stays loaded");
+    }
+
+    #[gpui::test]
     fn a_retreat_from_before_a_lost_connection_does_not_launch_the_restart(
         cx: &mut gpui::TestAppContext,
     ) {
