@@ -205,7 +205,7 @@ enum Step {
     Checking { after: Option<Ending> },
     Asking { after: Option<Ending> },
     Retreating { launch: Launch, walk: RetreatId },
-    Launching,
+    Launching { follows: Option<PathBuf> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -363,7 +363,7 @@ impl<R> Jobs<R> {
     pub(super) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {
         let mut walking = self.retreat();
         let mut effects = Vec::new();
-        let mut ended = None;
+        let (mut ended, mut unwalked) = (None, None);
         match event {
             Event::Load { script, start } => self.load(script, start, tab, &mut effects),
             Event::Start { again } => self.start_loaded(again, tab, &mut effects),
@@ -375,7 +375,7 @@ impl<R> Jobs<R> {
                     walking = None;
                 }
             }
-            Event::Launched(run) => self.launched(run, tab, &mut effects),
+            Event::Launched(run) => unwalked = self.launched(run, tab, &mut effects),
             Event::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
             Event::Stop => {
                 self.queue.pause();
@@ -388,8 +388,8 @@ impl<R> Jobs<R> {
             Event::Offline { lost } => self.offline(lost, tab, &mut effects),
             Event::Online => {}
         }
-        self.advance(ended.is_some(), tab, &mut effects);
-        if let Some((script, true)) = ended
+        self.advance(ended.as_ref(), tab, &mut effects);
+        if let Some(script) = ended.or(unwalked)
             && tab.safe
             && tab.online
             && !self.busy()
@@ -406,7 +406,7 @@ impl<R> Jobs<R> {
         let walking = self.retreat();
         let mut effects = Vec::new();
         edit(&mut self.queue);
-        self.advance(false, tab, &mut effects);
+        self.advance(None, tab, &mut effects);
         self.recall(walking, &mut effects);
         effects
     }
@@ -458,7 +458,7 @@ impl<R> Jobs<R> {
         match self.current.take() {
             Some(Current::Ended(Ending { job, .. })) if again => {
                 let job = Job::new(job.script, job.inputs, false);
-                self.start(job, who, true, tab, effects);
+                self.start(job, who, None, tab, effects);
             }
             Some(Current::Ended(ending)) => {
                 let job = Job::new(ending.job.script.clone(), Inputs::Saved, false);
@@ -501,11 +501,11 @@ impl<R> Jobs<R> {
                 ..
             }) if job.script == launch.entry => {
                 job.inputs = Inputs::Given(launch.inputs);
-                self.start(job, character, true, tab, effects);
+                self.start(job, character, None, tab, effects);
             }
             None | Some(Current::Loaded { .. } | Current::Ended(_)) => {
                 let job = Job::new(launch.entry, Inputs::Given(launch.inputs), false);
-                self.start(job, self.online_as(tab), true, tab, effects);
+                self.start(job, self.online_as(tab), None, tab, effects);
             }
             current => self.current = current,
         }
@@ -519,7 +519,7 @@ impl<R> Jobs<R> {
         &mut self,
         job: Job,
         character: Option<AccountId>,
-        retreat: bool,
+        follows: Option<PathBuf>,
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
@@ -536,13 +536,13 @@ impl<R> Jobs<R> {
         });
         effects.push(Effect::Log(job.script.clone(), Logged::Started { place }));
         self.leaving = None;
-        let step = if retreat && tab.safe {
+        let step = if follows.is_none() && tab.safe {
             let walk = self.next_retreat();
             effects.push(Effect::Retreat(walk));
             Step::Retreating { launch, walk }
         } else {
             effects.push(Effect::Launch(launch));
-            Step::Launching
+            Step::Launching { follows }
         };
         self.current = Some(Current::Starting {
             job,
@@ -568,7 +568,7 @@ impl<R> Jobs<R> {
             }) if job.id == id => match inputs {
                 Some(inputs) => {
                     job.inputs = Inputs::Given(inputs);
-                    self.start(job, character, true, tab, effects);
+                    self.start(job, character, None, tab, effects);
                 }
                 None => {
                     self.current = Some(Current::Starting {
@@ -616,7 +616,7 @@ impl<R> Jobs<R> {
                 self.current = Some(Current::Starting {
                     job,
                     character,
-                    step: Step::Launching,
+                    step: Step::Launching { follows: None },
                     since,
                 });
                 true
@@ -632,13 +632,18 @@ impl<R> Jobs<R> {
         }
     }
 
-    fn launched(&mut self, run: Result<R, String>, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn launched(
+        &mut self,
+        run: Result<R, String>,
+        tab: &Tab,
+        effects: &mut Vec<Effect>,
+    ) -> Option<PathBuf> {
         match (self.current.take(), run) {
             (
                 Some(Current::Starting {
                     job,
                     character,
-                    step: Step::Launching,
+                    step: Step::Launching { .. },
                     ..
                 }),
                 Ok(run),
@@ -649,11 +654,12 @@ impl<R> Jobs<R> {
                     run,
                     since: tab.now,
                 });
+                None
             }
             (
                 Some(Current::Starting {
                     job,
-                    step: Step::Launching,
+                    step: Step::Launching { follows },
                     since,
                     ..
                 }),
@@ -665,8 +671,12 @@ impl<R> Jobs<R> {
                 };
                 let took = tab.now.saturating_duration_since(since);
                 self.end(job, outcome, Some(took), tab, effects);
+                follows
             }
-            (current, _) => self.current = current,
+            (current, _) => {
+                self.current = current;
+                None
+            }
         }
     }
 
@@ -675,7 +685,7 @@ impl<R> Jobs<R> {
         outcome: Outcome,
         tab: &Tab,
         effects: &mut Vec<Effect>,
-    ) -> Option<(PathBuf, bool)> {
+    ) -> Option<PathBuf> {
         let (job, character, since, why) = match self.current.take() {
             Some(Current::Running { job, since, .. }) => (job, None, since, None),
             Some(Current::Stopping {
@@ -690,9 +700,8 @@ impl<R> Jobs<R> {
                 return None;
             }
         };
-        let stays =
-            !matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab);
-        let ran = (job.script.clone(), stays);
+        let left = matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab);
+        let ran = (!left).then(|| job.script.clone());
         let took = Some(tab.now.saturating_duration_since(since));
         let stopped = outcome == Outcome::Stopped;
         match (why, character) {
@@ -726,7 +735,7 @@ impl<R> Jobs<R> {
             }
             _ => self.end(job, outcome, took, tab, effects),
         }
-        Some(ran)
+        ran
     }
 
     fn stop(&mut self, why: Why, tab: &Tab, effects: &mut Vec<Effect>) {
@@ -778,7 +787,7 @@ impl<R> Jobs<R> {
                     effects.push(Effect::Unask);
                     self.current = Some(Current::unstarted(job, after));
                 }
-                Step::Retreating { .. } | Step::Launching => {
+                Step::Retreating { .. } | Step::Launching { .. } => {
                     let took = tab.now.saturating_duration_since(since);
                     self.end(job, Outcome::Stopped, Some(took), tab, effects);
                 }
@@ -940,7 +949,7 @@ impl<R> Jobs<R> {
         }
     }
 
-    fn advance(&mut self, continuing: bool, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn advance(&mut self, ran: Option<&PathBuf>, tab: &Tab, effects: &mut Vec<Effect>) {
         let Some(who) = self.online_as(tab) else {
             return;
         };
@@ -951,7 +960,7 @@ impl<R> Jobs<R> {
             && let Some(Current::Held { job, character, .. }) = self.current.take()
         {
             if character == who {
-                self.start(job, Some(character), true, tab, effects);
+                self.start(job, Some(character), None, tab, effects);
             } else {
                 effects.push(Effect::Log(job.script.clone(), Logged::NotRestarted));
                 self.queue.pause();
@@ -962,7 +971,7 @@ impl<R> Jobs<R> {
             && self.queue.playing
             && let Some(job) = self.queue.take_next()
         {
-            self.start(job, Some(who), !continuing, tab, effects);
+            self.start(job, Some(who), ran.cloned(), tab, effects);
         }
     }
 
@@ -1104,6 +1113,7 @@ mod tests {
         jobs: Jobs<u32>,
         tab: Tab,
         runs: u32,
+        unlaunchable: Vec<PathBuf>,
         launches: Vec<Launch>,
         log: Vec<String>,
         done: Vec<Effect>,
@@ -1138,6 +1148,7 @@ mod tests {
                     safe: false,
                 },
                 runs: 0,
+                unlaunchable: Vec::new(),
                 launches: Vec::new(),
                 log: Vec::new(),
                 done: Vec::new(),
@@ -1164,6 +1175,9 @@ mod tests {
         fn carry_out(&mut self, effects: Vec<Effect>) {
             for effect in effects {
                 match effect {
+                    Effect::Launch(launch) if self.unlaunchable.contains(&launch.entry) => {
+                        self.send(Event::Launched(Err("no thread".into())));
+                    }
                     Effect::Launch(launch) => {
                         self.launches.push(launch);
                         self.runs += 1;
@@ -1249,6 +1263,11 @@ mod tests {
                 _ => None,
             });
             moving.expect("the tab asked to retreat")
+        }
+
+        fn walks(&self) -> usize {
+            let walk = |effect: &&Effect| matches!(effect, Effect::Retreat(_));
+            self.done.iter().filter(walk).count()
         }
 
         fn recalled(&self, walk: RetreatId) -> bool {
@@ -1755,6 +1774,66 @@ mod tests {
         assert_eq!(tab.shows(), Some(("farm.ts", Stage::Starting)));
     }
 
+    fn no_thread() -> Outcome {
+        Outcome::Failed {
+            message: "no thread".into(),
+            stack: None,
+        }
+    }
+
+    #[test]
+    fn the_player_walks_after_a_run_when_the_next_in_the_list_fails_to_launch() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.unlaunchable = vec!["broken.ts".into()];
+        tab.queue(&["quick.ts", "broken.ts"]);
+        tab.arrive();
+
+        tab.end(Outcome::Completed);
+
+        assert_eq!(tab.rows(), ["quick.ts ended", "broken.ts ended"]);
+        assert_eq!(tab.walks(), 2, "one before quick.ts and one after it");
+        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Stopping)));
+
+        let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
+        tab.send(Event::Retreated { walk, failed });
+        let last = tab.log.last().map(String::as_str);
+        assert_eq!(last, Some(r#"quick.ts RetreatFailed("no way out")"#));
+        let failed = no_thread();
+        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Ended(&failed))));
+    }
+
+    #[test]
+    fn the_entry_behind_one_that_fails_to_launch_starts_after_a_walk_of_its_own() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.unlaunchable = vec!["broken.ts".into()];
+        tab.queue(&["quick.ts", "broken.ts", "hunt.ts"]);
+        tab.arrive();
+
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!((tab.walks(), tab.runs), (2, 1));
+
+        tab.arrive();
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!((tab.walks(), tab.runs), (2, 2));
+    }
+
+    #[test]
+    fn a_start_that_fails_to_launch_after_its_own_walk_is_not_followed_by_another() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.unlaunchable = vec!["broken.ts".into()];
+        tab.run("broken.ts");
+
+        tab.arrive();
+
+        let failed = no_thread();
+        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Ended(&failed))));
+        assert_eq!(tab.walks(), 1);
+    }
+
     #[test]
     fn a_walk_that_fails_before_a_run_is_logged_for_that_run_and_the_run_launches() {
         let mut tab = Scene::online("main");
@@ -2114,7 +2193,8 @@ mod tests {
         dice: Dice,
         expected: Option<AccountId>,
         runs: u32,
-        live: Vec<u32>,
+        live: Vec<PathBuf>,
+        ran: Option<PathBuf>,
         launched: HashSet<EntryId>,
         bound: HashMap<EntryId, AccountId>,
         checks: Vec<EntryId>,
@@ -2152,6 +2232,7 @@ mod tests {
                 expected: None,
                 runs: 0,
                 live: Vec::new(),
+                ran: None,
                 launched: HashSet::new(),
                 bound: HashMap::new(),
                 checks: Vec::new(),
@@ -2194,16 +2275,12 @@ mod tests {
         }
 
         fn send(&mut self, event: Event<u32>) {
-            let effects = self.handle(event);
-            self.carry_out(effects);
-        }
-
-        fn handle(&mut self, event: Event<u32>) -> Vec<Effect> {
             let who = format!("{:?}", self.who());
             if let Some(trail) = &mut self.trail {
                 trail.push(format!("{event:?} as {who}"));
             }
-            self.jobs.handle(event, &self.tab)
+            let effects = self.jobs.handle(event, &self.tab);
+            self.carry_out(effects);
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
@@ -2250,10 +2327,10 @@ mod tests {
                     }
                     Effect::Retreat(id) => {
                         self.retreats.push(id);
-                        let script = self.started.clone().unwrap_or_default();
+                        let script = if begins { &self.started } else { &self.ran };
                         self.walks.push(Walk {
                             id,
-                            script,
+                            script: script.clone().unwrap_or_default(),
                             follows_a_run: !begins,
                         });
                     }
@@ -2271,7 +2348,7 @@ mod tests {
                                 .fail(format!("recalled {walk:?}, which the player does not walk")),
                         }
                     }
-                    Effect::Launch(_) => self.launch(),
+                    Effect::Launch(launch) => self.launch(launch.entry),
                     Effect::Ended {
                         id,
                         script,
@@ -2318,7 +2395,7 @@ mod tests {
             }
         }
 
-        fn launch(&mut self) {
+        fn launch(&mut self, script: PathBuf) {
             self.started("a launch");
             if !self.live.is_empty() {
                 self.fail("launched a run while another is live");
@@ -2344,7 +2421,7 @@ mod tests {
                 return self.send(Event::Launched(Err("no thread".into())));
             }
             self.runs += 1;
-            self.live.push(self.runs);
+            self.live.push(script);
             self.send(Event::Launched(Ok(self.runs)));
         }
 
@@ -2495,6 +2572,7 @@ mod tests {
 
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
+            self.ran = None;
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
@@ -2605,9 +2683,9 @@ mod tests {
         }
 
         fn end_run(&mut self) {
-            if self.live.pop().is_none() {
+            let Some(script) = self.live.pop() else {
                 return;
-            }
+            };
             let (job, why) = match self.jobs.current.clone() {
                 Some(Current::Stopping { job, why, .. }) => (job, Some(why)),
                 Some(Current::Running { job, .. }) => (job, None),
@@ -2625,9 +2703,9 @@ mod tests {
             if let Some(Why::Replaced { by, start }) = &why {
                 self.replacing = Some((by.clone(), *start));
             }
-            let effects = self.handle(Event::RunEnded(outcome.clone()));
+            self.ran = (!left).then_some(script);
+            self.send(Event::RunEnded(outcome.clone()));
             let rests = !self.jobs.seen(false).busy && self.tab.safe && self.tab.online;
-            self.carry_out(effects);
             let walks = self.walks.iter().any(|walk| walk.follows_a_run);
             let expected = rests && !left;
             if walks != expected {
@@ -2702,7 +2780,7 @@ mod tests {
                     Step::Checking { .. } => "checking inputs",
                     Step::Asking { .. } => "asking for inputs",
                     Step::Retreating { .. } => "retreating before the run",
-                    Step::Launching => "launching",
+                    Step::Launching { .. } => "launching",
                 },
                 Some(Current::Running { .. }) => "running",
                 Some(Current::Stopping { why, .. }) => match why {

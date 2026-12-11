@@ -436,6 +436,10 @@ impl RuffleView {
     }
 
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
+        #[cfg(test)]
+        if launch.entry.ends_with(tests::UNLAUNCHABLE) {
+            return Err("couldn't spawn the script thread".into());
+        }
         let entry = launch.entry.clone();
         self.read_inputs(entry.clone(), cx, |_, _, _, _| {});
         script_names::refresh(&entry, cx);
@@ -750,6 +754,8 @@ mod tests {
         assert!(script.has_inputs(), "invalid inputs still show their error");
     }
 
+    pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";
+
     const KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
     const FOREVER: &str = r#"import { Effect } from "effect";
@@ -1038,6 +1044,42 @@ export default function* () {
         assert!(earlier.is_some());
         assert_eq!(same, earlier, "hunt.ts lost the result it showed");
         assert_eq!(other, (Some(farm), None), "farm.ts stays loaded");
+    }
+
+    #[gpui::test]
+    fn the_player_walks_after_a_run_when_the_next_in_the_list_fails_to_launch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let quick = folder.join("quick.ts");
+        std::fs::write(&quick, "export default function* () {}").unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(quick, Values::default(), false, cx);
+            tab.queue_script(folder.join(UNLAUNCHABLE), Values::default(), false, cx);
+        });
+        let before = walks(&player)
+            .pop()
+            .expect("the tab retreats before the run");
+        before.try_send(Ok(true)).unwrap();
+        settle(&tab, cx, |tab, cx| {
+            shown(tab, cx).is_some_and(|(file, _)| file == UNLAUNCHABLE)
+        });
+
+        let after = walks(&player);
+        let walking = tab.read_with(cx, shown);
+        for walk in &after {
+            walk.try_send(Ok(true)).unwrap();
+        }
+        cx.run_until_parked();
+
+        assert_eq!(after.len(), 1, "walks asked for after quick.ts ran");
+        let stopping = Some((UNLAUNCHABLE.into(), ScriptPhase::Stopping));
+        assert_eq!(walking, stopping);
+        let failed = ScriptPhase::Failed("couldn't spawn the script thread".into());
+        assert_eq!(
+            tab.read_with(cx, shown),
+            Some((UNLAUNCHABLE.into(), failed))
+        );
     }
 
     #[gpui::test]
