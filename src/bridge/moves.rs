@@ -46,6 +46,15 @@ impl Moves {
         self.0.borrow().departed
     }
 
+    pub(crate) fn guarded(&self) -> bool {
+        self.0.borrow().in_flight > 0
+    }
+
+    pub(crate) async fn unguarded(&self) {
+        let mut moves = self.0.subscribe();
+        let _ = moves.wait_for(|count| count.in_flight == 0).await;
+    }
+
     pub(crate) fn land(&self) {
         self.0
             .send_if_modified(|count| std::mem::take(&mut count.departed));

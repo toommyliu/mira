@@ -432,6 +432,9 @@ async fn rerouted(events: &Subscription, flying: &world::Departure) -> Option<wo
 }
 
 async fn landed(loader: &impl Loader, flying: &world::Departure) {
+    if loader.moves().guarded() {
+        return loader.moves().unguarded().await;
+    }
     match flying {
         world::Departure::Cell { cell, .. } => {
             let ready = poll(POLL, JUMP_TIMEOUT, || {
@@ -1464,6 +1467,45 @@ mod tests {
                 })
                 .await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_the_game_sent_earlier_adds_no_polls_to_one_of_miras_own() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let events = Rc::new(Events::default());
+                let sends = events.clone();
+                let loader = Rc::new(FakeLoader::new(move |callback, _| {
+                    Ok(match callback {
+                        "player.getReadiness" => Value::Number(3.0),
+                        "world.getCells" => Value::List(vec!["r2".into()]),
+                        "player.jump" => {
+                            sends.publish(&sent("%xt%zm%moveToCell%1%r2%Spawn%"));
+                            Value::Undefined
+                        }
+                        "world.isCellReady" => Value::Bool(false),
+                        other => panic!("unexpected call {other}"),
+                    })
+                }));
+                let landing = tokio::task::spawn_local(land_moves(loader.clone(), {
+                    let events = events.clone();
+                    move |wants| events.subscribe(wants)
+                }));
+                tokio::task::yield_now().await;
+                events.publish(&sent("%xt%zm%cmd%1%goto%player2%"));
+                tokio::task::yield_now().await;
+
+                let jumping = tokio::task::spawn_local({
+                    let loader = loader.clone();
+                    async move { jump(&loader, "r2", Some("Spawn"), false).await }
+                });
+                tokio::time::sleep(POLL * 2 + POLL / 2).await;
+                assert_eq!(loader.count("world.isCellReady"), 3);
+                assert!(loader.moves().moving());
+                jumping.abort();
+                landing.abort();
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]
