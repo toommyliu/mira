@@ -429,6 +429,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn each_readiness_check_is_one_game_call() {
+        let loader = game(Rc::new(Cell::new(LOADING_AVATAR)));
+        assert_eq!(auth::in_game(&loader), Ok(true));
+        assert_eq!(loader.total_calls(), 1);
+        assert_eq!(ready(&loader), Ok(false));
+        assert_eq!(loader.total_calls(), 2);
+
+        let before = loader.total_calls();
+        assert_eq!(wait_until_ready(&loader).await, Ok(false));
+        assert_eq!(loader.total_calls() - before, 101);
+
+        let before = loader.total_calls();
+        let arrived = arrive(&loader, Duration::from_secs(1), |_| Ok(None)).await;
+        assert_eq!(arrived, Ok(false));
+        assert_eq!(loader.total_calls() - before, 11);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn waiting_until_ready_gives_up_at_once_while_logged_out() {
         let loader = game(Rc::new(Cell::new(LOGGED_OUT)));
         let start = Instant::now();
