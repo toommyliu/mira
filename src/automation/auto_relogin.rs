@@ -45,14 +45,17 @@ impl Settings {
     pub(crate) const DELAY_SECONDS: (u32, u32) = (0, 300);
     pub(crate) const RETRIES: (u32, u32) = (0, 10);
     pub(crate) const BACKOFF_SECONDS: (u32, u32) = (1, 600);
-    pub(crate) const BACKOFF_CAP_SECONDS: (u32, u32) = Self::BACKOFF_SECONDS;
 
-    pub(crate) fn normalized(self) -> Self {
-        let backoff_seconds = self
+    pub(crate) fn backoff_caps(&self) -> (u32, u32) {
+        (self.backoff_seconds, Self::BACKOFF_SECONDS.1)
+    }
+
+    pub(crate) fn normalized(mut self) -> Self {
+        self.backoff_seconds = self
             .backoff_seconds
             .clamp(Self::BACKOFF_SECONDS.0, Self::BACKOFF_SECONDS.1);
+        let (least_cap, most_cap) = self.backoff_caps();
         Self {
-            enabled: self.enabled,
             server: self
                 .server
                 .map(|server| server.trim().to_owned())
@@ -61,10 +64,8 @@ impl Settings {
                 .delay_seconds
                 .clamp(Self::DELAY_SECONDS.0, Self::DELAY_SECONDS.1),
             retries: self.retries.clamp(Self::RETRIES.0, Self::RETRIES.1),
-            backoff_seconds,
-            backoff_cap_seconds: self
-                .backoff_cap_seconds
-                .clamp(backoff_seconds, Self::BACKOFF_CAP_SECONDS.1),
+            backoff_cap_seconds: self.backoff_cap_seconds.clamp(least_cap, most_cap),
+            ..self
         }
     }
 }

@@ -283,6 +283,10 @@ impl Input {
         cx.notify();
     }
 
+    pub fn set_numeric(&mut self, numeric: Numeric) {
+        self.numeric = Some(numeric);
+    }
+
     pub fn set_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
         self.invalid = invalid;
         cx.notify();
