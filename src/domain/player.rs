@@ -392,6 +392,7 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
     let moves = loader.moves();
     let mut seen = moves.departed();
     let mut flying = None;
+    let mut behind = None;
     loop {
         let next = match &flying {
             Some(departure) => tokio::select! {
@@ -403,13 +404,28 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
         };
         flying = match next {
             Next::Departed(departure) => {
+                behind = match (&departure, flying.take()) {
+                    (world::Departure::Map, Some(cell @ world::Departure::Cell { .. })) => {
+                        Some((seen, cell))
+                    }
+                    (world::Departure::Map, _) => behind,
+                    (world::Departure::Cell { .. }, _) => None,
+                };
                 seen += 1;
                 Some(departure)
             }
-            Next::Ended => None,
+            Next::Refused => behind
+                .take()
+                .filter(|(sent, _)| moves.pending(*sent))
+                .map(|(_, cell)| cell),
+            Next::Ended => {
+                behind = None;
+                None
+            }
             Next::Lagged => {
                 events.clear();
                 seen = moves.departed();
+                behind = None;
                 None
             }
         };
@@ -439,6 +455,7 @@ fn departs(moves: &bridge::Moves, event: &Event) -> bool {
 
 enum Next {
     Departed(world::Departure),
+    Refused,
     Ended,
     Lagged,
 }
@@ -460,7 +477,7 @@ async fn next_move(events: &Subscription, flying: Option<&world::Departure>) -> 
             (None, None) => continue,
         };
         if matches!(flying, Some(world::Departure::Map)) && answered(&message).is_some() {
-            return Next::Ended;
+            return Next::Refused;
         }
     }
 }
@@ -1737,6 +1754,82 @@ mod tests {
                 assert!(jump(&loader, "r2", Some("Spawn"), false).await.unwrap());
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 assert!(loader.moves().moving());
+                landing.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_transfer_leaves_the_cell_move_sent_before_it_held() {
+        for guarded in [true, false] {
+            tokio::task::LocalSet::new()
+                .run_until(async {
+                    let Watched {
+                        loader,
+                        events,
+                        in_r2,
+                        ..
+                    } = watched().await;
+                    let moving = guarded.then(|| loader.moves().begin());
+                    events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                    tokio::task::yield_now().await;
+                    events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
+                    tokio::task::yield_now().await;
+                    events.publish(&Event::ExtensionResponse {
+                        packet:
+                            r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#
+                                .into(),
+                    });
+                    tokio::task::yield_now().await;
+                    drop(moving);
+                    tokio::time::sleep(POLL / 2).await;
+                    assert!(loader.moves().moving(), "guarded: {guarded}");
+                    in_r2.set(true);
+                    tokio::time::sleep(POLL).await;
+                    assert!(!loader.moves().moving(), "guarded: {guarded}");
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_transfer_adds_no_poll_for_a_jump_of_miras_own_that_landed() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let events = Rc::new(Events::default());
+                let sends = events.clone();
+                let loader = Rc::new(FakeLoader::new(move |callback, _| {
+                    Ok(match callback {
+                        "player.getReadiness" => Value::Number(3.0),
+                        "world.getCells" => Value::List(vec!["r2".into()]),
+                        "player.jump" => {
+                            sends.publish(&sent("%xt%zm%moveToCell%1%r2%Spawn%"));
+                            Value::Undefined
+                        }
+                        "world.isCellReady" => Value::Bool(true),
+                        other => panic!("unexpected call {other}"),
+                    })
+                }));
+                let landing = tokio::task::spawn_local(land_moves(loader.clone(), {
+                    let events = events.clone();
+                    move |wants| events.subscribe(wants)
+                }));
+                tokio::task::yield_now().await;
+
+                let joining = loader.moves().begin();
+                assert!(jump(&loader, "r2", Some("Spawn"), false).await.unwrap());
+                tokio::task::yield_now().await;
+                events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
+                tokio::task::yield_now().await;
+                events.publish(&Event::ExtensionResponse {
+                    packet: r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#
+                        .into(),
+                });
+                tokio::task::yield_now().await;
+                drop(joining);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!loader.moves().moving());
+                assert_eq!(loader.count("world.isCellReady"), 1);
                 landing.abort();
             })
             .await;
