@@ -88,6 +88,8 @@ struct ResponseData {
     command: Option<String>,
     text: String,
     decoded: OnceCell<Option<Rc<dyn Any>>>,
+    username: OnceCell<Option<String>>,
+    user_id: OnceCell<Option<i32>>,
 }
 
 impl PartialEq for Response {
@@ -105,7 +107,17 @@ impl Response {
             command,
             text,
             decoded: OnceCell::new(),
+            username: OnceCell::new(),
+            user_id: OnceCell::new(),
         }))
+    }
+
+    pub(crate) fn username(&self, read: impl FnOnce() -> Option<String>) -> Option<&str> {
+        self.0.username.get_or_init(read).as_deref()
+    }
+
+    pub(crate) fn user_id(&self, read: impl FnOnce() -> Option<i32>) -> Option<i32> {
+        *self.0.user_id.get_or_init(read)
     }
 
     pub(crate) fn text(&self) -> &str {
