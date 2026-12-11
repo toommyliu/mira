@@ -11,7 +11,7 @@ use super::{
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
-    packets::{disconnected, raw, wire},
+    packets::{disconnected, wire},
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -201,19 +201,14 @@ pub(crate) fn departure(event: &Event) -> Option<Departure> {
     let Event::SmartFoxDebug { line } = event else {
         return None;
     };
-    let (cmd, _) = line
+    let (command, rest) = line
         .strip_prefix("[Sending - STR]: %xt%zm%")?
         .split_once('%')?;
-    if !matches!(cmd, "moveToCell" | "cmd" | "house") {
+    if !matches!(command, "moveToCell" | "cmd" | "house") {
         return None;
     }
-    let mut fields = raw(event)?.text.split('%').skip(3);
-    match (
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-    ) {
+    let mut fields = rest.trim_end().split('%');
+    match (command, fields.next()?, fields.next()?, fields.next()?) {
         ("moveToCell", _room, cell, pad) => Some(Departure::Cell {
             cell: cell.to_owned(),
             pad: pad.to_owned(),
