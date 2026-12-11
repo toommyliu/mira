@@ -335,4 +335,151 @@ mod tests {
             })
             .await;
     }
+
+    #[derive(Clone, Copy)]
+    struct Facts {
+        logged_in: bool,
+        world_loaded: bool,
+        avatar_loaded: bool,
+    }
+
+    const LOGGED_OUT: Facts = Facts {
+        logged_in: false,
+        world_loaded: true,
+        avatar_loaded: true,
+    };
+    const LOADING_AVATAR: Facts = Facts {
+        logged_in: true,
+        world_loaded: true,
+        avatar_loaded: false,
+    };
+    const READY: Facts = Facts {
+        logged_in: true,
+        world_loaded: true,
+        avatar_loaded: true,
+    };
+
+    fn game(facts: Rc<Cell<Facts>>) -> FakeLoader {
+        FakeLoader::new(move |callback, _| {
+            let facts = facts.get();
+            Ok(Value::Bool(match callback {
+                "auth.isLoggedIn" => facts.logged_in,
+                "world.isLoaded" => facts.world_loaded,
+                "player.isLoaded" => facts.world_loaded && facts.avatar_loaded,
+                other => panic!("unexpected call {other}"),
+            }))
+        })
+    }
+
+    fn change_at(facts: &Rc<Cell<Facts>>, at: Duration, to: Facts) -> impl Future<Output = ()> {
+        let facts = facts.clone();
+        async move {
+            sleep(at).await;
+            facts.set(to);
+        }
+    }
+
+    #[test]
+    fn in_game_needs_a_login_and_a_world_and_ready_also_needs_the_avatar() {
+        for logged_in in [false, true] {
+            for world_loaded in [false, true] {
+                for avatar_loaded in [false, true] {
+                    let loader = game(Rc::new(Cell::new(Facts {
+                        logged_in,
+                        world_loaded,
+                        avatar_loaded,
+                    })));
+                    assert_eq!(
+                        auth::in_game(&loader),
+                        Ok(logged_in && world_loaded),
+                        "{logged_in} {world_loaded} {avatar_loaded}"
+                    );
+                    assert_eq!(
+                        ready(&loader),
+                        Ok(logged_in && world_loaded && avatar_loaded),
+                        "{logged_in} {world_loaded} {avatar_loaded}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_until_ready_gives_up_at_once_while_logged_out() {
+        let loader = game(Rc::new(Cell::new(LOGGED_OUT)));
+        let start = Instant::now();
+        assert_eq!(wait_until_ready(&loader).await, Ok(false));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_until_ready_ends_when_the_avatar_loads() {
+        let facts = Rc::new(Cell::new(LOADING_AVATAR));
+        let loader = game(facts.clone());
+        let start = Instant::now();
+        let (ready, ()) = tokio::join!(
+            wait_until_ready(&loader),
+            change_at(&facts, Duration::from_millis(2_950), READY)
+        );
+        assert_eq!(ready, Ok(true));
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_until_ready_gives_up_after_ten_seconds_even_when_logged_out_meanwhile() {
+        let facts = Rc::new(Cell::new(LOADING_AVATAR));
+        let loader = game(facts.clone());
+        let start = Instant::now();
+        let (ready, ()) = tokio::join!(
+            wait_until_ready(&loader),
+            change_at(&facts, Duration::from_secs(1), LOGGED_OUT)
+        );
+        assert_eq!(ready, Ok(false));
+        assert_eq!(start.elapsed(), READY_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arriving_ends_when_logged_out_without_running_the_check() {
+        let facts = Rc::new(Cell::new(LOGGED_OUT));
+        let loader = game(facts.clone());
+        let checks = Cell::new(0);
+        let check = || {
+            checks.set(checks.get() + 1);
+            Ok(None)
+        };
+        assert_eq!(
+            arrive(&loader, Duration::from_secs(5), check).await,
+            Ok(false)
+        );
+        assert_eq!(checks.get(), 0);
+
+        facts.set(READY);
+        let start = Instant::now();
+        let (arrived, ()) = tokio::join!(
+            arrive(&loader, Duration::from_secs(5), check),
+            change_at(&facts, Duration::from_millis(950), LOGGED_OUT)
+        );
+        assert_eq!(arrived, Ok(false));
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+        assert_eq!(checks.get(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arriving_answers_with_the_check_or_false_once_time_runs_out() {
+        let loader = game(Rc::new(Cell::new(READY)));
+        assert_eq!(
+            arrive(&loader, Duration::from_secs(5), || Ok(Some(true))).await,
+            Ok(true)
+        );
+        assert_eq!(
+            arrive(&loader, Duration::from_secs(5), || Ok(Some(false))).await,
+            Ok(false)
+        );
+        let start = Instant::now();
+        assert_eq!(
+            arrive(&loader, Duration::from_secs(5), || Ok(None)).await,
+            Ok(false)
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
 }
