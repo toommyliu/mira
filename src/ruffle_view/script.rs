@@ -515,6 +515,9 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        if let Some(error) = self.session.failure() {
+            self.player_failed(error.to_owned(), cx);
+        }
         if let Some(dialogs) = &self.script.dialogs {
             dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
@@ -962,6 +965,56 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
         });
         settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_beats_a_script_reply_dropped_during_teardown(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        let hunt = folder.join("hunt.ts");
+        let farm = folder.join("farm.ts");
+        std::fs::write(
+            &hunt,
+            r#"import { Player } from "mira";
+export default function* () { yield* Player.getMap(); }"#,
+        )
+        .unwrap();
+        std::fs::write(&farm, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.queue_script(hunt, Values::new(), false, cx);
+            tab.queue_script(farm, Values::new(), false, cx);
+        });
+        let call = loop {
+            if let Msg::Script(call @ scripting::ToPlayer::Call(_)) =
+                player.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                break call;
+            }
+        };
+        tab.read_with(cx, |tab, _| {
+            tab.session
+                .fail_with_pending_call(call, anyhow::anyhow!("Renderer failed"))
+        });
+        settle(&tab, cx, |tab, _| {
+            tab.script.jobs.run().is_none() || tab.script.status().waiting == 0
+        });
+        tab.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx)
+        });
+        tab.read_with(cx, |tab, cx| {
+            assert_eq!(tab.script.status().waiting, 1);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Stopped))
+            );
+            let log = tab.script_log.read(cx).page(None);
+            let stop = log.lines.last().unwrap();
+            assert_eq!(stop.text, "hunt.ts stopped because the player failed");
+            assert_eq!(stop.detail.as_deref(), Some("Renderer failed"));
+            assert_eq!(log.lines.len(), 2);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

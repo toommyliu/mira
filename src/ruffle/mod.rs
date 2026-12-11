@@ -11,7 +11,7 @@ use std::{
     num::NonZeroU32,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -135,8 +135,34 @@ impl Inbox {
 
 pub(crate) struct Shutdown;
 
+pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
+
+// Dropping an unanswered call can finish a script on another thread before
+// the UI receives the player exit. Publish the reason before freeing calls.
+struct PlayerCalls<'a> {
+    failure: &'a OnceLock<String>,
+    scripts: Calls,
+}
+
+impl PlayerCalls<'_> {
+    fn finish(self, result: &anyhow::Result<Shutdown>) {
+        if let Err(error) = result {
+            self.failure.get_or_init(|| error.to_string());
+        }
+    }
+}
+
+impl Drop for PlayerCalls<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.failure.get_or_init(|| UNEXPECTED_EXIT.into());
+        }
+    }
+}
+
 pub(crate) struct Runtime {
     inbox: Inbox,
+    failure: Arc<OnceLock<String>>,
     thread: Option<thread::JoinHandle<()>>,
     viewport: Option<Viewport>,
 }
@@ -164,6 +190,8 @@ impl Runtime {
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
+        let failure = Arc::new(OnceLock::new());
+        let failed = failure.clone();
         let thread = thread::Builder::new()
             .name("mira-player".into())
             .spawn(move || {
@@ -173,7 +201,8 @@ impl Runtime {
                     preferences,
                     storage,
                     device,
-                    rx,
+                    &rx,
+                    &failed,
                     outbox,
                     outputs,
                     captured,
@@ -185,15 +214,21 @@ impl Runtime {
                     roster,
                 );
                 if let Err(error) = &result {
+                    failed.get_or_init(|| error.to_string());
                     tracing::error!(%error, "player failed");
                 }
                 let _ = exited.send(result);
             })?;
         Ok(Self {
             inbox,
+            failure,
             thread: Some(thread),
             viewport: None,
         })
+    }
+
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failure.get().map(String::as_str)
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
@@ -247,6 +282,20 @@ impl Runtime {
 
 #[cfg(test)]
 impl Runtime {
+    pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
+        let mut calls = PlayerCalls {
+            failure: &self.failure,
+            scripts: Calls::new(Arc::new(|task| {
+                task.run();
+            })),
+        };
+        calls.scripts.handle(message, |call, _| async move {
+            let _call = call;
+            std::future::pending::<()>().await;
+        });
+        calls.finish(&Err(error));
+    }
+
     pub(crate) fn detached() -> Self {
         let (runtime, received) = Self::observed();
         std::mem::forget(received);
@@ -256,6 +305,7 @@ impl Runtime {
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
         let (messages, received) = mpsc::channel();
         let runtime = Self {
+            failure: Arc::default(),
             inbox: Inbox {
                 messages,
                 shown_at: Arc::default(),
@@ -281,7 +331,8 @@ fn run(
     preferences: crate::settings::Player,
     storage: PathBuf,
     device: reqwest::header::HeaderValue,
-    rx: mpsc::Receiver<Msg>,
+    rx: &mpsc::Receiver<Msg>,
+    failure: &OnceLock<String>,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
     captured: packet_capture::Outbox,
@@ -596,7 +647,10 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
-    let mut scripts = Calls::new(Arc::new(schedule(&inbox)));
+    let mut calls = PlayerCalls {
+        failure,
+        scripts: Calls::new(Arc::new(schedule(&inbox))),
+    };
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
@@ -630,7 +684,7 @@ fn run(
                 Some(Msg::Poll(task)) => {
                     task.run();
                 }
-                Some(Msg::Script(message)) => scripts.handle(message, |call, state| {
+                Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
                     scripting::answer(
                         scripts_bridge.clone(),
                         logins.clone(),
@@ -762,7 +816,10 @@ fn run(
         let now = Instant::now();
         let minimal = automation.minimal_rendering();
         if minimal != pacing.minimal {
-            let next = renderer(&surface, minimal, applied_viewport)?;
+            let next = match renderer(&surface, minimal, applied_viewport) {
+                Ok(next) => next,
+                Err(error) => break Err(error),
+            };
             drop(player.lock().unwrap().replace_renderer(next));
             pacing.minimal = minimal;
             if !minimal {
@@ -835,7 +892,7 @@ fn run(
             wait = wait.min(Duration::from_millis(8));
         }
     };
-    drop(scripts);
+    calls.finish(&result);
     tasks.borrow_mut().clear();
     while let Ok(message) = rx.try_recv() {
         if let Msg::Poll(task) = message {
@@ -952,15 +1009,7 @@ mod tests {
 
     #[test]
     fn unchanged_layout_sends_no_resize() {
-        let (messages, received) = mpsc::channel();
-        let mut runtime = Runtime {
-            inbox: Inbox {
-                messages,
-                shown_at: Arc::default(),
-            },
-            thread: None,
-            viewport: None,
-        };
+        let (mut runtime, received) = Runtime::observed();
         let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
         let scaled = Viewport::new(250.0, 150.0, 2.0).unwrap();
         let resized = Viewport::new(300.0, 150.0, 2.0).unwrap();
@@ -979,15 +1028,7 @@ mod tests {
 
     #[test]
     fn prepare_frame_always_requests_a_frame_even_when_viewport_is_unchanged() {
-        let (messages, received) = mpsc::channel();
-        let mut runtime = Runtime {
-            inbox: Inbox {
-                messages,
-                shown_at: Arc::default(),
-            },
-            thread: None,
-            viewport: None,
-        };
+        let (mut runtime, received) = Runtime::observed();
         let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
         runtime.resize(viewport);
         let _first = runtime.prepare_frame(viewport);

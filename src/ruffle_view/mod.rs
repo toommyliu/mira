@@ -584,7 +584,7 @@ impl RuffleView {
             let error = match exit {
                 Ok(Ok(_)) => return,
                 Ok(Err(error)) => error.to_string(),
-                Err(_) => "The player exited unexpectedly.".into(),
+                Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
             };
             let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
         })
