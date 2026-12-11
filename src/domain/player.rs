@@ -211,6 +211,7 @@ pub(crate) async fn join(
     let deadline = Instant::now() + JOIN_TIMEOUT;
     let moves = Packets::<MoveToAreaPacket>::subscribe(subscribe);
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
+    #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::join_map(loader, map, Some(cell), Some(pad))?;
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
@@ -303,6 +304,7 @@ pub(crate) async fn go_to(
     let moves = Packets::<MoveToAreaPacket>::subscribe(subscribe);
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
     let notices = Packets::<ServerLine>::subscribe(subscribe);
+    #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::go_to_player(loader, username)?;
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
@@ -508,6 +510,7 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
 }
 
 async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, CallError> {
+    #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::jump(loader, cell, Some(pad))?;
     let arrived = arrive(loader, JUMP_TIMEOUT, |_| {
         Ok(bridge::world::is_cell_ready(loader, cell, Some(pad))?.then_some(true))

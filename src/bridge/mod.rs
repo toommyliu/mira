@@ -423,6 +423,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "checks the generated arguments")]
     fn omitted_arguments_send_the_loader_defaults() {
         let loader = replying(Value::Bool(true));
         player::join_map(&loader, "battleon", None, None).unwrap();
