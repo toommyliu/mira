@@ -10,6 +10,8 @@ pub(crate) struct SetupId(u64);
 
 impl SetupId {
     const FIRST: Self = Self(1);
+    // A reader that holds numbers as doubles keeps whole numbers exact only up to here.
+    const LAST: Self = Self((1 << 53) - 1);
 
     fn next(self) -> Self {
         Self(self.0 + 1)
@@ -63,16 +65,18 @@ impl Default for Setups {
 
 impl Setups {
     pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> Self {
+        let ids = SetupId::FIRST..=SetupId::LAST;
+        let counters = SetupId::FIRST..=SetupId::LAST.next();
         let mut seen = HashSet::new();
         let ids: Vec<Option<SetupId>> = saved
             .iter()
-            .map(|setup| setup.id.filter(|id| seen.insert(*id)))
+            .map(|setup| setup.id.filter(|id| ids.contains(id) && seen.insert(*id)))
             .collect();
         let mut next = ids
             .iter()
             .flatten()
             .map(|id| id.next())
-            .chain(next)
+            .chain(next.filter(|next| counters.contains(next)))
             .max()
             .unwrap_or(SetupId::FIRST);
         let list = saved
@@ -359,6 +363,30 @@ mod tests {
         let setups = Setups::identified(saved(file), Some(SetupId(20)));
         assert_eq!(ids(&setups), [7, 20, 21, 3]);
         assert_eq!(setups.next, SetupId(22));
+    }
+
+    #[test]
+    fn an_id_or_counter_past_the_last_id_is_replaced_and_no_setup_is_lost() {
+        let top = u64::MAX;
+        let file = serde_json::json!([
+            { "id": top, "name": "Dailies", "members": [] },
+            { "id": 0, "name": "Bosses", "members": [] },
+            { "id": top, "name": "Farm", "members": [] },
+            { "id": 5, "name": "Hunt", "members": [] },
+        ]);
+        for counter in [None, Some(0), Some(4), Some(top)] {
+            let setups = Setups::identified(saved(file.clone()), counter.map(SetupId));
+            assert_eq!(ids(&setups), [6, 7, 8, 5], "{counter:?}");
+            assert_eq!(setups.next, SetupId(9), "{counter:?}");
+        }
+        let empty = Setups::identified(Vec::new(), Some(SetupId(0)));
+        assert_eq!(empty.next, SetupId::FIRST);
+
+        let last = SetupId::LAST.0;
+        let file = serde_json::json!([{ "id": last, "name": "Dailies", "members": [] }]);
+        let mut setups = Setups::identified(saved(file), Some(SetupId(last + 1)));
+        assert_eq!(ids(&setups), [last]);
+        assert_eq!(setups.create(None, Vec::new()), SetupId(last + 1));
     }
 
     #[test]

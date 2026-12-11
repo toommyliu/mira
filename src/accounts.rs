@@ -643,6 +643,32 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_largest_number_as_an_id_loads_and_its_setups_stay_apart() {
+        let path = temporary_path();
+        fs::write(
+            &path,
+            serde_json::json!({
+                "accounts": [],
+                "setups": [{ "id": u64::MAX, "name": "Dailies", "members": [] }],
+                "nextSetupId": u64::MAX,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut accounts = Accounts::open(path.clone()).unwrap();
+        let created = accounts.create_setup(None, Vec::new()).unwrap();
+        let ids: Vec<_> = accounts.setups().iter().map(Setup::id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[1], created);
+        assert_eq!(
+            Accounts::open(path.clone()).unwrap().setups(),
+            accounts.setups()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_file_that_cant_be_read_is_reported_and_left_alone() {
         let path = temporary_path();
         fs::write(&path, "{ not json").unwrap();
