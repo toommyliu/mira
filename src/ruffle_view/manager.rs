@@ -141,19 +141,14 @@ struct Unloaded {
 }
 
 fn load(path: PathBuf) -> Result<Accounts, Unloaded> {
-    let opened = Accounts::open(path.clone()).and_then(|mut accounts| {
-        accounts.save_setup_ids().map_err(|error| {
-            format!(
-                "couldn't save the setups' ids in {}: {error}",
-                path.display()
-            )
-        })?;
-        Ok(accounts)
-    });
-    opened.map_err(|error| Unloaded {
+    let mut accounts = Accounts::open(path.clone()).map_err(|error| Unloaded {
         path,
         error: error.into(),
-    })
+    })?;
+    if let Err(error) = accounts.save_setup_ids() {
+        tracing::warn!(%error, "couldn't save the setups' ids yet");
+    }
+    Ok(accounts)
 }
 
 #[cfg(test)]

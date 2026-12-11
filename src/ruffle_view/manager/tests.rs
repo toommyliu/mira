@@ -2514,31 +2514,61 @@ fn a_schedule_stays_with_its_setup_when_an_earlier_setup_leaves_the_file(
 }
 
 #[gpui::test]
-fn accounts_whose_setup_ids_cannot_be_saved_do_not_load(cx: &mut gpui::TestAppContext) {
+fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_schedule(
+    cx: &mut gpui::TestAppContext,
+) {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("mira-manager-unpinned-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir);
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    let path = write_accounts(&locked);
     let before = std::fs::read(&path).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
-        init_schedules(&dir, fixed_now, cx);
+        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::schedules::init(dir.join("schedules.json"), path.clone(), fixed_now, cx);
+        client::init(
+            dir.clone(),
+            path.clone(),
+            HeaderValue::from_static("test"),
+            crate::army::Armies::new(dir.join("armies")),
+            cx,
+        );
     });
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
     let (manager, cx) = cx
         .add_window_view(|_, cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx));
-    assert!(manager.read_with(cx, |manager, _| manager.accounts.is_err()));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let farm = manager.update(cx, |manager, cx| {
+        let farm = manager.id_of("Warlord farm");
+        manager.start_setup(farm, Start::Fresh, None, None, cx);
+        farm
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| client::holding(&id("alt2"), cx).is_some()));
 
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    manager.update(cx, |manager, cx| manager.reload_accounts(cx));
-    assert_eq!(
-        manager.read_with(cx, |manager, _| manager.account_list().len()),
-        ROSTER.len()
+    let save_schedule = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| manager.edit_schedule(farm, cx));
+        schedule_form(&manager, cx, |form, cx| set_text(&form.time, "18:30", cx));
+        manager.update(cx, |manager, cx| manager.save_schedule(cx));
+        cx.read(|cx| crate::schedules::planned(farm, cx).is_some())
+    };
+    assert!(!save_schedule(cx));
+    let refused = notice(&manager, cx).unwrap();
+    assert!(
+        refused.starts_with("couldn't save the schedule: couldn't save the setups' ids: "),
+        "{refused}"
     );
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(saved["setups"][0]["id"].is_u64());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!dir.join("schedules.json").exists());
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(save_schedule(cx));
+    assert_eq!(notice(&manager, cx), None);
+    assert_eq!(
+        Accounts::open(path).unwrap().setup(farm).unwrap().name,
+        "Warlord farm"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
