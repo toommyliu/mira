@@ -301,6 +301,13 @@ fn busy(account: &AccountId, action: &str, cx: &App) -> Option<String> {
         .any(|client| client.waiting(account).is_some())
     {
         Some(format!("Stop this account's launch before {action}."))
+    } else if let Some(store) = cx.try_global::<characters::Store>()
+        && let Ok(folder) = store.folder(account)
+        && crate::worker::uses_folder(&folder, cx)
+    {
+        Some(format!(
+            "Wait for this account's game settings to finish saving before {action}."
+        ))
     } else {
         None
     }

@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io,
+    path::{Path, PathBuf},
     thread::{self, JoinHandle, ThreadId},
 };
 
@@ -32,14 +33,20 @@ impl Worker {
         let _ = self.thread.join();
     }
 
-    pub(crate) fn track<T: 'static>(self, keep_alive: T, cx: &mut App) {
+    pub(crate) fn track<T: 'static>(self, keep_alive: T, storage: Option<PathBuf>, cx: &mut App) {
         let id = self.thread.thread().id();
         let joined = cx
             .background_spawn(self.join())
             .map(move |_| drop(keep_alive))
             .boxed_local()
             .shared();
-        cx.default_global::<Workers>().0.insert(id, joined.clone());
+        cx.default_global::<Workers>().0.insert(
+            id,
+            Pending {
+                joined: joined.clone(),
+                storage,
+            },
+        );
         cx.spawn(async move |cx| {
             joined.await;
             cx.update(|cx| {
@@ -50,10 +57,26 @@ impl Worker {
     }
 }
 
+struct Pending {
+    joined: Shared<LocalBoxFuture<'static, ()>>,
+    storage: Option<PathBuf>,
+}
+
 #[derive(Default)]
-struct Workers(HashMap<ThreadId, Shared<LocalBoxFuture<'static, ()>>>);
+struct Workers(HashMap<ThreadId, Pending>);
 
 impl Global for Workers {}
+
+pub(crate) fn uses_folder(folder: &Path, cx: &App) -> bool {
+    cx.try_global::<Workers>().is_some_and(|workers| {
+        workers.0.values().any(|worker| {
+            worker
+                .storage
+                .as_ref()
+                .is_some_and(|path| path.starts_with(folder))
+        })
+    })
+}
 
 pub(crate) fn on_quit(cx: &mut App, after: impl FnOnce() + 'static) {
     // GPUI clears windows before polling quit futures and allows only 200 ms
@@ -64,7 +87,8 @@ pub(crate) fn on_quit(cx: &mut App, after: impl FnOnce() + 'static) {
         let workers = std::mem::take(&mut cx.default_global::<Workers>().0);
         let after = after.take();
         async move {
-            executor.block_on(futures::future::join_all(workers.into_values()));
+            let joins = workers.into_values().map(|worker| worker.joined);
+            executor.block_on(futures::future::join_all(joins));
             if let Some(after) = after {
                 after();
             }

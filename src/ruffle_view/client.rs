@@ -3314,7 +3314,7 @@ mod tests {
         let resource = Rc::downgrade(&retained);
         app.update(|cx| {
             crate::worker::on_quit(cx, move || assert_eq!(exit.try_recv(), Ok(Ok(()))));
-            worker.track(retained, cx);
+            worker.track(retained, None, cx);
         });
         let tab = opened_by_hand(&client, cx);
         tab.update(cx, |tab, _| tab.session = session);

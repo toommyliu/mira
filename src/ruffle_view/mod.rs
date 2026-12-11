@@ -208,7 +208,7 @@ impl RuffleView {
         let (session, worker) = Runtime::spawn(
             native.surface(),
             preferences,
-            storage,
+            storage.clone(),
             device,
             failed,
             outputs_tx,
@@ -221,7 +221,7 @@ impl RuffleView {
             seat.viewer(),
             span.clone(),
         )?;
-        worker.track(native.player_views(), cx);
+        worker.track(native.player_views(), Some(storage), cx);
         let inbox = session.inbox();
         native.connect_frames(move |shown_at| inbox.request_frame(shown_at));
         let inbox = session.inbox();
@@ -643,6 +643,7 @@ impl RuffleView {
             return;
         }
         self.outputs = None;
+        self.settings_account = None;
         self.script = script::Script::default();
         self.session.stop();
         self.seat.publish(None);

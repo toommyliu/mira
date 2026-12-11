@@ -434,7 +434,7 @@ impl RuffleView {
         });
         match started {
             Ok((run, skua_inputs, worker)) => {
-                worker.track((), cx);
+                worker.track((), None, cx);
                 let dialogs = self.script_dialogs(cx);
                 dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
                 let inputs = match skua_inputs {
