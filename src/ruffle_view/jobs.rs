@@ -18,30 +18,40 @@ struct Job {
     id: EntryId,
     script: PathBuf,
     inputs: Inputs,
-    listed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Inputs {
+    Listed(Option<Values>),
     Saved,
-    Missing,
     Given(Supplied),
 }
 
 impl Job {
-    fn new(script: PathBuf, inputs: Inputs, listed: bool) -> Self {
+    fn new(script: PathBuf, inputs: Inputs) -> Self {
         Self {
             id: EntryId::next(),
             script,
             inputs,
-            listed,
+        }
+    }
+
+    fn listed(&self) -> bool {
+        matches!(self.inputs, Inputs::Listed(_))
+    }
+
+    fn supplied(&self) -> Option<Supplied> {
+        match &self.inputs {
+            Inputs::Listed(values) => values.clone().map(Supplied::Values),
+            Inputs::Saved => None,
+            Inputs::Given(inputs) => Some(inputs.clone()),
         }
     }
 
     fn row(&self, state: State) -> Entry {
         let values = match &self.inputs {
-            Inputs::Given(Supplied::Values(values)) => Some(values.clone()),
-            Inputs::Saved | Inputs::Missing | Inputs::Given(Supplied::StoreUnreadable) => None,
+            Inputs::Listed(values) => values.clone(),
+            Inputs::Saved | Inputs::Given(_) => None,
         };
         Entry {
             id: self.id,
@@ -81,7 +91,7 @@ impl Queue {
     }
 
     fn insert(&mut self, at: usize, script: PathBuf, values: Values) -> EntryId {
-        let job = Job::new(script, Inputs::Given(Supplied::Values(values)), true);
+        let job = Job::new(script, Inputs::Listed(Some(values)));
         let id = job.id;
         self.waiting.insert(at, job);
         id
@@ -97,9 +107,7 @@ impl Queue {
 
     pub(super) fn set_values(&mut self, id: EntryId, values: Option<Values>) {
         if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id) {
-            job.inputs = values.map_or(Inputs::Missing, |values| {
-                Inputs::Given(Supplied::Values(values))
-            });
+            job.inputs = Inputs::Listed(values);
         }
     }
 
@@ -131,7 +139,7 @@ impl Queue {
                 self.playing = false;
                 None
             }
-            Some(job) if job.inputs == Inputs::Missing => None,
+            Some(job) if job.inputs == Inputs::Listed(None) => None,
             Some(_) => Some(self.waiting.remove(0)),
         }
     }
@@ -457,15 +465,16 @@ impl<R> Jobs<R> {
         let who = self.online_as(tab);
         match self.current.take() {
             Some(Current::Ended(Ending { job, .. })) if again => {
-                let job = Job::new(job.script, job.inputs, false);
+                let inputs = job.supplied().map_or(Inputs::Saved, Inputs::Given);
+                let job = Job::new(job.script, inputs);
                 self.start(job, who, None, tab, effects);
             }
             Some(Current::Ended(ending)) => {
-                let job = Job::new(ending.job.script.clone(), Inputs::Saved, false);
+                let job = Job::new(ending.job.script.clone(), Inputs::Saved);
                 self.check(job, who, Some(ending), tab, effects);
             }
             Some(Current::Loaded { script }) => {
-                let job = Job::new(script, Inputs::Saved, false);
+                let job = Job::new(script, Inputs::Saved);
                 self.check(job, who, None, tab, effects);
             }
             current => self.current = current,
@@ -504,7 +513,7 @@ impl<R> Jobs<R> {
                 self.start(job, character, None, tab, effects);
             }
             None | Some(Current::Loaded { .. } | Current::Ended(_)) => {
-                let job = Job::new(launch.entry, Inputs::Given(launch.inputs), false);
+                let job = Job::new(launch.entry, Inputs::Given(launch.inputs));
                 self.start(job, self.online_as(tab), None, tab, effects);
             }
             current => self.current = current,
@@ -523,14 +532,14 @@ impl<R> Jobs<R> {
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
-        let Inputs::Given(inputs) = &job.inputs else {
+        let Some(inputs) = job.supplied() else {
             return self.check(job, character, None, tab, effects);
         };
         let launch = Launch {
             entry: job.script.clone(),
-            inputs: inputs.clone(),
+            inputs,
         };
-        let place = job.listed.then(|| {
+        let place = job.listed().then(|| {
             let at = self.queue.ended.len() + 1;
             (at, at + self.queue.waiting.len())
         });
@@ -819,7 +828,7 @@ impl<R> Jobs<R> {
             script: job.script.clone(),
             outcome: outcome.clone(),
         });
-        if job.listed {
+        if job.listed() {
             let state = State::Ended {
                 outcome: outcome.clone(),
                 took: took.unwrap_or_default(),
@@ -1045,7 +1054,7 @@ impl<R> Jobs<R> {
                 | Current::Running { job, since, .. }
                 | Current::Stopping { job, since, .. }
                 | Current::Held { job, since, .. },
-            ) if job.listed => Some((job, *since)),
+            ) if job.listed() => Some((job, *since)),
             _ => None,
         }
     }
@@ -2814,13 +2823,13 @@ mod tests {
                 Some(Why::Replaced { by, start: true }) => !matches!(
                     after,
                     Some(Current::Starting { job, step: Step::Checking { .. }, .. })
-                        if job.script == *by && !job.listed
+                        if job.script == *by && !job.listed()
                 ),
                 Some(Why::Replaced { by, start: false }) => match after {
                     Some(Current::Loaded { script }) => script != by,
                     Some(current) => !current
                         .job()
-                        .is_some_and(|next| next.listed && next.id != job.id),
+                        .is_some_and(|next| next.listed() && next.id != job.id),
                     None => true,
                 },
                 Some(Why::Watchdog(_) | Why::ConnectionLost) if outcome == Outcome::Stopped => {
