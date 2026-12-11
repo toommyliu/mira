@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     collections::HashMap,
     io,
     path::{Path, PathBuf},
@@ -7,10 +8,10 @@ use std::{
 
 use futures::{
     FutureExt as _,
-    future::{LocalBoxFuture, Shared},
+    future::{Shared, join_all},
 };
-use gpui::{App, AppContext as _, Global};
-use tokio::sync::oneshot;
+use gpui::{App, AppContext as _, Global, Task};
+use tokio::sync::{oneshot, watch};
 
 #[must_use]
 pub(crate) struct Worker {
@@ -33,18 +34,20 @@ impl Worker {
         let _ = self.thread.join();
     }
 
-    pub(crate) fn track<T: 'static>(self, keep_alive: T, storage: Option<PathBuf>, cx: &mut App) {
+    pub(crate) fn track<T: 'static>(
+        self,
+        keep_alive: T,
+        storage: Option<(PathBuf, watch::Receiver<()>)>,
+        cx: &mut App,
+    ) {
         let id = self.thread.thread().id();
-        let joined = cx
-            .background_spawn(self.join())
-            .map(move |_| drop(keep_alive))
-            .boxed_local()
-            .shared();
+        let joined = cx.background_spawn(self.join()).shared();
         cx.default_global::<Workers>().0.insert(
             id,
             Pending {
                 joined: joined.clone(),
                 storage,
+                _keep_alive: Box::new(keep_alive),
             },
         );
         cx.spawn(async move |cx| {
@@ -58,8 +61,9 @@ impl Worker {
 }
 
 struct Pending {
-    joined: Shared<LocalBoxFuture<'static, ()>>,
-    storage: Option<PathBuf>,
+    joined: Shared<Task<()>>,
+    storage: Option<(PathBuf, watch::Receiver<()>)>,
+    _keep_alive: Box<dyn Any>,
 }
 
 #[derive(Default)]
@@ -73,9 +77,39 @@ pub(crate) fn uses_folder(folder: &Path, cx: &App) -> bool {
             worker
                 .storage
                 .as_ref()
-                .is_some_and(|path| path.starts_with(folder))
+                .is_some_and(|(path, _)| path.starts_with(folder))
         })
     })
+}
+
+pub(crate) struct PlayerStorage {
+    folder: PathBuf,
+    saves: Vec<Shared<Task<()>>>,
+}
+
+impl PlayerStorage {
+    pub(crate) fn new(folder: PathBuf, cx: &App) -> Self {
+        let mut saves = Vec::new();
+        if let Some(workers) = cx.try_global::<Workers>() {
+            for worker in workers.0.values() {
+                if let Some((path, running)) = &worker.storage
+                    && path == &folder
+                    && running.has_changed().is_err()
+                {
+                    saves.push(worker.joined.clone());
+                }
+            }
+        }
+        Self { folder, saves }
+    }
+
+    pub(crate) async fn open(self, mut running: watch::Receiver<()>) -> Option<PathBuf> {
+        tokio::select! {
+            biased;
+            _ = running.changed() => None,
+            _ = join_all(self.saves) => Some(self.folder),
+        }
+    }
 }
 
 pub(crate) fn on_quit(cx: &mut App, after: impl FnOnce() + 'static) {
@@ -87,8 +121,10 @@ pub(crate) fn on_quit(cx: &mut App, after: impl FnOnce() + 'static) {
         let workers = std::mem::take(&mut cx.default_global::<Workers>().0);
         let after = after.take();
         async move {
-            let joins = workers.into_values().map(|worker| worker.joined);
-            executor.block_on(futures::future::join_all(joins));
+            executor.block_on(join_all(
+                workers.values().map(|worker| worker.joined.clone()),
+            ));
+            drop(workers);
             if let Some(after) = after {
                 after();
             }

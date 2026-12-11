@@ -3895,7 +3895,11 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
             fs::write(folder.join("options.sol"), "saved").unwrap();
         })
         .unwrap()
-        .track(released, Some(storage), cx);
+        .track(
+            released,
+            Some((storage, tokio::sync::watch::channel(()).1)),
+            cx,
+        );
     });
     manager.update(cx, |manager, cx| {
         let account = accounts(manager, &["alt8"]).remove(0);

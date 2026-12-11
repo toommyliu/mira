@@ -134,7 +134,7 @@ impl Inbox {
 
 pub(crate) struct Runtime {
     inbox: Inbox,
-    stopped: bool,
+    running: Option<tokio::sync::watch::Sender<()>>,
     viewport: Option<Viewport>,
 }
 
@@ -142,7 +142,7 @@ impl Runtime {
     pub(crate) fn spawn(
         surface: Surface,
         preferences: crate::settings::Player,
-        storage: PathBuf,
+        storage: crate::worker::PlayerStorage,
         device: reqwest::header::HeaderValue,
         failures: async_channel::Sender<String>,
         outputs: async_channel::Sender<Output>,
@@ -161,8 +161,12 @@ impl Runtime {
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
+        let (running, active) = tokio::sync::watch::channel(());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = span.entered();
+            let Some(storage) = futures::executor::block_on(storage.open(active)) else {
+                return;
+            };
             if let Err(error) = run(
                 surface,
                 preferences,
@@ -186,7 +190,7 @@ impl Runtime {
         Ok((
             Self {
                 inbox,
-                stopped: false,
+                running: Some(running),
                 viewport: None,
             },
             worker,
@@ -194,14 +198,17 @@ impl Runtime {
     }
 
     pub(crate) fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
+        if self.running.take().is_some() {
             self.inbox.post(Msg::Stop);
         }
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.stopped
+        self.running.is_none()
+    }
+
+    pub(crate) fn until_stop(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.running.as_ref().map(|running| running.subscribe())
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
@@ -234,7 +241,7 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        if !self.stopped {
+        if !self.stopped() {
             self.inbox.post(Msg::Command(command));
         }
     }
@@ -270,7 +277,7 @@ impl Runtime {
                 messages,
                 shown_at: Arc::default(),
             },
-            stopped: false,
+            running: Some(tokio::sync::watch::channel(()).0),
             viewport: None,
         };
         (runtime, received)
@@ -968,7 +975,7 @@ mod tests {
                 messages,
                 shown_at: Arc::default(),
             },
-            stopped: false,
+            running: Some(tokio::sync::watch::channel(()).0),
             viewport: None,
         };
         let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
@@ -995,7 +1002,7 @@ mod tests {
                 messages,
                 shown_at: Arc::default(),
             },
-            stopped: false,
+            running: Some(tokio::sync::watch::channel(()).0),
             viewport: None,
         };
         let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();

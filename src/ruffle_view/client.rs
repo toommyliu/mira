@@ -3277,6 +3277,79 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn relaunch_waits_for_final_saves_but_can_share_storage_with_a_live_player(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle::{Msg, Runtime},
+            worker::{PlayerStorage, Worker},
+        };
+        use std::{fs, sync::mpsc};
+
+        cx.executor().allow_parking();
+        let (client, cx, folder) = launching("relaunch-saving", cx);
+        let shared = shared_objects::seed(&folder);
+        let separate = shared_objects::seed(&folder.join("characters/main"));
+        for storage in [shared, separate] {
+            fs::create_dir_all(&storage).unwrap();
+            let options = storage.join("options.sol");
+            fs::write(&options, "old").unwrap();
+            let (finish, pending) = mpsc::channel();
+            let tab = opened_by_hand(&client, cx);
+            tab.update(cx, |tab, cx| {
+                tab.adopt(&account("main"), Queue::default(), cx);
+                let (session, player) = Runtime::observed();
+                tab.session = session;
+                let save = options.clone();
+                Worker::spawn("player", move || {
+                    assert!(player.into_iter().any(|msg| matches!(msg, Msg::Stop)));
+                    pending.recv_timeout(Duration::from_secs(5)).unwrap();
+                    fs::write(save, "saved").unwrap();
+                })
+                .unwrap()
+                .track(
+                    (),
+                    Some((storage.clone(), tab.session.until_stop().unwrap())),
+                    cx,
+                );
+                tab.signed_in(online_as("alt"), cx);
+            });
+            let (next, _) = Runtime::observed();
+            let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, cx| PlayerStorage::new(path.to_owned(), cx))
+                    .open(next.until_stop().unwrap())
+            };
+            assert_eq!(
+                open(&storage, cx).now_or_never(),
+                Some(Some(storage.clone()))
+            );
+            cx.update(|window, cx| {
+                client.update(cx, |client, cx| client.close_session(0, window, cx))
+            });
+            let waiting = open(&storage, cx);
+            futures::pin_mut!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            let other = shared_objects::seed(&folder.join("characters/other"));
+            assert_eq!(open(&other, cx).now_or_never(), Some(Some(other)));
+            let (mut cancelled, _) = Runtime::observed();
+            let pending = cx
+                .update(|_, cx| PlayerStorage::new(storage.clone(), cx))
+                .open(cancelled.until_stop().unwrap());
+            futures::pin_mut!(pending);
+            assert!(futures::poll!(&mut pending).is_pending());
+            cancelled.stop();
+            assert_eq!(pending.now_or_never(), Some(None));
+            finish.send(()).unwrap();
+            let reopened = waiting.await.unwrap();
+            assert_eq!(
+                fs::read_to_string(reopened.join("options.sol")).unwrap(),
+                "saved"
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn a_late_change_cannot_put_a_closed_tab_back_on_the_roster(cx: &mut gpui::TestAppContext) {
         let (client, cx, folder) = launching("closed-roster", cx);
         let tab = opened_by_hand(&client, cx);
