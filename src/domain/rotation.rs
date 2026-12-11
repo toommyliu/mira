@@ -386,6 +386,11 @@ impl Fighter {
         }
     }
 
+    pub(crate) fn pause(&mut self) {
+        self.messages = None;
+        self.rotation.pending.fill(None);
+    }
+
     pub(crate) fn restart(&mut self) {
         self.rotation.restart();
     }

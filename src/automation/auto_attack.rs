@@ -27,10 +27,15 @@ pub(crate) async fn run(
     library: watch::Receiver<Arc<Library>>,
 ) {
     let mut next = Instant::now();
+    let mut paused = None;
     loop {
-        let mut fighter = match settings.wait_for(|settings| settings.enabled).await {
-            Ok(settings) => Fighter::chosen(settings.profile.as_deref(), &library),
+        let profile = match settings.wait_for(|settings| settings.enabled).await {
+            Ok(settings) => settings.profile.clone(),
             Err(_) => return,
+        };
+        let mut fighter = match paused {
+            Some((previous, fighter)) if previous == profile => fighter,
+            _ => Fighter::chosen(profile.as_deref(), &library),
         };
         fighter.prepare(&subscribe);
         loop {
@@ -51,6 +56,8 @@ pub(crate) async fn run(
                 }
             }
         }
+        fighter.pause();
+        paused = Some((profile, fighter));
     }
 }
 
@@ -471,6 +478,22 @@ mod tests {
                 started.settings.send_replace(boss(true));
                 ticks(0).await;
                 assert_eq!(started.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resuming_on_the_same_target_keeps_the_next_skill() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), on(true), Library::default());
+                ticks(0).await;
+                started.settings.send_replace(on(false));
+                ticks(1).await;
+                started.settings.send_replace(on(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1, 2]);
+                assert_eq!(started.fight.borrow().targeted, [7.0]);
             })
             .await;
     }
