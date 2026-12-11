@@ -19,6 +19,7 @@ pub(crate) mod quests;
 pub(crate) mod retreat;
 pub(crate) mod rooms;
 pub(crate) mod rotation;
+pub(crate) mod server_clock;
 pub(crate) mod shops;
 pub(crate) mod taunt;
 #[cfg(test)]
