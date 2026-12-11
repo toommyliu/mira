@@ -213,6 +213,7 @@ pub(crate) async fn join(
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::join_map(loader, map, Some(cell), Some(pad))?;
+    let sent = loader.moves().departed();
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
         Some(()) = warnings.answer(JOIN_TIMEOUT, |warning| {
@@ -243,7 +244,7 @@ pub(crate) async fn join(
     })
     .await?;
     if landed {
-        loader.moves().land_all();
+        loader.moves().land(sent);
     }
     if !landed || bridge::player::get_cell(loader)? == known {
         return Ok(landed);
@@ -309,6 +310,7 @@ pub(crate) async fn go_to(
     let notices = Packets::<ServerLine>::subscribe(subscribe);
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::go_to_player(loader, username)?;
+    let sent = loader.moves().departed();
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
         answer = answer(&warnings, &notices) => return Ok(answer),
@@ -332,7 +334,7 @@ pub(crate) async fn go_to(
     if !landed {
         return Ok(Arrival::Missed);
     }
-    loader.moves().land_all();
+    loader.moves().land(sent);
     let Some(target) = players::get(loader, username)? else {
         return Ok(Arrival::Missed);
     };
@@ -555,12 +557,13 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
 async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, CallError> {
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::jump(loader, cell, Some(pad))?;
+    let sent = loader.moves().departed();
     let arrived = arrive(loader, JUMP_TIMEOUT, |_| {
         Ok(bridge::world::is_cell_ready(loader, cell, Some(pad))?.then_some(true))
     })
     .await?;
     if arrived {
-        loader.moves().land_all();
+        loader.moves().land(sent);
     } else if tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(cell, pad, state = %world::cell_state(loader), "the cell never became ready");
     }
@@ -1662,6 +1665,46 @@ mod tests {
                 tokio::time::sleep(POLL).await;
                 assert!(!loader.moves().moving());
                 assert_eq!(loader.count("world.isCellReady"), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_of_miras_own_moves_does_not_land_a_move_the_game_sent_after_it() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let events = Rc::new(Events::default());
+                let sends = events.clone();
+                let polls = std::cell::Cell::new(0);
+                let loader = Rc::new(FakeLoader::new(move |callback, _| {
+                    Ok(match callback {
+                        "player.getReadiness" => Value::Number(3.0),
+                        "world.getCells" => Value::List(vec!["r2".into()]),
+                        "player.jump" => {
+                            sends.publish(&sent("%xt%zm%moveToCell%1%r2%Spawn%"));
+                            Value::Undefined
+                        }
+                        "world.isCellReady" => {
+                            polls.set(polls.get() + 1);
+                            if polls.get() == 1 {
+                                sends.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar%"));
+                            }
+                            Value::Bool(polls.get() > 1)
+                        }
+                        other => panic!("unexpected call {other}"),
+                    })
+                }));
+                let landing = tokio::task::spawn_local(land_moves(loader.clone(), {
+                    let events = events.clone();
+                    move |wants| events.subscribe(wants)
+                }));
+                tokio::task::yield_now().await;
+
+                assert!(jump(&loader, "r2", Some("Spawn"), false).await.unwrap());
+                assert!(loader.moves().moving());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(loader.moves().moving());
+                landing.abort();
             })
             .await;
     }
