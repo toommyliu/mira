@@ -895,7 +895,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
     assert!(cx.foreground_executor().block_test(launched));
     assert_eq!(cx.windows(), [client.into()]);
     cx.update(|cx| {
-        crate::ruffle_view::open_packets(
+        crate::ruffle_view::packets::open(
             client.entity(cx).unwrap(),
             crate::ruffle_view::Target::Selected,
             cx,

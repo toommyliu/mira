@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -37,8 +37,6 @@ use crate::{
     ruffle::Command,
     single_window,
 };
-
-actions!(mira, [OpenEnvironment]);
 
 const WIDTH: f32 = 800.0;
 const HEIGHT: f32 = 420.0;

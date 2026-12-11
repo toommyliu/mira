@@ -8,8 +8,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
-    div, prelude::FluentBuilder as _, px, relative, size,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -44,8 +44,6 @@ use crate::{
     ruffle::Command,
     single_window,
 };
-
-actions!(mira, [OpenPackets]);
 
 const WIDTH: f32 = 900.0;
 const HEIGHT: f32 = 640.0;

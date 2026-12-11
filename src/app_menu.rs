@@ -6,7 +6,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSString, ns_string};
 
-use crate::{quit::Quit, ruffle_view as game, settings};
+use crate::{
+    quit::Quit,
+    ruffle_view::{self as game, OpenTool, Tool},
+    settings,
+};
 
 actions!(
     mira,
@@ -107,10 +111,10 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Manager", game::OpenManager),
             MenuItem::action("Combat profiles", game::OpenCombatProfiles),
             MenuItem::separator(),
-            MenuItem::action("Scripts", game::OpenScripts),
-            MenuItem::action("Environment", game::OpenEnvironment),
-            MenuItem::action("Loader/Grabber", game::OpenLoaderGrabber),
-            MenuItem::action("Packets", game::OpenPackets),
+            MenuItem::action("Scripts", OpenTool(Tool::Scripts)),
+            MenuItem::action("Environment", OpenTool(Tool::Environment)),
+            MenuItem::action("Loader/Grabber", OpenTool(Tool::LoaderGrabber)),
+            MenuItem::action("Packets", OpenTool(Tool::Packets)),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
@@ -119,4 +123,65 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Zoom", Zoom),
         ]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::MenuItem;
+
+    use crate::{settings, shortcuts};
+
+    #[gpui::test]
+    fn the_view_menu_lists_each_window_with_its_saved_shortcut(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!("mira-view-menu-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"shortcuts":{"manager":"ctrl-alt-m","combatProfiles":"ctrl-alt-c","scripts":"ctrl-alt-s","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            settings::init(path.clone(), |_| {}, cx);
+            shortcuts::apply(cx);
+            let view = super::menus(cx)
+                .into_iter()
+                .find(|menu| menu.name == "View")
+                .unwrap();
+            let items: Vec<String> = view
+                .items
+                .iter()
+                .map(|item| match item {
+                    MenuItem::Action { name, action, .. } => {
+                        match shortcuts::keys_for(action.as_ref(), cx) {
+                            Some(keys) => format!("{name} {keys}"),
+                            None => name.to_string(),
+                        }
+                    }
+                    MenuItem::Submenu(menu) => format!("{} >", menu.name),
+                    MenuItem::Separator | MenuItem::SystemMenu(_) => "-".into(),
+                })
+                .collect();
+            assert_eq!(
+                items,
+                [
+                    "Appearance >",
+                    "-",
+                    "Sidebar ⌃⌘S",
+                    "Grid View ⌃⌘G",
+                    "-",
+                    "Client",
+                    "Manager ⌃⌥M",
+                    "Combat profiles ⌃⌥C",
+                    "-",
+                    "Scripts ⌃⌥S",
+                    "Environment ⌃⌥E",
+                    "Loader/Grabber ⌃⌥L",
+                    "Packets ⌃⌥P",
+                    "-",
+                    "Toggle Full Screen",
+                ]
+            );
+        });
+        std::fs::remove_file(path).unwrap();
+    }
 }
