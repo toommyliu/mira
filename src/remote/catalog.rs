@@ -69,6 +69,25 @@ impl Listing {
     }
 }
 
+#[cfg(test)]
+pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
+    let id = script.display().to_string();
+    let listing = Listing {
+        json: Bytes::new(),
+        roots: roots(cx).expect("the remote is set up"),
+        scripts: HashMap::from([(
+            id.clone(),
+            (
+                script.to_owned(),
+                identity(script).expect("the script exists"),
+            ),
+        )]),
+    };
+    with_catalog(cx, |catalog| catalog.latest = Some(Arc::new(listing)))
+        .expect("the remote is serving");
+    id
+}
+
 #[derive(Default)]
 pub(super) struct Catalog {
     key: RandomState,

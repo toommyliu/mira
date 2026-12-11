@@ -527,7 +527,7 @@ fn act_in(
         .is_ok()
 }
 
-fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
+pub(crate) fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
     for account in accounts {
         if let Some(game) = client::holding(account, cx) {
             let _ = game.update(cx, |client, _, cx| client.stop_script(account, cx));

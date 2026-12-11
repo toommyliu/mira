@@ -1128,6 +1128,24 @@ impl Client {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn hold(&mut self, view: Entity<RuffleView>, cx: &mut App) {
+        let quiet = || Subscription::new(|| {});
+        view.update(cx, |view, _| view.seat = self.roster.seat());
+        self.numbered += 1;
+        self.sessions.push(Session {
+            number: self.numbered,
+            player: view.read(cx).session.inbox(),
+            view,
+            unseen: false,
+            _changes: quiet(),
+            _moved: quiet(),
+            _identified: quiet(),
+            _finished: quiet(),
+            _tab_requests: quiet(),
+        });
+    }
+
     fn open_session(
         &mut self,
         account: Option<&Account>,

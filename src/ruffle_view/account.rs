@@ -360,7 +360,7 @@ impl RuffleView {
     }
 
     pub(crate) fn can_replace(&self) -> bool {
-        self.online() && self.script.status().running
+        self.online() && !self.script.status().can_run
     }
 
     pub(crate) fn can_stop(&self) -> bool {
