@@ -495,7 +495,7 @@ impl RuffleView {
         cx: &mut Context<Self>,
     ) {
         let tab = self.tab();
-        let skips = replace && self.script.status().busy;
+        let skips = replace && !self.script.status().can_run;
         let add = |queue: &mut Queue| {
             if replace {
                 queue.add_next(script, values);
@@ -600,7 +600,10 @@ mod tests {
         *,
     };
     use crate::{
-        accounts::Account, automation::watchdog::Trigger, domain::player::Identity, scripting,
+        accounts::Account,
+        automation::watchdog::Trigger,
+        domain::player::Identity,
+        scripting::{self, Limit},
     };
 
     #[test]
@@ -1411,10 +1414,14 @@ export default function* () {
         }
     }
 
-    fn offers_stop(dashboard: &serde_json::Value) -> bool {
+    fn offers(dashboard: &serde_json::Value, action: &str) -> bool {
         dashboard["actions"]
             .as_array()
-            .is_some_and(|actions| actions.contains(&json!("stop")))
+            .is_some_and(|actions| actions.contains(&json!(action)))
+    }
+
+    fn offers_stop(dashboard: &serde_json::Value) -> bool {
+        offers(dashboard, "stop")
     }
 
     #[gpui::test]
@@ -1448,6 +1455,77 @@ export default function* () {
             assert_eq!(readers.dashboard["script"]["phase"], "queued");
             assert!(offers_stop(&readers.dashboard));
         });
+    }
+
+    #[gpui::test]
+    fn the_dashboard_offers_a_run_where_the_scripts_window_starts_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
+        std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&forever, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.edit_queue(cx, |queue| {
+                let id = queue.add(kills, Values::new());
+                queue.set_values(id, None);
+                queue.play();
+            });
+            let readers = readers(tab, cx);
+            assert_eq!(readers.sidebar, "Queued · kills.ts");
+            assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
+            assert!(offers_stop(&readers.dashboard));
+            assert_eq!(readers.bar, "Stop kills.ts");
+            let manager = account_card::Presence::Open(tab.summary(cx));
+            assert_eq!(manager.busy_with(), None);
+            tab.start_script(with_no_inputs(forever), cx);
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        let running = Some(("forever.ts".into(), ScriptPhase::Running));
+        assert_eq!(tab.read_with(cx, shown), running);
+        end_runs(&tab, cx);
+    }
+
+    fn phases() -> [ScriptPhase; 13] {
+        [
+            ScriptPhase::Loaded,
+            ScriptPhase::Queued,
+            ScriptPhase::Held,
+            ScriptPhase::Asking,
+            ScriptPhase::Starting,
+            ScriptPhase::Running,
+            ScriptPhase::NeedsInput,
+            ScriptPhase::Stopping,
+            ScriptPhase::Finished,
+            ScriptPhase::Exited,
+            ScriptPhase::Stopped,
+            ScriptPhase::Failed("Bank is full".into()),
+            ScriptPhase::Killed(Limit::Turn),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_run_is_offered_exactly_when_the_status_says_one_can_start(cx: &mut gpui::TestAppContext) {
+        let (tab, _, cx) = running_tab(cx);
+        for phase in phases() {
+            for can_run in [true, false] {
+                tab.update(cx, |tab, cx| {
+                    tab.script.jobs.publish_as(ScriptStatus {
+                        can_run,
+                        can_stop: false,
+                        ..ScriptStatus::showing("/s/hunt.ts", phase.clone(), None)
+                    });
+                    let bar = game_bar::script_control(tab, cx);
+                    let start = matches!(bar, game_bar::ScriptControl::Start(Some(_)));
+                    assert_eq!(start, can_run, "the game bar, {phase:?}");
+                    let dashboard = crate::remote::sent(tab, cx);
+                    assert_eq!(offers(&dashboard, "run"), can_run, "{phase:?}");
+                    let manager = account_card::Presence::Open(tab.summary(cx));
+                    let starts = manager.busy_with().is_none();
+                    assert_eq!(starts, can_run, "the Manager, {phase:?}");
+                });
+            }
+        }
     }
 
     #[gpui::test]

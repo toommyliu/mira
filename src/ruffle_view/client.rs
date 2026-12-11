@@ -1528,7 +1528,7 @@ impl Client {
         let running = status
             .shown
             .as_ref()
-            .filter(|_| status.busy)
+            .filter(|_| !status.can_run)
             .map(|shown| super::script_names::name(&shown.entry, cx));
         let queue = status.playing;
         if running.is_none() && !queue {

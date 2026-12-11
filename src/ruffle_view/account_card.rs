@@ -37,6 +37,12 @@ impl Presence {
         Some(&shown.entry)
     }
 
+    pub(super) fn busy_with(&self) -> Option<&Path> {
+        let script = &self.live()?.script;
+        let shown = script.shown.as_ref().filter(|_| !script.can_run)?;
+        Some(&shown.entry)
+    }
+
     pub(super) fn queued(&self) -> Option<&Path> {
         if let Presence::Waiting {
             script: Some(script),

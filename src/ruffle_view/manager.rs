@@ -950,7 +950,7 @@ impl Manager {
         let mut plan = Vec::new();
         let mut conflicts = Vec::new();
         for account in targets {
-            match presences.get(&account.id()).and_then(Presence::running) {
+            match presences.get(&account.id()).and_then(Presence::busy_with) {
                 Some(running) if running == script => {}
                 Some(running) => {
                     conflicts.push((account.name.clone(), script_names::name(running, cx).into()));

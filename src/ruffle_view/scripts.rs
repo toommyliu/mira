@@ -670,7 +670,7 @@ pub(super) fn load(cx: &mut App) {
     match scripts.filter(|scripts| cx.active_window() == Some((*scripts).into())) {
         Some(scripts) => {
             let _ = scripts.update(cx, |scripts, window, cx| {
-                if scripts.shown.is_some() && !scripts.running(cx) {
+                if scripts.shown.is_some() && scripts.can_run(cx) {
                     scripts.choose_file(window, cx);
                 }
             });
@@ -1059,9 +1059,9 @@ impl ScriptsWindow {
         self.shown.as_ref()?.view.upgrade()
     }
 
-    fn running(&self, cx: &App) -> bool {
+    fn can_run(&self, cx: &App) -> bool {
         self.view()
-            .is_some_and(|view| view.read(cx).script.status().busy)
+            .is_none_or(|view| view.read(cx).script.status().can_run)
     }
 
     fn run_status(&self, cx: &App) -> Option<RunStatus> {
@@ -1319,7 +1319,7 @@ impl ScriptsWindow {
     }
 
     fn run_selected(&mut self, cx: &mut Context<Self>) {
-        if self.running(cx) || !matches!(self.shown_page(cx), Page::Library(_)) {
+        if !self.can_run(cx) || !matches!(self.shown_page(cx), Page::Library(_)) {
             return;
         }
         let (Some(view), Some((entry, values))) = (self.view(), self.launch(cx)) else {
@@ -1547,7 +1547,7 @@ impl ScriptsWindow {
         Button::new("open-file", label)
             .variant(Variant::Ghost)
             .w_full()
-            .disabled(self.shown.is_none() || self.running(cx))
+            .disabled(self.shown.is_none() || !self.can_run(cx))
             .child(
                 h_flex().flex_1().justify_between().child(label).children(
                     shortcuts::keys_for(&LoadScript, cx)
@@ -2986,7 +2986,7 @@ impl Render for ScriptsWindow {
         let valid = chosen
             .as_ref()
             .is_some_and(|entry| self.launch_values(&entry.path, cx).is_some());
-        let running = self.running(cx);
+        let can_run = self.can_run(cx);
         let unfinished = queue
             .iter()
             .filter(|entry| !matches!(entry.state, queue::State::Ended { .. }))
@@ -3190,7 +3190,7 @@ impl Render for ScriptsWindow {
                         Button::new("run", "Run")
                             .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
                             .variant(Variant::Primary)
-                            .disabled(!has_tab || !valid || running)
+                            .disabled(!has_tab || !valid || !can_run)
                             .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
                     ),
             ),

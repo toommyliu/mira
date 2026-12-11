@@ -461,7 +461,7 @@ impl RuffleView {
         let status = self.script.status();
         if status.can_stop {
             self.stop_script(cx);
-        } else if status.free && !self.script.asking_inputs(cx) {
+        } else if status.can_run && !self.script.asking_inputs(cx) {
             self.request_start(cx);
         }
     }
@@ -829,7 +829,7 @@ pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
         return ScriptControl::Start(None);
     };
     let name = super::script_names::name(&shown.entry, cx);
-    match (status.can_stop, status.free) {
+    match (status.can_stop, status.can_run) {
         (true, _) => ScriptControl::Stop(name),
         (false, true) => ScriptControl::Start(Some(name)),
         (false, false) => ScriptControl::Stopping(name),

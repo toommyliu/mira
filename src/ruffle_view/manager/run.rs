@@ -62,7 +62,7 @@ pub(super) fn plan(
         if start == Start::Continue && done.contains(&id) {
             continue;
         }
-        match presence.running() {
+        match presence.busy_with() {
             Some(running) if running == script => {
                 if presence.signed_out() {
                     plan.login.push(id);
@@ -245,13 +245,37 @@ mod tests {
                     open: Some(dropped),
                 },
             ),
-            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Stopping)),
+            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Finished)),
         ]);
         assert_eq!(
             plan(&setup, &presences, &HashSet::new(), Start::Fresh),
             Plan {
                 start: vec![id("alt3")],
                 conflicts: vec![id("alt1")],
+                login: vec![id("alt2")],
+            }
+        );
+    }
+
+    #[test]
+    fn starting_does_not_queue_behind_a_script_that_is_stopping_or_waits_to_restart() {
+        let setup = setup(&["main", "alt1", "alt2", "alt3", "alt4"]);
+        let Presence::Open(mut dropped) = online("/s/daily.ts", ScriptPhase::Held) else {
+            unreachable!()
+        };
+        dropped.login = Login::Disconnected;
+        let presences = HashMap::from([
+            (id("main"), online("/s/daily.ts", ScriptPhase::Stopping)),
+            (id("alt1"), online("/s/hunt.ts", ScriptPhase::Stopping)),
+            (id("alt2"), Presence::Open(dropped)),
+            (id("alt3"), online("/s/hunt.ts", ScriptPhase::Held)),
+            (id("alt4"), online("/s/hunt.ts", ScriptPhase::Queued)),
+        ]);
+        assert_eq!(
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            Plan {
+                start: vec![id("alt4")],
+                conflicts: vec![id("alt1"), id("alt3")],
                 login: vec![id("alt2")],
             }
         );

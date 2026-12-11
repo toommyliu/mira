@@ -376,11 +376,10 @@ pub(crate) struct ScriptStatus {
     pub(crate) watched: Option<Instant>,
     pub(crate) waiting: usize,
     pub(crate) playing: bool,
-    pub(crate) busy: bool,
     pub(crate) running: bool,
     pub(crate) engaged: bool,
     pub(crate) live: bool,
-    pub(crate) free: bool,
+    pub(crate) can_run: bool,
     pub(crate) can_stop: bool,
     pub(crate) can_skip: bool,
     pub(crate) can_stop_queue: bool,
@@ -394,11 +393,10 @@ impl Default for ScriptStatus {
             watched: None,
             waiting: 0,
             playing: false,
-            busy: false,
             running: false,
             engaged: false,
             live: false,
-            free: true,
+            can_run: true,
             can_stop: false,
             can_skip: false,
             can_stop_queue: false,
@@ -419,11 +417,10 @@ impl ScriptStatus {
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
         let busy = starting || run || stopping || phase == ScriptPhase::Held;
         Self {
-            busy,
             running: starting || run || stopping,
             engaged: starting || run,
             live: run || stopping,
-            free: !busy && phase != ScriptPhase::Queued,
+            can_run: !busy,
             can_stop: starting || run || waits,
             shown: Some(Shown {
                 entry: entry.into(),
@@ -432,6 +429,13 @@ impl ScriptStatus {
             }),
             ..Self::default()
         }
+    }
+}
+
+#[cfg(test)]
+impl<R> Jobs<R> {
+    pub(super) fn publish_as(&mut self, status: ScriptStatus) {
+        self.status = Arc::new(status);
     }
 }
 
@@ -618,14 +622,13 @@ impl<R> Jobs<R> {
             watched,
             waiting: self.queue.waiting.len(),
             playing: self.queue.playing,
-            busy,
             running: busy && !held,
             engaged: matches!(
                 self.current,
                 Some(Current::Starting { .. } | Current::Running { .. })
             ),
             live: self.run().is_some(),
-            free: !busy && next.is_none(),
+            can_run: !busy,
             can_stop,
             can_skip: self.queue.playing && listed,
             can_stop_queue: can_stop && (self.queue.playing || listed),
@@ -1876,7 +1879,7 @@ mod tests {
 
         tab.end(Outcome::Completed);
         assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
-        assert!(tab.jobs.status.free);
+        assert!(tab.jobs.status.can_run);
 
         tab.arrive();
         assert_eq!(
@@ -2305,7 +2308,7 @@ mod tests {
 
         tab.end(Outcome::Completed);
         assert!(tab.rows().is_empty());
-        assert!(tab.jobs.status.free);
+        assert!(tab.jobs.status.can_run);
     }
 
     const HAPPENINGS: usize = 40;
@@ -3006,7 +3009,7 @@ mod tests {
             }
             self.ran = (!left).then_some(script);
             self.end_with(outcome.clone(), Event::RunEnded(outcome.clone()));
-            let rests = !self.jobs.status.busy && self.tab.safe && self.tab.online;
+            let rests = self.jobs.status.can_run && self.tab.safe && self.tab.online;
             let walks = self.walks.iter().any(|walk| walk.follows_a_run);
             let expected = rests && !left;
             if expected && self.unlaunched {
@@ -3221,7 +3224,7 @@ mod tests {
             }
 
             let queued = matches!(&status.shown, Some(shown) if shown.phase == ScriptPhase::Queued);
-            let (can_stop, free, next) = (status.can_stop, status.free, queued);
+            let (can_stop, next) = (status.can_stop, queued);
             let mut stopped = self.jobs.clone();
             let effects = stopped.handle(Event::Stop, &self.tab);
             let waits = |jobs: &Jobs<u32>| jobs.queue.playing && !jobs.queue.waiting.is_empty();
@@ -3245,8 +3248,21 @@ mod tests {
             if going && !can_stop {
                 self.fail("a job is going and cannot be stopped");
             }
-            if free && (can_stop || self.jobs.busy()) {
-                self.fail("the tab is free to run a script while it has one to stop");
+            let other = Launch {
+                entry: "other.ts".into(),
+                inputs: Supplied::Values(Values::new()),
+            };
+            let mut run = self.jobs.clone();
+            run.handle(Event::Run(other), &self.tab);
+            let starts = matches!(
+                &run.current,
+                Some(Current::Starting { job, .. }) if job.script == Path::new("other.ts")
+            );
+            if status.can_run != starts {
+                let can_run = status.can_run;
+                self.fail(format!(
+                    "can run is {can_run} and running another script starts it: {starts}"
+                ));
             }
             if next && self.jobs.busy() {
                 self.fail("the tab shows the next in its list over the job it holds");
