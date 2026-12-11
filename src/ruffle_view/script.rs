@@ -1550,6 +1550,41 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn the_bar_and_the_dashboard_offer_the_same_start_during_the_walk_after_a_stop(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let forever = folder.join("forever.ts");
+        std::fs::write(&forever, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(forever), cx));
+        let before = walks(&player)
+            .pop()
+            .expect("the tab retreats before the run");
+        before.try_send(Ok(true)).unwrap();
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        end_runs(&tab, cx);
+        let walk = walks(&player)
+            .pop()
+            .expect("the tab retreats after the run");
+        let can_run = tab.update(cx, |tab, cx| {
+            let readers = readers(tab, cx);
+            assert!(!walk.is_closed(), "the player has arrived");
+            assert_eq!(readers.sidebar, "Stopping · forever.ts");
+            assert_eq!(readers.card.0, "Stopping");
+            assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
+            assert_eq!(readers.dashboard["script"]["phase"], "stopping");
+            let can_run = tab.script.status().can_run;
+            let bar = game_bar::script_control(tab, cx);
+            let start = matches!(bar, game_bar::ScriptControl::Start(Some(_)));
+            assert_eq!(start, can_run, "the game bar");
+            assert_eq!(offers(&readers.dashboard, "run"), can_run);
+            assert!(!offers_stop(&readers.dashboard));
+            can_run
+        });
+        assert!(can_run, "a start is refused during the walk");
+    }
+
+    #[gpui::test]
     fn the_queue_page_shows_a_list_entry_as_stopping_once_stop_is_pressed(
         cx: &mut gpui::TestAppContext,
     ) {
