@@ -244,7 +244,7 @@ pub(crate) async fn load_batch(
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let sent = arrive(loader, LOAD_TIMEOUT, || {
+        let sent = arrive(loader, LOAD_TIMEOUT, |_| {
             if all_loaded(loader, batch)? {
                 return Ok(Some(true));
             }
@@ -258,7 +258,7 @@ pub(crate) async fn load_batch(
         })
         .await?;
         if sent {
-            arrive(loader, LOAD_TIMEOUT, || {
+            arrive(loader, LOAD_TIMEOUT, |_| {
                 Ok(all_loaded(loader, batch)?.then_some(true))
             })
             .await?;
@@ -371,7 +371,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{bridge::Events, domain::testing::FakeLoader};
+    use crate::{
+        bridge::Events,
+        domain::testing::{FakeLoader, readiness},
+    };
 
     fn object(fields: &[(&str, Value)]) -> Value {
         Value::Object(
@@ -434,11 +437,8 @@ mod tests {
                 _ => 0,
             };
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "world.isLoaded"
-                | "player.isLoaded"
-                | "player.hasAvatar"
-                | "world.isActionAvailable" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "player.hasAvatar" | "world.isActionAvailable" => Value::Bool(true),
                 "quests.getHistory" if log.loaded.contains(&id) => object(&[
                     ("completed", Value::Bool(id == DONE_BEFORE)),
                     ("onCooldown", Value::Bool(false)),

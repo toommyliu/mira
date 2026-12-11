@@ -22,7 +22,7 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, CallError> {
         return Ok(true);
     }
     bridge::bank::load_items(loader)?;
-    arrive(loader, LOAD_TIMEOUT, || {
+    arrive(loader, LOAD_TIMEOUT, |_| {
         Ok(bridge::bank::is_loaded(loader)?.then_some(true))
     })
     .await
@@ -53,7 +53,7 @@ pub(crate) async fn open(loader: &impl Loader) -> Result<bool, CallError> {
     if !load(loader).await? || !bridge::bank::open(loader)? {
         return Ok(false);
     }
-    arrive(loader, OPEN_TIMEOUT, || {
+    arrive(loader, OPEN_TIMEOUT, |_| {
         Ok(bridge::bank::is_open(loader)?.then_some(true))
     })
     .await
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     fn row(id: f64, name: &str) -> Value {
@@ -229,7 +229,7 @@ mod tests {
                     .map_or(Value::Null, |(id, name)| row(*id, name))
             };
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(account.loaded),
                 "bank.loadItems" => {
                     account.loaded = true;

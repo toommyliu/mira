@@ -357,7 +357,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, readiness};
 
     #[derive(Default)]
     pub(crate) struct Game {
@@ -398,7 +398,10 @@ pub(super) mod tests {
                 };
                 Ok(match callback {
                     "auth.isLoggedIn" => Value::Bool(game.connected),
-                    "world.isLoaded" => Value::Bool(game.connected && game.dialog.is_none()),
+                    "player.getReadiness" => {
+                        let in_world = game.dialog.is_none();
+                        readiness(game.connected, in_world, in_world)
+                    }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
                     "flash.isNull" => Value::Bool(!game.listed),
                     "flash.getConnMcText" => text(game.dialog.as_deref().unwrap_or("null")),

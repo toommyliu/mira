@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, value},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     #[derive(Default)]
@@ -161,7 +161,7 @@ mod tests {
                     "house": account.house,
                     "bank": if account.bank_loaded { account.bank } else { -1 },
                 })),
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(account.bank_loaded),
                 "bank.loadItems" => {
                     account.bank_loaded = true;

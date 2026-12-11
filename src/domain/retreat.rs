@@ -128,7 +128,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, value},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     struct Client {
@@ -160,7 +160,7 @@ mod tests {
             let path = args.first().cloned();
             Ok(match callback {
                 "auth.isLoggedIn" => Value::Bool(client.logged_in),
-                "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(client.logged_in, true, true),
                 "house.getItems" => Value::List(if client.house {
                     vec![value(json!({
                         "itemId": 1, "name": "Cozy Cottage", "category": "House", "equipped": true,

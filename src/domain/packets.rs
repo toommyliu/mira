@@ -150,7 +150,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use super::*;
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, readiness};
 
     type Sent = Rc<RefCell<Vec<(String, Vec<Value>)>>>;
 
@@ -158,7 +158,8 @@ mod tests {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let seen = sent.clone();
         let loader = FakeLoader::new(move |callback, args| match callback {
-            "auth.isLoggedIn" | "world.isLoaded" => Ok(Value::Bool(logged_in)),
+            "auth.isLoggedIn" => Ok(Value::Bool(logged_in)),
+            "player.getReadiness" => Ok(readiness(logged_in, logged_in, logged_in)),
             "flash.callGameFunction" | "flash.sendClientPacket" => {
                 seen.borrow_mut().push((callback.to_owned(), args.to_vec()));
                 Ok(Value::Null)
@@ -233,7 +234,7 @@ mod tests {
 
         let loading = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(true)),
-            "world.isLoaded" => Ok(Value::Bool(false)),
+            "player.getReadiness" => Ok(readiness(true, false, false)),
             other => panic!("{other} was called while the map loaded"),
         });
         for target in [Target::Server, Target::Client] {

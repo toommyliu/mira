@@ -9,7 +9,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use super::poll;
+use super::{Readiness, poll};
 use crate::bridge::{self, CallError, Loader, Value};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -187,7 +187,7 @@ pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, Cal
 }
 
 pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, CallError> {
-    Ok(bridge::auth::is_logged_in(loader)? && bridge::world::is_loaded(loader)?)
+    Ok(Readiness::read(loader)? >= Readiness::InWorld)
 }
 
 pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, CallError> {
@@ -458,7 +458,7 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap};
 
     use super::*;
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, readiness};
 
     #[test]
     fn logins_across_tabs_wait_their_turn_at_the_gate() {
@@ -512,7 +512,7 @@ mod tests {
                         state.submitted_at.replace(Some(elapsed));
                         Value::Undefined
                     }
-                    "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(false),
+                    "player.getReadiness" => readiness(false, false, false),
                     "flash.isNull" => {
                         let shown = state.submitted_at.borrow().is_some()
                             && state.list_after.is_some_and(|after| elapsed >= after);
@@ -612,8 +612,9 @@ mod tests {
                         replies[0].clone()
                     }
                 }
-                "auth.isLoggedIn" | "world.isLoaded" => {
-                    Value::Bool(ready_after.is_some_and(|after| start.elapsed() >= after))
+                "player.getReadiness" => {
+                    let ready = ready_after.is_some_and(|after| start.elapsed() >= after);
+                    readiness(ready, ready, ready)
                 }
                 other => panic!("unexpected call {other}"),
             })

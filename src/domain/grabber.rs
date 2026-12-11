@@ -1216,13 +1216,13 @@ mod tests {
     use super::*;
     use crate::{
         bridge::Value,
-        domain::testing::{FakeLoader, value},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     fn game(quests: serde_json::Value) -> FakeLoader {
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(true),
                 "quests.getLoaded" => value(quests.clone()),
                 "inventory.getItems" => value(json!([
@@ -1465,7 +1465,7 @@ mod tests {
     fn blacksmith() -> FakeLoader {
         FakeLoader::new(|callback, _| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(false),
                 "inventory.getItems" => value(json!([
                     { "itemId": 10, "name": "Echo", "quantity": 302500, "maxStack": 1,

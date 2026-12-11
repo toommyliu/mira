@@ -185,7 +185,7 @@ pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, Cal
     // shop would stay on screen after this one loads.
     bridge::shops::close(loader, None)?;
     bridge::shops::load(loader, shop_id)?;
-    arrive(loader, LOAD_TIMEOUT, || {
+    arrive(loader, LOAD_TIMEOUT, |_| {
         Ok(bridge::shops::is_open(loader, Some(shop_id))?.then_some(true))
     })
     .await
@@ -403,7 +403,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     fn object(fields: &[(&str, Value)]) -> Value {
@@ -453,10 +453,8 @@ mod tests {
                 game.shown.is_some() && (wanted <= 0 || game.loaded == Some(wanted))
             };
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "world.isLoaded"
-                | "player.isLoaded"
-                | "world.isActionAvailable" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" => Value::Bool(true),
                 "shops.isOpen" => Value::Bool(open(&game, shop_id(args))),
                 "shops.close" => {
                     let closed = open(&game, shop_id(args));
@@ -526,10 +524,8 @@ mod tests {
     async fn loading_a_shop_that_never_opens_gives_up() {
         let loader = FakeLoader::new(|callback, _| {
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "world.isLoaded"
-                | "player.isLoaded"
-                | "world.isActionAvailable" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" => Value::Bool(true),
                 "shops.isOpen" => Value::Bool(false),
                 "shops.close" => Value::Bool(false),
                 "shops.load" => Value::Null,
@@ -620,10 +616,8 @@ mod tests {
         let (publisher, sent) = (events.clone(), applied.clone());
         let loader = FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "world.isLoaded"
-                | "player.isLoaded"
-                | "world.isActionAvailable" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" => Value::Bool(true),
                 "shops.isOpen" => Value::Bool(shop_id(args) == 763),
                 "inventory.getItem" => object(&[
                     ("itemId", Value::Number(5.0)),

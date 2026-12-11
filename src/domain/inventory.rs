@@ -782,7 +782,10 @@ mod tests {
     use super::*;
     use crate::{
         bridge::Events,
-        domain::{AFTER_COMBAT, State, testing::FakeLoader},
+        domain::{
+            AFTER_COMBAT, State,
+            testing::{FakeLoader, readiness},
+        },
     };
 
     const UID: f64 = 7.0;
@@ -881,10 +884,8 @@ mod tests {
                     })
             };
             Ok(match callback {
-                "auth.isLoggedIn"
-                | "world.isLoaded"
-                | "player.isLoaded"
-                | "world.isActionAvailable" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" => Value::Bool(true),
                 "player.getUserId" => Value::Number(UID),
                 "inventory.getItems" => {
                     Value::List(bag.items.iter().cloned().map(Value::Object).collect())
