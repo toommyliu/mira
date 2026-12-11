@@ -481,6 +481,12 @@ fn run(
             },
         ),
     );
+    let subscriber = bridge.clone();
+    spawn_local(
+        &inbox,
+        &tasks,
+        player::land_moves(bridge.clone(), move |wants| subscriber.subscribe(wants)),
+    );
     let located = outputs.clone();
     let identified = bridge.clone();
     spawn_local(

@@ -506,6 +506,311 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     );
 }
 
+#[derive(Default)]
+struct Room {
+    map: String,
+    cell: String,
+    loading: bool,
+    reloading: bool,
+    ignores_goto: bool,
+    target: Option<f64>,
+    fired: usize,
+}
+
+fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<FakeLoader> {
+    let (room, events) = (room.clone(), events.clone());
+    let send = move |packet: &str| {
+        events.publish(&LoaderEvent::SmartFoxDebug {
+            line: format!("[Sending - STR]: {packet}"),
+        });
+    };
+    Rc::new(FakeLoader::new(move |callback, args| {
+        let mut room = room.borrow_mut();
+        Ok(match (callback, args) {
+            ("player.getReadiness", _) => Flash::Number(if room.reloading { 1.0 } else { 3.0 }),
+            ("auth.isLoggedIn", _) => Flash::Bool(true),
+            ("player.getMap", _) => Flash::String(room.map.clone()),
+            ("player.getCell", _) => Flash::String(room.cell.clone()),
+            ("world.isCellReady", [Flash::String(cell), ..]) => {
+                Flash::Bool(!room.loading && *cell == room.cell)
+            }
+            ("player.getAuras", _) => Flash::List(Vec::new()),
+            ("combat.hasTarget", _) => Flash::Bool(room.target.is_some()),
+            ("world.getAvailableMonsterMapIds", _) => Flash::List(vec![Flash::Number(7.0)]),
+            ("combat.attackMonster", _) => {
+                room.target = Some(7.0);
+                room.fired += 1;
+                Flash::Bool(true)
+            }
+            ("combat.getSnapshot", _) => {
+                let skill = Flash::Object(
+                    [
+                        ("cooldown".to_owned(), Flash::Number(0.0)),
+                        ("castable".to_owned(), Flash::Bool(true)),
+                    ]
+                    .into(),
+                );
+                Flash::Object([("skills".to_owned(), Flash::List(vec![skill; 6]))].into())
+            }
+            ("combat.useSkill", _) => {
+                room.fired += 1;
+                Flash::Bool(true)
+            }
+            ("skua.jumpCorrectRoom", [Flash::String(cell), Flash::String(pad), ..]) => {
+                (room.cell, room.loading, room.target) = (cell.clone(), true, None);
+                send(&format!("%xt%zm%moveToCell%1%{cell}%{pad}%"));
+                Flash::Null
+            }
+            ("flash.callGameFunction", [Flash::String(path), Flash::String(name)])
+                if path == "world.goto" =>
+            {
+                if !room.ignores_goto {
+                    (room.map, room.cell) = ("yulgar".into(), "Enter".into());
+                    (room.loading, room.target) = (true, None);
+                    send(&format!("%xt%zm%cmd%1%goto%{name}%"));
+                }
+                Flash::Null
+            }
+            ("flash.callGameFunction0", [Flash::String(path)])
+                if path == "world.reloadCurrentMap" =>
+            {
+                (room.reloading, room.loading, room.target) = (true, true, None);
+                Flash::Null
+            }
+            ("flash.callGameFunction", [Flash::String(path), Flash::String(packet)])
+                if path == "sfc.sendString" =>
+            {
+                if let Some(cell) = packet.strip_prefix("%xt%zm%moveToCell%1%") {
+                    room.cell = cell.split('%').next().unwrap_or_default().into();
+                    (room.loading, room.target) = (true, None);
+                }
+                send(packet);
+                Flash::Null
+            }
+            (other, args) => panic!("unexpected call {other} {args:?}"),
+        })
+    }))
+}
+
+struct Fighting {
+    room: Rc<RefCell<Room>>,
+    events: Rc<Events>,
+    loader: Rc<FakeLoader>,
+    tab: Tab,
+    _settings: tokio::sync::watch::Sender<crate::automation::auto_attack::Settings>,
+    _library: tokio::sync::watch::Sender<Arc<crate::domain::profiles::Library>>,
+}
+
+const TICK: Duration = crate::domain::combat::TICK;
+
+fn jump() -> (&'static str, Vec<Json>) {
+    (
+        "skua.jumpCorrectRoom",
+        vec![json!("r2"), json!("Spawn"), json!(true), json!(false)],
+    )
+}
+
+fn goto() -> (&'static str, Vec<Json>) {
+    (
+        "flash.callGameFunction",
+        vec![json!("world.goto"), json!("Ally")],
+    )
+}
+
+impl Fighting {
+    async fn start() -> Self {
+        use crate::{
+            automation::auto_attack,
+            domain::{counter_attack::CounterAttacks, profiles::Library, rotation},
+        };
+
+        let room = Rc::new(RefCell::new(Room {
+            map: "battleon".into(),
+            cell: "Enter".into(),
+            ..Room::default()
+        }));
+        let events = Rc::new(Events::default());
+        let loader = room_with_a_frogzard(&room, &events);
+        let (_settings, settings) = tokio::sync::watch::channel(auto_attack::Settings {
+            enabled: true,
+            profile: None,
+        });
+        let (_library, library) = tokio::sync::watch::channel(Arc::new(Library::default()));
+        tokio::task::spawn_local(auto_attack::run(
+            loader.clone(),
+            settings,
+            CounterAttacks::default(),
+            events.subscribe(rotation::wants),
+            library,
+        ));
+        tokio::task::spawn_local(crate::domain::player::land_moves(loader.clone(), {
+            let events = events.clone();
+            move |wants| events.subscribe(wants)
+        }));
+        tokio::time::sleep(TICK * 2).await;
+        assert!(room.borrow().fired > 0);
+        Self {
+            room,
+            events,
+            loader,
+            tab: Tab::default(),
+            _settings,
+            _library,
+        }
+    }
+
+    fn fired(&self) -> usize {
+        self.room.borrow().fired
+    }
+
+    fn skua(&self, (function, args): (&str, Vec<Json>)) -> Reply {
+        let request = Request::Call {
+            function: function.into(),
+            args,
+        };
+        serve(
+            &self.loader,
+            true,
+            |wants| self.events.subscribe_unbounded(wants),
+            &self.tab.feeds(),
+            request,
+        )
+    }
+
+    fn game_sends(&self, packet: &str) {
+        self.events.publish(&LoaderEvent::SmartFoxDebug {
+            line: format!("[Sending - STR]: {packet}\n"),
+        });
+    }
+
+    async fn holds_fire(&self, long: Duration) {
+        let fired = self.fired();
+        tokio::time::sleep(long).await;
+        assert_eq!(self.fired(), fired);
+    }
+
+    async fn holds_fire_until_the_cell_is_ready(&self) {
+        self.holds_fire(Duration::from_secs(1)).await;
+        self.room.borrow_mut().loading = false;
+        assert!(self.fires_again().await);
+    }
+
+    async fn fires_again(&self) -> bool {
+        let fired = self.fired();
+        tokio::time::sleep(TICK * 2).await;
+        self.fired() > fired
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_skua_move_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            assert_eq!(fighting.skua(jump()), Ok(Json::Null));
+            fighting.holds_fire_until_the_cell_is_ready().await;
+
+            let fighting = Fighting::start().await;
+            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            fighting.holds_fire(Duration::from_secs(1)).await;
+            fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skua_move_that_never_lands_holds_fire_only_until_its_deadline() {
+    for (name, issued, deadline) in [
+        ("jump", jump(), Duration::from_secs(5)),
+        ("goto", goto(), Duration::from_secs(20)),
+    ] {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let fighting = Fighting::start().await;
+                assert_eq!(fighting.skua(issued), Ok(Json::Null), "{name}");
+                fighting.holds_fire(deadline - TICK).await;
+                tokio::time::sleep(TICK).await;
+                assert!(fighting.fires_again().await, "{name}");
+            })
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skua_goto_the_game_ignores_or_refuses_holds_fire_no_longer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            fighting.room.borrow_mut().ignores_goto = true;
+            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            assert!(fighting.fires_again().await);
+
+            fighting.room.borrow_mut().ignores_goto = false;
+            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            fighting.holds_fire(Duration::from_secs(1)).await;
+            fighting.events.publish(&LoaderEvent::ExtensionResponse {
+                packet: r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#
+                    .into(),
+            });
+            assert!(fighting.fires_again().await);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            let reload = (
+                "flash.callGameFunction0",
+                vec![json!("world.reloadCurrentMap")],
+            );
+            assert_eq!(fighting.skua(reload), Ok(Json::Null));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fighting.room.borrow_mut().reloading = false;
+            fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_skua_jumps_corrected_pad_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            assert_eq!(fighting.skua(jump()), Ok(Json::Null));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fighting.room.borrow_mut().loading = false;
+            assert!(fighting.fires_again().await);
+
+            {
+                let mut room = fighting.room.borrow_mut();
+                (room.loading, room.target) = (true, None);
+            }
+            fighting.game_sends("%xt%zm%moveToCell%1%r2%Left%");
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            let sent = crate::domain::packets::send_to_server(
+                &fighting.loader,
+                "%xt%zm%moveToCell%1%r2%Left%",
+            );
+            assert_eq!(sent, Ok(true));
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
 #[test]
 #[ignore = "needs dotnet, scripts/build-skua and MIRA_SKUA_TEST_HOME with a Scripts checkout"]
 fn free_daily_boost_runs_through_the_real_worker() {

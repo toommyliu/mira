@@ -423,6 +423,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "checks the generated arguments")]
     fn omitted_arguments_send_the_loader_defaults() {
         let loader = replying(Value::Bool(true));
         player::join_map(&loader, "battleon", None, None).unwrap();
@@ -546,22 +547,27 @@ mod tests {
             Action::Return,
         ]);
         let throw = bytes(&[push(vec![Avm1::Str(text("boom"))]), Action::Throw]);
-        let mut raise = calling(
-            "call",
-            vec![
-                push(vec![Avm1::Str(text("status"))]),
-                Action::GetVariable,
-                push(vec![Avm1::Str(text("onConnection"))]),
-            ],
-            2,
-        );
-        raise.extend([push(vec![Avm1::Bool(true)]), Action::Return]);
-        let raise = bytes(&raise);
+        let raising = |event: &'static str, param: &'static str| {
+            let mut raise = calling(
+                "call",
+                vec![
+                    push(vec![Avm1::Str(text(param))]),
+                    Action::GetVariable,
+                    push(vec![Avm1::Str(text(event))]),
+                ],
+                2,
+            );
+            raise.extend([push(vec![Avm1::Bool(true)]), Action::Return]);
+            bytes(&raise)
+        };
+        let raise = raising("onConnection", "status");
+        let send = raising("onSmartFoxDebug", "line");
         let mut main = Vec::new();
         for (name, params, body) in [
             ("probe.echo", vec![text("x")], echo.as_slice()),
             ("probe.throw", vec![], throw.as_slice()),
             ("probe.raise", vec![text("status")], raise.as_slice()),
+            ("probe.send", vec![text("line")], send.as_slice()),
         ] {
             main.push(Action::DefineFunction(DefineFunction {
                 name: text(""),
@@ -711,6 +717,36 @@ mod tests {
         );
         assert_eq!(ready(connections.next()), None);
         assert_eq!(ready(debug.next()), None);
+    }
+
+    #[test]
+    fn a_move_the_game_sends_during_a_call_has_stopped_fights_when_the_call_returns() {
+        let (_player, bridge) = fixture();
+        let subscriber = bridge.clone();
+        let mut landing = Box::pin(crate::domain::player::land_moves(
+            bridge.clone(),
+            move |wants| subscriber.subscribe(wants),
+        ));
+        assert!(
+            landing
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let send = |packet: &str| {
+            bridge
+                .call(
+                    "probe.send",
+                    vec![format!("[Sending - STR]: {packet}\n").into()],
+                )
+                .unwrap();
+        };
+        send("%xt%zm%afk%1%true%");
+        assert!(!bridge.moves().moving());
+        send("%xt%zm%moveToCell%1%r2%Left%");
+        assert!(bridge.moves().moving());
+        drop(landing);
+        assert!(!bridge.moves().moving());
     }
 
     #[test]
