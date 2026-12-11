@@ -64,7 +64,7 @@ impl Default for Setups {
 }
 
 impl Setups {
-    pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> Self {
+    pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> (Self, bool) {
         let ids = SetupId::FIRST..=SetupId::LAST;
         let counters = SetupId::FIRST..=SetupId::LAST.next();
         let mut seen = HashSet::new();
@@ -72,6 +72,7 @@ impl Setups {
             .iter()
             .map(|setup| setup.id.filter(|id| ids.contains(id) && seen.insert(*id)))
             .collect();
+        let unsaved = ids.contains(&None);
         let mut next = ids
             .iter()
             .flatten()
@@ -94,7 +95,7 @@ impl Setups {
                 launch: saved.launch,
             })
             .collect();
-        Self { list, next }
+        (Self { list, next }, unsaved)
     }
 
     pub(crate) fn list(&self) -> &[Setup] {
@@ -336,6 +337,10 @@ mod tests {
         serde_json::from_value(setups).unwrap()
     }
 
+    fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> Setups {
+        Setups::identified(saved, next).0
+    }
+
     fn ids(setups: &Setups) -> Vec<u64> {
         setups.list.iter().map(|setup| setup.id.0).collect()
     }
@@ -346,10 +351,11 @@ mod tests {
             { "name": "Dailies", "members": [] },
             { "name": "Bosses", "members": [] },
         ]);
-        let first = Setups::identified(saved(file.clone()), None);
+        let first = identified(saved(file.clone()), None);
         assert_eq!(ids(&first), [1, 2]);
         assert_eq!(first.next, SetupId(3));
-        assert_eq!(Setups::identified(saved(file), None), first);
+        assert_eq!(identified(saved(file.clone()), None), first);
+        assert!(Setups::identified(saved(file), None).1);
     }
 
     #[test]
@@ -360,13 +366,16 @@ mod tests {
             { "id": 7, "name": "Dailies copy", "members": [] },
             { "id": 3, "name": "Farm", "members": [] },
         ]);
-        let setups = Setups::identified(saved(file.clone()), None);
+        let setups = identified(saved(file.clone()), None);
         assert_eq!(ids(&setups), [7, 8, 9, 3]);
         assert_eq!(setups.next, SetupId(10));
 
-        let setups = Setups::identified(saved(file), Some(SetupId(20)));
+        let setups = identified(saved(file), Some(SetupId(20)));
         assert_eq!(ids(&setups), [7, 20, 21, 3]);
         assert_eq!(setups.next, SetupId(22));
+
+        let file = serde_json::json!([{ "id": 7, "name": "Dailies", "members": [] }]);
+        assert!(!Setups::identified(saved(file), None).1);
     }
 
     #[test]
@@ -379,16 +388,16 @@ mod tests {
             { "id": 5, "name": "Hunt", "members": [] },
         ]);
         for counter in [None, Some(0), Some(4), Some(top)] {
-            let setups = Setups::identified(saved(file.clone()), counter.map(SetupId));
+            let setups = identified(saved(file.clone()), counter.map(SetupId));
             assert_eq!(ids(&setups), [6, 7, 8, 5], "{counter:?}");
             assert_eq!(setups.next, SetupId(9), "{counter:?}");
         }
-        let empty = Setups::identified(Vec::new(), Some(SetupId(0)));
+        let empty = identified(Vec::new(), Some(SetupId(0)));
         assert_eq!(empty.next, SetupId::FIRST);
 
         let last = SetupId::LAST.0;
         let file = serde_json::json!([{ "id": last, "name": "Dailies", "members": [] }]);
-        let mut setups = Setups::identified(saved(file), Some(SetupId(last + 1)));
+        let mut setups = identified(saved(file), Some(SetupId(last + 1)));
         assert_eq!(ids(&setups), [last]);
         assert_eq!(setups.create(None, Vec::new()), SetupId(last + 1));
     }

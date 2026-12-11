@@ -2456,6 +2456,64 @@ fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
 }
 
 #[gpui::test]
+fn a_schedule_stays_with_its_setup_when_an_earlier_setup_leaves_the_file(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-pinned", None, cx);
+    let farm = manager.update(cx, |manager, cx| {
+        let farm = manager.id_of("Warlord farm");
+        let plan = crate::schedules::Plan {
+            enabled: true,
+            trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
+            grace_minutes: 15,
+        };
+        crate::schedules::save(farm, plan, cx);
+        farm
+    });
+    let path = dir.join("accounts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["setups"].as_array_mut().unwrap().remove(0);
+    std::fs::write(&path, saved.to_string()).unwrap();
+
+    let reopened = Accounts::open(path).unwrap();
+    assert_eq!(
+        reopened.setup(farm).map(|setup| setup.name.as_str()),
+        Some("Warlord farm")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn accounts_whose_setup_ids_cannot_be_saved_do_not_load(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("mira-manager-unpinned-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = write_accounts(&dir);
+    let before = std::fs::read(&path).unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        init_schedules(&dir, fixed_now, cx);
+    });
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (manager, cx) = cx
+        .add_window_view(|_, cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx));
+    assert!(manager.read_with(cx, |manager, _| manager.accounts.is_err()));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    manager.update(cx, |manager, cx| manager.reload_accounts(cx));
+    assert_eq!(
+        manager.read_with(cx, |manager, _| manager.account_list().len()),
+        ROSTER.len()
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(saved["setups"][0]["id"].is_u64());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-removed", None, cx);
     let reset = crate::schedules::Plan {

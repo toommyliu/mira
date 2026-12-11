@@ -139,11 +139,12 @@ pub(crate) struct Accounts {
     path: PathBuf,
     list: Vec<Account>,
     setups: Setups,
+    unsaved_ids: bool,
 }
 
 impl Accounts {
     pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
-        let (list, setups) = match fs::read(&path) {
+        let (list, (setups, unsaved_ids)) = match fs::read(&path) {
             Ok(bytes) => {
                 let file = serde_json::from_slice::<Saved>(&bytes)
                     .map_err(|error| format!("{} isn't valid: {error}", path.display()))?;
@@ -151,11 +152,16 @@ impl Accounts {
                 (file.accounts, setups)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                (Vec::new(), Setups::default())
+                (Vec::new(), (Setups::default(), false))
             }
             Err(error) => return Err(format!("couldn't read {}: {error}", path.display())),
         };
-        Ok(Self { path, list, setups })
+        Ok(Self {
+            path,
+            list,
+            setups,
+            unsaved_ids,
+        })
     }
 
     pub(crate) fn list(&self) -> &[Account] {
@@ -212,7 +218,11 @@ impl Accounts {
     }
 
     pub(crate) fn save_setup_ids(&mut self) -> io::Result<()> {
-        self.commit(None, |_| Ok(()))
+        if self.unsaved_ids {
+            self.commit(None, |_| Ok(()))
+        } else {
+            Ok(())
+        }
     }
 
     fn commit<T, E: From<io::Error>>(
@@ -230,6 +240,7 @@ impl Accounts {
             self.list = list;
         }
         self.setups = setups;
+        self.unsaved_ids = false;
         Ok(changed)
     }
 
