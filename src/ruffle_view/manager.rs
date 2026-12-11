@@ -1870,9 +1870,8 @@ impl Manager {
         };
         match accounts.remove_setup(id) {
             Ok(()) => {
-                self.settle(Topic::Edits);
                 cx.global_mut::<Runs>().forget(id);
-                schedules::forget(id, cx);
+                self.report_schedule_change(schedules::forget(id, cx));
                 if self
                     .editing
                     .as_ref()
