@@ -14,11 +14,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EntityId, FocusHandle,
-    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextRun, TitlebarOptions,
-    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, linear_color_stop,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TextRun, WeakEntity, Window, actions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
@@ -39,13 +38,13 @@ use mira_ui::{
 
 use crate::{
     file_panel::{self, Pick},
-    single_window,
+    single_window::{self, Spec},
 };
 
 use super::{
     Changed, Client, RuffleView, ScriptPhase, Updated,
     account::file_name,
-    client::{CloseSession, drag_area, refocus_root_when_lost},
+    client::{CloseSession, drag_area},
     core_bots::CoreBotsPage,
     form::{muted, note, row, row_label},
     inputs_form::{self, Edited, FormState, InputsForm, Read, reveal_item},
@@ -640,50 +639,29 @@ pub(crate) fn open(
     target: Target,
     cx: &mut App,
 ) {
-    let open = single_window::shown::<ScriptsWindow>(cx);
-    if shown_tab::reuse(
-        open,
-        &client,
-        |scripts: &ScriptsWindow| &scripts.client,
-        |scripts, window, cx| {
+    shown_tab::open(
+        Spec {
+            name: "scripts",
+            title: "Scripts",
+            size: size(px(WIDTH), px(HEIGHT)),
+            min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
+            root: |scripts: &ScriptsWindow| &scripts.focus,
+        },
+        client,
+        |scripts| &scripts.client,
+        move |scripts, window, cx| {
             scripts.retarget(target, cx);
             scripts.rescan(cx);
             window.focus(&scripts.search.focus_handle(cx), cx);
         },
-        cx,
-    ) {
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Scripts".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-        }),
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
-    single_window::open(
-        "scripts",
-        options,
-        move |window, cx| {
+        move |client, window, cx| {
             let scripts =
                 cx.new(|cx| ScriptsWindow::new(client, folder, types, target, window, cx));
-            let search = scripts.read(cx).search.focus_handle(cx);
-            window.focus(&search, cx);
-            let root = scripts.read(cx).focus.clone();
-            refocus_root_when_lost(&scripts, root, window, cx);
+            window.focus(&scripts.read(cx).search.focus_handle(cx), cx);
             scripts
         },
         cx,
-    )
-    .detach();
+    );
 }
 
 pub(super) fn load(cx: &mut App) {
