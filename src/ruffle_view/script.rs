@@ -103,6 +103,14 @@ impl Script {
         self.reads
     }
 
+    fn forget_reads(&mut self) {
+        self.reads += 1;
+    }
+
+    fn latest(&self, issued: u64) -> bool {
+        issued == self.reads
+    }
+
     fn read(&mut self, entry: &Path, read: &Read, issued: u64) -> bool {
         if issued != self.reads {
             return false;
@@ -322,7 +330,7 @@ impl RuffleView {
     }
 
     fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
-        self.read_inputs(entry, cx, move |this, entry, read, cx| {
+        self.read_inputs(entry, cx, move |this, entry, read, _, cx| {
             let saved = script_inputs::saved(&entry, cx);
             let ask = preflight(&read, &saved) == Preflight::Ask;
             let inputs = (!ask).then_some(saved);
@@ -335,8 +343,8 @@ impl RuffleView {
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
-        self.read_inputs(entry, cx, move |this, entry, read, cx| {
-            if this.script.jobs.upcoming() != Some(&entry) {
+        self.read_inputs(entry, cx, move |this, entry, read, latest, cx| {
+            if !latest || this.script.jobs.upcoming() != Some(&entry) {
                 return;
             }
             let saved = script_inputs::saved(&entry, cx);
@@ -352,19 +360,20 @@ impl RuffleView {
         &mut self,
         entry: PathBuf,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, Read, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
     ) {
         let issued = self.script.next_read();
         let read = inputs_form::read(entry.clone(), cx);
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
+                let latest = this.script.latest(issued);
                 if this.script.jobs.upcoming() == Some(&entry)
                     && this.script.read(&entry, &read, issued)
                 {
                     this.changed(cx);
                 }
-                then(this, entry, read, cx)
+                then(this, entry, read, latest, cx)
             });
         })
         .detach();
@@ -441,7 +450,7 @@ impl RuffleView {
             return Err("couldn't spawn the script thread".into());
         }
         let entry = launch.entry.clone();
-        self.read_inputs(entry.clone(), cx, |_, _, _, _| {});
+        self.read_inputs(entry.clone(), cx, |_, _, _, _, _| {});
         script_names::refresh(&entry, cx);
         let inbox = self.session.inbox();
         let path = entry.clone();
@@ -610,6 +619,7 @@ impl RuffleView {
     }
 
     pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
+        self.script.forget_reads();
         self.script_event(Event::Stop, cx);
         self.changed(cx);
     }
@@ -1203,6 +1213,33 @@ export default function* () {
             assert!(!tab.can_stop());
             assert_eq!(shown(tab, cx), None, "the file is back to loaded");
             assert_eq!(logged(tab, cx), Vec::<String>::new());
+        });
+    }
+
+    #[gpui::test]
+    fn stop_drops_the_inputs_question_for_a_file_still_being_read(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (forever, hunt) = (folder.join("forever.ts"), folder.join("hunt.ts"));
+        std::fs::write(&forever, FOREVER).unwrap();
+        std::fs::write(&hunt, KILLS).unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(forever), cx));
+        let running = Some(("forever.ts".into(), ScriptPhase::Running));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == running);
+        tab.update(cx, |tab, cx| {
+            tab.load_script(hunt.clone(), false, cx);
+            tab.stop_script(cx);
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        tab.update(cx, |tab, cx| {
+            assert_eq!(tab.script.entry(), Some(&hunt), "hunt.ts stays loaded");
+            assert!(
+                !tab.script.asking_inputs(cx),
+                "the question opened for a file loaded before Stop"
+            );
         });
     }
 
