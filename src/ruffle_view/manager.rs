@@ -22,7 +22,7 @@ use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
-    client::{self, Home, Layout},
+    client::{self, Attention, Home, Layout},
     clock, script_names,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
@@ -333,6 +333,7 @@ pub(crate) fn start_saved_setup(
     accounts: &[Account],
     start: Start,
     replace: Option<bool>,
+    attention: Attention,
     cx: &mut App,
 ) -> Result<Task<bool>, Unstartable> {
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
@@ -340,7 +341,7 @@ pub(crate) fn start_saved_setup(
         client::finished_at(account, script, cx)
     });
     let work = prepare_start(setup, accounts, &presences, &done, start, replace, cx)?;
-    Ok(begin_start(work, cx))
+    Ok(begin_start(work, attention, cx))
 }
 
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
@@ -416,7 +417,7 @@ fn prepare_start(
     })
 }
 
-fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
+fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
     let runs = cx.default_global::<Runs>();
     if work.fresh || runs.started(&work.setup).is_none() {
         runs.start(&work.setup, Instant::now());
@@ -441,14 +442,18 @@ fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
     act_on(
         targets,
         Some(home),
+        attention,
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
                 Some(&replace) => {
-                    client.run_script(account, script.clone(), replace, None, window, cx)
+                    client.run_script(account, script.clone(), replace, attention, window, cx)
                 }
-                None => client.launch(account, None, window, cx),
+                None => client.launch(account, attention, window, cx),
             }
-            if grid {
+            if grid
+                && (attention == Attention::Front
+                    || !client::was_shown(window.window_handle().window_id(), cx))
+            {
                 client.set_layout(Layout::Grid, window, cx);
             }
         },
@@ -459,23 +464,29 @@ fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
 fn act_on(
     targets: Vec<Account>,
     home: Option<Home>,
+    attention: Attention,
     act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     cx: &mut App,
 ) -> Task<bool> {
+    if attention == Attention::Front
+        && let Some(game) = home.as_ref().and_then(|home| client::home_window(home, cx))
+    {
+        client::reveal(game, cx);
+    }
     let mut reached = true;
     let mut waiting = Vec::new();
     for account in targets {
         let game =
             client::holding(&account.id(), cx).or_else(|| client::home_window(home.as_ref()?, cx));
         match game {
-            Some(game) => reached &= act_in(game, &account, &act, cx),
+            Some(game) => reached &= act_in(game, &account, attention, &act, cx),
             None => waiting.push(account),
         }
     }
     let Some(home) = home.filter(|_| !waiting.is_empty()) else {
         return Task::ready(reached);
     };
-    let opening = client::open(home, false, cx);
+    let opening = client::open(home, false, attention, cx);
     cx.spawn(async move |cx| {
         let Some(opened) = opening.await else {
             return false;
@@ -483,7 +494,7 @@ fn act_on(
         cx.update(|cx| {
             waiting.iter().fold(reached, |reached, account| {
                 let game = client::holding(&account.id(), cx).unwrap_or(opened);
-                act_in(game, account, &act, cx) && reached
+                act_in(game, account, attention, &act, cx) && reached
             })
         })
     })
@@ -492,9 +503,13 @@ fn act_on(
 fn act_in(
     game: WindowHandle<Client>,
     account: &Account,
+    attention: Attention,
     act: &impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>),
     cx: &mut App,
 ) -> bool {
+    if attention == Attention::Front {
+        client::reveal(game, cx);
+    }
     game.update(cx, |client, window, cx| act(client, account, window, cx))
         .inspect_err(|error| tracing::error!(%error, "couldn't open the client"))
         .is_ok()
@@ -866,10 +881,11 @@ impl Manager {
         &mut self,
         targets: Vec<Account>,
         home: Option<Home>,
+        attention: Attention,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
-        let acted = act_on(targets, home, act, cx);
+        let acted = act_on(targets, home, attention, act, cx);
         Self::report(acted, cx);
     }
 
@@ -888,8 +904,9 @@ impl Manager {
         self.act(
             targets,
             Some(Home::Shared),
+            Attention::Front,
             cx,
-            |client, account, window, cx| client.launch(account, None, window, cx),
+            |client, account, window, cx| client.launch(account, Attention::Front, window, cx),
         );
     }
 
@@ -937,9 +954,10 @@ impl Manager {
         self.act(
             targets,
             Some(Home::Shared),
+            Attention::Front,
             cx,
             move |client, account, window, cx| {
-                client.run_script(account, script.clone(), true, None, window, cx)
+                client.run_script(account, script.clone(), true, Attention::Front, window, cx)
             },
         );
     }
@@ -1069,15 +1087,23 @@ impl Manager {
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
-        self.act(targets, None, cx, |client, account, window, cx| {
-            client.close_account(&account.id(), window, cx)
-        });
+        self.act(
+            targets,
+            None,
+            Attention::Background,
+            cx,
+            |client, account, window, cx| client.close_account(&account.id(), window, cx),
+        );
     }
 
     fn show_account(&mut self, account: Account, cx: &mut Context<Self>) {
-        self.act(vec![account], None, cx, |client, account, window, cx| {
-            client.show_account(&account.id(), window, cx)
-        });
+        self.act(
+            vec![account],
+            None,
+            Attention::Front,
+            cx,
+            |client, account, window, cx| client.show_account(&account.id(), window, cx),
+        );
     }
 
     fn open_account(&mut self, account: Account, cx: &mut Context<Self>) {
@@ -1397,7 +1423,7 @@ impl Manager {
                 return;
             }
         }
-        let acted = begin_start(work, cx);
+        let acted = begin_start(work, Attention::Front, cx);
         Self::report(acted, cx);
     }
 

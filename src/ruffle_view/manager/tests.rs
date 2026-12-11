@@ -19,7 +19,7 @@ use crate::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
         account_card::Presence,
-        client::{self, Home},
+        client::{self, Attention, Home},
     },
 };
 
@@ -888,7 +888,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
-        client::open(client::Home::Shared, false, cx)
+        client::open(client::Home::Shared, false, client::Attention::Front, cx)
     });
     let client = cx.foreground_executor().block_test(client).unwrap();
     let launched = cx.update(client::open_launch_window);
@@ -1160,10 +1160,16 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
         for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
             let main = accounts(manager, &["main"]);
             let calls = calls.clone();
-            manager.act(main, Some(home), cx, move |client, account, window, cx| {
-                calls.borrow_mut().push(window.window_handle().window_id());
-                client.launch(account, None, window, cx);
-            });
+            manager.act(
+                main,
+                Some(home),
+                Attention::Front,
+                cx,
+                move |client, account, window, cx| {
+                    calls.borrow_mut().push(window.window_handle().window_id());
+                    client.launch(account, Attention::Front, window, cx);
+                },
+            );
         }
     });
     cx.run_until_parked();
@@ -1180,7 +1186,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     let (manager, cx, dir) = open_manager("new-window", View::All, cx);
     init_client(&dir, cx);
     for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
-        cx.update(|_, cx| client::open(home, false, cx).detach());
+        cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
     }
     cx.run_until_parked();
     let start = |cx: &mut gpui::VisualTestContext| {
@@ -1221,13 +1227,164 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     let farm = saved.setup("Warlord farm").unwrap();
     app.update(|cx| super::stop_saved_setup(farm, cx));
     assert_eq!(held("alt2", app), None, "stopping drops the queued launch");
-    let Ok(started) =
-        app.update(|cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx))
-    else {
+    let Ok(started) = app.update(|cx| {
+        super::start_saved_setup(
+            farm,
+            saved.list(),
+            Start::Continue,
+            None,
+            Attention::Front,
+            cx,
+        )
+    }) else {
         panic!("the setup should start");
     };
     assert!(app.foreground_executor().block_test(started));
     assert_eq!(held("alt2", app), Some(setup), "starting needs no Manager");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn start_farm(
+    start: Start,
+    attention: Attention,
+    dir: &std::path::Path,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::WindowHandle<client::Client> {
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let farm = saved.setup("Warlord farm").unwrap();
+    let Ok(started) =
+        cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), start, None, attention, cx))
+    else {
+        panic!("the setup should start");
+    };
+    assert!(cx.foreground_executor().block_test(started));
+    cx.run_until_parked();
+    cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_background_start_opens_its_window_behind_the_client_in_use(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("background-window", View::All, cx);
+    init_client(&dir, cx);
+    let shared = cx.update(|_, cx| client::open(Home::Shared, false, Attention::Front, cx));
+    let shared = cx.foreground_executor().block_test(shared).unwrap();
+    shared
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let frontmost = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| client::frontmost(cx).map(|client| client.entity_id()))
+    };
+    let shared_client = cx.update(|_, cx| shared.entity(cx).unwrap().entity_id());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    assert_ne!(farm, shared);
+    assert_eq!(
+        cx.update(|_, cx| client::holding(&id("alt2"), cx)),
+        Some(farm)
+    );
+    assert_eq!(cx.update(|_, cx| cx.active_window()), Some(shared.into()));
+    assert_eq!(frontmost(cx), Some(shared_client));
+
+    farm.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let farm = start_farm(Start::Fresh, Attention::Front, &dir, cx);
+    let farm_client = cx.update(|_, cx| farm.entity(cx).unwrap().entity_id());
+    assert_eq!(frontmost(cx), Some(farm_client));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("reveal", View::All, cx);
+    init_client(&dir, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let active = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.active_window());
+    let manager = active(cx);
+    assert!(manager.is_some());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    assert_eq!(active(cx), manager);
+    start_farm(Start::Continue, Attention::Front, &dir, cx);
+    assert_eq!(active(cx), Some(farm.into()));
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    start_farm(Start::Continue, Attention::Front, &dir, cx);
+    assert_eq!(
+        active(cx),
+        manager,
+        "a window the user has seen stays where they left it"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_an_account_leaves_the_hidden_window_that_holds_it_hidden(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("close-hidden", View::All, cx);
+    init_client(&dir, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let active = cx.update(|_, cx| cx.active_window());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    manager.update(cx, |manager, cx| {
+        let alt2 = accounts(manager, &["alt2"]);
+        manager.close_now(alt2, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| client::holding(&id("alt2"), cx)), None);
+    assert_eq!(cx.update(|_, cx| cx.active_window()), active);
+    assert!(!cx.update(|_, cx| client::was_shown(farm.window_id(), cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("reveal-holder", View::All, cx);
+    init_client(&dir, cx);
+    let path = dir.join("accounts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["setups"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "Hunt",
+            "script": script("hunt.ts"),
+            "members": [{ "username": "alt2" }],
+        }));
+    std::fs::write(&path, saved.to_string()).unwrap();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let manager = cx.update(|_, cx| cx.active_window());
+
+    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    assert_eq!(cx.update(|_, cx| cx.active_window()), manager);
+    let saved = Accounts::open(path).unwrap();
+    let Ok(started) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            saved.setup("Hunt").unwrap(),
+            saved.list(),
+            Start::Fresh,
+            Some(true),
+            Attention::Front,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    assert!(cx.foreground_executor().block_test(started));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| client::holding(&id("alt2"), cx)),
+        Some(farm),
+        "the account stays in the window that holds it"
+    );
+    assert_eq!(cx.update(|_, cx| cx.active_window()), Some(farm.into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1237,9 +1394,9 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup("Warlord farm").unwrap();
     let start = |cx: &mut gpui::VisualTestContext| {
-        let Ok(started) =
-            cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), Start::Fresh, None, cx))
-        else {
+        let Ok(started) = cx.update(|_, cx| {
+            super::start_saved_setup(farm, saved.list(), Start::Fresh, None, Attention::Front, cx)
+        }) else {
             panic!("the setup should start");
         };
         cx.foreground_executor().block_test(started)
@@ -1297,9 +1454,16 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup("Warlord farm").unwrap();
 
-    let Ok(started) =
-        app.update(|cx| super::start_saved_setup(farm, saved.list(), Start::Continue, None, cx))
-    else {
+    let Ok(started) = app.update(|cx| {
+        super::start_saved_setup(
+            farm,
+            saved.list(),
+            Start::Continue,
+            None,
+            Attention::Front,
+            cx,
+        )
+    }) else {
         panic!("the setup should start");
     };
     assert!(app.foreground_executor().block_test(started));
@@ -1527,6 +1691,25 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
         last("Retired farm"),
         outcome("2026-12-11T05:30:00Z", "noSetup")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::TestAppContext) {
+    let Scheduled { dir, .. } = open_with_due_schedules("reopen-hidden", cx);
+    while queued("alt2", cx).is_none() {
+        assert!(cx.executor().tick());
+    }
+    cx.run_until_parked();
+    let home = cx
+        .read(|cx| client::home_window(&Home::Setup("Warlord farm".into()), cx))
+        .unwrap();
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+    let reopened = cx.update(client::open_launch_window);
+    assert!(cx.foreground_executor().block_test(reopened));
+    assert_eq!(cx.windows(), [home.into()]);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(home.into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

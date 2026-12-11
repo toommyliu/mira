@@ -81,9 +81,9 @@ pub(crate) use account::{Changed, Identified, Login, ScriptPhase, ScriptState, S
 #[cfg(test)]
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
-    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
-    bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window, open_tabs,
-    refocus_root_when_lost, show as show_client, tabs, window_bar,
+    Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
+    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window,
+    open_tabs, refocus_root_when_lost, show as show_client, tabs, window_bar,
 };
 pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{
