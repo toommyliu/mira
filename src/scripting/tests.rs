@@ -4722,3 +4722,34 @@ export default function* () {
     assert_eq!(finished.outcome, Outcome::Stopped);
     assert_eq!(finished.logs, ["following"]);
 }
+
+#[test]
+fn a_panic_on_the_script_thread_fails_the_run_and_ends_it_on_the_player() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Auth } from "mira";
+
+export default function* () {
+  yield* Auth.isLoggedIn();
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| panic!("the player broke")),
+    )
+    .finish();
+    let (message, _) = failure(&finished.outcome);
+    assert!(message.contains("the player broke"), "{message}");
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [Seen::Call(_, Request::Auth(A::LoggedIn)), Seen::Ended]
+        ),
+        "{seen:?}"
+    );
+}

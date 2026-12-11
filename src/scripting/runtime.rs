@@ -1,5 +1,7 @@
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -123,15 +125,18 @@ impl Run {
                     dialogs: Rc::new(dialogs),
                     commands: replies,
                 };
-                let outcome = execute(
-                    &launch,
-                    &packages,
-                    limits,
-                    &shared,
-                    &inbox,
-                    log,
-                    link.clone(),
-                );
+                let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                    execute(
+                        &launch,
+                        &packages,
+                        limits,
+                        &shared,
+                        &inbox,
+                        log,
+                        link.clone(),
+                    )
+                }))
+                .unwrap_or_else(panicked);
                 (link.player)(ToPlayer::Ended(run));
                 finish(outcome);
             })?;
@@ -607,4 +612,15 @@ fn failed(message: String) -> Outcome {
         message,
         stack: None,
     }
+}
+
+fn panicked(payload: Box<dyn Any + Send>) -> Outcome {
+    let reason = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no details");
+    failed(format!(
+        "Mira hit a bug and stopped the script ({reason}). Start it again, and report the bug with Mira's log if it keeps happening."
+    ))
 }
