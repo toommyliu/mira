@@ -155,7 +155,15 @@ impl RuffleView {
     ) -> bool {
         let unlinked = match &identity {
             Some(identity) => {
-                self.use_account_settings(AccountId::of(&identity.name), cx);
+                let player = AccountId::of(&identity.name);
+                if self
+                    .settings_account
+                    .as_ref()
+                    .is_some_and(|last| *last != player)
+                {
+                    self.queue.pause();
+                }
+                self.use_account_settings(player, cx);
                 self.identify(&identity.name, cx)
             }
             None => self.account.is_none(),
@@ -520,6 +528,25 @@ mod tests {
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_script_queued_on_a_tab_with_no_saved_account_does_not_start_for_another_character(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(online_as("main"), cx);
+            tab.signed_in(Status::Offline, cx);
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            tab.signed_in(online_as("alt"), cx);
+            assert_eq!(phase(tab, cx), None);
+            tab.signed_in(Status::Offline, cx);
+            tab.queue.play();
+            tab.signed_in(online_as("alt"), cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
         });
     }
 
