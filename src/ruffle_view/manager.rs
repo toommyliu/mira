@@ -416,8 +416,8 @@ fn setup_run(setup: SetupId, cx: &App) -> Option<&Run> {
     cx.try_global::<Runs>()?.run(setup)
 }
 
-fn setup_starting(setup: SetupId, cx: &App) -> Option<&Starting> {
-    cx.try_global::<Runs>()?.starting(setup)
+pub(crate) fn join_saved_setup(setup: SetupId, cx: &App) -> Option<Starting> {
+    cx.try_global::<Runs>()?.openings().get(&setup).cloned()
 }
 
 fn home_of(setup: &Setup) -> Home {
@@ -431,25 +431,23 @@ fn home_of(setup: &Setup) -> Home {
     }
 }
 
-pub(crate) fn join_saved_setup(
-    setup: SetupId,
-    attention: Attention,
-    cx: &mut App,
-) -> Option<Reached> {
-    let Starting { home, reached } = setup_starting(setup, cx)?.clone();
-    if attention == Attention::Background {
-        return Some(reached);
+impl Starting {
+    pub(crate) fn join(self, attention: Attention, cx: &mut App) -> Reached {
+        let Self { home, reached } = self;
+        if attention == Attention::Background {
+            return reached;
+        }
+        cx.spawn(async move |cx| {
+            let reached = reached.await;
+            cx.update(|cx| {
+                if let Some(game) = client::home_window(&home, cx) {
+                    client::reveal(game, cx);
+                }
+            });
+            reached
+        })
+        .shared()
     }
-    let shown = cx.spawn(async move |cx| {
-        let reached = reached.await;
-        cx.update(|cx| {
-            if let Some(game) = client::home_window(&home, cx) {
-                client::reveal(game, cx);
-            }
-        });
-        reached
-    });
-    Some(shown.shared())
 }
 
 pub(crate) fn prepare_saved_setup(
@@ -1462,11 +1460,15 @@ impl Manager {
         let manager = cx.weak_entity();
         let script = with.clone().map(|script| Chosen {
             script: script.clone(),
-            keep: Box::new(move |cx| {
+            keep: Box::new(move |saved, cx| {
                 manager
                     .update(cx, |manager, cx| {
                         manager.remember(&script, cx);
-                        manager.change_setup(id, cx, |setup| setup.script = Some(script))
+                        let Ok(accounts) = &mut manager.accounts else {
+                            return false;
+                        };
+                        let result = accounts.save_chosen_script(saved, id, script);
+                        manager.report_setup_edit(result, cx)
                     })
                     .unwrap_or(false)
             }),
@@ -1766,16 +1768,15 @@ impl Manager {
         cx.notify();
     }
 
-    fn change_setup(
-        &mut self,
-        id: SetupId,
-        cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Setup),
-    ) -> bool {
+    fn change_setup(&mut self, id: SetupId, cx: &mut Context<Self>, edit: impl FnOnce(&mut Setup)) {
         let Ok(accounts) = &mut self.accounts else {
-            return false;
+            return;
         };
         let saved = accounts.edit_setup(id, edit);
+        self.report_setup_edit(saved, cx);
+    }
+
+    fn report_setup_edit(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) -> bool {
         match &saved {
             Ok(()) => self.settle(Topic::Edits),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),

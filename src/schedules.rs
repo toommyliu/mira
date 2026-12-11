@@ -412,9 +412,11 @@ pub(crate) struct Request<'a> {
     pub(crate) script: Option<Chosen>,
 }
 
+type KeepScript = Box<dyn FnOnce(&Accounts, &mut App) -> bool>;
+
 pub(crate) struct Chosen {
     pub(crate) script: PathBuf,
-    pub(crate) keep: Box<dyn FnOnce(&mut App) -> bool>,
+    pub(crate) keep: KeepScript,
 }
 
 pub(crate) async fn start_as_saved(
@@ -430,20 +432,33 @@ pub(crate) async fn start_as_saved(
         attention,
         script: chosen,
     } = request;
+    if !cx.update(|cx| wanted(cx)) {
+        return Err(Unstarted::Withdrawn);
+    }
     let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
     let mut read = None;
     loop {
+        let openings = cx.update(|cx| {
+            cx.try_global::<ruffle_view::SetupRuns>()
+                .map(|runs| runs.openings())
+        });
+        let saved = Accounts::for_launch(accounts, cx).await;
         let step = cx.update(|cx| {
             if !wanted(cx) {
                 return Err(Unstarted::Withdrawn);
             }
-            let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
-                tracing::error!(%error, "couldn't read the saved setups");
-                Unstarted::Unreadable
-            })?;
+            let accounts = saved
+                .map_err(|error| {
+                    tracing::error!(%error, "couldn't read the saved setups");
+                    Unstarted::Unreadable
+                })?
+                .ok_or(Unstarted::Gone)?;
             let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
-            if let Some(reached) = ruffle_view::join_saved_setup(setup.id(), attention, cx) {
-                return Ok(Step::Started(reached));
+            let opening = openings
+                .and_then(|pending| pending.get(&setup.id()).cloned())
+                .or_else(|| ruffle_view::join_saved_setup(setup.id(), cx));
+            if let Some(opening) = opening {
+                return Ok(Step::Started(opening.join(attention, cx)));
             }
             if let Some(chosen) = &chosen {
                 setup.script = Some(chosen.clone());
@@ -460,7 +475,7 @@ pub(crate) async fn start_as_saved(
                     Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
                     Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
                 })?;
-            if keep.take().is_some_and(|keep| !keep(cx)) {
+            if keep.take().is_some_and(|keep| !keep(&accounts, cx)) {
                 return Err(Unstarted::Withdrawn);
             }
             Ok(Step::Started(ruffle_view::begin_saved_setup(

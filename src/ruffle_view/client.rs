@@ -119,7 +119,7 @@ pub struct Client {
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
     launches: Launches,
-    pacing: bool,
+    pacing: Option<Task<()>>,
     ended: HashMap<AccountId, ScriptState>,
     closing: Option<Closing>,
     replacing: Option<Replacing>,
@@ -1096,7 +1096,7 @@ impl Client {
                 shortcut_hint_delay: None,
                 status: None,
                 launches: Launches::paced(pace),
-                pacing: false,
+                pacing: None,
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
@@ -1164,7 +1164,7 @@ impl Client {
                 shortcut_hint_delay: None,
                 status: None,
                 launches: Launches::default(),
-                pacing: false,
+                pacing: None,
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
@@ -1403,37 +1403,49 @@ impl Client {
     ) -> &mut Queue {
         cx.default_global::<Unopened>().0.remove(&account);
         launches_changed(cx);
-        if !self.pacing {
-            self.pacing = true;
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(Ok(Some(wait))) = cx.update(|window, cx| {
-                    this.update(cx, |client, cx| client.launch_due(window, cx))
-                }) {
-                    cx.background_executor().timer(wait).await;
-                }
-            })
-            .detach();
+        if self.pacing.is_none() {
+            self.pace_launches(window, cx);
         }
         self.launches.add(account, tab, attention)
     }
 
-    fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
-        if let Some(launch) = self.launches.take_due(Instant::now(), launches::jitter()) {
-            self.open_waiting(launch, window, cx);
-            launches_changed(cx);
-        }
-        let wait = self.launches.wait(Instant::now());
-        self.pacing = wait.is_some();
-        wait
+    fn pace_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.accounts.clone();
+        self.pacing = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(wait)) =
+                this.update(cx, |client, _| client.launches.wait(Instant::now()))
+            {
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                    continue;
+                }
+                let accounts = Accounts::for_launch(&path, cx).await;
+                let Ok(Ok(())) = cx.update(|window, cx| {
+                    this.update(cx, |client, cx| client.launch_due(accounts, window, cx))
+                }) else {
+                    break;
+                };
+            }
+            let _ = this.update(cx, |client, _| client.pacing = None);
+        }));
     }
 
     #[cfg(test)]
     pub(super) fn take_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.launches.skip_the_gap();
-        self.launch_due(window, cx);
+        self.pace_launches(window, cx);
     }
 
-    fn open_waiting(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_due(
+        &mut self,
+        accounts: Result<Option<Rc<Accounts>>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(launch) = self.launches.take_due(Instant::now(), launches::jitter()) else {
+            return;
+        };
+        launches_changed(cx);
         let Launch {
             account: id,
             asked,
@@ -1449,19 +1461,20 @@ impl Client {
         if !kept {
             return;
         }
-        let account = match Accounts::open(self.accounts.clone()) {
-            Ok(accounts) => accounts.get(&id).cloned(),
+        let accounts = match accounts {
+            Ok(Some(accounts)) => accounts,
+            Ok(None) => return,
             Err(error) => return self.could_not_launch(id, error, cx),
         };
-        let Some(account) = account else {
+        let Some(account) = accounts.get(&id) else {
             return;
         };
         match session {
             Some(index) => self.sessions[index]
                 .view
-                .update(cx, |view, cx| view.sign_in_again(&account, cx)),
+                .update(cx, |view, cx| view.sign_in_again(account, cx)),
             None => {
-                if let Err(error) = self.open_account(&account, asked, attention, window, cx) {
+                if let Err(error) = self.open_account(account, asked, attention, window, cx) {
                     self.could_not_launch(id, format!("{error:#}"), cx);
                 }
             }
@@ -3003,7 +3016,7 @@ mod tests {
         client.update(cx, |client, _| {
             client.accounts = folder.join("accounts.json");
             client.data = folder.clone();
-            client.pacing = true;
+            client.pacing = Some(Task::ready(()));
         });
         (client, cx, folder)
     }
@@ -3452,6 +3465,110 @@ mod tests {
         std::fs::write(folder.join("accounts.json"), "{").unwrap();
     }
 
+    fn read_for_turn(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) {
+        use crate::accounts::READS;
+
+        let before = READS.get();
+        cx.update(|window, cx| client.update(cx, |client, cx| client.take_turn(window, cx)));
+        while READS.get() == before {
+            assert!(cx.executor().tick());
+        }
+    }
+
+    #[gpui::test]
+    fn a_paced_login_uses_the_latest_edit_even_when_the_file_changes_during_the_read(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("login-edited", cx);
+        let alt = account("alt");
+        let tab = signed_out_tab(&client, &alt, cx);
+        let (player, received) = crate::ruffle::Runtime::observed();
+        tab.update(cx, |tab, _| tab.session = player);
+        let script = folder.join("hunt.ts");
+        run(&client, &account("main"), &script, false, cx);
+        run(&client, &alt, &script, false, cx);
+        take_turn(&client, cx);
+
+        let path = folder.join("accounts.json");
+        let mut saved = Accounts::open(path.clone()).unwrap();
+        let mut draft = crate::accounts::Draft::of(&alt);
+        draft.password = "updated".into();
+        draft.server = Some("Twig".into());
+        saved.save(Some(&alt.id()), draft).unwrap();
+        let updated = std::fs::read(&path).unwrap();
+        break_accounts(&folder);
+        let before = crate::accounts::READS.get();
+        read_for_turn(&client, cx);
+        std::fs::write(&path, updated).unwrap();
+        cx.run_until_parked();
+        assert_eq!(crate::accounts::READS.get() - before, 2);
+
+        let (credentials, server) = received
+            .try_iter()
+            .find_map(|message| match message {
+                crate::ruffle::Msg::SignIn {
+                    credentials,
+                    server,
+                } => Some((credentials, server)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(credentials.username, "alt");
+        assert_eq!(credentials.password, "updated");
+        assert_eq!(server.as_deref(), Some("Twig"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_paced_login_skips_removed_accounts_and_recovers_after_a_bad_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("login-removed", cx);
+        let path = folder.join("accounts.json");
+        let mut saved = Accounts::open(path.clone()).unwrap();
+        let removed = saved
+            .save(None, crate::accounts::Draft::of(&account("removed")))
+            .unwrap();
+        let last = account("last");
+        saved.save(None, crate::accounts::Draft::of(&last)).unwrap();
+        let script = folder.join("hunt.ts");
+        for name in ["main", "removed", "alt", "last"] {
+            run(&client, &account(name), &script, false, cx);
+        }
+        take_turn(&client, cx);
+
+        saved.remove(&removed).unwrap();
+        take_turn(&client, cx);
+        assert!(!client.read_with(cx, |client, cx| client.holds(&removed, cx)));
+
+        let valid = std::fs::read(&path).unwrap();
+        break_accounts(&folder);
+        take_turn(&client, cx);
+        let alt = AccountId::of("alt");
+        assert!(!client.read_with(cx, |client, cx| client.holds(&alt, cx)));
+        assert!(cx.update(|_, cx| unopened(&alt, cx)).is_some());
+
+        std::fs::write(&path, valid).unwrap();
+        take_turn(&client, cx);
+        assert_eq!(listed(&client, &last, cx), [(script, Some(Values::new()))]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_paced_login_can_be_stopped_while_the_accounts_load(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("login-cancelled", cx);
+        let main = account("main");
+        run(&client, &main, &folder.join("hunt.ts"), false, cx);
+        read_for_turn(&client, cx);
+        client.update(cx, |client, cx| {
+            assert!(client.waiting(&main.id()).is_some());
+            client.stop_script(&main.id(), cx);
+        });
+        cx.run_until_parked();
+        assert!(!client.read_with(cx, |client, cx| client.holds(&main.id(), cx)));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     fn login_of(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> super::super::Login {
         tab.read_with(cx, |tab, cx| tab.summary(cx).login)
     }
@@ -3516,7 +3633,7 @@ mod tests {
         let other = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
         cx.update(|window, cx| {
             other.update(cx, |other, cx| {
-                other.pacing = true;
+                other.pacing = Some(Task::ready(()));
                 other.launch(&main, Attention::Background, window, cx);
             })
         });
