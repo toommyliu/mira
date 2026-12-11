@@ -382,6 +382,12 @@ impl RuffleView {
             self.sign_in(account, Queue::default(), cx);
         }
     }
+
+    pub(super) fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.signed_out() {
+            self.signed_in(Status::Failed(error), cx);
+        }
+    }
 }
 
 fn signed_out(status: Option<&Status>, relogin: &Phase) -> bool {

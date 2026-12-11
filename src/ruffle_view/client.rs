@@ -120,7 +120,6 @@ pub struct Client {
     status: Option<Status>,
     launches: Launches,
     pacing: bool,
-    unopened: HashMap<AccountId, SharedString>,
     ended: HashMap<AccountId, ScriptState>,
     closing: Option<Closing>,
     replacing: Option<Replacing>,
@@ -638,6 +637,15 @@ struct Game {
 
 impl Global for Game {}
 
+#[derive(Default)]
+struct Unopened(HashMap<AccountId, SharedString>);
+
+impl Global for Unopened {}
+
+pub(crate) fn unopened(account: &AccountId, cx: &App) -> Option<SharedString> {
+    cx.try_global::<Unopened>()?.0.get(account).cloned()
+}
+
 #[cfg(test)]
 pub(super) struct DetachedTabs;
 
@@ -1041,7 +1049,6 @@ impl Client {
                 status: None,
                 launches: Launches::paced(pace),
                 pacing: false,
-                unopened: HashMap::new(),
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
@@ -1110,7 +1117,6 @@ impl Client {
                 status: None,
                 launches: Launches::default(),
                 pacing: false,
-                unopened: HashMap::new(),
                 ended: HashMap::new(),
                 closing: None,
                 replacing: None,
@@ -1241,6 +1247,7 @@ impl Client {
             return;
         };
         view.update(cx, |view, cx| view.adopt(account, cx));
+        cx.default_global::<Unopened>().0.remove(&id);
     }
 
     fn session_of(&self, account: &AccountId, cx: &App) -> Option<usize> {
@@ -1318,10 +1325,6 @@ impl Client {
         self.launches.script(account).map(Path::to_path_buf)
     }
 
-    pub(crate) fn unopened(&self, account: &AccountId) -> Option<SharedString> {
-        self.unopened.get(account).cloned()
-    }
-
     pub(crate) fn ended(&self, account: &AccountId) -> Option<ScriptState> {
         self.ended.get(account).cloned()
     }
@@ -1348,7 +1351,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> &mut Queue {
-        self.unopened.remove(&account);
+        cx.default_global::<Unopened>().0.remove(&account);
         launches_changed(cx);
         if !self.pacing {
             self.pacing = true;
@@ -1381,16 +1384,6 @@ impl Client {
             tab,
             attention,
         } = launch;
-        let account = match Accounts::open(self.accounts.clone()) {
-            Ok(accounts) => accounts.get(&id).cloned(),
-            Err(error) => {
-                self.unopened.insert(id, error.into());
-                return;
-            }
-        };
-        let Some(account) = account else {
-            return;
-        };
         let session = self.session_of(&id, cx);
         let kept = match (session, tab) {
             (Some(index), Some(tab)) => self.sessions[index].view.read(cx).tab_id() == tab,
@@ -1400,6 +1393,13 @@ impl Client {
         if !kept {
             return;
         }
+        let account = match Accounts::open(self.accounts.clone()) {
+            Ok(accounts) => accounts.get(&id).cloned(),
+            Err(error) => return self.could_not_launch(id, error, cx),
+        };
+        let Some(account) = account else {
+            return;
+        };
         match session {
             Some(index) => {
                 self.sessions[index].view.update(cx, |view, cx| {
@@ -1411,8 +1411,20 @@ impl Client {
             }
             None => {
                 if let Err(error) = self.open_account(&account, asked, attention, window, cx) {
-                    self.unopened.insert(id, format!("{error:#}").into());
+                    self.could_not_launch(id, format!("{error:#}"), cx);
                 }
+            }
+        }
+    }
+
+    fn could_not_launch(&mut self, account: AccountId, error: String, cx: &mut Context<Self>) {
+        match self.session_of(&account, cx) {
+            Some(index) => self.sessions[index]
+                .view
+                .update(cx, |view, cx| view.could_not_sign_in(error, cx)),
+            None => {
+                let errors = cx.default_global::<Unopened>();
+                errors.0.insert(account, error.into());
             }
         }
     }
@@ -2963,7 +2975,7 @@ mod tests {
         client.read_with(cx, |client, cx| {
             let tab = client
                 .session_of(&account.id(), cx)
-                .unwrap_or_else(|| panic!("no tab opened: {:?}", client.unopened));
+                .unwrap_or_else(|| panic!("no tab opened: {:?}", unopened(&account.id(), cx)));
             let entries = client.sessions[tab].view.read(cx).script.entries();
             entries
                 .into_iter()
@@ -3132,6 +3144,97 @@ mod tests {
         take_turn(&client, cx);
 
         assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(1)))]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn break_accounts(folder: &Path) {
+        std::fs::write(folder.join("accounts.json"), "{").unwrap();
+    }
+
+    fn login_of(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> super::super::Login {
+        tab.read_with(cx, |tab, cx| tab.summary(cx).login)
+    }
+
+    #[gpui::test]
+    fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::Login;
+
+        let (client, cx, folder) = launching("login-error", cx);
+        let main = account("main");
+        let tab = signed_out_tab(&client, &main, cx);
+        break_accounts(&folder);
+
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.launch(&main, Attention::Background, window, cx);
+            })
+        });
+        take_turn(&client, cx);
+
+        let Login::Failed(error) = login_of(&tab, cx) else {
+            panic!("the tab shows {:?}", login_of(&tab, cx));
+        };
+        assert!(error.contains("accounts.json isn't valid"), "{error}");
+        assert_eq!(cx.update(|_, cx| unopened(&main.id(), cx)), None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("open-error", cx);
+        let main = account("main");
+        let valid = std::fs::read(folder.join("accounts.json")).unwrap();
+        let fail_to_open = |cx: &mut gpui::VisualTestContext| {
+            break_accounts(&folder);
+            cx.update(|window, cx| {
+                client.update(cx, |client, cx| {
+                    client.launch(&main, Attention::Background, window, cx);
+                })
+            });
+            take_turn(&client, cx);
+            std::fs::write(folder.join("accounts.json"), &valid).unwrap();
+            let error = cx.update(|_, cx| unopened(&main.id(), cx));
+            assert!(error.is_some_and(|error| error.contains("accounts.json isn't valid")));
+        };
+        let error = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| unopened(&main.id(), cx));
+
+        fail_to_open(cx);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.launch(&main, Attention::Background, window, cx);
+            })
+        });
+        assert_eq!(error(cx), None, "asked for again");
+        cx.update(|_, cx| client.update(cx, |client, cx| client.stop_script(&main.id(), cx)));
+
+        fail_to_open(cx);
+        let other = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
+        cx.update(|window, cx| {
+            other.update(cx, |other, cx| {
+                other.pacing = true;
+                other.launch(&main, Attention::Background, window, cx);
+            })
+        });
+        assert_eq!(error(cx), None, "asked for in another window");
+        cx.update(|_, cx| other.update(cx, |other, cx| other.stop_script(&main.id(), cx)));
+
+        fail_to_open(cx);
+        let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
+        cx.update(|_, cx| {
+            client.update(cx, |client, cx| {
+                client.sessions.push(session(tab.clone(), cx));
+                client.link(&tab, "main", cx);
+            })
+        });
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.account_id()),
+            Some(main.id())
+        );
+        assert_eq!(error(cx), None, "a tab holds the account");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

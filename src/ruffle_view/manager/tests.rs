@@ -1194,7 +1194,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
     };
     let main = id("main");
     let asked = client.read_with(cx, |client, cx| {
-        client.holds(&main, cx) || client.unopened(&main).is_some()
+        client.holds(&main, cx) || client::unopened(&main, cx).is_some()
     });
     assert!(asked, "the window was not asked to open the account");
     std::fs::remove_dir_all(dir).unwrap();

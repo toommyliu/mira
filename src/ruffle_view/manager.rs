@@ -650,7 +650,7 @@ fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presen
     if let Some(client) = clients.iter().find(|client| client.holds(account, cx)) {
         return presence(client, account, cx);
     }
-    if let Some(error) = clients.iter().find_map(|client| client.unopened(account)) {
+    if let Some(error) = client::unopened(account, cx) {
         return Presence::Unopened(error);
     }
     Presence::Closed(clients.iter().find_map(|client| client.ended(account)))
@@ -670,7 +670,7 @@ pub(super) fn presence(client: &Client, account: &AccountId, cx: &App) -> Presen
     if let Some(summary) = client.summary(account, cx) {
         return Presence::Open(summary);
     }
-    match client.unopened(account) {
+    match client::unopened(account, cx) {
         Some(error) => Presence::Unopened(error),
         None => Presence::Closed(client.ended(account)),
     }
