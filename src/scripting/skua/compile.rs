@@ -28,6 +28,12 @@ pub(crate) struct Compiled {
     pub(super) unread: Option<String>,
 }
 
+impl Compiled {
+    pub(super) fn has_inputs(&self) -> bool {
+        self.unread.is_none() && !self.definition.fields().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Described {
     Inputs(Option<Definition>),
@@ -90,9 +96,7 @@ pub(crate) fn describe(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Descr
     let compiled = compile(entry, stopped)?;
     Ok(match compiled.unread {
         Some(reason) => Described::Unread(reason),
-        None => Described::Inputs(
-            (!compiled.definition.fields().is_empty()).then_some(compiled.definition),
-        ),
+        None => Described::Inputs(compiled.has_inputs().then_some(compiled.definition)),
     })
 }
 
@@ -294,10 +298,12 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(compiled.unread, None);
+        assert!(compiled.has_inputs());
         let unread = parse(
             r#"{"ok":{"assembly":"/c/e.dll","core":null,"class":"Lich","options":{"fields":[],"unread":"Object reference not set"}}}"#,
         )
         .unwrap();
+        assert!(!unread.has_inputs());
         assert_eq!(unread.unread.as_deref(), Some("Object reference not set"));
         assert_eq!(compiled.assembly, PathBuf::from("/c/e.dll"));
         assert_eq!(compiled.core, Some(PathBuf::from("/c/core.dll")));

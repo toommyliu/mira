@@ -281,6 +281,7 @@ pub(super) fn execute(
     commands: &mpsc::Receiver<Command>,
     log: Log,
     link: Link,
+    has_inputs: tokio::sync::oneshot::Sender<bool>,
 ) -> Outcome {
     let display = launch.entry.file_name().map_or_else(
         || launch.entry.display().to_string(),
@@ -289,8 +290,12 @@ pub(super) fn execute(
     let compiled = match compile(&launch.entry, &|| clock.stop_requested()) {
         Ok(compiled) => compiled,
         Err(Halt::Stopped) => return Outcome::Stopped,
-        Err(Halt::Failed(message)) => return failed(message),
+        Err(Halt::Failed(message)) => {
+            let _ = has_inputs.send(true);
+            return failed(message);
+        }
     };
+    let _ = has_inputs.send(compiled.has_inputs());
     if let Some(reason) = &compiled.unread {
         log(
             Level::Warn,
