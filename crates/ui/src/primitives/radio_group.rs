@@ -9,7 +9,7 @@ use gpui::{
 use super::{label::caption_with, tooltip};
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     theme::DISABLED_OPACITY,
 };
 
@@ -208,7 +208,9 @@ impl RenderOnce for RadioGroup {
                     })
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
-                    .when(checked, |radio| radio.aria_active_descendant())
+                    .when(checked, |radio| {
+                        radio.aria_active_descendant_of(&focus, window)
+                    })
                     .flex()
                     .when(!previews, |radio| radio.items_start().py(px(3.0)))
                     .when(previews, |radio| {

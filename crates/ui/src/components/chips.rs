@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, h_flex,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     primitives::{Flow, Icon, Input, InputEvent, Scrollbar, Sortable, icon, small_icon},
     theme::{DISABLED_OPACITY, RING_ROOM},
 };
@@ -150,7 +150,7 @@ struct Chip {
 }
 
 impl Chip {
-    fn render(&self, index: usize, cx: &App) -> AnyElement {
+    fn render(&self, index: usize, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let layout = theme.layout;
         let typography = theme.typography;
@@ -175,7 +175,9 @@ impl Chip {
             .aria_selected(current)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.items.len())
-            .when(current, |chip| chip.aria_active_descendant())
+            .when(current, |chip| {
+                chip.aria_active_descendant_of(&self.focus, window)
+            })
             .when_some(self.marks.as_ref().filter(|_| marked), |chip, marks| {
                 chip.aria_description(marks.label.clone())
             })
@@ -484,7 +486,7 @@ impl RenderOnce for Chips {
                         .iter()
                         .map(|item| ElementId::Name(item.clone()))
                         .collect::<Vec<_>>(),
-                    move |(index, _), _, cx| chip.render(index, cx),
+                    move |(index, _), window, cx| chip.render(index, window, cx),
                     move |from, to, window, cx| {
                         reorder(from, to, window, cx);
                         select(&selection, to, cx);
@@ -493,8 +495,9 @@ impl RenderOnce for Chips {
                 .children(self.end)
                 .into_any_element(),
             None => {
-                let chips: Vec<AnyElement> =
-                    (0..count).map(|index| chip.render(index, cx)).collect();
+                let chips: Vec<AnyElement> = (0..count)
+                    .map(|index| chip.render(index, window, cx))
+                    .collect();
                 list.children(chips).children(self.end).into_any_element()
             }
         };

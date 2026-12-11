@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     pin, select,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::{
@@ -31,6 +31,7 @@ pub(crate) const TICK: Duration = Duration::from_millis(200);
 pub(crate) const MIN_SKILL_INTERVAL: Duration = Duration::from_millis(50);
 const CONSUMED_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_millis(2_500);
+const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const STAY_IDLE: Duration = Duration::from_millis(500);
 pub(crate) const DEFAULT_ROTATION: [Skill; 4] = [Skill(1), Skill(2), Skill(3), Skill(4)];
 
@@ -89,11 +90,12 @@ pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, CallError> 
     })
 }
 
-pub(crate) fn attack(
+pub(crate) async fn attack(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
     query: &MonsterQuery,
 ) -> Result<bool, CallError> {
+    loader.moves().calm().await;
     match world::available_mon_map_id(loader, query)? {
         Some(id) if !counter_attacks.countering(id) => attack_id(loader, id),
         _ => Ok(false),
@@ -113,7 +115,8 @@ pub(crate) fn fight_any(
     counter_attacks: &CounterAttacks,
     fighter: &mut Fighter,
 ) -> Result<(), CallError> {
-    if !auth::in_game(loader)?
+    if loader.moves().moving()
+        || !auth::in_game(loader)?
         || counter_attacks.holds_skills(loader)?
         || targets_countering(loader, counter_attacks)?
     {
@@ -168,9 +171,13 @@ pub(crate) async fn hunt(
     else {
         return Ok(None);
     };
-    let reached = prey.cell.eq_ignore_ascii_case(&here)
-        || player::jump(loader, &prey.cell, None, true).await?;
-    Ok(reached.then_some(prey))
+    if prey.cell.eq_ignore_ascii_case(&here) {
+        return Ok(Some(prey));
+    }
+    let begun = loader.moves().begun();
+    let reached = player::jump(loader, &prey.cell, None, true).await?;
+    let only_this_jump = loader.moves().begun() == begun + 1;
+    Ok((reached && only_this_jump).then_some(prey))
 }
 
 enum Sought {
@@ -200,6 +207,8 @@ async fn wait_for_target(
     query: &MonsterQuery,
     search: TargetSearch,
 ) -> Result<Sought, CallError> {
+    let mut calm = loader.moves().calm().await;
+    changes.clear();
     if !auth::in_game(loader)? {
         return Ok(Sought::OutOfGame);
     }
@@ -242,12 +251,19 @@ async fn wait_for_target(
             })
             .then(|| Instant::now() + TICK);
         loop {
-            let batch = match rescan {
-                Some(deadline) => match timeout_at(deadline, changes.drain()).await {
-                    Ok(batch) => batch,
-                    Err(_) => break,
-                },
-                None => changes.drain().await,
+            let drained = async {
+                match rescan {
+                    Some(deadline) => timeout_at(deadline, changes.drain()).await.ok(),
+                    None => Some(changes.drain().await),
+                }
+            };
+            let batch = select! {
+                biased;
+                () = calm.breaks() => return Ok(Sought::Moved),
+                batch = drained => batch,
+            };
+            let Some(batch) = batch else {
+                break;
             };
             let mut recheck = batch.lagged;
             for event in batch.events {
@@ -299,6 +315,7 @@ pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
         Some(State::Combat) => {}
         Some(State::Dead) | None => return Ok(false),
     }
+    let _moving = loader.moves().begin();
     let here = bridge::player::get_cell(loader)?.unwrap_or_default();
     let pad = bridge::player::get_pad(loader)?;
     let cells = exit_cells(
@@ -306,16 +323,19 @@ pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
         &world::monsters(loader, None)?,
         &here,
     );
-    for cell in cells.iter().cycle() {
-        bridge::combat::cancel_auto_attack(loader)?;
-        bridge::combat::cancel_target(loader)?;
-        let pad = pad.as_deref().filter(|_| cell.eq_ignore_ascii_case(&here));
-        player::jump(loader, cell, pad, false).await?;
-        if let Some(left) = settle(loader).await? {
-            return Ok(left);
+    let leave = async {
+        for cell in cells.iter().cycle() {
+            bridge::combat::cancel_auto_attack(loader)?;
+            bridge::combat::cancel_target(loader)?;
+            let pad = pad.as_deref().filter(|_| cell.eq_ignore_ascii_case(&here));
+            player::jump(loader, cell, pad, false).await?;
+            if let Some(left) = settle(loader).await? {
+                return Ok(left);
+            }
         }
-    }
-    Ok(false)
+        Ok(false)
+    };
+    timeout(EXIT_DEADLINE, leave).await.unwrap_or(Ok(false))
 }
 
 fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<String> {
@@ -363,6 +383,7 @@ pub(crate) async fn use_skill(
     if wait_until_ready && !ready(loader, skill).await? {
         return Ok(false);
     }
+    loader.moves().calm().await;
     if !has_avatar(loader)? || counter_attacks.holds_skills(loader)? {
         return Ok(false);
     }
@@ -571,6 +592,7 @@ pub(crate) async fn farm(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<Farmed, CallError> {
+    loader.moves().calm().await;
     let Some(start) = bridge::player::get_cell(loader)? else {
         return Ok(Farmed::Interrupted);
     };
@@ -786,6 +808,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
 
     async fn recover(&self) -> Result<Option<Farmed>, CallError> {
         let loader = self.loader;
+        loader.moves().calm().await;
         if !auth::in_game(loader)? || !player::respawned(loader).await? {
             return Ok(Some(Farmed::Interrupted));
         }
@@ -827,10 +850,11 @@ async fn fight(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, CallError> {
+    let mut calm = loader.moves().calm().await;
     let cell = bridge::player::get_cell(loader)?;
     let mut first_attack = true;
     loop {
-        if !auth::in_game(loader)? || bridge::player::get_cell(loader)? != cell {
+        if calm.broken() || !auth::in_game(loader)? || bridge::player::get_cell(loader)? != cell {
             return Ok(false);
         }
         if let Some(wanted) = wanted(loader, counter_attacks, id, priority)? {
@@ -847,6 +871,7 @@ async fn fight(
         pin!(tick);
         loop {
             select! {
+                () = calm.breaks() => return Ok(false),
                 event = fights.next() => match event {
                     Ok(packet) if packet.killed(id) => return Ok(true),
                     Ok(_) => {}
@@ -880,7 +905,7 @@ pub(crate) fn selector(key: &str, value: Value) -> Value {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use tokio::time::{Instant, timeout};
+    use tokio::time::{Instant, advance, timeout};
 
     use super::*;
     use crate::{
@@ -896,6 +921,8 @@ mod tests {
 
     #[derive(Default)]
     struct Fight {
+        map: &'static str,
+        cells: &'static [&'static str],
         cell: &'static str,
         monsters: Vec<Monster>,
         unloaded_clip: Option<f64>,
@@ -915,9 +942,21 @@ mod tests {
         temp: bool,
         waiting: bool,
         bag_full: bool,
+        transfer_lock: u32,
+        loading: bool,
+        lair: &'static str,
+        ally: &'static str,
     }
 
     impl Fight {
+        fn lair(&self) -> &'static str {
+            if self.lair.is_empty() {
+                "r2"
+            } else {
+                self.lair
+            }
+        }
+
         fn in_game(&self) -> bool {
             self.in_game_until
                 .is_none_or(|until| Instant::now() < until)
@@ -997,13 +1036,57 @@ mod tests {
                 "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
                     Value::Bool(fight.in_game())
                 }
+                "player.getMap" => Value::String(fight.map.into()),
                 "player.getCell" => Value::String(fight.cell.into()),
+                "player.getPad" => Value::String("Spawn".into()),
                 "player.getHp" => number(100.0),
-                "player.getState" => number(1.0),
-                "world.getCells" => Value::List(vec![
-                    Value::String("Enter".into()),
-                    Value::String("r2".into()),
+                "player.getState" => number(if fight.target.is_some() { 2.0 } else { 1.0 }),
+                "world.isActionAvailable" => {
+                    let locked = fight.transfer_lock > 0;
+                    fight.transfer_lock = fight.transfer_lock.saturating_sub(1);
+                    Value::Bool(!locked)
+                }
+                "flash.isNull" => Value::Bool(false),
+                "player.goToPlayer" => {
+                    (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
+                    publisher.publish(&json_packet(
+                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                    ));
+                    Value::Null
+                }
+                "players.get" => row(&[
+                    ("username", Value::String("Ally".into())),
+                    ("userId", number(2.0)),
+                    (
+                        "cell",
+                        Value::String(
+                            if fight.ally.is_empty() {
+                                "Enter"
+                            } else {
+                                fight.ally
+                            }
+                            .into(),
+                        ),
+                    ),
                 ]),
+                "world.setSpawnPoint" => Value::Null,
+                "player.joinMap" => {
+                    assert_eq!(args[0], Value::String("yulgar".into()));
+                    (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
+                    publisher.publish(&json_packet(
+                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                    ));
+                    Value::Null
+                }
+                "world.getCells" => Value::List(
+                    match fight.cells {
+                        [] => &["Enter", "r2"],
+                        cells => cells,
+                    }
+                    .iter()
+                    .map(|cell| Value::String((*cell).into()))
+                    .collect(),
+                ),
                 "player.jump" => {
                     fight.cell = if args[0] == Value::String("r2".into()) {
                         "r2"
@@ -1012,7 +1095,9 @@ mod tests {
                     };
                     Value::Null
                 }
-                "world.isCellReady" => Value::Bool(args[0] == Value::String(fight.cell.into())),
+                "world.isCellReady" => {
+                    Value::Bool(!fight.loading && args[0] == Value::String(fight.cell.into()))
+                }
                 "items.locate" => row(&[
                     ("temp", number(0.0)),
                     ("inventory", number(f64::from(fight.held))),
@@ -1046,7 +1131,7 @@ mod tests {
                             row(&[
                                 ("monMapId", number(monster.id)),
                                 ("name", Value::String(monster.name.into())),
-                                ("cell", Value::String("r2".into())),
+                                ("cell", Value::String(fight.lair().into())),
                                 ("hp", number(f64::from(monster.hp))),
                                 ("state", number(if monster.hp > 0 { 1.0 } else { 0.0 })),
                                 (
@@ -1064,7 +1149,7 @@ mod tests {
                         .monsters
                         .iter()
                         .filter(|monster| {
-                            fight.cell == "r2"
+                            fight.cell == fight.lair()
                                 && monster.hp > 0
                                 && fight.unloaded_clip != Some(monster.id)
                         })
@@ -1096,12 +1181,13 @@ mod tests {
                     fight.target = None;
                     Value::Null
                 }
+                "combat.cancelAutoAttack" => Value::Null,
                 "world.isMonsterAvailable" => {
                     let [Value::Number(id)] = args else {
                         panic!("isMonsterAvailable needs an id: {args:?}");
                     };
                     let alive = fight.monsters.iter().any(|m| m.id == *id && m.hp > 0);
-                    Value::Bool(fight.cell == "r2" && alive)
+                    Value::Bool(fight.cell == fight.lair() && alive)
                 }
                 "combat.getSkillCooldownRemaining" => number(fight.cooldown()),
                 "combat.getSnapshot" => {
@@ -1786,15 +1872,10 @@ mod tests {
                 ..fight
             },
             Case {
-                dies_after: Some(5),
+                aggressive: &["r1", "r3", "r4"],
+                dies_after: Some(3),
                 left: false,
-                jumps: &[
-                    ("Enter", "Spawn"),
-                    ("r3", "Spawn"),
-                    ("r2", "Left"),
-                    ("r4", "Spawn"),
-                    ("Enter", "Spawn"),
-                ],
+                jumps: &[("Enter", "Spawn"), ("r2", "Left"), ("Enter", "Spawn")],
                 ..fight
             },
             Case {
@@ -1893,6 +1974,32 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn exiting_combat_gives_up_after_ten_seconds() {
+        let loader = FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" | "player.isLoaded" => {
+                    Value::Bool(true)
+                }
+                "player.getState" => number(2.0),
+                "player.getHp" => number(100.0),
+                "player.getCell" => Value::String("r2".into()),
+                "player.getPad" => Value::String("Left".into()),
+                "world.getCells" => Value::List(vec![
+                    Value::String("Enter".into()),
+                    Value::String("r2".into()),
+                ]),
+                "world.getMonsters" => Value::List(Vec::new()),
+                "combat.cancelAutoAttack" | "combat.cancelTarget" | "player.jump" => Value::Null,
+                "world.isCellReady" => Value::Bool(true),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let started = Instant::now();
+        assert_eq!(exit(&loader).await, Ok(false));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
     fn countering(ids: &[i32]) -> CounterAttacks {
         let counter_attacks = CounterAttacks::default();
         for id in ids {
@@ -1965,7 +2072,10 @@ mod tests {
         });
         let counter_attacks = countering(&[2]);
         let frogzard = named("Frogzard");
-        assert_eq!(attack(&loader, &counter_attacks, &frogzard), Ok(false));
+        assert_eq!(
+            attack(&loader, &counter_attacks, &frogzard).await,
+            Ok(false)
+        );
         assert_eq!(
             use_skill(
                 &loader,
@@ -2166,5 +2276,596 @@ mod tests {
             assert_eq!(fight.borrow().cell, "r2");
             assert_eq!(loader.count("player.jump"), 1);
         }
+    }
+
+    fn attacks_or_casts(calls: &[&str]) -> bool {
+        calls
+            .iter()
+            .any(|call| matches!(*call, "combat.attackMonster" | "combat.useSkill"))
+    }
+
+    fn sturdy_frogzard() -> Vec<Monster> {
+        vec![Monster {
+            id: 2.0,
+            name: "Frogzard",
+            hp: 100,
+        }]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_that_begins_as_an_attack_is_due_ends_the_kill_first() {
+        for due in 1..=8 {
+            let (loader, _, events) = fighting(Fight {
+                cell: "r2",
+                monsters: sturdy_frogzard(),
+                ..Fight::default()
+            });
+            let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+            let kill = kill(
+                &loader,
+                |wants| events.subscribe(wants),
+                &counter_attacks,
+                &frogzard,
+                Fighter::fixed(Profile::generic()),
+                TICK,
+                &[],
+            );
+            pin!(kill);
+            assert!(timeout(TICK * due - TICK / 2, &mut kill).await.is_err());
+            advance(TICK / 2).await;
+            let begun = loader.total_calls();
+            let _moving = loader.moves().begin();
+            assert_eq!(kill.await, Ok(false), "attack {due}");
+            let after = &loader.calls()[begun..];
+            assert!(!attacks_or_casts(after), "attack {due}: {after:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kill_asked_for_during_a_move_fights_where_the_move_lands() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "Enter",
+            monsters: frogzards(),
+            ..Fight::default()
+        });
+        let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let moving = loader.moves().begin();
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counter_attacks,
+            &frogzard,
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(Duration::from_secs(5), &mut kill).await.is_err());
+        assert_eq!(loader.total_calls(), 0);
+
+        fight.borrow_mut().cell = "r2";
+        drop(moving);
+        assert_eq!(kill.await, Ok(true));
+        assert_eq!(fight.borrow().attacked, [2.0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fight_asked_for_during_a_move_waits_for_a_respawn_where_the_move_lands() {
+        for hunting in [false, true] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "Enter",
+                monsters: frogzards(),
+                ..Fight::default()
+            });
+            let (counter_attacks, dead) = (
+                CounterAttacks::default(),
+                MonsterQuery::MonMapId { mon_map_id: 1.0 },
+            );
+            let subscribe = |wants| events.subscribe(wants);
+            let moving = loader.moves().begin();
+            let fought = async {
+                if hunting {
+                    let hunted = hunt(&loader, subscribe, &dead, false).await;
+                    hunted.map(|prey| prey.is_some())
+                } else {
+                    kill(
+                        &loader,
+                        subscribe,
+                        &counter_attacks,
+                        &dead,
+                        Fighter::fixed(Profile::generic()),
+                        TICK,
+                        &[],
+                    )
+                    .await
+                }
+            };
+            pin!(fought);
+            assert!(timeout(Duration::from_secs(5), &mut fought).await.is_err());
+
+            fight.borrow_mut().cell = "r2";
+            events.publish(&json_packet(
+                serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+            ));
+            drop(moving);
+            assert!(
+                timeout(Duration::from_secs(5), &mut fought).await.is_err(),
+                "hunting {hunting}"
+            );
+
+            fight.borrow_mut().monsters[0].hp = 1;
+            events.publish(&respawned(1));
+            assert_eq!(fought.await, Ok(true), "hunting {hunting}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_that_begins_during_a_hunts_own_jump_ends_the_hunt() {
+        for finishes in [false, true] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "Enter",
+                monsters: sturdy_frogzard(),
+                loading: true,
+                ..Fight::default()
+            });
+            let frogzard = named("Frogzard");
+            let hunt = hunt(&loader, |wants| events.subscribe(wants), &frogzard, false);
+            pin!(hunt);
+            assert!(timeout(Duration::from_secs(1), &mut hunt).await.is_err());
+            assert_eq!(loader.count("player.jump"), 1);
+
+            let mut moving = Some(loader.moves().begin());
+            if finishes {
+                moving.take();
+            }
+            fight.borrow_mut().loading = false;
+            assert_eq!(hunt.await, Ok(None), "finishes {finishes}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_ends_the_wait_for_a_respawn() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: frogzards(),
+            ..Fight::default()
+        });
+        let (counter_attacks, dead) = (
+            CounterAttacks::default(),
+            MonsterQuery::MonMapId { mon_map_id: 1.0 },
+        );
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counter_attacks,
+            &dead,
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(Duration::from_secs(5), &mut kill).await.is_err());
+        let moving = loader.moves().begin();
+        assert_eq!(timeout(Duration::ZERO, &mut kill).await, Ok(Ok(false)));
+        drop(moving);
+
+        let hunt = hunt(&loader, |wants| events.subscribe(wants), &dead, false);
+        pin!(hunt);
+        assert!(timeout(Duration::from_secs(5), &mut hunt).await.is_err());
+        let _moving = loader.moves().begin();
+        assert_eq!(timeout(Duration::ZERO, &mut hunt).await, Ok(Ok(None)));
+        assert!(fight.borrow().attacked.is_empty() && fight.borrow().cast.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skill_whose_cooldown_ends_during_a_move_is_cast_once_the_move_ends() {
+        let (loader, fight, _) = fighting(Fight {
+            cell: "r2",
+            monsters: frogzards(),
+            target: Some(2.0),
+            cooling_until: Some(Instant::now() + Duration::from_millis(2500)),
+            ..Fight::default()
+        });
+        let counter_attacks = CounterAttacks::default();
+        let started = Instant::now();
+        let moving = loader.moves().begin();
+        let (cast, ()) = tokio::join!(
+            use_skill(
+                &loader,
+                turn_ins(),
+                &counter_attacks,
+                Skill(2),
+                None,
+                false,
+                true
+            ),
+            async {
+                sleep(Duration::from_secs(4)).await;
+                assert!(fight.borrow().cast.is_empty());
+                drop(moving);
+            },
+        );
+        assert_eq!(cast, Ok(true));
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
+        assert_eq!(fight.borrow().cast, [2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attack_asked_for_during_a_move_targets_where_the_move_lands() {
+        let (loader, fight, _) = fighting(Fight {
+            cell: "Enter",
+            monsters: frogzards(),
+            ..Fight::default()
+        });
+        let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let moving = loader.moves().begin();
+        let attack = attack(&loader, &counter_attacks, &frogzard);
+        pin!(attack);
+        assert!(timeout(Duration::from_secs(5), &mut attack).await.is_err());
+        assert_eq!(loader.total_calls(), 0);
+
+        fight.borrow_mut().cell = "r2";
+        drop(moving);
+        assert_eq!(attack.await, Ok(true));
+        assert_eq!(fight.borrow().attacked, [2.0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_ends_a_kill_between_its_attacks_right_away() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: frogzards(),
+            ..Fight::default()
+        });
+        let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counter_attacks,
+            &frogzard,
+            Fighter::fixed(Profile::generic()),
+            Duration::from_millis(700),
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(TICK, &mut kill).await.is_err());
+        let _moving = loader.moves().begin();
+        assert_eq!(timeout(Duration::ZERO, &mut kill).await, Ok(Ok(false)));
+        assert_eq!(fight.borrow().cast, [1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_combat_or_the_map_ends_a_kill() {
+        for joining in [false, true] {
+            let (loader, fight, events) = fighting(Fight {
+                map: "battleon",
+                cells: &["r2"],
+                cell: "r2",
+                monsters: sturdy_frogzard(),
+                ..Fight::default()
+            });
+            let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+            let subscribe = |wants| events.subscribe(wants);
+            let fought_and_left = timeout(Duration::from_secs(60), async {
+                tokio::join!(
+                    kill(
+                        &loader,
+                        subscribe,
+                        &counter_attacks,
+                        &frogzard,
+                        Fighter::fixed(Profile::generic()),
+                        TICK,
+                        &[],
+                    ),
+                    async {
+                        sleep(TICK * 2 + TICK / 2).await;
+                        let begun = loader.total_calls();
+                        let left = if joining {
+                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                        } else {
+                            exit(&loader).await
+                        };
+                        (begun, left)
+                    },
+                )
+            });
+            let (killed, (begun, left)) = fought_and_left.await.expect("the kill and the move end");
+            assert_eq!(killed, Ok(false), "joining {joining}");
+            assert_eq!(left, Ok(true), "joining {joining}");
+            let fought: Vec<_> = loader.calls()[begun..]
+                .iter()
+                .copied()
+                .filter(|call| call.starts_with("combat."))
+                .collect();
+            assert_eq!(
+                fought,
+                ["combat.cancelAutoAttack", "combat.cancelTarget"],
+                "joining {joining}"
+            );
+            let map = if joining { "yulgar" } else { "battleon" };
+            assert_eq!(fight.borrow().map, map);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kill_asked_for_while_leaving_combat_waits_until_combat_is_left() {
+        let (loader, _, events) = fighting(Fight {
+            cells: &["r2"],
+            cell: "r2",
+            monsters: frogzards(),
+            target: Some(2.0),
+            ..Fight::default()
+        });
+        let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let ((left, ended), killed) = tokio::join!(
+            async {
+                let left = exit(&loader).await;
+                (left, loader.total_calls())
+            },
+            async {
+                sleep(TICK).await;
+                kill(
+                    &loader,
+                    |wants| events.subscribe(wants),
+                    &counter_attacks,
+                    &frogzard,
+                    Fighter::fixed(Profile::generic()),
+                    TICK,
+                    &[],
+                )
+                .await
+            },
+        );
+        assert_eq!(left, Ok(true));
+        assert_eq!(killed, Ok(true));
+        let attacked = loader
+            .calls()
+            .iter()
+            .position(|call| *call == "combat.attackMonster");
+        assert!(attacked.is_some_and(|attacked| attacked >= ended));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jumping_to_another_cell_ends_a_hunt() {
+        let (loader, _, events) = fighting(Fight {
+            cell: "r2",
+            monsters: frogzards(),
+            ..Fight::default()
+        });
+        let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let hunted_and_jumped = timeout(Duration::from_secs(60), async {
+            tokio::join!(
+                hunt(&loader, |wants| events.subscribe(wants), &dead, false),
+                async {
+                    sleep(Duration::from_secs(1)).await;
+                    player::jump(&loader, "Enter", None, true).await
+                },
+            )
+        });
+        assert_eq!(hunted_and_jumped.await, Ok((Ok(None), Ok(true))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_to_another_map_ends_a_hunt_before_it_leaves() {
+        for joining in [true, false] {
+            let (loader, _, events) = fighting(Fight {
+                map: "battleon",
+                cell: "r2",
+                monsters: frogzards(),
+                transfer_lock: 1,
+                ..Fight::default()
+            });
+            let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+            let subscribe = |wants| events.subscribe(wants);
+            let hunted_and_arrived = timeout(Duration::from_secs(60), async {
+                tokio::join!(
+                    async {
+                        let hunted = hunt(&loader, subscribe, &dead, false).await;
+                        (hunted, loader.total_calls())
+                    },
+                    async {
+                        sleep(Duration::from_secs(1)).await;
+                        if joining {
+                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                        } else {
+                            player::go_to(&loader, &subscribe, "Ally")
+                                .await
+                                .map(|arrival| arrival == player::Arrival::Arrived)
+                        }
+                    },
+                )
+            });
+            let ((hunted, ended), arrived) = hunted_and_arrived.await.expect("the hunt ends");
+            assert_eq!(hunted, Ok(None), "joining {joining}");
+            assert_eq!(arrived, Ok(true), "joining {joining}");
+            let left = loader
+                .calls()
+                .iter()
+                .position(|call| matches!(*call, "player.joinMap" | "player.goToPlayer"));
+            assert!(
+                left.is_some_and(|left| ended <= left),
+                "joining {joining}: {:?}",
+                loader.calls()
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_across_the_map_keeps_going_after_its_own_jump() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "Enter",
+            monsters: frogzard_pack(),
+            dropped_by: vec![1.0],
+            temp: true,
+            ..Fight::default()
+        });
+        assert_eq!(
+            farm_teeth(&loader, &events, 1, ROAM).await,
+            Ok(Farmed::Held)
+        );
+        assert_eq!(fight.borrow().cell, "r2");
+        assert_eq!(loader.count("player.jump"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_waits_out_a_move_made_by_another_task() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: vec![Monster {
+                id: 2.0,
+                name: "Frogzard",
+                hp: 3,
+            }],
+            dropped_by: vec![2.0],
+            temp: true,
+            ..Fight::default()
+        });
+        let farming = farm_teeth(&loader, &events, 1, TargetSearch::Cell);
+        pin!(farming);
+        assert!(timeout(TICK / 2, &mut farming).await.is_err());
+        assert_eq!(fight.borrow().cast, [1]);
+
+        let moving = loader.moves().begin();
+        fight.borrow_mut().target = None;
+        let begun = loader.total_calls();
+        assert!(timeout(Duration::from_secs(5), &mut farming).await.is_err());
+        assert_eq!(loader.total_calls(), begun);
+
+        drop(moving);
+        assert_eq!(farming.await, Ok(Farmed::Held));
+        assert_eq!(fight.borrow().monsters[0].hp, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn farming_in_one_cell_asked_for_during_a_move_stays_where_the_move_lands() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "Enter",
+            monsters: frogzard_pack(),
+            dropped_by: vec![1.0, 2.0],
+            temp: true,
+            ..Fight::default()
+        });
+        let moving = loader.moves().begin();
+        let farming = farm_teeth(&loader, &events, 2, TargetSearch::Cell);
+        pin!(farming);
+        assert!(timeout(Duration::from_secs(5), &mut farming).await.is_err());
+        fight.borrow_mut().cell = "r2";
+        drop(moving);
+        assert_eq!(farming.await, Ok(Farmed::Held));
+        assert_eq!(loader.count("player.jump"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kill_tick_makes_seven_game_calls() {
+        let (loader, _, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
+        let kill = kill(
+            &loader,
+            |wants| events.subscribe(wants),
+            &counter_attacks,
+            &frogzard,
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        pin!(kill);
+        assert!(timeout(TICK / 2, &mut kill).await.is_err());
+        let before = loader.total_calls();
+        assert!(timeout(TICK, &mut kill).await.is_err());
+        let tick = &loader.calls()[before..];
+        assert_eq!(tick.len(), 7, "{tick:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follow_move_ends_a_running_kill_and_the_next_kill_fights_where_it_led() {
+        use tokio::sync::watch;
+
+        use crate::{
+            domain::{auth::Logins, follow::Follow},
+            roster::{Place, Roster, Status},
+        };
+
+        let (loader, fight, events) = fighting(Fight {
+            map: "battleon",
+            cell: "r2",
+            ally: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let roster = Roster::default();
+        let mut seat = roster.seat();
+        seat.publish(Some(Status {
+            username: "Follower".into(),
+            place: Some(Place {
+                server: "Twilly".into(),
+                map: "battleon".into(),
+                room: Some(1),
+                house: None,
+                cell: "r2".into(),
+                pad: "Spawn".into(),
+            }),
+            script: None,
+        }));
+        let (viewer, logins) = (seat.viewer(), Logins::default());
+        let (_stop, mut stop) = watch::channel(false);
+        let subscribe = |wants| events.subscribe(wants);
+        let mut follow = Follow::new("Ally", "Follower", subscribe);
+        let following = follow.next(&loader, &subscribe, &viewer, &logins, &mut stop);
+        pin!(following);
+        let (counter_attacks, anything) = (CounterAttacks::default(), named("*"));
+        let killing = || {
+            kill(
+                &loader,
+                subscribe,
+                &counter_attacks,
+                &anything,
+                Fighter::fixed(Profile::generic()),
+                TICK,
+                &[],
+            )
+        };
+
+        let first = killing();
+        pin!(first);
+        tokio::select! {
+            () = sleep(Duration::from_secs(2)) => {}
+            killed = &mut first => panic!("the kill ended on its own: {killed:?}"),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert!(!fight.borrow().attacked.is_empty());
+
+        fight.borrow_mut().ally = "Enter";
+        events.publish(&json_packet(serde_json::json!({
+            "cmd": "uotls", "unm": "Ally", "o": { "strFrame": "Enter", "strPad": "Spawn" }
+        })));
+        let begun = loader.total_calls();
+        tokio::select! {
+            killed = &mut first => assert_eq!(killed, Ok(false)),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        let calls = &loader.calls()[begun..];
+        let jumped = calls
+            .iter()
+            .position(|call| *call == "player.jump")
+            .unwrap();
+        assert!(!attacks_or_casts(&calls[jumped..]), "{calls:?}");
+
+        tokio::select! {
+            () = sleep(Duration::from_secs(1)) => {}
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert_eq!(fight.borrow().cell, "Enter");
+        fight.borrow_mut().lair = "Enter";
+        fight.borrow_mut().attacked.clear();
+        tokio::select! {
+            killed = killing() => assert_eq!(killed, Ok(true)),
+            lost = &mut following => panic!("following stopped: {lost:?}"),
+        }
+        assert_eq!(fight.borrow().attacked.first(), Some(&2.0));
+        assert_eq!(fight.borrow().cell, "Enter");
     }
 }

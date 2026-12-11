@@ -9,7 +9,7 @@ use gpui::{
 use super::{Icon, icon};
 use crate::{
     ActiveTheme as _, PointerCursor as _,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     theme::tabular,
 };
 
@@ -204,7 +204,7 @@ impl RenderOnce for Tree {
                     .aria_size_of_set(row.siblings)
                     .aria_selected(lit)
                     .when(branch, |item| item.aria_expanded(open))
-                    .when(lit, |item| item.aria_active_descendant())
+                    .when(lit, |item| item.aria_active_descendant_of(&focus, window))
                     .flex()
                     .items_center()
                     .gap(theme.space(2.0))

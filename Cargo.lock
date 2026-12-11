@@ -4181,6 +4181,7 @@ dependencies = [
  "qrcode",
  "rqrr",
  "serde",
+ "serde_json",
  "unicode-segmentation",
 ]
 

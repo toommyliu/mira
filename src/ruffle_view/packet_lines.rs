@@ -9,7 +9,7 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, PointerCursor as _, Theme,
     components::{LOG_KEY_CONTEXT, LogDrag, LogLine, jump_to_latest},
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     primitives::{ContextMenu, MenuItem, Scrollbar, text_field},
 };
 
@@ -212,7 +212,8 @@ impl RenderOnce for PacketLines {
             }
         });
         let jump = left_at.map(|at| jump(&theme, total - at, scroll.clone()));
-        let rows = uniform_list(key("rows"), count, move |range, _, cx| {
+        let owner = focus.clone();
+        let rows = uniform_list(key("rows"), count, move |range, window, cx| {
             let selected = selected.clone();
             let theme = cx.theme().clone();
             range
@@ -239,7 +240,9 @@ impl RenderOnce for PacketLines {
                         .aria_selected(current)
                         .aria_position_in_set(index + 1)
                         .aria_size_of_set(count)
-                        .when(head == Some(index), |line| line.aria_active_descendant())
+                        .when(head == Some(index), |line| {
+                            line.aria_active_descendant_of(&owner, window)
+                        })
                         .pointer_cursor(&theme)
                         .when(entry.actions, |line| {
                             line.on_mouse_down(MouseButton::Right, move |_, window, cx| {

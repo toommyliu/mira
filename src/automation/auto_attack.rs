@@ -76,6 +76,7 @@ mod tests {
     }
 
     struct Started {
+        loader: Rc<FakeLoader>,
         fight: Rc<RefCell<Fight>>,
         settings: watch::Sender<Settings>,
         library: watch::Sender<Arc<Library>>,
@@ -92,7 +93,7 @@ mod tests {
     fn start(fight: Fight, settings: Settings, library: Library) -> Started {
         let fight = Rc::new(RefCell::new(fight));
         let state = fight.clone();
-        let loader = FakeLoader::new(move |callback, args| {
+        let loader = Rc::new(FakeLoader::new(move |callback, args| {
             let mut fight = state.borrow_mut();
             Ok(match callback {
                 "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(fight.in_game),
@@ -148,18 +149,19 @@ mod tests {
                 }
                 other => panic!("unexpected call {other}"),
             })
-        });
+        }));
         let (settings, receiver) = watch::channel(settings);
         let (library, profiles) = watch::channel(Arc::new(library));
         let events = Rc::new(Events::default());
         tokio::task::spawn_local(run(
-            loader,
+            loader.clone(),
             receiver,
             CounterAttacks::default(),
             events.subscribe(crate::domain::rotation::wants),
             profiles,
         ));
         Started {
+            loader,
             fight,
             settings,
             library,
@@ -302,6 +304,34 @@ mod tests {
                 off.settings.send_replace(on(true));
                 sleep(TICK / 2).await;
                 assert_eq!(off.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_neither_attacks_nor_casts_while_the_tab_moves() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(
+                    Fight {
+                        in_game: true,
+                        monsters: vec![7.0],
+                        ..Fight::default()
+                    },
+                    on(true),
+                    Library::default(),
+                );
+                ticks(1).await;
+                let moving = started.loader.moves().begin();
+                started.fight.borrow_mut().target = None;
+                ticks(5).await;
+                assert_eq!(started.fight.borrow().targeted, [7.0]);
+                assert_eq!(started.fight.borrow().cast, [1, 2]);
+
+                drop(moving);
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().targeted, [7.0, 7.0]);
+                assert_eq!(started.fight.borrow().cast, [1, 2, 1]);
             })
             .await;
     }

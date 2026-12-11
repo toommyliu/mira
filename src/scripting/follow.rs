@@ -1,0 +1,233 @@
+use std::{cell::RefCell, rc::Rc};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, watch};
+
+use super::calls::Reply;
+use crate::{
+    bridge::{self, CallError, Event, Loader, Subscription},
+    domain::{
+        auth::{self, Logins},
+        follow::Follow,
+    },
+    roster::Viewer,
+};
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Request {
+    Start { username: String },
+    Next,
+    Stop,
+}
+
+#[derive(Default)]
+pub(crate) struct Following(RefCell<Option<Rc<Leading>>>);
+
+struct Leading {
+    stop: watch::Sender<bool>,
+    follow: Mutex<Follow>,
+}
+
+pub(super) async fn serve(
+    loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    roster: &Viewer,
+    logins: &Logins,
+    following: &Following,
+    request: Request,
+) -> Reply {
+    match request {
+        Request::Start { username } => {
+            if following.0.borrow().is_some() {
+                return Err(CallError::Refused(
+                    "This script is already following a player. Stop it first.",
+                ));
+            }
+            let leader = username.trim();
+            if leader.is_empty() {
+                return Err(CallError::Refused("Player.follow needs a username."));
+            }
+            let me = match auth::username(loader)? {
+                Some(me) if bridge::auth::is_logged_in(loader)? => me,
+                _ => return Err(CallError::Refused("Log in before following a player.")),
+            };
+            if me.eq_ignore_ascii_case(leader) {
+                return Err(CallError::Refused(
+                    "Player.follow can't follow this tab's own character.",
+                ));
+            }
+            *following.0.borrow_mut() = Some(Rc::new(Leading {
+                stop: watch::Sender::new(false),
+                follow: Mutex::new(Follow::new(leader, &me, &subscribe)),
+            }));
+            Ok(Value::Null)
+        }
+        Request::Next => {
+            let Some(leading) = following.0.borrow().clone() else {
+                return Ok(Value::Null);
+            };
+            let mut stop = leading.stop.subscribe();
+            let mut follow = leading.follow.lock().await;
+            Ok(json!(
+                follow
+                    .next(loader, &subscribe, roster, logins, &mut stop)
+                    .await?
+            ))
+        }
+        Request::Stop => {
+            let Some(leading) = following.0.borrow_mut().take() else {
+                return Ok(Value::Null);
+            };
+            leading.stop.send_replace(true);
+            drop(leading.follow.lock().await);
+            Ok(Value::Null)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::{task::LocalSet, time::sleep};
+
+    use super::*;
+    use crate::{
+        bridge::{Events, Value as Flash},
+        domain::testing::FakeLoader,
+        roster::{Place, Roster, Status},
+    };
+
+    fn quoted(text: &str) -> Flash {
+        Flash::String(serde_json::to_string(text).unwrap())
+    }
+
+    fn start(username: &str) -> Request {
+        Request::Start {
+            username: username.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_follow_does_not_start_on_a_logged_out_tab_that_remembers_its_username() {
+        let loader = FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "flash.getGameObjectS" => quoted("Follower"),
+                "auth.isLoggedIn" => Flash::Bool(false),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let (events, roster) = (Events::default(), Roster::default());
+        let started = serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            &roster.seat().viewer(),
+            &Logins::default(),
+            &Following::default(),
+            start("Leader"),
+        )
+        .await;
+        assert_eq!(
+            started,
+            Err(CallError::Refused("Log in before following a player."))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follow_starts_once_per_script_never_on_this_tab_and_again_after_stop() {
+        LocalSet::new()
+            .run_until(async {
+                let loader = Rc::new(FakeLoader::new(|callback, args| {
+                    Ok(match callback {
+                        "flash.getGameObjectS" if args == ["loginInfo.strUsername".into()] => {
+                            quoted("Follower")
+                        }
+                        "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => {
+                            Flash::Bool(true)
+                        }
+                        "player.getHp" => Flash::Number(100.0),
+                        "player.getState" => Flash::Number(1.0),
+                        "world.isActionAvailable" => Flash::Bool(true),
+                        "player.getCell" => Flash::String("Enter".into()),
+                        "players.get" | "player.goToPlayer" => Flash::Null,
+                        other => panic!("unexpected call {other} {args:?}"),
+                    })
+                }));
+                let events = Rc::new(Events::default());
+                let roster = Roster::default();
+                let mut seat = roster.seat();
+                seat.publish(Some(Status {
+                    username: "Follower".into(),
+                    place: Some(Place {
+                        server: "Twilly".into(),
+                        map: "battleon".into(),
+                        room: Some(1),
+                        house: None,
+                        cell: "Enter".into(),
+                        pad: "Spawn".into(),
+                    }),
+                    script: None,
+                }));
+                let viewer = seat.viewer();
+                let logins = Rc::new(Logins::default());
+                let following = Rc::new(Following::default());
+                let ask = |request: Request| {
+                    let (loader, events, viewer, logins, following) = (
+                        loader.clone(),
+                        events.clone(),
+                        viewer.clone(),
+                        logins.clone(),
+                        following.clone(),
+                    );
+                    tokio::task::spawn_local(async move {
+                        serve(
+                            &loader,
+                            |wants| events.subscribe(wants),
+                            &viewer,
+                            &logins,
+                            &following,
+                            request,
+                        )
+                        .await
+                    })
+                };
+                let refused = |message| Err(CallError::Refused(message));
+
+                assert_eq!(
+                    ask(start(" follower ")).await.unwrap(),
+                    refused("Player.follow can't follow this tab's own character.")
+                );
+                assert_eq!(ask(start("Leader")).await.unwrap(), Ok(Value::Null));
+                assert_eq!(
+                    ask(start("Other")).await.unwrap(),
+                    refused("This script is already following a player. Stop it first.")
+                );
+
+                let next = ask(Request::Next);
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(loader.count("player.goToPlayer"), 1);
+                let stop = ask(Request::Stop);
+                sleep(Duration::from_secs(10)).await;
+                assert!(!next.is_finished() && !stop.is_finished());
+                assert_eq!(stop.await.unwrap(), Ok(Value::Null));
+                assert_eq!(next.await.unwrap(), Ok(Value::Null));
+                assert_eq!(loader.count("player.goToPlayer"), 1);
+                assert_eq!(ask(Request::Next).await.unwrap(), Ok(Value::Null));
+                assert_eq!(ask(Request::Stop).await.unwrap(), Ok(Value::Null));
+
+                assert_eq!(ask(start("Leader")).await.unwrap(), Ok(Value::Null));
+                let next = ask(Request::Next);
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(loader.count("player.goToPlayer"), 2);
+                next.abort();
+            })
+            .await;
+    }
+}

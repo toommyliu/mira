@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
     feeds::{self, Feeds, Schedule},
-    flash, fs, house, http, inventory, items, packets, player, players, quests,
+    flash, follow, fs, house, http, inventory, items, packets, player, players, quests,
     runtime::Command,
     script, session, shops, skua, world,
 };
@@ -41,6 +41,7 @@ pub(crate) enum Request {
     DropRegistry(environment::DropRequest),
     BoostRegistry(environment::BoostRequest),
     Player(player::Request),
+    Follow(follow::Request),
     Players(players::Request),
     World(world::Request),
     Combat(combat::Request),
@@ -122,6 +123,7 @@ struct RunCalls {
 pub(crate) struct RunState {
     feeds: Feeds,
     army: army::Membership,
+    following: follow::Following,
     files: fs::Queue,
     http: http::Client,
 }
@@ -146,6 +148,7 @@ impl Calls {
                     state: Rc::new(RunState {
                         feeds: Feeds::new(self.schedule.clone()),
                         army: army::Membership::default(),
+                        following: follow::Following::default(),
                         files: fs::Queue::default(),
                         http: http::Client::default(),
                     }),
@@ -268,6 +271,17 @@ async fn serve(
                 |wants| bridge.subscribe(wants),
                 automation.scripts().rooms,
                 roster,
+                request,
+            )
+            .await
+        }
+        Request::Follow(request) => {
+            follow::serve(
+                bridge,
+                |wants| bridge.subscribe(wants),
+                roster,
+                logins,
+                &state.following,
                 request,
             )
             .await
