@@ -185,15 +185,8 @@ fn flush(cx: &mut App) {
     let rows: Vec<Row> = tabs
         .iter()
         .map(|tab| {
-            let view = tab.view.read(cx);
-            row(
-                format!("{instance}-{}", view.tab_id().number()),
-                (tab.setup.clone(), tab.title.clone()),
-                view.summary(cx),
-                view.queued(),
-                (view.control_revision(), commands::actions(view)),
-                &clock,
-            )
+            let labels = (tab.setup.clone(), tab.title.clone());
+            tab_row(&instance, labels, tab.view.read(cx), &clock, cx)
         })
         .collect();
     if let Some(saved) = ruffle_view::saved_setups(cx)
@@ -235,6 +228,23 @@ fn flush(cx: &mut App) {
         projector.last = Some(last);
         watching.snapshots.send_replace(Bytes::from(json));
     });
+}
+
+fn tab_row(
+    instance: &str,
+    labels: (Option<SharedString>, SharedString),
+    view: &RuffleView,
+    clock: &Clock,
+    cx: &App,
+) -> Row {
+    row(
+        format!("{instance}-{}", view.tab_id().number()),
+        labels,
+        view.summary(cx),
+        view.queued(),
+        (view.control_revision(), commands::actions(view)),
+        clock,
+    )
 }
 
 impl Projector {

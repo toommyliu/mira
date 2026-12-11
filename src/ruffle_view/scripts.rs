@@ -1065,30 +1065,7 @@ impl ScriptsWindow {
     }
 
     fn run_status(&self, cx: &App) -> Option<RunStatus> {
-        let script = &self.view()?.read(cx).script;
-        let state = script.state(cx)?;
-        let activity = match state.phase {
-            ScriptPhase::Running => Activity::Running,
-            ScriptPhase::NeedsInput => Activity::NeedsYou,
-            ScriptPhase::Queued | ScriptPhase::Stopping => Activity::Waiting,
-            ScriptPhase::Finished => Activity::Idle,
-            ScriptPhase::Stopped => Activity::Stopped,
-            ScriptPhase::Failed(_) => Activity::Failed,
-        };
-        let failure = match &state.phase {
-            ScriptPhase::Failed(message) => Some(Failure {
-                title: format!("{} failed", state.name).into(),
-                script: home_relative(&state.entry),
-                message: message.clone(),
-            }),
-            _ => None,
-        };
-        Some(RunStatus {
-            text: script.status(cx)?.into(),
-            activity,
-            failure,
-            stop: script.seen().can_stop.then_some(state.name),
-        })
+        status_of(self.view()?.read(cx), cx)
     }
 
     fn set_private_rooms(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -2652,11 +2629,12 @@ impl ScriptsWindow {
                         _ => None,
                     }
                     .map(|meta| (meta, theme.muted_foreground)),
-                    queue::State::Running { .. } => Some(("Running".into(), theme.foreground)),
-                    queue::State::Ended { outcome, took } => Some((
-                        format!("{} · {}", ended(outcome), duration(*took)).into(),
-                        theme.muted_foreground,
-                    )),
+                    queue::State::Running { .. } => {
+                        progress(&queued.state).map(|progress| (progress, theme.foreground))
+                    }
+                    queue::State::Ended { .. } => {
+                        progress(&queued.state).map(|progress| (progress, theme.muted_foreground))
+                    }
                 };
                 let folder = queued
                     .script
@@ -3292,11 +3270,48 @@ impl Render for ScriptsWindow {
     }
 }
 
-struct RunStatus {
-    text: SharedString,
+pub(super) struct RunStatus {
+    pub(super) text: SharedString,
     activity: Activity,
-    stop: Option<SharedString>,
+    pub(super) stop: Option<SharedString>,
     failure: Option<Failure>,
+}
+
+pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
+    let script = &view.script;
+    let state = script.state(cx)?;
+    let activity = match state.phase {
+        ScriptPhase::Running => Activity::Running,
+        ScriptPhase::NeedsInput => Activity::NeedsYou,
+        ScriptPhase::Queued | ScriptPhase::Stopping => Activity::Waiting,
+        ScriptPhase::Finished => Activity::Idle,
+        ScriptPhase::Stopped => Activity::Stopped,
+        ScriptPhase::Failed(_) => Activity::Failed,
+    };
+    let failure = match &state.phase {
+        ScriptPhase::Failed(message) => Some(Failure {
+            title: format!("{} failed", state.name).into(),
+            script: home_relative(&state.entry),
+            message: message.clone(),
+        }),
+        _ => None,
+    };
+    Some(RunStatus {
+        text: script.status(cx)?.into(),
+        activity,
+        failure,
+        stop: script.seen().can_stop.then_some(state.name),
+    })
+}
+
+pub(super) fn progress(state: &queue::State) -> Option<SharedString> {
+    match state {
+        queue::State::Waiting => None,
+        queue::State::Running { .. } => Some("Running".into()),
+        queue::State::Ended { outcome, took } => {
+            Some(format!("{} · {}", ended(outcome), duration(*took)).into())
+        }
+    }
 }
 
 struct Failure {

@@ -797,9 +797,38 @@ fn trigger(
         .children(status)
 }
 
-enum ScriptControl {
+pub(super) enum ScriptControl {
     Start(Option<SharedString>),
     Stop(SharedString),
+}
+
+impl ScriptControl {
+    fn verb(&self) -> &'static str {
+        match self {
+            ScriptControl::Start(_) => "Start",
+            ScriptControl::Stop(_) => "Stop",
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            ScriptControl::Start(None) => self.verb().to_owned(),
+            ScriptControl::Start(Some(name)) | ScriptControl::Stop(name) => {
+                format!("{} {name}", self.verb())
+            }
+        }
+    }
+}
+
+pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
+    let loaded = view
+        .script
+        .entry()
+        .map(|entry| super::script_names::name(entry, cx));
+    match loaded {
+        Some(name) if view.script.seen().busy => ScriptControl::Stop(name),
+        loaded => ScriptControl::Start(loaded),
+    }
 }
 
 struct Bar {
@@ -815,14 +844,7 @@ struct Bar {
 }
 
 pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl IntoElement {
-    let loaded = view
-        .script
-        .entry()
-        .map(|entry| super::script_names::name(entry, cx));
-    let script = match loaded {
-        Some(name) if view.script.seen().busy => ScriptControl::Stop(name),
-        loaded => ScriptControl::Start(loaded),
-    };
+    let script = script_control(view, cx);
     let bar = Bar {
         inset: view.bar_inset,
         live: view.in_game(),
@@ -945,14 +967,11 @@ pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
 }
 
 fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button {
-    let (verb, name) = match &script {
-        ScriptControl::Start(name) => ("Start", name.as_ref()),
-        ScriptControl::Stop(name) => ("Stop", Some(name)),
-    };
-    let Some(name) = name else {
+    let verb = script.verb();
+    if matches!(script, ScriptControl::Start(None)) {
         return bar_button("script", verb).disabled(true);
-    };
-    let label = format!("{verb} {name}");
+    }
+    let label = script.label();
     bar_button("script", label.clone())
         .child(verb)
         .tooltip(label)
