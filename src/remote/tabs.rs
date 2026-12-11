@@ -241,10 +241,15 @@ fn tab_row(
         format!("{instance}-{}", view.tab_id().number()),
         labels,
         view.summary(cx),
-        view.queued(),
         (view.control_revision(), commands::actions(view)),
         clock,
     )
+}
+
+#[cfg(test)]
+pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
+    let row = tab_row("test", (None, "".into()), view, &Clock::now(), cx);
+    serde_json::to_value(row).expect("rows serialize")
 }
 
 impl Projector {
@@ -411,16 +416,41 @@ struct Queue {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Script {
     name: SharedString,
-    phase: &'static str,
+    phase: Phase,
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    Queued,
+    Running,
+    NeedsInput,
+    Stopping,
+    Finished,
+    Stopped,
+    Failed,
+}
+
+impl Phase {
+    fn of(phase: &ScriptPhase) -> Self {
+        match phase {
+            ScriptPhase::Queued | ScriptPhase::Held => Phase::Queued,
+            ScriptPhase::Starting | ScriptPhase::Running => Phase::Running,
+            ScriptPhase::Asking | ScriptPhase::NeedsInput => Phase::NeedsInput,
+            ScriptPhase::Stopping => Phase::Stopping,
+            ScriptPhase::Finished | ScriptPhase::Exited => Phase::Finished,
+            ScriptPhase::Loaded | ScriptPhase::Stopped => Phase::Stopped,
+            ScriptPhase::Failed(_) | ScriptPhase::Killed(_) => Phase::Failed,
+        }
+    }
 }
 
 fn row(
     id: String,
     (setup, title): (Option<SharedString>, SharedString),
     summary: Summary,
-    (waiting, playing): (usize, bool),
     (revision, actions): (u64, Vec<Action>),
     clock: &Clock,
 ) -> Row {
@@ -437,6 +467,7 @@ fn row(
     };
     let place = summary.place;
     let character = summary.character;
+    let script = summary.script;
     Row {
         id,
         setup,
@@ -451,22 +482,18 @@ fn row(
             .as_ref()
             .and_then(|character| character.class.clone()),
         level: character.and_then(|character| character.level),
-        script: summary.script.map(|script| Script {
-            name: script.name,
-            phase: match script.phase {
-                ScriptPhase::Queued => "queued",
-                ScriptPhase::Running => "running",
-                ScriptPhase::NeedsInput => "needsInput",
-                ScriptPhase::Stopping => "stopping",
-                ScriptPhase::Finished => "finished",
-                ScriptPhase::Stopped => "stopped",
-                ScriptPhase::Failed(_) => "failed",
-            },
-            since: script.since.map(|since| clock.unix_ms(since)),
-        }),
-        queue: (waiting > 0).then_some(Queue {
-            waiting,
-            paused: !playing,
+        script: script
+            .shown
+            .as_ref()
+            .zip(summary.name)
+            .map(|(shown, name)| Script {
+                name,
+                phase: Phase::of(&shown.phase),
+                since: shown.since.map(|since| clock.unix_ms(since)),
+            }),
+        queue: (script.waiting > 0).then_some(Queue {
+            waiting: script.waiting,
+            paused: !script.playing,
         }),
         revision,
         actions,
@@ -475,10 +502,12 @@ fn row(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use serde_json::json;
 
     use super::*;
-    use crate::ruffle_view::{Character, Place, ScriptState};
+    use crate::ruffle_view::{Character, Place, ScriptStatus};
 
     #[gpui::test]
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(
@@ -531,18 +560,21 @@ mod tests {
                 level: Some(100),
                 class: Some("ArchPaladin".into()),
             }),
-            script: Some(ScriptState {
-                entry: "/Users/me/Mira/scripts/hunt.ts".into(),
-                name: "Hunt".into(),
-                phase: ScriptPhase::Running,
-                since: Some(clock.instant + Duration::from_secs(90)),
+            script: Arc::new(ScriptStatus {
+                waiting: 2,
+                playing: true,
+                ..ScriptStatus::showing(
+                    "/Users/me/Mira/scripts/hunt.ts",
+                    ScriptPhase::Running,
+                    Some(clock.instant + Duration::from_secs(90)),
+                )
             }),
+            name: Some("Hunt".into()),
         };
         let encoded = serde_json::to_value(row(
             "abc-3".into(),
             (Some("Farm".into()), "Main".into()),
             online,
-            (2, true),
             (7, vec![Action::Stop]),
             &clock,
         ))
@@ -570,18 +602,20 @@ mod tests {
             login: Login::Failed("Wrong password for alt@example.com".into()),
             place: None,
             character: None,
-            script: Some(ScriptState {
-                entry: "/Users/me/Mira/scripts/hunt.ts".into(),
-                name: "Hunt".into(),
-                phase: ScriptPhase::Failed("TypeError at /Users/me/hunt.ts:3".into()),
-                since: None,
+            script: Arc::new(ScriptStatus {
+                waiting: 1,
+                ..ScriptStatus::showing(
+                    "/Users/me/Mira/scripts/hunt.ts",
+                    ScriptPhase::Failed("TypeError at /Users/me/hunt.ts:3".into()),
+                    None,
+                )
             }),
+            name: Some("Hunt".into()),
         };
         let encoded = serde_json::to_value(row(
             "abc-4".into(),
             (None, "Alt".into()),
             failed,
-            (1, false),
             (8, Vec::new()),
             &clock,
         ))
@@ -598,17 +632,11 @@ mod tests {
             })
         );
 
-        let loading = Summary {
-            login: Login::LoggingIn { attempt: 2, of: 3 },
-            place: None,
-            character: None,
-            script: None,
-        };
+        let loading = Summary::test(Login::LoggingIn { attempt: 2, of: 3 }, None);
         let encoded = serde_json::to_value(row(
             "abc-5".into(),
             (None, "New tab".into()),
             loading,
-            (0, false),
             (9, Vec::new()),
             &clock,
         ))

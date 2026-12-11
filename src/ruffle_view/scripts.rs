@@ -66,7 +66,7 @@ use crate::{
     },
     domain::rooms::{PrivateRoom, Rooms},
     packages::{self, Manifest, ManifestError, Origin, Status},
-    scripting::{self, Declared, Launch, Outcome, Supplied, Values},
+    scripting::{self, Declared, Launch, Limit, Outcome, Supplied, Values},
     settings::{self, CollapsedSources},
     shortcuts,
 };
@@ -1061,7 +1061,7 @@ impl ScriptsWindow {
 
     fn running(&self, cx: &App) -> bool {
         self.view()
-            .is_some_and(|view| view.read(cx).script.seen().busy)
+            .is_some_and(|view| view.read(cx).script.status().busy)
     }
 
     fn run_status(&self, cx: &App) -> Option<RunStatus> {
@@ -2323,10 +2323,15 @@ impl ScriptsWindow {
             .is_some_and(|form| form.read(cx).ready_values(cx).is_some())
     }
 
-    fn queue(&self, cx: &App) -> (Vec<queue::Entry>, bool) {
-        self.view().map_or_else(Default::default, |view| {
-            let script = &view.read(cx).script;
-            (script.entries(), script.queue().playing())
+    fn queue(&self, cx: &App) -> Vec<queue::Entry> {
+        self.view()
+            .map_or_else(Vec::new, |view| view.read(cx).script.entries())
+    }
+
+    fn offers(&self, cx: &App) -> (bool, bool) {
+        self.view().map_or((false, false), |view| {
+            let status = view.read(cx).script.status();
+            (status.can_skip, status.can_stop_queue)
         })
     }
 
@@ -2365,13 +2370,13 @@ impl ScriptsWindow {
     }
 
     fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let (queue, _) = self.queue(cx);
+        let queue = self.queue(cx);
         let (Some(moved), Some(target)) = (queue.get(from), queue.get(to)) else {
             return;
         };
         let (id, to) = (moved.id, target.id);
         self.edit_queue(cx, |queue| queue.move_entry(id, to));
-        let (queue, _) = self.queue(cx);
+        let queue = self.queue(cx);
         if let Some(shown) = &self.shown {
             let index = queue.iter().position(|entry| entry.id == id);
             self.queues.entry(shown.id).or_default().pick(index, &queue);
@@ -2581,7 +2586,7 @@ impl ScriptsWindow {
                     Button::new("queued-remove", "Remove")
                         .size(Size::Small)
                         .variant(Variant::Ghost)
-                        .disabled(queued.running())
+                        .disabled(queued.underway())
                         .on_click(cx.listener(|this, _, _, cx| this.remove_queued(cx)))
                         .into_any_element(),
                 ),
@@ -2629,7 +2634,7 @@ impl ScriptsWindow {
                         _ => None,
                     }
                     .map(|meta| (meta, theme.muted_foreground)),
-                    queue::State::Running { .. } => {
+                    queue::State::Running { .. } | queue::State::Held => {
                         progress(&queued.state).map(|progress| (progress, theme.foreground))
                     }
                     queue::State::Ended { .. } => {
@@ -2945,7 +2950,8 @@ impl Render for ScriptsWindow {
             (Rc::new([]) as Rc<[Row]>, None, None)
         };
         let open_file = self.chosen_file(cx).is_some();
-        let (queue, playing) = self.queue(cx);
+        let queue = self.queue(cx);
+        let (can_skip, can_stop_queue) = self.offers(cx);
         let queued: HashSet<EntryId> = self
             .client
             .read(cx)
@@ -2991,7 +2997,7 @@ impl Render for ScriptsWindow {
             .filter(|entry| entry.waiting())
             .all(|entry| self.entry_ready(entry.id, cx));
         let finished = queue.len() > unfinished;
-        let skippable = queue.iter().any(queue::Entry::running);
+        let underway = queue.iter().any(queue::Entry::underway);
         let status = self.run_status(cx);
         let private = matches!(
             self.options(cx).map(|options| options.rooms),
@@ -3170,51 +3176,53 @@ impl Render for ScriptsWindow {
         .relative()
         .child(Toaster::layer(&self.toasts, window, cx));
         let footer = theme.footer().flex_wrap();
-        let footer =
-            match page {
-                Page::Library(_) => Some(
-                    footer
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("queue", "Add to queue")
-                                .end_slot(mira_ui::primitives::Kbd::hint("⌘⏎"))
-                                .disabled(!has_tab || !valid)
-                                .on_click(cx.listener(|this, _, _, cx| this.add_to_queue(cx))),
-                        )
-                        .child(
-                            Button::new("run", "Run")
-                                .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
-                                .variant(Variant::Primary)
-                                .disabled(!has_tab || !valid || running)
-                                .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
-                        ),
-                ),
-                Page::Queue => Some(
-                    footer
-                        .child(
-                            Button::new("queue-clear-finished", "Clear finished")
-                                .variant(Variant::Ghost)
-                                .disabled(!finished)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remove_queue_entries(cx, Queue::clear_finished);
-                                })),
-                        )
-                        .child(
-                            Button::new("queue-clear", "Clear queue")
-                                .variant(Variant::Ghost)
-                                .disabled(queue.len() == usize::from(skippable))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remove_queue_entries(cx, Queue::clear);
-                                })),
-                        )
-                        .child(div().flex_1())
-                        .when(playing && skippable, |footer| {
-                            footer.child(Button::new("queue-skip", "Skip").on_click(cx.listener(
-                                |this, _, _, cx| this.act_on_tab(cx, RuffleView::skip_script),
-                            )))
-                        })
-                        .child(div().flex_none().w(QUEUE_RUN_WIDTH).child(
-                            if playing || skippable {
+        let footer = match page {
+            Page::Library(_) => Some(
+                footer
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("queue", "Add to queue")
+                            .end_slot(mira_ui::primitives::Kbd::hint("⌘⏎"))
+                            .disabled(!has_tab || !valid)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_to_queue(cx))),
+                    )
+                    .child(
+                        Button::new("run", "Run")
+                            .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
+                            .variant(Variant::Primary)
+                            .disabled(!has_tab || !valid || running)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
+                    ),
+            ),
+            Page::Queue => Some(
+                footer
+                    .child(
+                        Button::new("queue-clear-finished", "Clear finished")
+                            .variant(Variant::Ghost)
+                            .disabled(!finished)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remove_queue_entries(cx, Queue::clear_finished);
+                            })),
+                    )
+                    .child(
+                        Button::new("queue-clear", "Clear queue")
+                            .variant(Variant::Ghost)
+                            .disabled(queue.len() == usize::from(underway))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remove_queue_entries(cx, Queue::clear);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .when(can_skip, |footer| {
+                        footer.child(Button::new("queue-skip", "Skip").on_click(cx.listener(
+                            |this, _, _, cx| this.act_on_tab(cx, RuffleView::skip_script),
+                        )))
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(QUEUE_RUN_WIDTH)
+                            .child(if can_stop_queue {
                                 Button::new("queue-stop", "Stop queue").on_click(cx.listener(
                                     |this, _, _, cx| this.act_on_tab(cx, RuffleView::stop_script),
                                 ))
@@ -3225,11 +3233,11 @@ impl Render for ScriptsWindow {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.edit_queue(cx, Queue::play)
                                     }))
-                            },
-                        )),
-                ),
-                Page::CoreBots | Page::Log => None,
-            };
+                            }),
+                    ),
+            ),
+            Page::CoreBots | Page::Log => None,
+        };
         let sidebar = self.sidebar(&theme, unfinished, skua, cx);
         v_flex()
             .size_full()
@@ -3278,29 +3286,45 @@ pub(super) struct RunStatus {
 }
 
 pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
-    let script = &view.script;
-    let state = script.state(cx)?;
-    let activity = match state.phase {
-        ScriptPhase::Running => Activity::Running,
-        ScriptPhase::NeedsInput => Activity::NeedsYou,
-        ScriptPhase::Queued | ScriptPhase::Stopping => Activity::Waiting,
-        ScriptPhase::Finished => Activity::Idle,
-        ScriptPhase::Stopped => Activity::Stopped,
-        ScriptPhase::Failed(_) => Activity::Failed,
+    let status = view.script.status();
+    let shown = status.shown.as_ref()?;
+    let name = script_names::name(&shown.entry, cx);
+    let (text, activity) = match &shown.phase {
+        ScriptPhase::Loaded => return None,
+        ScriptPhase::Queued => (format!("Queued {name}"), Activity::Waiting),
+        ScriptPhase::Held => (
+            format!("{name} restarts after reconnecting"),
+            Activity::Waiting,
+        ),
+        ScriptPhase::Asking | ScriptPhase::NeedsInput => {
+            (format!("{name} is waiting for you"), Activity::NeedsYou)
+        }
+        ScriptPhase::Starting => (format!("Starting {name}"), Activity::Running),
+        ScriptPhase::Running => (format!("Running {name}"), Activity::Running),
+        ScriptPhase::Stopping => (format!("Stopping {name}"), Activity::Waiting),
+        ScriptPhase::Finished => (format!("{name} finished"), Activity::Idle),
+        ScriptPhase::Exited => (format!("{name} exited"), Activity::Idle),
+        ScriptPhase::Stopped => (format!("{name} stopped"), Activity::Stopped),
+        ScriptPhase::Failed(message) => (format!("{name} failed: {message}"), Activity::Failed),
+        ScriptPhase::Killed(Limit::Turn) => (
+            format!("{name} was stopped for running too long without waiting"),
+            Activity::Failed,
+        ),
+        ScriptPhase::Killed(Limit::Memory) => (
+            format!("{name} was stopped for using too much memory"),
+            Activity::Failed,
+        ),
     };
-    let failure = match &state.phase {
-        ScriptPhase::Failed(message) => Some(Failure {
-            title: format!("{} failed", state.name).into(),
-            script: home_relative(&state.entry),
-            message: message.clone(),
-        }),
-        _ => None,
-    };
+    let failure = shown.phase.failure().map(|message| Failure {
+        title: format!("{name} failed").into(),
+        script: home_relative(&shown.entry),
+        message,
+    });
     Some(RunStatus {
-        text: script.status(cx)?.into(),
+        text: text.into(),
         activity,
         failure,
-        stop: script.seen().can_stop.then_some(state.name),
+        stop: status.can_stop.then_some(name),
     })
 }
 
@@ -3308,6 +3332,7 @@ pub(super) fn progress(state: &queue::State) -> Option<SharedString> {
     match state {
         queue::State::Waiting => None,
         queue::State::Running { .. } => Some("Running".into()),
+        queue::State::Held => Some("Waiting to restart".into()),
         queue::State::Ended { outcome, took } => {
             Some(format!("{} · {}", ended(outcome), duration(*took)).into())
         }

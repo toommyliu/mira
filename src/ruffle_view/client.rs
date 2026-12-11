@@ -1524,13 +1524,13 @@ impl Client {
             return;
         };
         window.activate_window();
-        let tab = view.read(cx);
-        let running = tab
-            .script
-            .entry()
-            .filter(|_| tab.script.seen().busy)
-            .map(|entry| super::script_names::name(entry, cx));
-        let queue = tab.script.queue().playing();
+        let status = view.read(cx).script.status();
+        let running = status
+            .shown
+            .as_ref()
+            .filter(|_| status.busy)
+            .map(|shown| super::script_names::name(&shown.entry, cx));
+        let queue = status.playing;
         if running.is_none() && !queue {
             return choose_script(view, false, window, cx);
         }
@@ -1628,13 +1628,8 @@ impl Client {
         let Some(session) = self.sessions.get(index).filter(|_| !self.asking(cx)) else {
             return;
         };
-        let running = session
-            .view
-            .read(cx)
-            .script
-            .state(cx)
-            .is_some_and(|state| state.running());
-        if running && settings::confirm_close(cx) {
+        let live = session.view.read(cx).script.status().live;
+        if live && settings::confirm_close(cx) {
             self.closing = Some(Closing {
                 open: true,
                 view: session.view.entity_id(),
@@ -1828,7 +1823,7 @@ impl Client {
             launches_changed(cx);
         }
         if let Some(account) = account
-            && let Some(last) = session.view.read(cx).script.closed(cx)
+            && let Some(last) = session.view.read(cx).closed(cx)
         {
             self.ended.insert(account, last);
         }
@@ -2998,7 +2993,7 @@ mod tests {
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
             tab.start_script(scripting::Launch { entry, inputs }, cx);
             tab.stop_script(cx);
-            let earlier = tab.script.state(cx);
+            let earlier = tab.closed(cx);
             tab.request_start(cx);
             earlier
         });
@@ -3008,9 +3003,117 @@ mod tests {
 
         assert_eq!(checking, None, "closed while it checked the inputs");
         assert_eq!(asking, None, "closed while it asked for the inputs");
-        let stopped = earlier.as_ref().map(|script| &script.phase);
+        let stopped = earlier.as_ref().map(|script| &script.shown.phase);
         assert_eq!(stopped, Some(&ScriptPhase::Stopped));
         assert_eq!(asking_again, earlier, "closed while it asked again");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppContext) {
+        use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
+
+        cx.executor().allow_parking();
+        let (client, cx) = client_window(cx);
+        let folder = std::env::temp_dir().join(format!("mira-close-asks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
+        let inputs = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+        std::fs::write(&kills, inputs).unwrap();
+        let never = "import { Effect } from \"effect\";\nexport default function* () {\n  yield* Effect.never;\n}\n";
+        std::fs::write(&forever, never).unwrap();
+        cx.update(|_, cx| {
+            characters::init(folder.join("characters"), cx);
+            script_inputs::init(folder.join("inputs.json"), cx);
+            crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
+        });
+        let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+            let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
+            let account = Account {
+                name: name.into(),
+                username: name.into(),
+                password: "hunter2".into(),
+                server: None,
+            };
+            let player = Identity {
+                name: name.into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            };
+            tab.update(cx, |tab, cx| {
+                tab.adopt(&account, cx);
+                let server = None;
+                tab.signed_in(Status::Online { server, player }, cx);
+                tab.automation.update_scripts(|scripts| {
+                    scripts.safe_start_stop = false;
+                    scripts.restart_after_reconnect = true;
+                });
+            });
+            tab
+        };
+        let settle = |cx: &mut gpui::VisualTestContext, done: &dyn Fn(&App) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if cx.update(|_, cx| done(cx)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the tab never settled");
+        };
+        let asks = |tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext| {
+            let tab = tab.clone();
+            cx.update(|window, cx| {
+                client.update(cx, |client, cx| {
+                    client.closing = None;
+                    client.sessions.clear();
+                    let idle = cx.new(|cx| RuffleView::detached(window, cx));
+                    client.sessions.push(session(idle, cx));
+                    client.sessions.push(session(tab, cx));
+                    client.active = 0;
+                    client.request_close(1, window, cx);
+                    client.closing.as_ref().is_some_and(|closing| closing.open)
+                })
+            })
+        };
+        let launch = |entry: &PathBuf| scripting::Launch {
+            entry: entry.clone(),
+            inputs: scripting::Supplied::Values(scripting::Values::new()),
+        };
+
+        let asking = open("asking", cx);
+        asking.update(cx, |tab, cx| tab.load_script(kills.clone(), true, cx));
+        settle(cx, &|cx| asking.read(cx).script.asking_inputs(cx));
+        assert!(!asks(&asking, cx), "a start that has not launched");
+
+        let running = open("running", cx);
+        running.update(cx, |tab, cx| tab.start_script(launch(&forever), cx));
+        settle(cx, &|cx| running.read(cx).watched_run().is_some());
+        assert!(asks(&running, cx), "a run");
+
+        let stopping = open("stopping", cx);
+        stopping.update(cx, |tab, cx| tab.start_script(launch(&forever), cx));
+        settle(cx, &|cx| stopping.read(cx).watched_run().is_some());
+        stopping.update(cx, |tab, cx| tab.stop_script(cx));
+        assert!(asks(&stopping, cx), "a run that was told to stop");
+
+        let held = open("held", cx);
+        held.update(cx, |tab, cx| tab.start_script(launch(&forever), cx));
+        settle(cx, &|cx| held.read(cx).watched_run().is_some());
+        held.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+        settle(cx, &|cx| {
+            let lines = held.read(cx).script_log().read(cx).page(None).lines;
+            lines
+                .iter()
+                .any(|line| line.text.contains("restarts after reconnecting"))
+        });
+        assert!(!asks(&held, cx), "a script waiting to restart");
+
+        for tab in [running, stopping, held] {
+            tab.update(cx, |tab, cx| tab.stop_script(cx));
+        }
+        cx.run_until_parked();
         std::fs::remove_dir_all(folder).unwrap();
     }
 

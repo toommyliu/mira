@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
@@ -8,6 +9,7 @@ use gpui::{App, Context, Entity, EventEmitter, SharedString};
 use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
+    jobs::{ScriptPhase, ScriptStatus, Shown},
     script_names,
 };
 use crate::{
@@ -76,36 +78,35 @@ pub(crate) struct Character {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScriptState {
-    pub(crate) entry: PathBuf,
     pub(crate) name: SharedString,
-    pub(crate) phase: ScriptPhase,
-    pub(crate) since: Option<Instant>,
+    pub(crate) shown: Shown,
 }
 
 impl ScriptState {
     pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
         Self {
-            entry: entry.to_path_buf(),
             name: script_names::name(entry, cx),
-            phase: ScriptPhase::Queued,
-            since: None,
+            shown: Shown {
+                entry: entry.to_path_buf(),
+                phase: ScriptPhase::Queued,
+                since: None,
+            },
         }
-    }
-
-    pub(crate) fn running(&self) -> bool {
-        matches!(self.phase, ScriptPhase::Running | ScriptPhase::NeedsInput)
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ScriptPhase {
-    Queued,
-    Running,
-    NeedsInput,
-    Stopping,
-    Finished,
-    Stopped,
-    Failed(SharedString),
+#[cfg(test)]
+impl ScriptState {
+    pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
+        Self {
+            name: file_name(Path::new(entry)).into(),
+            shown: Shown {
+                entry: entry.into(),
+                phase,
+                since,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,7 +114,28 @@ pub(crate) struct Summary {
     pub(crate) login: Login,
     pub(crate) place: Option<Place>,
     pub(crate) character: Option<Character>,
-    pub(crate) script: Option<ScriptState>,
+    pub(crate) script: Arc<ScriptStatus>,
+    pub(crate) name: Option<SharedString>,
+}
+
+#[cfg(test)]
+impl Summary {
+    pub(crate) fn test(login: Login, script: Option<ScriptState>) -> Self {
+        let (name, status) = match script {
+            Some(ScriptState { name, shown }) => (
+                Some(name),
+                ScriptStatus::showing(shown.entry, shown.phase, shown.since),
+            ),
+            None => (None, ScriptStatus::default()),
+        };
+        Self {
+            login,
+            place: None,
+            character: None,
+            script: Arc::new(status),
+            name,
+        }
+    }
 }
 
 impl RuffleView {
@@ -193,7 +215,7 @@ impl RuffleView {
     }
 
     pub(super) fn watched_run(&self) -> Option<Instant> {
-        self.script.seen().watched.filter(|_| self.online())
+        self.script.status().watched.filter(|_| self.online())
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
@@ -223,9 +245,11 @@ impl RuffleView {
                 }),
             script: self
                 .script
-                .state(cx)
-                .filter(ScriptState::running)
-                .map(|state| state.name.into()),
+                .status()
+                .shown
+                .as_ref()
+                .filter(|_| self.script.status().live)
+                .map(|shown| script_names::name(&shown.entry, cx).into()),
         });
         self.seat.publish(status);
     }
@@ -276,14 +300,29 @@ impl RuffleView {
                 level: identity.level,
                 class: identity.class.clone().map(Into::into),
             });
-        let next = self.script.seen().next;
-        let queued = next.map(|script| ScriptState::queued(script, cx));
+        let script = self.script.status().clone();
+        let name = script
+            .shown
+            .as_ref()
+            .map(|shown| script_names::name(&shown.entry, cx));
         Summary {
             login,
             place,
             character,
-            script: queued.or_else(|| self.script.state(cx)),
+            script,
+            name,
         }
+    }
+
+    pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
+        let left = self.script.status().left.clone()?;
+        Some(ScriptState {
+            name: script_names::name(&left.entry, cx),
+            shown: Shown {
+                since: left.since.or_else(|| Some(Instant::now())),
+                ..left
+            },
+        })
     }
 
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
@@ -295,14 +334,7 @@ impl RuffleView {
         if at_login && self.account.is_none() && self.error.is_none() {
             return Glance::quiet("Not logged in");
         }
-        let loaded = || {
-            let entry = self.script.entry()?;
-            Some((script_names::name(entry, cx), entry.as_path()))
-        };
-        Glance {
-            queued: self.script.queue().ahead(),
-            ..account_card::glance(&self.summary(cx), loaded, now)
-        }
+        account_card::glance(&self.summary(cx), now)
     }
 
     pub(super) fn title(&self) -> SharedString {
@@ -324,15 +356,15 @@ impl RuffleView {
     }
 
     pub(crate) fn can_run(&self) -> bool {
-        self.online() && self.script.seen().free
+        self.online() && self.script.status().free
     }
 
     pub(crate) fn can_replace(&self) -> bool {
-        self.online() && self.script.seen().running
+        self.online() && self.script.status().running
     }
 
     pub(crate) fn can_stop(&self) -> bool {
-        self.script.seen().can_stop
+        self.script.status().can_stop
     }
 
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
@@ -420,7 +452,8 @@ mod tests {
     }
 
     fn phase(tab: &RuffleView, cx: &App) -> Option<ScriptPhase> {
-        tab.summary(cx).script.map(|script| script.phase)
+        let script = tab.summary(cx).script;
+        script.shown.as_ref().map(|shown| shown.phase.clone())
     }
 
     #[gpui::test]
@@ -434,9 +467,9 @@ mod tests {
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
             tab.signed_in(Status::Offline, cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Stopped));
         });
@@ -454,9 +487,9 @@ mod tests {
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.signed_in(Status::Offline, cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("main"), cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
         });
     }
 
@@ -489,7 +522,7 @@ mod tests {
             tab.signed_in(Status::Offline, cx);
             tab.edit_queue(cx, |queue| queue.play());
             tab.signed_in(online_as("alt"), cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
         });
     }
 

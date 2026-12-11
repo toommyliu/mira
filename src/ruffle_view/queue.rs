@@ -28,6 +28,7 @@ pub(super) struct Entry {
 pub(super) enum State {
     Waiting,
     Running { started: Instant },
+    Held,
     Ended { outcome: Outcome, took: Duration },
 }
 
@@ -36,7 +37,7 @@ impl Entry {
         matches!(self.state, State::Waiting)
     }
 
-    pub(super) fn running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+    pub(super) fn underway(&self) -> bool {
+        matches!(self.state, State::Running { .. } | State::Held)
     }
 }

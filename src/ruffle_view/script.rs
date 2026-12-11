@@ -1,16 +1,17 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use super::{
-    RuffleView, ScriptPhase, ScriptState,
+    RuffleView,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
-    jobs::{Effect, Event, Jobs, Queue, RetreatId, Seen, Stage, Tab},
+    jobs::{Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
     queue::{Entry, EntryId},
     script_dialog::ScriptDialogs,
     script_log::Event as Logged,
@@ -26,7 +27,7 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limit, Limits, Outcome, Run, Supplied, Values},
+    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, Values},
 };
 
 pub(super) struct Finished(pub(super) PathBuf);
@@ -62,22 +63,16 @@ struct Inputs {
 
 struct Dialogs {
     view: Entity<ScriptDialogs>,
-    waiting: bool,
     _changes: Subscription,
 }
 
 impl Script {
-    pub(super) fn seen(&self) -> Seen<'_> {
-        let asked = self.dialogs.as_ref().is_some_and(|dialogs| dialogs.waiting);
-        self.jobs.seen(asked)
+    pub(super) fn status(&self) -> &Arc<ScriptStatus> {
+        self.jobs.status()
     }
 
     pub(super) fn entry(&self) -> Option<&PathBuf> {
         self.jobs.script()
-    }
-
-    pub(super) fn queue(&self) -> &Queue {
-        self.jobs.queue()
     }
 
     pub(super) fn entries(&self) -> Vec<Entry> {
@@ -134,62 +129,6 @@ impl Script {
     pub(super) fn dialogs(&self) -> Option<Entity<ScriptDialogs>> {
         Some(self.dialogs.as_ref()?.view.clone())
     }
-
-    pub(super) fn state(&self, cx: &App) -> Option<ScriptState> {
-        let seen = self.seen();
-        self.shows(seen.stage?, seen.since, cx)
-    }
-
-    pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
-        let stopped = (Stage::Ended(&Outcome::Stopped), Some(Instant::now()));
-        let (stage, since) = self.seen().settled.unwrap_or(stopped);
-        self.shows(stage, since, cx)
-    }
-
-    fn shows(&self, stage: Stage<'_>, since: Option<Instant>, cx: &App) -> Option<ScriptState> {
-        let phase = match stage {
-            Stage::Loaded => return None,
-            Stage::Starting | Stage::Running => ScriptPhase::Running,
-            Stage::NeedsYou => ScriptPhase::NeedsInput,
-            Stage::Stopping => ScriptPhase::Stopping,
-            Stage::Held => ScriptPhase::Queued,
-            Stage::Ended(Outcome::Completed | Outcome::Exited { .. }) => ScriptPhase::Finished,
-            Stage::Ended(Outcome::Stopped) => ScriptPhase::Stopped,
-            Stage::Ended(outcome) => {
-                ScriptPhase::Failed(failure(outcome).unwrap_or_default().into())
-            }
-        };
-        let entry = self.entry()?;
-        Some(ScriptState {
-            entry: entry.clone(),
-            name: script_names::name(entry, cx),
-            phase,
-            since,
-        })
-    }
-
-    pub(super) fn status(&self, cx: &App) -> Option<String> {
-        let stage = self.seen().stage?;
-        let name = script_names::name(self.entry()?, cx);
-        Some(match stage {
-            Stage::Loaded => return None,
-            Stage::Starting => format!("Starting {name}"),
-            Stage::Held => format!("{name} restarts after reconnecting"),
-            Stage::NeedsYou => format!("{name} is waiting for you"),
-            Stage::Running => format!("Running {name}"),
-            Stage::Stopping => format!("Stopping {name}"),
-            Stage::Ended(Outcome::Completed) => format!("{name} finished"),
-            Stage::Ended(Outcome::Failed { message, .. }) => format!("{name} failed: {message}"),
-            Stage::Ended(Outcome::Stopped) => format!("{name} stopped"),
-            Stage::Ended(Outcome::Exited { .. }) => format!("{name} exited"),
-            Stage::Ended(Outcome::Killed(Limit::Turn)) => {
-                format!("{name} was stopped for running too long without waiting")
-            }
-            Stage::Ended(Outcome::Killed(Limit::Memory)) => {
-                format!("{name} was stopped for using too much memory")
-            }
-        })
-    }
 }
 
 fn declares_inputs(read: &Read) -> bool {
@@ -202,13 +141,8 @@ fn declares_inputs(read: &Read) -> bool {
     )
 }
 
-pub(super) fn failure(outcome: &Outcome) -> Option<String> {
-    match outcome {
-        Outcome::Failed { message, .. } => Some(message.clone()),
-        Outcome::Killed(Limit::Turn) => Some("Stopped for running too long without waiting".into()),
-        Outcome::Killed(Limit::Memory) => Some("Stopped for using too much memory".into()),
-        Outcome::Completed | Outcome::Stopped | Outcome::Exited { .. } => None,
-    }
+pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
+    ScriptPhase::ended(outcome).failure()
 }
 
 #[derive(Debug, PartialEq)]
@@ -390,7 +324,7 @@ impl RuffleView {
                 return;
             }
         }
-        let running = self.script.seen().running;
+        let running = self.script.status().running;
         let view = cx.new(|cx| InputsDialog::new(entry, read, purpose, running, cx));
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
             let entry = view.read(cx).script().clone();
@@ -528,17 +462,12 @@ impl RuffleView {
         };
         let view = cx.new(|cx| ScriptDialogs::new(stop, cx));
         let changes = cx.observe(&view, |this, view, cx| {
-            let waiting = view.read(cx).waiting();
-            if let Some(dialogs) = &mut this.script.dialogs
-                && dialogs.waiting != waiting
-            {
-                dialogs.waiting = waiting;
+            if this.script.jobs.ask(view.read(cx).waiting()) {
                 this.changed(cx);
             }
         });
         self.script.dialogs = Some(Dialogs {
             view: view.clone(),
-            waiting: false,
             _changes: changes,
         });
         view
@@ -550,11 +479,6 @@ impl RuffleView {
         }
         self.script_event(Event::RunEnded(outcome), cx);
         self.changed(cx);
-    }
-
-    pub(crate) fn queued(&self) -> (usize, bool) {
-        let queue = self.script.queue();
-        (queue.ahead(), queue.playing())
     }
 
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
@@ -571,7 +495,7 @@ impl RuffleView {
         cx: &mut Context<Self>,
     ) {
         let tab = self.tab();
-        let skips = replace && self.script.seen().busy;
+        let skips = replace && self.script.status().busy;
         let add = |queue: &mut Queue| {
             if replace {
                 queue.add_next(script, values);
@@ -642,10 +566,10 @@ impl RuffleView {
     }
 
     pub(super) fn bind_script(&mut self, player: &str, cx: &mut Context<Self>) {
-        let playing = self.script.queue().playing();
+        let published = self.script.status().clone();
         let identified = Event::Identified(AccountId::of(player));
         let effects = self.script.jobs.handle(identified, &self.tab());
-        if effects.is_empty() && self.script.queue().playing() == playing {
+        if effects.is_empty() && Arc::ptr_eq(&published, self.script.status()) {
             return;
         }
         for effect in &effects {
@@ -671,7 +595,10 @@ mod tests {
 
     use serde_json::json;
 
-    use super::*;
+    use super::{
+        super::{account_card, game_bar, scripts},
+        *,
+    };
     use crate::{
         accounts::Account, automation::watchdog::Trigger, domain::player::Identity, scripting,
     };
@@ -823,10 +750,11 @@ export default function* () {
     }
 
     fn shown(tab: &RuffleView, cx: &App) -> Option<(String, ScriptPhase)> {
-        let script = tab.summary(cx).script?;
+        let script = tab.summary(cx).script;
+        let shown = script.shown.as_ref()?;
         Some((
-            super::super::account::file_name(&script.entry),
-            script.phase,
+            super::super::account::file_name(&shown.entry),
+            shown.phase.clone(),
         ))
     }
 
@@ -1002,12 +930,12 @@ export default function* () {
             .pop()
             .expect("the tab retreats after the run");
 
-        let walking = tab.read_with(cx, |tab, cx| tab.script.closed(cx));
+        let walking = tab.read_with(cx, |tab, cx| tab.closed(cx));
         walk.try_send(Ok(true)).unwrap();
         cx.run_until_parked();
-        let arrived = tab.read_with(cx, |tab, cx| tab.script.closed(cx));
+        let arrived = tab.read_with(cx, |tab, cx| tab.closed(cx));
 
-        let phase = arrived.as_ref().map(|script| &script.phase);
+        let phase = arrived.as_ref().map(|script| &script.shown.phase);
         assert_eq!(phase, Some(&ScriptPhase::Finished));
         assert_eq!(
             walking, arrived,
@@ -1031,8 +959,9 @@ export default function* () {
         });
         let finished = Some(("hunt.ts".into(), ScriptPhase::Finished));
         settle(&tab, cx, |tab, cx| shown(tab, cx) == finished);
+        let result = |tab: &RuffleView, cx: &App| tab.summary(cx).script.shown.clone();
         let earlier = tab.update(cx, |tab, cx| {
-            let earlier = tab.script.state(cx);
+            let earlier = result(tab, cx);
             tab.load_script(hunt, true, cx);
             earlier
         });
@@ -1040,20 +969,21 @@ export default function* () {
         let (asked, same) = tab.update(cx, |tab, cx| {
             let asked = tab.script.asking_inputs(cx);
             tab.stop_script(cx);
-            let same = tab.script.state(cx);
-            tab.load_script(farm.clone(), true, cx);
+            let same = result(tab, cx);
+            tab.load_script(farm, true, cx);
             (asked, same)
         });
         cx.run_until_parked();
         let (asked_other, other) = tab.update(cx, |tab, cx| {
             let asked = tab.script.asking_inputs(cx);
             tab.stop_script(cx);
-            (asked, (tab.script.entry().cloned(), tab.script.state(cx)))
+            (asked, shown(tab, cx))
         });
         assert!(asked && asked_other, "both starts ask for the kills");
         assert!(earlier.is_some());
         assert_eq!(same, earlier, "hunt.ts lost the result it showed");
-        assert_eq!(other, (Some(farm), None), "farm.ts stays loaded");
+        let loaded = Some(("farm.ts".into(), ScriptPhase::Loaded));
+        assert_eq!(other, loaded, "farm.ts stays loaded");
     }
 
     #[gpui::test]
@@ -1157,19 +1087,14 @@ export default function* () {
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.signed_in(Status::Offline, cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Queued))
-            );
+            let held = Some(("hunt.ts".into(), ScriptPhase::Held));
+            assert_eq!(shown(tab, cx), held);
             tab.restart_script(cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Queued))
-            );
+            assert_eq!(shown(tab, cx), held);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Running))
+                Some(("hunt.ts".into(), ScriptPhase::Starting))
             );
         });
     }
@@ -1188,7 +1113,7 @@ export default function* () {
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Finished))
+                Some(("hunt.ts".into(), ScriptPhase::Exited))
             );
         });
     }
@@ -1211,7 +1136,8 @@ export default function* () {
             tab.stop_script(cx);
             assert!(!tab.script.asking_inputs(cx));
             assert!(!tab.can_stop());
-            assert_eq!(shown(tab, cx), None, "the file is back to loaded");
+            let loaded = Some(("hunt.ts".into(), ScriptPhase::Loaded));
+            assert_eq!(shown(tab, cx), loaded, "the file is back to loaded");
             assert_eq!(logged(tab, cx), Vec::<String>::new());
         });
     }
@@ -1263,7 +1189,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Running))
+                Some(("hunt.ts".into(), ScriptPhase::Starting))
             );
         });
     }
@@ -1318,10 +1244,7 @@ export default function* () {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.queue_script("farm.ts".into(), Values::default(), false, cx);
             tab.signed_in(Status::Offline, cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Queued))
-            );
+            assert_eq!(shown(tab, cx), Some(("hunt.ts".into(), ScriptPhase::Held)));
         });
     }
 
@@ -1331,8 +1254,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             let fired = fired(tab, Action::Restart);
-            let dialogs = tab.script.dialogs.as_mut().expect("a run has its dialogs");
-            dialogs.waiting = true;
+            tab.script.jobs.ask(true);
             assert_eq!(tab.watched_run(), None);
             tab.watchdog_fired(fired, cx);
             assert_eq!(
@@ -1382,7 +1304,7 @@ export default function* () {
             tab.queue_script(hunt, Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, Action::Relogin), cx);
         });
-        let held = Some(("hunt.ts".into(), ScriptPhase::Queued));
+        let held = Some(("hunt.ts".into(), ScriptPhase::Held));
         settle(&tab, cx, |tab, cx| shown(tab, cx) == held);
         tab.update(cx, |tab, cx| {
             tab.signed_in(Status::Offline, cx);
@@ -1420,7 +1342,7 @@ export default function* () {
             assert!(tab.script.asking_inputs(cx));
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::NeedsInput))
+                Some(("hunt.ts".into(), ScriptPhase::Asking))
             );
         });
     }
@@ -1449,8 +1371,184 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Running))
+                Some(("hunt.ts".into(), ScriptPhase::Starting))
             );
+        });
+    }
+
+    const QUICK: &str = "export default function* () {}\n";
+
+    struct Readers {
+        sidebar: String,
+        card: (String, String, Option<account_card::Action>),
+        header: Option<(String, Option<String>)>,
+        bar: String,
+        dashboard: serde_json::Value,
+        roster: Option<String>,
+    }
+
+    fn readers(tab: &RuffleView, cx: &App) -> Readers {
+        let now = Instant::now();
+        let presence = account_card::Presence::Open(tab.summary(cx));
+        let card = account_card::card(&account("main"), &presence, false, now);
+        let line = match &card.job {
+            account_card::Job::Line(line) => line.text.to_string(),
+            account_card::Job::Loading(_) => String::new(),
+        };
+        let header = scripts::status_of(tab, cx)
+            .map(|status| (status.text.to_string(), status.stop.map(String::from)));
+        let listed = tab.seat.viewer().get("main");
+        Readers {
+            sidebar: tab.glance(now, cx).sentence().to_string(),
+            card: (card.state.to_string(), line, card.action),
+            header,
+            bar: game_bar::script_control(tab, cx).label(),
+            dashboard: crate::remote::sent(tab, cx),
+            roster: listed.and_then(|listed| listed.status.script),
+        }
+    }
+
+    fn offers_stop(dashboard: &serde_json::Value) -> bool {
+        dashboard["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.contains(&json!("stop")))
+    }
+
+    #[gpui::test]
+    fn every_reader_names_the_entry_a_playing_queue_waits_on(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (quick, kills) = (folder.join("quick.ts"), folder.join("kills.ts"));
+        std::fs::write(&quick, QUICK).unwrap();
+        std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(quick), cx));
+        settle(&tab, cx, |tab, cx| {
+            logged(tab, cx)
+                .iter()
+                .any(|line| line.starts_with("quick.ts finished"))
+        });
+        tab.update(cx, |tab, cx| {
+            tab.edit_queue(cx, |queue| {
+                let id = queue.add(kills, Values::new());
+                queue.set_values(id, None);
+                queue.play();
+            });
+            let readers = readers(tab, cx);
+            assert_eq!(readers.sidebar, "Queued · kills.ts");
+            assert_eq!(readers.card.0, "Queued");
+            assert_eq!(readers.card.1, "kills.ts");
+            assert_eq!(
+                readers.header,
+                Some(("Queued kills.ts".into(), Some("kills.ts".into())))
+            );
+            assert_eq!(readers.bar, "Stop kills.ts");
+            assert_eq!(readers.dashboard["script"]["name"], "kills.ts");
+            assert_eq!(readers.dashboard["script"]["phase"], "queued");
+            assert!(offers_stop(&readers.dashboard));
+        });
+    }
+
+    #[gpui::test]
+    fn every_reader_shows_a_run_as_stopping_until_it_ends(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let forever = folder.join("forever.ts");
+        std::fs::write(&forever, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(forever), cx));
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        tab.update(cx, |tab, cx| {
+            tab.stop_script(cx);
+            let readers = readers(tab, cx);
+            assert_eq!(readers.sidebar, "Stopping · forever.ts");
+            assert_eq!(readers.card.0, "Stopping");
+            assert_eq!(readers.card.2, None);
+            assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
+            assert_eq!(readers.bar, "Stopping forever.ts");
+            assert_eq!(readers.dashboard["script"]["phase"], "stopping");
+            assert!(!offers_stop(&readers.dashboard));
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
+    }
+
+    #[gpui::test]
+    fn every_reader_shows_a_queued_script_held_for_a_reconnect_as_waiting_to_restart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let forever = folder.join("forever.ts");
+        std::fs::write(&forever, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(forever, Values::new(), false, cx)
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
+        tab.update(cx, |tab, cx| {
+            let readers = readers(tab, cx);
+            let rows: Vec<_> = tab
+                .script
+                .entries()
+                .iter()
+                .map(|entry| scripts::progress(&entry.state).map(String::from))
+                .collect();
+            assert_eq!(rows, [Some("Waiting to restart".to_owned())]);
+            assert_eq!(
+                readers.header,
+                Some((
+                    "forever.ts restarts after reconnecting".into(),
+                    Some("forever.ts".into())
+                ))
+            );
+            assert_eq!(readers.bar, "Stop forever.ts");
+            assert_eq!(readers.dashboard["script"]["phase"], "queued");
+            assert!(offers_stop(&readers.dashboard));
+            tab.stop_script(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn a_start_that_asks_for_its_inputs_is_not_published_as_running(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let kills = folder.join("kills.ts");
+        std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
+        tab.update(cx, |tab, cx| tab.load_script(kills, true, cx));
+        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        tab.update(cx, |tab, cx| {
+            let readers = readers(tab, cx);
+            assert_eq!(readers.roster, None);
+            assert_eq!(readers.sidebar, "Needs input · kills.ts");
+            assert_eq!(
+                readers.header,
+                Some((
+                    "kills.ts is waiting for you".into(),
+                    Some("kills.ts".into())
+                ))
+            );
+            assert_eq!(readers.bar, "Stop kills.ts");
+            assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
+        });
+    }
+
+    #[gpui::test]
+    fn every_reader_names_a_file_that_is_loaded_and_not_started(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let quick = folder.join("quick.ts");
+        std::fs::write(&quick, QUICK).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.load_script(quick, false, cx);
+            let readers = readers(tab, cx);
+            assert_eq!(readers.sidebar, "Online · quick.ts");
+            assert_eq!(
+                readers.card,
+                (
+                    "Online".into(),
+                    "quick.ts".into(),
+                    Some(account_card::Action::Show)
+                )
+            );
+            assert_eq!(readers.bar, "Start quick.ts");
+            assert_eq!(readers.header, None);
+            assert_eq!(readers.dashboard["script"]["name"], "quick.ts");
+            assert_eq!(readers.dashboard["script"]["phase"], "stopped");
+            assert_eq!(readers.roster, None);
         });
     }
 }

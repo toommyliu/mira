@@ -2297,8 +2297,10 @@ impl Render for Manager {
             .is_some_and(|setup| cx.global::<Runs>().started(setup.id()).is_some())
             || frame.presences.values().any(|presence| {
                 match presence {
-                    Presence::Closed(last) => last.as_ref(),
-                    other => other.live().and_then(|summary| summary.script.as_ref()),
+                    Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
+                    other => other
+                        .live()
+                        .and_then(|summary| summary.script.shown.as_ref()),
                 }
                 .is_some_and(|script| script.since.is_some())
             });

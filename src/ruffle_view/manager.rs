@@ -614,8 +614,11 @@ fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
 
 fn last_entry(presence: &Presence) -> Option<&Path> {
     match presence {
-        Presence::Open(summary) => summary.script.as_ref().map(|script| script.entry.as_path()),
-        Presence::Closed(Some(script)) => Some(&script.entry),
+        Presence::Open(summary) => {
+            let shown = summary.script.shown.as_ref()?;
+            Some(&shown.entry)
+        }
+        Presence::Closed(Some(script)) => Some(&script.shown.entry),
         _ => None,
     }
 }
@@ -1099,11 +1102,7 @@ impl Manager {
         let presences = self.presences(cx);
         let running = targets
             .iter()
-            .filter(|account| {
-                presences
-                    .get(&account.id())
-                    .is_some_and(|presence| presence.running().is_some())
-            })
+            .filter(|account| presences.get(&account.id()).is_some_and(Presence::mid_run))
             .count();
         if running == 0 || !crate::settings::confirm_close(cx) {
             self.close_now(targets, cx);

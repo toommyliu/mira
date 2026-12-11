@@ -458,9 +458,10 @@ impl RuffleView {
     }
 
     fn toggle_script(&mut self, cx: &mut Context<Self>) {
-        if self.script.seen().busy {
+        let status = self.script.status();
+        if status.can_stop {
             self.stop_script(cx);
-        } else if !self.script.asking_inputs(cx) {
+        } else if status.free && !self.script.asking_inputs(cx) {
             self.request_start(cx);
         }
     }
@@ -800,6 +801,7 @@ fn trigger(
 pub(super) enum ScriptControl {
     Start(Option<SharedString>),
     Stop(SharedString),
+    Stopping(SharedString),
 }
 
 impl ScriptControl {
@@ -807,27 +809,30 @@ impl ScriptControl {
         match self {
             ScriptControl::Start(_) => "Start",
             ScriptControl::Stop(_) => "Stop",
+            ScriptControl::Stopping(_) => "Stopping",
         }
     }
 
     pub(super) fn label(&self) -> String {
         match self {
             ScriptControl::Start(None) => self.verb().to_owned(),
-            ScriptControl::Start(Some(name)) | ScriptControl::Stop(name) => {
-                format!("{} {name}", self.verb())
-            }
+            ScriptControl::Start(Some(name))
+            | ScriptControl::Stop(name)
+            | ScriptControl::Stopping(name) => format!("{} {name}", self.verb()),
         }
     }
 }
 
 pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
-    let loaded = view
-        .script
-        .entry()
-        .map(|entry| super::script_names::name(entry, cx));
-    match loaded {
-        Some(name) if view.script.seen().busy => ScriptControl::Stop(name),
-        loaded => ScriptControl::Start(loaded),
+    let status = view.script.status();
+    let Some(shown) = &status.shown else {
+        return ScriptControl::Start(None);
+    };
+    let name = super::script_names::name(&shown.entry, cx);
+    match (status.can_stop, status.free) {
+        (true, _) => ScriptControl::Stop(name),
+        (false, true) => ScriptControl::Start(Some(name)),
+        (false, false) => ScriptControl::Stopping(name),
     }
 }
 
@@ -972,10 +977,15 @@ fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button 
         return bar_button("script", verb).disabled(true);
     }
     let label = script.label();
-    bar_button("script", label.clone())
+    let button = bar_button("script", label.clone())
         .child(verb)
-        .tooltip(label)
-        .on_click(move |_, _, cx| update(&this, cx, RuffleView::toggle_script))
+        .tooltip(label);
+    match script {
+        ScriptControl::Stopping(_) => button.disabled(true),
+        ScriptControl::Start(_) | ScriptControl::Stop(_) => {
+            button.on_click(move |_, _, cx| update(&this, cx, RuffleView::toggle_script))
+        }
+    }
 }
 
 fn script_menu(has_inputs: bool, cx: &App) -> Vec<MenuItem> {
@@ -1727,7 +1737,7 @@ fn jump_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::automation::game_settings::RenderingMode;
+    use crate::{automation::game_settings::RenderingMode, ruffle_view::ScriptPhase};
 
     #[gpui::test]
     fn stop_closes_the_question_a_start_is_asking(cx: &mut gpui::TestAppContext) {
@@ -1752,7 +1762,12 @@ mod tests {
                 "Stop left the inputs question open"
             );
             assert!(!tab.can_stop());
-            assert_eq!(tab.script.state(cx), None, "the file is back to loaded");
+            let shown = tab.script.status().shown.clone();
+            assert_eq!(
+                shown.map(|shown| shown.phase),
+                Some(ScriptPhase::Loaded),
+                "the file is back to loaded"
+            );
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
