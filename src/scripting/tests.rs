@@ -864,6 +864,44 @@ export default function* () {
 }
 
 #[test]
+fn a_script_that_throws_while_stopping_is_stopped_and_logs_the_error() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  console.log("waiting");
+  yield* Effect.never.pipe(
+    Effect.ensuring(
+      Effect.andThen(
+        Effect.sync(() => setTimeout(() => {
+          throw new Error("cleanup broke");
+        })),
+        Effect.sleep("1 second"),
+      ),
+    ),
+  );
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs.len(), 2, "{:?}", finished.logs);
+    assert!(
+        finished.logs[1].starts_with("error: cleanup broke"),
+        "{:?}",
+        finished.logs
+    );
+}
+
+#[test]
 fn exiting_runs_cleanup_and_cannot_be_caught() {
     let finished = run(&[(
         "main.ts",
