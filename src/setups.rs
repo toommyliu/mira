@@ -9,9 +9,9 @@ use crate::accounts::AccountId;
 pub(crate) struct SetupId(u64);
 
 impl SetupId {
-    pub(crate) const FIRST: Self = Self(1);
+    const FIRST: Self = Self(1);
 
-    pub(crate) fn next(self) -> Self {
+    fn next(self) -> Self {
         Self(self.0 + 1)
     }
 
@@ -46,35 +46,139 @@ pub(crate) struct Saved {
     launch: Launch,
 }
 
-pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> (Vec<Setup>, SetupId) {
-    let mut seen = HashSet::new();
-    let ids: Vec<Option<SetupId>> = saved
-        .iter()
-        .map(|setup| setup.id.filter(|id| seen.insert(*id)))
-        .collect();
-    let mut next = ids
-        .iter()
-        .flatten()
-        .map(|id| id.next())
-        .chain(next)
-        .max()
-        .unwrap_or(SetupId::FIRST);
-    let setups = saved
-        .into_iter()
-        .zip(ids)
-        .map(|(saved, id)| Setup {
-            id: id.unwrap_or_else(|| {
-                let id = next;
-                next = next.next();
-                id
-            }),
-            name: saved.name,
-            script: saved.script,
-            members: saved.members,
-            launch: saved.launch,
-        })
-        .collect();
-    (setups, next)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Setups {
+    list: Vec<Setup>,
+    next: SetupId,
+}
+
+impl Default for Setups {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            next: SetupId::FIRST,
+        }
+    }
+}
+
+impl Setups {
+    pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> Self {
+        let mut seen = HashSet::new();
+        let ids: Vec<Option<SetupId>> = saved
+            .iter()
+            .map(|setup| setup.id.filter(|id| seen.insert(*id)))
+            .collect();
+        let mut next = ids
+            .iter()
+            .flatten()
+            .map(|id| id.next())
+            .chain(next)
+            .max()
+            .unwrap_or(SetupId::FIRST);
+        let list = saved
+            .into_iter()
+            .zip(ids)
+            .map(|(saved, id)| Setup {
+                id: id.unwrap_or_else(|| {
+                    let id = next;
+                    next = next.next();
+                    id
+                }),
+                name: saved.name,
+                script: saved.script,
+                members: saved.members,
+                launch: saved.launch,
+            })
+            .collect();
+        Self { list, next }
+    }
+
+    pub(crate) fn list(&self) -> &[Setup] {
+        &self.list
+    }
+
+    pub(crate) fn next_id(&self) -> SetupId {
+        self.next
+    }
+
+    pub(crate) fn get(&self, id: SetupId) -> Option<&Setup> {
+        self.list.iter().find(|setup| setup.id == id)
+    }
+
+    fn take_id(&mut self) -> SetupId {
+        let id = self.next;
+        self.next = id.next();
+        id
+    }
+
+    pub(crate) fn create(&mut self, script: Option<PathBuf>, members: Vec<Member>) -> SetupId {
+        let id = self.take_id();
+        self.list.push(Setup {
+            id,
+            name: unused_name(&self.list, NEW),
+            script,
+            members,
+            launch: Launch::default(),
+        });
+        id
+    }
+
+    pub(crate) fn duplicate(&mut self, id: SetupId) -> Option<SetupId> {
+        let original = self.get(id)?.clone();
+        let id = self.take_id();
+        self.list.push(Setup {
+            id,
+            name: unused_name(&self.list, &format!("{} copy", original.name)),
+            ..original
+        });
+        Some(id)
+    }
+
+    pub(crate) fn rename(&mut self, id: SetupId, name: &str) -> Result<(), Invalid> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Invalid::NoName);
+        }
+        let taken = self
+            .list
+            .iter()
+            .any(|other| other.id != id && other.name.eq_ignore_ascii_case(name));
+        if taken {
+            return Err(Invalid::Taken(name.to_owned()));
+        }
+        if let Some(setup) = self.list.iter_mut().find(|setup| setup.id == id) {
+            name.clone_into(&mut setup.name);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn edit(&mut self, id: SetupId, edit: impl FnOnce(&mut Setup)) {
+        if let Some(setup) = self.list.iter_mut().find(|setup| setup.id == id) {
+            edit(setup);
+            setup.id = id;
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: SetupId) {
+        self.list.retain(|setup| setup.id != id);
+    }
+
+    pub(crate) fn rename_member(&mut self, old: &AccountId, username: &str) {
+        for member in self
+            .list
+            .iter_mut()
+            .flat_map(|setup| setup.members.iter_mut())
+            .filter(|member| &member.id() == old)
+        {
+            member.username = username.to_owned();
+        }
+    }
+
+    pub(crate) fn forget_member(&mut self, account: &AccountId) {
+        for setup in &mut self.list {
+            setup.members.retain(|member| &member.id() != account);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +209,7 @@ impl Member {
 }
 
 impl Setup {
+    #[cfg(test)]
     pub(crate) fn new(
         id: SetupId,
         name: String,
@@ -122,14 +227,6 @@ impl Setup {
 
     pub(crate) fn id(&self) -> SetupId {
         self.id
-    }
-
-    pub(crate) fn copy(&self, id: SetupId, name: String) -> Self {
-        Self {
-            id,
-            name,
-            ..self.clone()
-        }
     }
 
     pub(crate) fn member(&self, account: &AccountId) -> Option<&Member> {
@@ -157,7 +254,7 @@ impl Setup {
     }
 }
 
-pub(crate) const NEW: &str = "New setup";
+const NEW: &str = "New setup";
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Invalid {
@@ -167,29 +264,7 @@ pub(crate) enum Invalid {
     Taken(String),
 }
 
-pub(crate) fn renamed_setup(
-    setups: &[Setup],
-    id: SetupId,
-    name: &str,
-) -> Result<Vec<Setup>, Invalid> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(Invalid::NoName);
-    }
-    let taken = setups
-        .iter()
-        .any(|other| other.id != id && other.name.eq_ignore_ascii_case(name));
-    if taken {
-        return Err(Invalid::Taken(name.to_owned()));
-    }
-    let mut list = setups.to_vec();
-    if let Some(setup) = list.iter_mut().find(|setup| setup.id == id) {
-        name.clone_into(&mut setup.name);
-    }
-    Ok(list)
-}
-
-pub(crate) fn unused_name(setups: &[Setup], name: &str) -> String {
+fn unused_name(setups: &[Setup], name: &str) -> String {
     (1..)
         .map(|number| match number {
             1 => name.to_owned(),
@@ -201,26 +276,6 @@ pub(crate) fn unused_name(setups: &[Setup], name: &str) -> String {
                 .any(|other| other.name.eq_ignore_ascii_case(candidate))
         })
         .unwrap_or_default()
-}
-
-pub(crate) fn renamed(setups: &[Setup], old: &AccountId, username: &str) -> Vec<Setup> {
-    let mut list = setups.to_vec();
-    for member in list
-        .iter_mut()
-        .flat_map(|setup| setup.members.iter_mut())
-        .filter(|member| &member.id() == old)
-    {
-        member.username = username.to_owned();
-    }
-    list
-}
-
-pub(crate) fn forgotten(setups: &[Setup], account: &AccountId) -> Vec<Setup> {
-    let mut list = setups.to_vec();
-    for setup in &mut list {
-        setup.members.retain(|member| &member.id() != account);
-    }
-    list
 }
 
 #[cfg(test)]
@@ -245,32 +300,36 @@ mod tests {
     #[test]
     fn a_renamed_setup_needs_a_name_no_other_setup_has() {
         let (dailies, bosses) = (SetupId(1), SetupId(2));
-        let list = vec![
-            setup(1, "Dailies", vec![member("main")]),
-            setup(2, "Bosses", Vec::new()),
-        ];
-        assert_eq!(renamed_setup(&list, dailies, "  "), Err(Invalid::NoName));
+        let mut setups = Setups {
+            list: vec![
+                setup(1, "Dailies", vec![member("main")]),
+                setup(2, "Bosses", Vec::new()),
+            ],
+            next: SetupId(3),
+        };
+        let before = setups.clone();
+        assert_eq!(setups.rename(dailies, "  "), Err(Invalid::NoName));
         assert_eq!(
-            renamed_setup(&list, bosses, "DAILIES")
-                .unwrap_err()
-                .to_string(),
+            setups.rename(bosses, "DAILIES").unwrap_err().to_string(),
             "Another setup is already called DAILIES."
         );
-        assert!(renamed_setup(&list, bosses, "bosses").is_ok());
-        let list = renamed_setup(&list, dailies, " Daily quests ").unwrap();
-        let names: Vec<_> = list
+        assert_eq!(setups, before);
+        assert!(setups.rename(bosses, "bosses").is_ok());
+        setups.rename(dailies, " Daily quests ").unwrap();
+        let names: Vec<_> = setups
+            .list
             .iter()
             .map(|setup| (setup.id, setup.name.as_str()))
             .collect();
-        assert_eq!(names, [(dailies, "Daily quests"), (bosses, "Bosses")]);
+        assert_eq!(names, [(dailies, "Daily quests"), (bosses, "bosses")]);
     }
 
     fn saved(setups: serde_json::Value) -> Vec<Saved> {
         serde_json::from_value(setups).unwrap()
     }
 
-    fn ids(setups: &[Setup]) -> Vec<u64> {
-        setups.iter().map(|setup| setup.id.0).collect()
+    fn ids(setups: &Setups) -> Vec<u64> {
+        setups.list.iter().map(|setup| setup.id.0).collect()
     }
 
     #[test]
@@ -279,10 +338,10 @@ mod tests {
             { "name": "Dailies", "members": [] },
             { "name": "Bosses", "members": [] },
         ]);
-        let (first, next) = identified(saved(file.clone()), None);
+        let first = Setups::identified(saved(file.clone()), None);
         assert_eq!(ids(&first), [1, 2]);
-        assert_eq!(next, SetupId(3));
-        assert_eq!(identified(saved(file), None).0, first);
+        assert_eq!(first.next, SetupId(3));
+        assert_eq!(Setups::identified(saved(file), None), first);
     }
 
     #[test]
@@ -293,13 +352,13 @@ mod tests {
             { "id": 7, "name": "Dailies copy", "members": [] },
             { "id": 3, "name": "Farm", "members": [] },
         ]);
-        let (setups, next) = identified(saved(file.clone()), None);
+        let setups = Setups::identified(saved(file.clone()), None);
         assert_eq!(ids(&setups), [7, 8, 9, 3]);
-        assert_eq!(next, SetupId(10));
+        assert_eq!(setups.next, SetupId(10));
 
-        let (setups, next) = identified(saved(file), Some(SetupId(20)));
+        let setups = Setups::identified(saved(file), Some(SetupId(20)));
         assert_eq!(ids(&setups), [7, 20, 21, 3]);
-        assert_eq!(next, SetupId(22));
+        assert_eq!(setups.next, SetupId(22));
     }
 
     #[test]
