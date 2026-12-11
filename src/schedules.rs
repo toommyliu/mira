@@ -2,7 +2,7 @@ mod schedule;
 
 use std::{
     collections::{BTreeMap, HashSet},
-    future,
+    fs, future, io,
     path::{Path, PathBuf},
     ptr::NonNull,
     time::Duration,
@@ -17,6 +17,7 @@ use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
     NSSystemTimeZoneDidChangeNotification, NSTimeZone,
 };
+use serde::{Deserialize, Serialize};
 
 pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
 use self::schedule::{Due, Schedule};
@@ -25,46 +26,119 @@ use crate::{
     data_file,
     ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
     script_inputs,
+    setups::{Setup, SetupId},
 };
 
 struct Store {
     path: PathBuf,
-    schedules: BTreeMap<String, Schedule>,
-    starting: HashSet<String>,
+    schedules: BTreeMap<SetupId, Schedule>,
+    starting: HashSet<SetupId>,
     unsaved: bool,
+    unconverted: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Unsaved {
+    #[error("the schedules saved by an earlier version of Mira couldn't be converted")]
+    Unconverted,
+    #[error("couldn't save the setups' ids: {0}")]
+    Ids(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    setups: BTreeMap<SetupId, Schedule>,
+}
+
+#[derive(Serialize)]
+struct File<'a> {
+    setups: &'a BTreeMap<SetupId, Schedule>,
 }
 
 impl Store {
-    fn open(path: PathBuf) -> Self {
-        let schedules = data_file::load_json(&path);
-        Self {
+    fn open(path: PathBuf, accounts: &Path) -> Self {
+        let mut store = Self {
             path,
-            schedules,
+            schedules: BTreeMap::new(),
             starting: HashSet::new(),
             unsaved: false,
+            unconverted: false,
+        };
+        match fs::read(&store.path) {
+            Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
+                Ok(saved) => store.schedules = saved.setups,
+                Err(error) => match serde_json::from_slice(&bytes) {
+                    Ok(named) => store.unconverted = !store.adopt(named, accounts),
+                    Err(_) => data_file::set_aside(&store.path, &error),
+                },
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => data_file::set_aside(&store.path, &error),
         }
+        store
+    }
+
+    fn adopt(&mut self, named: BTreeMap<String, Schedule>, accounts: &Path) -> bool {
+        if named.is_empty() {
+            return true;
+        }
+        let mut accounts = match Accounts::open(accounts.to_path_buf()) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::error!(%error, "left the schedules as they were: couldn't read the saved setups");
+                return false;
+            }
+        };
+        let mut placed = BTreeMap::new();
+        let mut unmatched = Vec::new();
+        for (name, schedule) in named {
+            match accounts.setup_named(&name) {
+                Some(setup) => {
+                    placed.insert(setup.id(), schedule);
+                }
+                None => unmatched.push(name),
+            }
+        }
+        if !placed.is_empty()
+            && let Err(error) = accounts.save_setup_ids()
+        {
+            tracing::error!(%error, "left the schedules as they were: couldn't save the setups' ids");
+            return false;
+        }
+        if !unmatched.is_empty() {
+            match data_file::copy_aside(&self.path) {
+                Ok(backup) => {
+                    tracing::warn!(?unmatched, backup = %backup.display(), "kept a copy of the schedules of setups that no longer exist");
+                }
+                Err(error) => {
+                    tracing::error!(%error, ?unmatched, "left the schedules as they were: couldn't keep a copy of those whose setups no longer exist");
+                    return false;
+                }
+            }
+        }
+        self.schedules = placed;
+        self.save();
+        true
     }
 
     fn save(&mut self) {
-        let saved = data_file::write_json(&self.path, &self.schedules);
+        if self.unconverted {
+            return;
+        }
+        let file = File {
+            setups: &self.schedules,
+        };
+        let saved = data_file::write_json(&self.path, &file);
         if let Err(error) = &saved {
             tracing::error!(%error, path = %self.path.display(), "couldn't save the schedules");
         }
         self.unsaved = saved.is_err();
     }
 
-    fn rename(&mut self, old: &str, name: &str) {
-        self.starting.remove(old);
-        self.starting.remove(name);
-        if let Some(schedule) = self.schedules.remove(old) {
-            self.schedules.insert(name.to_owned(), schedule);
-            self.save();
-        }
-    }
-
-    fn forget(&mut self, setup: &str) -> bool {
-        self.starting.remove(setup);
-        let forgotten = self.schedules.remove(setup).is_some();
+    fn forget(&mut self, setup: SetupId) -> bool {
+        self.starting.remove(&setup);
+        let forgotten = self.schedules.remove(&setup).is_some();
         if forgotten {
             self.save();
         }
@@ -108,7 +182,7 @@ pub(crate) fn init(
 ) {
     let (wake, woken) = async_channel::bounded(1);
     cx.set_global(Scheduler {
-        store: Store::open(path),
+        store: Store::open(path, &accounts),
         accounts,
         now: Box::new(now),
         wake,
@@ -172,9 +246,9 @@ pub(crate) struct Planned {
     pub(crate) next: Option<DateTime<Utc>>,
 }
 
-pub(crate) fn planned(setup: &str, cx: &App) -> Option<Planned> {
+pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     let scheduler = cx.global::<Scheduler>();
-    let schedule = scheduler.store.schedules.get(setup)?;
+    let schedule = scheduler.store.schedules.get(&setup)?;
     let from = schedule.through.max((scheduler.now)());
     let next = schedule
         .enabled
@@ -194,16 +268,22 @@ pub(crate) fn planned(setup: &str, cx: &App) -> Option<Planned> {
     })
 }
 
-pub(crate) fn save(setup: &str, plan: Plan, cx: &mut App) {
+pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unsaved> {
     let scheduler = cx.global_mut::<Scheduler>();
+    if scheduler.store.unconverted {
+        return Err(Unsaved::Unconverted);
+    }
+    Accounts::open(scheduler.accounts.clone())
+        .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
+        .map_err(Unsaved::Ids)?;
     let through = (scheduler.now)();
     let last = scheduler
         .store
         .schedules
-        .get(setup)
+        .get(&setup)
         .and_then(|schedule| schedule.last);
     scheduler.store.schedules.insert(
-        setup.to_owned(),
+        setup,
         Schedule {
             enabled: plan.enabled,
             trigger: plan.trigger,
@@ -214,6 +294,7 @@ pub(crate) fn save(setup: &str, plan: Plan, cx: &mut App) {
     );
     scheduler.store.save();
     let _ = scheduler.wake.try_send(());
+    Ok(())
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {
@@ -243,11 +324,7 @@ pub(crate) fn reset_today(cx: &App) -> Option<DateTime<Utc>> {
     }
 }
 
-pub(crate) fn rename(old: &str, name: &str, cx: &mut App) {
-    cx.global_mut::<Scheduler>().store.rename(old, name);
-}
-
-pub(crate) fn forget(setup: &str, cx: &mut App) {
+pub(crate) fn forget(setup: SetupId, cx: &mut App) {
     let scheduler = cx.global_mut::<Scheduler>();
     if scheduler.store.forget(setup) {
         let _ = scheduler.wake.try_send(());
@@ -267,7 +344,7 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         None => schedule::step(schedules, now, &Local),
     };
     for due in &step.due {
-        scheduler.store.starting.insert(due.setup.clone());
+        scheduler.store.starting.insert(due.setup);
     }
     if step.changed || scheduler.store.unsaved {
         scheduler.store.save();
@@ -296,7 +373,7 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
 async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = start_as_saved(
         accounts,
-        &due.setup,
+        SavedSetup::Id(due.setup),
         |cx| cx.global::<Scheduler>().store.awaits(due),
         SetupStart::Fresh,
         Some(true),
@@ -340,9 +417,24 @@ enum Step {
     Started(Task<bool>),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SavedSetup<'a> {
+    Id(SetupId),
+    Named(&'a str),
+}
+
+impl SavedSetup<'_> {
+    fn of(self, accounts: &Accounts) -> Option<&Setup> {
+        match self {
+            SavedSetup::Id(id) => accounts.setup(id),
+            SavedSetup::Named(name) => accounts.setup_named(name),
+        }
+    }
+}
+
 pub(crate) async fn start_as_saved(
     accounts: &Path,
-    setup: &str,
+    setup: SavedSetup<'_>,
     wanted: impl Fn(&App) -> bool,
     start: SetupStart,
     replace: Option<bool>,
@@ -359,7 +451,7 @@ pub(crate) async fn start_as_saved(
                 tracing::error!(%error, "couldn't read the saved setups");
                 Unstarted::Unreadable
             })?;
-            let setup = accounts.setup(setup).ok_or(Unstarted::Gone)?;
+            let setup = setup.of(&accounts).ok_or(Unstarted::Gone)?;
             let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
             let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
                 return Ok(Step::Read(script));
