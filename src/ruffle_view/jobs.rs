@@ -3117,7 +3117,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "ten times the default run, about ten seconds"]
+    #[ignore = "ten times the default run"]
     fn ten_times_as_many_random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
         run_sequences(100_000);
     }
