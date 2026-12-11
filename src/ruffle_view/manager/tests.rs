@@ -21,6 +21,7 @@ use crate::{
         account_card::Presence,
         client::{self, Attention, Home},
     },
+    setups::SetupId,
 };
 
 const ROSTER: [(&str, &str, u32, &str); 10] = [
@@ -234,6 +235,17 @@ fn fixed_now() -> chrono::DateTime<chrono::Utc> {
     NOW.parse().unwrap()
 }
 
+impl Manager {
+    fn id_of(&self, name: &str) -> SetupId {
+        self.accounts
+            .as_ref()
+            .ok()
+            .and_then(|accounts| accounts.setup_named(name))
+            .unwrap_or_else(|| panic!("no setup is called {name}"))
+            .id()
+    }
+}
+
 fn write_accounts(dir: &std::path::Path) -> PathBuf {
     let accounts: Vec<_> = ROSTER
         .iter()
@@ -358,7 +370,7 @@ fn shoot_with(
                     cx.global_mut::<Runs>().start("Daily", started);
                 }
                 if let Some(view) = &view {
-                    manager.view = View::Setup(view.clone());
+                    manager.view = View::Setup(manager.id_of(view));
                 }
                 act(&mut manager, window, cx);
                 manager
@@ -407,7 +419,9 @@ fn snapshot_a_setup_before_during_and_after_a_run() {
         Scene::MidRun,
         Some("Daily"),
         click_at(975.0, 62.0),
-        |manager, _, cx| manager.set_launch("Daily", |launch| launch.grid = true, cx),
+        |manager, _, cx| {
+            manager.set_launch(manager.id_of("Daily"), |launch| launch.grid = true, cx)
+        },
     );
     shoot(
         "manager-done",
@@ -468,8 +482,8 @@ fn snapshot_manager_hover_states() {
         hover_at(175.0, 136.0),
         |manager, _, cx| {
             let path = PathBuf::from("/Volumes/Shared/Scripts/farming/daily.ts");
-            manager.set_setup_script("Daily", Some(path), cx);
-            manager.set_setup_script("Warlord farm", None, cx);
+            manager.set_setup_script(manager.id_of("Daily"), Some(path), cx);
+            manager.set_setup_script(manager.id_of("Warlord farm"), None, cx);
         },
     );
     shoot_with(
@@ -520,10 +534,10 @@ fn snapshot_editing_a_setup() {
         Scene::MidRun,
         None,
         |manager, window, cx| {
-            manager.view = View::Setup("Daily".into());
+            manager.view = View::Setup(manager.id_of("Daily"));
             manager.cursor = Some(id("main"));
             manager.checked.insert(id("main"));
-            manager.edit_setup("Daily", window, cx)
+            manager.edit_setup(manager.id_of("Daily"), window, cx)
         },
     );
 }
@@ -600,7 +614,8 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| {
             manager.ask(
                 super::Ask::Delete {
-                    setup: "Daily".into(),
+                    setup: manager.id_of("Daily"),
+                    name: "Daily".into(),
                 },
                 cx,
             )
@@ -780,7 +795,7 @@ fn snapshot_every_card_state() {
                 ]),
             });
             cx.global_mut::<Runs>().start("Every state", minutes(30));
-            manager.view = View::Setup("Every state".into());
+            manager.view = View::Setup(manager.id_of("Every state"));
             manager
         })
     }) {
@@ -791,7 +806,7 @@ fn snapshot_every_card_state() {
 
 fn open_manager<'a>(
     name: &str,
-    view: View,
+    view: Option<&str>,
     cx: &'a mut gpui::TestAppContext,
 ) -> (
     gpui::Entity<Manager>,
@@ -812,7 +827,7 @@ fn open_manager<'a>(
     let (manager, cx) = cx.add_window_view(|_, cx| {
         let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
         manager.fake = Some(fake(Scene::MidRun, Instant::now()).0);
-        manager.view = view;
+        manager.view = view.map_or(View::All, |name| View::Setup(manager.id_of(name)));
         manager
     });
     (manager, cx, dir)
@@ -820,7 +835,7 @@ fn open_manager<'a>(
 
 #[gpui::test]
 fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("setup-row-hover", View::All, cx);
+    let (manager, cx, dir) = open_manager("setup-row-hover", None, cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.run_until_parked();
@@ -840,13 +855,13 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
     cx.simulate_mouse_move(daily_path, None, mods);
     cx.simulate_click(daily_path, mods);
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup("Daily".into())));
+    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Daily"))));
 
     let warlord_padding = gpui::point(px(175.0), px(180.0));
     cx.simulate_mouse_move(warlord_padding, None, mods);
     cx.simulate_click(warlord_padding, mods);
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup("Warlord farm".into())));
+    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Warlord farm"))));
 
     let daily_actions = gpui::point(px(184.0), px(115.0));
     cx.simulate_mouse_move(daily_actions, None, mods);
@@ -859,7 +874,7 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
     assert!(manager.read_with(cx, |m, _| {
         m.editing
             .as_ref()
-            .is_some_and(|editing| editing.setup == "Daily")
+            .is_some_and(|editing| editing.setup == m.id_of("Daily"))
     }));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -915,7 +930,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
 
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("meta-name", View::All, cx);
+    let (manager, cx, dir) = open_manager("meta-name", None, cx);
     cx.update(|_, cx| crate::ruffle_view::script_names::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
@@ -944,7 +959,7 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("close-running", View::All, cx);
+    let (manager, cx, dir) = open_manager("close-running", None, cx);
     let asks = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
             manager.confirm = None;
@@ -964,22 +979,22 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
 
 #[gpui::test]
 fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("start-with", View::All, cx);
+    let (manager, cx, dir) = open_manager("start-with", None, cx);
     let remembered = |cx: &mut gpui::VisualTestContext| {
         manager.read_with(cx, |manager, _| {
             manager
-                .setup_named("Daily")
+                .setup_by(manager.id_of("Daily"))
                 .and_then(|setup| setup.script.clone())
         })
     };
     manager.update(cx, |manager, cx| {
-        manager.start_with("Daily", script("hunt.ts"), cx);
+        manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
         manager.dismiss(cx);
     });
     assert_eq!(remembered(cx), Some(script("daily.ts")));
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.start_with("Daily", script("hunt.ts"), cx);
+            manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
             manager.confirm(false, window, cx);
         })
     });
@@ -989,11 +1004,11 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
 
 #[gpui::test]
 fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("edit-keys", View::Setup("Daily".into()), cx);
+    let (manager, cx, dir) = open_manager("edit-keys", Some("Daily"), cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.edit_setup("Daily", window, cx);
+            manager.edit_setup(manager.id_of("Daily"), window, cx);
             window.focus(&manager.focus, cx);
         })
     });
@@ -1002,7 +1017,7 @@ fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui:
     cx.run_until_parked();
     let cursor_in_view = |cx: &mut gpui::VisualTestContext| {
         manager.read_with(cx, |manager, _| {
-            let setup = manager.setup_named("Daily").unwrap();
+            let setup = manager.setup_by(manager.id_of("Daily")).unwrap();
             let index = manager
                 .members(setup)
                 .iter()
@@ -1027,7 +1042,7 @@ fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui:
 
 #[gpui::test]
 fn the_edit_menu_select_all_checks_every_shown_account(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("select-all", View::All, cx);
+    let (manager, cx, dir) = open_manager("select-all", None, cx);
     cx.update(|window, cx| {
         let focus = manager.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -1055,10 +1070,7 @@ fn the_edit_menu_select_all_checks_every_shown_account(cx: &mut gpui::TestAppCon
 fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
     cx: &mut gpui::TestAppContext,
 ) {
-    for (name, view) in [
-        ("toolbar-all", View::All),
-        ("toolbar-setup", View::Setup("Daily".into())),
-    ] {
+    for (name, view) in [("toolbar-all", None), ("toolbar-setup", Some("Daily"))] {
         let (_manager, cx, dir) = open_manager(name, view, cx);
         for width in 720..=1100 {
             cx.simulate_resize(size(px(width as f32), px(600.0)));
@@ -1083,13 +1095,13 @@ fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
 
 #[gpui::test]
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("start-again", View::Setup("Daily".into()), cx);
+    let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
         let (fake, started) = fake(Scene::Done, Instant::now());
         manager.fake = Some(fake);
         cx.global_mut::<Runs>().start("Daily", started.unwrap());
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
-        manager.set_setup_script("Daily", Some(long), cx);
+        manager.set_setup_script(manager.id_of("Daily"), Some(long), cx);
         cx.notify();
     });
     cx.simulate_resize(size(px(720.0), px(420.0)));
@@ -1117,7 +1129,7 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
 
 #[gpui::test]
 fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("opening", View::All, cx);
+    let (manager, cx, dir) = open_manager("opening", None, cx);
     init_client(&dir, cx);
     manager.update(cx, |manager, cx| {
         manager.fake = None;
@@ -1132,7 +1144,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 1);
 
     manager.update(cx, |manager, cx| {
-        manager.start_setup("Warlord farm", Start::Fresh, None, None, cx)
+        manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
     });
     cx.run_until_parked();
     let setup = cx.update(|_, cx| client::home_window(&Home::Setup("Warlord farm".into()), cx));
@@ -1146,7 +1158,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
 fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("two-homes", View::All, cx);
+    let (manager, cx, dir) = open_manager("two-homes", None, cx);
     init_client(&dir, cx);
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     manager.update(cx, |manager, cx| {
@@ -1177,7 +1189,7 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
 fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_where_they_are(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("new-window", View::All, cx);
+    let (manager, cx, dir) = open_manager("new-window", None, cx);
     init_client(&dir, cx);
     for home in [Home::Shared, Home::Setup("Warlord farm".into())] {
         cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
@@ -1185,7 +1197,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     cx.run_until_parked();
     let start = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.start_setup("Warlord farm", Start::Fresh, None, None, cx)
+            manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
         });
     };
     let window = |username: &str, cx: &mut gpui::VisualTestContext| {
@@ -1218,7 +1230,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         app.update(|cx| client::holding(&id(username), cx).map(|game| game.window_id()))
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
-    let farm = saved.setup("Warlord farm").unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
     app.update(|cx| super::stop_saved_setup(farm, cx));
     assert_eq!(held("alt2", app), None, "stopping drops the queued launch");
     let Ok(started) = app.update(|cx| {
@@ -1245,7 +1257,7 @@ fn start_farm(
     cx: &mut gpui::VisualTestContext,
 ) -> gpui::WindowHandle<client::Client> {
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
-    let farm = saved.setup("Warlord farm").unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
     let Ok(started) =
         cx.update(|_, cx| super::start_saved_setup(farm, saved.list(), start, None, attention, cx))
     else {
@@ -1259,7 +1271,7 @@ fn start_farm(
 
 #[gpui::test]
 fn a_background_start_opens_its_window_behind_the_client_in_use(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_manager("background-window", View::All, cx);
+    let (_, cx, dir) = open_manager("background-window", None, cx);
     init_client(&dir, cx);
     let shared = cx.update(|_, cx| client::open(Home::Shared, false, Attention::Front, cx));
     let shared = cx.foreground_executor().block_test(shared).unwrap();
@@ -1292,7 +1304,7 @@ fn a_background_start_opens_its_window_behind_the_client_in_use(cx: &mut gpui::T
 
 #[gpui::test]
 fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_manager("reveal", View::All, cx);
+    let (_, cx, dir) = open_manager("reveal", None, cx);
     init_client(&dir, cx);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -1318,7 +1330,7 @@ fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::T
 
 #[gpui::test]
 fn closing_an_account_leaves_the_hidden_window_that_holds_it_hidden(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("close-hidden", View::All, cx);
+    let (manager, cx, dir) = open_manager("close-hidden", None, cx);
     init_client(&dir, cx);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -1338,7 +1350,7 @@ fn closing_an_account_leaves_the_hidden_window_that_holds_it_hidden(cx: &mut gpu
 
 #[gpui::test]
 fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_manager("reveal-holder", View::All, cx);
+    let (_, cx, dir) = open_manager("reveal-holder", None, cx);
     init_client(&dir, cx);
     let path = dir.join("accounts.json");
     let mut saved: serde_json::Value =
@@ -1361,7 +1373,7 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
     let saved = Accounts::open(path).unwrap();
     let Ok(started) = cx.update(|_, cx| {
         super::start_saved_setup(
-            saved.setup("Hunt").unwrap(),
+            saved.setup_named("Hunt").unwrap(),
             saved.list(),
             Start::Fresh,
             Some(true),
@@ -1384,9 +1396,9 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
 
 #[gpui::test]
 fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_manager("saved-opening", View::All, cx);
+    let (_, cx, dir) = open_manager("saved-opening", None, cx);
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
-    let farm = saved.setup("Warlord farm").unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
     let start = |cx: &mut gpui::VisualTestContext| {
         let Ok(started) = cx.update(|_, cx| {
             super::start_saved_setup(farm, saved.list(), Start::Fresh, None, Attention::Front, cx)
@@ -1413,7 +1425,7 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
 fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("cancel-launches", View::All, cx);
+    let (manager, cx, dir) = open_manager("cancel-launches", None, cx);
     cx.update(|_, cx| {
         client::init(
             dir.clone(),
@@ -1446,7 +1458,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
             .clone()
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
-    let farm = saved.setup("Warlord farm").unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
 
     let Ok(started) = app.update(|cx| {
         super::start_saved_setup(
@@ -2026,7 +2038,7 @@ fn snapshot_stress() {
             Some(long_setup),
             |manager, window, cx| {
                 manager.edit_setup(
-                    "Daily quests, weekly bosses and the seasonal event farm",
+                    manager.id_of("Daily quests, weekly bosses and the seasonal event farm"),
                     window,
                     cx,
                 )
@@ -2066,7 +2078,7 @@ fn snapshot_stress() {
                 });
                 cx.global_mut::<Runs>().start(long_setup, minutes(60 * 30));
                 if let Some(view) = &view {
-                    manager.view = View::Setup(view.clone());
+                    manager.view = View::Setup(manager.id_of(view));
                 }
                 act(&mut manager, window, cx);
                 manager
@@ -2100,7 +2112,7 @@ fn schedule_form<R>(
 fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-new", View::All, cx);
+    let (manager, cx, dir) = open_manager("schedule-new", None, cx);
     manager.update(cx, |manager, cx| manager.edit_schedule("Daily", cx));
     schedule_form(&manager, cx, |form, cx| {
         assert!(form.enabled);
@@ -2138,7 +2150,7 @@ struct Refused {
 
 #[gpui::test]
 fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("schedule-empty", View::Setup("Daily".into()), cx);
+    let (manager, cx, dir) = open_manager("schedule-empty", Some("Daily"), cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     manager.update(cx, |manager, cx| {
         crate::schedules::save(
@@ -2150,9 +2162,10 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
             },
             cx,
         );
+        let daily = manager.id_of("Daily");
         let accounts = manager.accounts.as_mut().ok().unwrap();
         accounts
-            .edit_setup("Daily", |setup| setup.members.clear())
+            .edit_setup(daily, |setup| setup.members.clear())
             .unwrap();
         cx.notify();
     });
@@ -2171,7 +2184,7 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
 fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-refused", View::All, cx);
+    let (manager, cx, dir) = open_manager("schedule-refused", None, cx);
     manager.update(cx, |_, cx| {
         crate::schedules::save(
             "Daily",
@@ -2309,7 +2322,7 @@ fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
 
 #[gpui::test]
 fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("schedule-removed", View::All, cx);
+    let (manager, cx, dir) = open_manager("schedule-removed", None, cx);
     let reset = crate::schedules::Plan {
         enabled: true,
         trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
@@ -2331,7 +2344,7 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("schedule-card-updates", View::All, cx);
+    let (manager, cx, dir) = open_manager("schedule-card-updates", None, cx);
     manager.update(cx, |manager, _| {
         manager.fake = Some(Fake {
             presences: HashMap::new(),
@@ -2421,15 +2434,21 @@ fn shoot_scheduled(
         name,
         size(px(720.0), px(420.0)),
         Scene::NotStarted,
-        Some(LONG_SETUP),
+        None,
         interact,
         move |manager, window, cx| {
             let Ok(accounts) = &mut manager.accounts else {
                 panic!("the accounts didn't load");
             };
-            if accounts.setup(LONG_SETUP).is_none() {
-                accounts.rename_setup("Warlord farm", LONG_SETUP).unwrap();
-            }
+            let farm = match accounts.setup_named(LONG_SETUP) {
+                Some(renamed) => renamed.id(),
+                None => {
+                    let farm = accounts.setup_named("Warlord farm").unwrap().id();
+                    accounts.rename_setup(farm, LONG_SETUP).unwrap();
+                    farm
+                }
+            };
+            manager.view = View::Setup(farm);
             act(manager, window, cx);
         },
     );
@@ -2509,7 +2528,7 @@ fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
 
 #[gpui::test]
 fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("a11y-active-descendant", View::All, cx);
+    let (manager, cx, dir) = open_manager("a11y-active-descendant", None, cx);
     cx.simulate_resize(size(px(1100.0), px(600.0)));
     cx.update(|window, cx| {
         let focus = manager.read(cx).focus.clone();
@@ -2523,7 +2542,7 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
     cx.simulate_mouse_move(daily, None, gpui::Modifiers::none());
     cx.simulate_click(daily, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup("Daily".into())));
+    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Daily"))));
     assert_eq!(announced(cx).as_deref(), Some("Daily"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2539,7 +2558,7 @@ fn notice(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> 
 
 #[gpui::test]
 fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("notice-while-acting", View::All, cx);
+    let (manager, cx, dir) = open_manager("notice-while-acting", None, cx);
     std::fs::write(dir.join("broken-inputs.json"), "{ not json").unwrap();
     cx.update(|_, cx| crate::script_inputs::init(dir.join("broken-inputs.json"), cx));
     manager.update(cx, |manager, cx| {
@@ -2559,7 +2578,7 @@ fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui:
 fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_action(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("notice-out-of-order", View::All, cx);
+    let (manager, cx, dir) = open_manager("notice-out-of-order", None, cx);
     let (older, older_done) = futures::channel::oneshot::channel();
     let (newer, newer_done) = futures::channel::oneshot::channel();
     manager.update(cx, |manager, cx| {
@@ -2582,10 +2601,12 @@ fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_acti
 
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("notice-save", View::All, cx);
+    let (manager, cx, dir) = open_manager("notice-save", None, cx);
     let blocker = dir.join("accounts.json.tmp");
     std::fs::create_dir(&blocker).unwrap();
-    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    manager.update(cx, |manager, cx| {
+        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+    });
     let failed = notice(&manager, cx).expect("the save fails while the temporary path is taken");
     assert!(failed.starts_with("couldn't save the setups"), "{failed}");
     manager.update(cx, |manager, cx| {
@@ -2595,17 +2616,21 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), Some(failed));
     std::fs::remove_dir(&blocker).unwrap();
-    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    manager.update(cx, |manager, cx| {
+        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+    });
     assert_eq!(notice(&manager, cx), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("notice-form-save", View::All, cx);
+    let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocker = dir.join("accounts.json.tmp");
     std::fs::create_dir(&blocker).unwrap();
-    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    manager.update(cx, |manager, cx| {
+        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+    });
     assert!(notice(&manager, cx).is_some());
     std::fs::remove_dir(&blocker).unwrap();
     manager.update(cx, |manager, cx| {

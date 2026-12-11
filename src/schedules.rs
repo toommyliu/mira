@@ -359,7 +359,7 @@ pub(crate) async fn start_as_saved(
                 tracing::error!(%error, "couldn't read the saved setups");
                 Unstarted::Unreadable
             })?;
-            let setup = accounts.setup(setup).ok_or(Unstarted::Gone)?;
+            let setup = accounts.setup_named(setup).ok_or(Unstarted::Gone)?;
             let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
             let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
                 return Ok(Step::Read(script));

@@ -119,7 +119,7 @@ fn stop(command: &Command, accounts: &Path, cx: &mut App) -> Result<(), Refusal>
         tracing::error!(%error, "couldn't read the saved setups");
         Refusal::Unreadable
     })?;
-    let setup = accounts.setup(&command.setup).ok_or(Refusal::Gone)?;
+    let setup = accounts.setup_named(&command.setup).ok_or(Refusal::Gone)?;
     ruffle_view::stop_saved_setup(setup, cx);
     Ok(())
 }
@@ -169,7 +169,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::setups::Member;
+    use crate::setups::{Member, SetupId};
 
     #[gpui::test]
     fn a_setup_whose_script_would_fail_to_start_is_refused_before_anything_runs(
@@ -368,11 +368,17 @@ export default function* () {}"#,
                 .collect()
         };
         let daily = Setup::new(
+            SetupId::numbered(1),
             "Daily".into(),
             Some("/s/daily.ts".into()),
             members(&["main", "alt1", "alt2"]),
         );
-        let empty = Setup::new("Empty".into(), None, members(&["main"]));
+        let empty = Setup::new(
+            SetupId::numbered(2),
+            "Empty".into(),
+            None,
+            members(&["main"]),
+        );
         let rows = cx.update(|cx| rows(&[daily, empty], cx));
         assert_eq!(
             serde_json::to_value(rows).unwrap(),

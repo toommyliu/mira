@@ -191,7 +191,7 @@ mod tests {
             Login, ScriptPhase,
             account_card::tests::{online, queued, signing_in},
         },
-        setups::Member,
+        setups::{Member, SetupId},
     };
 
     fn id(username: &str) -> AccountId {
@@ -200,6 +200,7 @@ mod tests {
 
     fn setup(members: &[&str]) -> Setup {
         Setup::new(
+            SetupId::numbered(1),
             "Daily".into(),
             Some("/s/daily.ts".into()),
             members

@@ -4583,7 +4583,7 @@ mod tests {
             );
         });
         let saved = Accounts::open(accounts).unwrap();
-        let setup = saved.setup("Farm").unwrap();
+        let setup = saved.setup_named("Farm").unwrap();
         let home = Home::Setup("Farm".into());
         let start = async |attention, cx: &mut gpui::TestAppContext| {
             let started = cx.update(|cx| {

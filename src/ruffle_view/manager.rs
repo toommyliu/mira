@@ -30,7 +30,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
     characters, file_panel, net, schedules, script_inputs,
-    setups::{Launch, Member, Setup},
+    setups::{Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
 
@@ -93,10 +93,10 @@ pub(crate) fn open(
     )
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     All,
-    Setup(String),
+    Setup(SetupId),
 }
 
 pub(crate) struct Manager {
@@ -201,7 +201,7 @@ impl Servers {
 }
 
 struct Editing {
-    setup: String,
+    setup: SetupId,
     name: Entity<Input>,
     error: Option<SharedString>,
     _subscriptions: [Subscription; 1],
@@ -245,7 +245,8 @@ struct Confirming {
 #[derive(Clone)]
 enum Ask {
     Start {
-        setup: String,
+        setup: SetupId,
+        name: String,
         start: Start,
         with: Option<PathBuf>,
         conflicts: Vec<String>,
@@ -269,7 +270,8 @@ enum Ask {
         account: Account,
     },
     Delete {
-        setup: String,
+        setup: SetupId,
+        name: String,
     },
 }
 
@@ -786,15 +788,15 @@ impl Manager {
             .unwrap_or_default()
     }
 
-    fn setup_named(&self, name: &str) -> Option<&Setup> {
-        self.accounts.as_ref().ok()?.setup(name)
+    fn setup_by(&self, id: SetupId) -> Option<&Setup> {
+        self.accounts.as_ref().ok()?.setup(id)
     }
 
     fn setup(&self) -> Option<&Setup> {
-        let View::Setup(name) = &self.view else {
+        let View::Setup(id) = self.view else {
             return None;
         };
-        self.setup_named(name)
+        self.setup_by(id)
     }
 
     fn members(&self, setup: &Setup) -> Vec<Account> {
@@ -1226,9 +1228,9 @@ impl Manager {
         }
         let modifiers = event.keystroke.modifiers;
         if let Some(editing) = &self.editing {
-            let setup = editing.setup.clone();
+            let setup = editing.setup;
             if !modifiers.platform && !modifiers.control {
-                self.reorder_key(&setup, event, modifiers.alt, cx);
+                self.reorder_key(setup, event, modifiers.alt, cx);
             }
             return;
         }
@@ -1275,8 +1277,14 @@ impl Manager {
         }
     }
 
-    fn reorder_key(&mut self, name: &str, event: &KeyDownEvent, alt: bool, cx: &mut Context<Self>) {
-        let Some(setup) = self.setup_named(name) else {
+    fn reorder_key(
+        &mut self,
+        id: SetupId,
+        event: &KeyDownEvent,
+        alt: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(setup) = self.setup_by(id) else {
             return;
         };
         let ids: Vec<AccountId> = self.members(setup).iter().map(Account::id).collect();
@@ -1307,7 +1315,7 @@ impl Manager {
             return;
         };
         if alt {
-            self.move_member(name, at, to, cx);
+            self.move_member(id, at, to, cx);
         } else {
             self.cursor = Some(ids[to].clone());
         }
@@ -1342,13 +1350,13 @@ impl Manager {
         match confirm.ask.clone() {
             Ask::Start {
                 setup, start, with, ..
-            } => self.start_setup(&setup, start, Some(choice), with, cx),
+            } => self.start_setup(setup, start, Some(choice), with, cx),
             Ask::Run {
                 targets, script, ..
             } => self.run_now(targets, script, cx),
             Ask::Stop { targets, .. } => self.stop_now(targets, cx),
             Ask::Close { targets, .. } => self.close_now(targets, cx),
-            Ask::Delete { setup } => self.delete_setup(&setup, window, cx),
+            Ask::Delete { setup, .. } => self.delete_setup(setup, window, cx),
             Ask::Remove { account } => self.remove(&account.id(), cx),
         }
         cx.notify();
@@ -1377,23 +1385,23 @@ impl Manager {
             return;
         }
         if let Some(start) = self.primary_start(&setup, cx) {
-            self.start_setup(&setup.name, start, None, None, cx);
+            self.start_setup(setup.id(), start, None, None, cx);
         }
     }
 
-    fn start_with(&mut self, name: &str, script: PathBuf, cx: &mut Context<Self>) {
-        self.start_setup(name, Start::Fresh, None, Some(script), cx);
+    fn start_with(&mut self, id: SetupId, script: PathBuf, cx: &mut Context<Self>) {
+        self.start_setup(id, Start::Fresh, None, Some(script), cx);
     }
 
     fn start_setup(
         &mut self,
-        name: &str,
+        id: SetupId,
         start: Start,
         replace: Option<bool>,
         with: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut setup) = self.setup_named(name).cloned() else {
+        let Some(mut setup) = self.setup_by(id).cloned() else {
             return;
         };
         if let Some(script) = &with {
@@ -1409,7 +1417,8 @@ impl Manager {
                 let conflicts = conflicts.into_iter().map(|account| account.name).collect();
                 self.ask(
                     Ask::Start {
-                        setup: setup.name,
+                        setup: id,
+                        name: setup.name,
                         start,
                         with,
                         conflicts,
@@ -1426,7 +1435,7 @@ impl Manager {
         };
         if let Some(script) = with {
             self.remember(&script, cx);
-            if !self.change_setup(name, cx, |setup| setup.script = Some(script)) {
+            if !self.change_setup(id, cx, |setup| setup.script = Some(script)) {
                 return;
             }
         }
@@ -1614,22 +1623,21 @@ impl Manager {
             return;
         };
         match accounts.create_setup(script, members) {
-            Ok(name) => {
+            Ok(id) => {
                 self.settle(Topic::Edits);
-                self.edit_setup(&name, window, cx);
+                self.edit_setup(id, window, cx);
             }
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
     }
 
-    fn edit_setup(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_view(View::Setup(name.to_owned()), window, cx);
-        let input = input(
-            name.to_owned(),
-            |cx| Input::new("Setup name", cx).small(),
-            cx,
-        );
+    fn edit_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.setup_by(id).map(|setup| setup.name.clone()) else {
+            return;
+        };
+        self.set_view(View::Setup(id), window, cx);
+        let input = input(name, |cx| Input::new("Setup name", cx).small(), cx);
         let subscriptions = [cx.subscribe_in(
             &input,
             window,
@@ -1647,7 +1655,7 @@ impl Manager {
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
         self.editing = Some(Editing {
-            setup: name.to_owned(),
+            setup: id,
             name: input,
             error: None,
             _subscriptions: subscriptions,
@@ -1661,16 +1669,16 @@ impl Manager {
         let (Some(editing), Ok(accounts)) = (&mut self.editing, &mut self.accounts) else {
             return;
         };
-        let name = editing.name.read(cx).text().to_owned();
-        if name.trim() != editing.setup {
-            match accounts.rename_setup(&editing.setup, &name) {
-                Ok(name) => {
-                    cx.global_mut::<Runs>().rename(&editing.setup, &name);
-                    client::rename_setup(&editing.setup, &name, cx);
-                    schedules::rename(&editing.setup, &name, cx);
-                    if self.view == View::Setup(editing.setup.clone()) {
-                        self.view = View::Setup(name);
-                    }
+        let name = editing.name.read(cx).text().trim().to_owned();
+        let old = accounts
+            .setup(editing.setup)
+            .map(|setup| setup.name.clone());
+        if let Some(old) = old.filter(|old| *old != name) {
+            match accounts.rename_setup(editing.setup, &name) {
+                Ok(()) => {
+                    cx.global_mut::<Runs>().rename(&old, &name);
+                    client::rename_setup(&old, &name, cx);
+                    schedules::rename(&old, &name, cx);
                     self.settle(Topic::Edits);
                 }
                 Err(SetupError::Invalid(invalid)) => {
@@ -1690,14 +1698,14 @@ impl Manager {
 
     fn change_setup(
         &mut self,
-        name: &str,
+        id: SetupId,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Setup),
     ) -> bool {
         let Ok(accounts) = &mut self.accounts else {
             return false;
         };
-        let saved = accounts.edit_setup(name, edit);
+        let saved = accounts.edit_setup(id, edit);
         match &saved {
             Ok(()) => self.settle(Topic::Edits),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
@@ -1706,69 +1714,67 @@ impl Manager {
         saved.is_ok()
     }
 
-    fn set_setup_script(&mut self, name: &str, script: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn set_setup_script(&mut self, id: SetupId, script: Option<PathBuf>, cx: &mut Context<Self>) {
         if let Some(script) = &script {
             self.remember(script, cx);
         }
-        self.change_setup(name, cx, |setup| setup.script = script);
+        self.change_setup(id, cx, |setup| setup.script = script);
     }
 
-    fn choose_setup_script(&mut self, name: String, window: &Window, cx: &mut Context<Self>) {
+    fn choose_setup_script(&mut self, id: SetupId, window: &Window, cx: &mut Context<Self>) {
         let chosen = file_panel::open(file_panel::Pick::File, "Choose", window, cx);
         cx.spawn(async move |this, cx| {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                this.set_setup_script(&name, Some(script), cx)
-            });
+            let _ = this.update(cx, |this, cx| this.set_setup_script(id, Some(script), cx));
         })
         .detach();
     }
 
-    fn choose_start(&mut self, name: String, window: &Window, cx: &mut Context<Self>) {
+    fn choose_start(&mut self, id: SetupId, window: &Window, cx: &mut Context<Self>) {
         let chosen = file_panel::open(file_panel::Pick::File, "Choose", window, cx);
         cx.spawn(async move |this, cx| {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.start_with(&name, script, cx));
+            let _ = this.update(cx, |this, cx| this.start_with(id, script, cx));
         })
         .detach();
     }
 
-    fn set_launch(&mut self, name: &str, edit: impl FnOnce(&mut Launch), cx: &mut Context<Self>) {
-        self.change_setup(name, cx, |setup| edit(&mut setup.launch));
+    fn set_launch(&mut self, id: SetupId, edit: impl FnOnce(&mut Launch), cx: &mut Context<Self>) {
+        self.change_setup(id, cx, |setup| edit(&mut setup.launch));
     }
 
-    fn toggle_member(&mut self, name: &str, account: &Account, cx: &mut Context<Self>) {
+    fn toggle_member(&mut self, setup: SetupId, account: &Account, cx: &mut Context<Self>) {
         let id = account.id();
         let member = self
-            .setup_named(name)
+            .setup_by(setup)
             .is_some_and(|setup| setup.member(&id).is_some());
         if member {
             self.checked.remove(&id);
-            self.change_setup(name, cx, |setup| setup.remove(&[id]));
+            self.change_setup(setup, cx, |setup| setup.remove(&[id]));
         } else {
-            self.add_to_setup(name, vec![account.clone()], cx);
+            self.add_to_setup(setup, vec![account.clone()], cx);
         }
     }
 
-    fn add_to_setup(&mut self, name: &str, targets: Vec<Account>, cx: &mut Context<Self>) {
-        self.change_setup(name, cx, |setup| {
+    fn add_to_setup(&mut self, id: SetupId, targets: Vec<Account>, cx: &mut Context<Self>) {
+        self.change_setup(id, cx, |setup| {
             setup.add(targets.into_iter().map(|account| account.username));
         });
     }
 
-    fn move_member(&mut self, name: &str, from: usize, to: usize, cx: &mut Context<Self>) {
-        self.change_setup(name, cx, |setup| setup.move_member(from, to));
+    fn move_member(&mut self, id: SetupId, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.change_setup(id, cx, |setup| setup.move_member(from, to));
     }
 
-    fn duplicate_setup(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn duplicate_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(accounts) = &mut self.accounts else {
             return;
         };
-        match accounts.duplicate_setup(name) {
+        match accounts.duplicate_setup(id) {
             Ok(Some(copy)) => {
                 self.settle(Topic::Edits);
                 self.set_view(View::Setup(copy), window, cx);
@@ -1779,23 +1785,32 @@ impl Manager {
         cx.notify();
     }
 
-    fn delete_setup(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_delete(&mut self, id: SetupId, cx: &mut Context<Self>) {
+        if let Some(name) = self.setup_by(id).map(|setup| setup.name.clone()) {
+            self.ask(Ask::Delete { setup: id, name }, cx);
+        }
+    }
+
+    fn delete_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(accounts) = &mut self.accounts else {
             return;
         };
-        match accounts.remove_setup(name) {
+        let Some(name) = accounts.setup(id).map(|setup| setup.name.clone()) else {
+            return;
+        };
+        match accounts.remove_setup(id) {
             Ok(()) => {
                 self.settle(Topic::Edits);
-                cx.global_mut::<Runs>().forget(name);
-                schedules::forget(name, cx);
+                cx.global_mut::<Runs>().forget(&name);
+                schedules::forget(&name, cx);
                 if self
                     .editing
                     .as_ref()
-                    .is_some_and(|editing| editing.setup == name)
+                    .is_some_and(|editing| editing.setup == id)
                 {
                     self.editing = None;
                 }
-                if self.view == View::Setup(name.to_owned()) {
+                if self.view == View::Setup(id) {
                     self.set_view(View::All, window, cx);
                 }
             }

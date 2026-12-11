@@ -44,7 +44,7 @@ use crate::{
         scripts::{fit_path_to, home_relative},
     },
     schedules,
-    setups::Setup,
+    setups::{Setup, SetupId},
 };
 
 const CARD_GROUP: &str = "account-card";
@@ -460,13 +460,12 @@ fn account_menu(
     })
 }
 
-fn setup_menu(this: &WeakEntity<Manager>, name: &str) -> Vec<MenuItem> {
+fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
     let item = |label: &'static str,
-                run: fn(&mut Manager, &str, &mut Window, &mut Context<Manager>)| {
+                run: fn(&mut Manager, SetupId, &mut Window, &mut Context<Manager>)| {
         let this = this.clone();
-        let name = name.to_owned();
         MenuItem::action(label, move |window, cx| {
-            this.update(cx, |manager, cx| run(manager, &name, window, cx))
+            this.update(cx, |manager, cx| run(manager, id, window, cx))
                 .ok();
         })
     };
@@ -474,15 +473,7 @@ fn setup_menu(this: &WeakEntity<Manager>, name: &str) -> Vec<MenuItem> {
         item("Edit", Manager::edit_setup),
         item("Duplicate", Manager::duplicate_setup),
         MenuItem::separator(),
-        item("Delete…", |manager, name, _, cx| {
-            manager.ask(
-                Ask::Delete {
-                    setup: name.to_owned(),
-                },
-                cx,
-            )
-        })
-        .danger(),
+        item("Delete…", |manager, id, _, cx| manager.ask_delete(id, cx)).danger(),
     ]
 }
 
@@ -494,6 +485,7 @@ struct Frame {
 }
 
 struct SetupRow {
+    id: SetupId,
     name: SharedString,
     statuses: Vec<Status>,
     script: Option<SharedString>,
@@ -592,7 +584,7 @@ impl Manager {
         });
         let selected = match &self.view {
             View::All => None,
-            View::Setup(name) => setups.iter().position(|setup| &setup.name == name),
+            View::Setup(id) => setups.iter().position(|setup| setup.id() == *id),
         };
         let now = schedules::now(cx);
         let rows: Rc<[SetupRow]> = setups
@@ -600,6 +592,7 @@ impl Manager {
             .map(|setup| {
                 let planned = schedules::planned(&setup.name, cx);
                 SetupRow {
+                    id: setup.id(),
                     name: setup.name.clone().into(),
                     statuses: base(&mut setup.members.iter().map(|member| member.id())),
                     script: setup.script.as_deref().map(home_relative),
@@ -618,7 +611,7 @@ impl Manager {
             let theme = &row_theme;
             let row = &rows[index];
             let this = this.clone();
-            let menu_name = row.name.clone();
+            let menu_setup = row.id;
             let description = row.script.clone().unwrap_or_else(|| "No script".into());
             let caption = div()
                 .text_caption(typography)
@@ -641,7 +634,7 @@ impl Manager {
                 .description(description)
                 .child(div().truncate().child(row.name.clone()))
                 .detail(caption)
-                .menu(move |_, _| setup_menu(&this, &menu_name));
+                .menu(move |_, _| setup_menu(&this, menu_setup));
             let tab = if scheduled.is_some() || mark.is_some() {
                 tab.end_slot(
                     h_flex()
@@ -667,9 +660,9 @@ impl Manager {
         .on_select({
             let this = cx.weak_entity();
             move |index, window, cx| {
-                let name = choices[index].name.to_string();
+                let id = choices[index].id;
                 this.update(cx, |manager, cx| {
-                    manager.set_view(View::Setup(name), window, cx)
+                    manager.set_view(View::Setup(id), window, cx)
                 })
                 .ok();
             }
@@ -952,8 +945,8 @@ impl Manager {
                         Button::new("edit-setup", "Edit")
                             .variant(Variant::Ghost)
                             .on_click(cx.listener({
-                                let name = setup.name.clone();
-                                move |this, _, window, cx| this.edit_setup(&name, window, cx)
+                                let id = setup.id();
+                                move |this, _, window, cx| this.edit_setup(id, window, cx)
                             })),
                     )
                     .when(can_stop, |row| {
@@ -1007,6 +1000,7 @@ impl Manager {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.weak_entity();
+        let id = setup.id();
         let name = setup.name.clone();
         let current = setup.script.clone();
         let launch = setup.launch;
@@ -1021,20 +1015,18 @@ impl Manager {
             }
             if started && current.is_some() && !empty {
                 let this = this.clone();
-                let name = name.clone();
                 items.push(MenuItem::action("Start over", move |_, cx| {
                     this.update(cx, |manager, cx| {
-                        manager.start_setup(&name, Start::Fresh, None, None, cx)
+                        manager.start_setup(id, Start::Fresh, None, None, cx)
                     })
                     .ok();
                 }));
                 items.push(MenuItem::separator());
             }
             if current.is_none() && !empty {
-                let start_name = name.clone();
                 let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                    Some(script) => manager.start_with(&start_name, script, cx),
-                    None => manager.choose_start(start_name.clone(), window, cx),
+                    Some(script) => manager.start_with(id, script, cx),
+                    None => manager.choose_start(id, window, cx),
                 });
                 if scripts.is_empty() {
                     items.push(MenuItem::header("Start with"));
@@ -1052,9 +1044,8 @@ impl Manager {
             }
             let toggle = |label: &'static str, on: bool, edit: fn(&mut crate::setups::Launch)| {
                 let this = this.clone();
-                let name = name.clone();
                 MenuItem::action(label, move |_, cx| {
-                    this.update(cx, |manager, cx| manager.set_launch(&name, edit, cx))
+                    this.update(cx, |manager, cx| manager.set_launch(id, edit, cx))
                         .ok();
                 })
                 .checked(on)
@@ -1106,7 +1097,7 @@ impl Manager {
             return menu(Some("Start")).into_any_element();
         };
         let start = label.start;
-        let setup_name = setup.name.clone();
+        let id = setup.id();
         h_flex()
             .min_w_0()
             .flex_shrink(1000.0)
@@ -1143,7 +1134,7 @@ impl Manager {
                             .child("⌘⏎"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_setup(&setup_name, start, None, None, cx)
+                        this.start_setup(id, start, None, None, cx)
                     })),
             )
             .child(menu(None))
@@ -1167,7 +1158,7 @@ impl Manager {
                 .child(text)
         };
         let this = cx.weak_entity();
-        let name = setup.name.clone();
+        let id = setup.id();
         let current = setup.script.clone();
         let scripts = scripts.to_vec();
         let script_menu = DropdownMenu::new("setup-script")
@@ -1191,19 +1182,15 @@ impl Manager {
                 .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
             )
             .items(move |window, cx| {
-                let pick_name = name.clone();
-                let none_name = name.clone();
                 let this_none = this.clone();
                 let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                    Some(script) => manager.set_setup_script(&pick_name, Some(script), cx),
-                    None => manager.choose_setup_script(pick_name.clone(), window, cx),
+                    Some(script) => manager.set_setup_script(id, Some(script), cx),
+                    None => manager.choose_setup_script(id, window, cx),
                 });
                 let mut items = vec![
                     MenuItem::action("None", move |_, cx| {
                         this_none
-                            .update(cx, |manager, cx| {
-                                manager.set_setup_script(&none_name, None, cx)
-                            })
+                            .update(cx, |manager, cx| manager.set_setup_script(id, None, cx))
                             .ok();
                     })
                     .checked(current.is_none()),
@@ -1239,10 +1226,10 @@ impl Manager {
                         .map(|account| {
                             let this = this.clone();
                             let toggled = account.clone();
-                            let name = setup.name.clone();
+                            let id = setup.id();
                             MenuItem::action(account.name.clone(), move |_, cx| {
                                 this.update(cx, |manager, cx| {
-                                    manager.toggle_member(&name, &toggled, cx)
+                                    manager.toggle_member(id, &toggled, cx)
                                 })
                                 .ok();
                             })
@@ -1638,7 +1625,7 @@ impl Manager {
             .collect();
         let count = members.len();
         let this = cx.weak_entity();
-        let name = setup.name.clone();
+        let id = setup.id();
         let sortable = Sortable::new(
             div()
                 .id("edit-grid")
@@ -1740,7 +1727,7 @@ impl Manager {
                     .into_any_element()
             },
             move |from, to, _, cx| {
-                this.update(cx, |manager, cx| manager.move_member(&name, from, to, cx))
+                this.update(cx, |manager, cx| manager.move_member(id, from, to, cx))
                     .ok();
             },
         )
@@ -1844,21 +1831,23 @@ impl Manager {
             )
         });
         let add_items: Option<Items> = (self.view == View::All).then(|| {
-            let setups: Vec<String> = self.setups().into_iter().map(|setup| setup.name).collect();
+            let setups: Vec<(SetupId, String)> = self
+                .setups()
+                .into_iter()
+                .map(|setup| (setup.id(), setup.name))
+                .collect();
             let this = cx.weak_entity();
             let targets = selected.clone();
             Rc::new(move |_: &mut Window, _: &mut App| {
                 let mut items: Vec<MenuItem> = setups
                     .iter()
-                    .map(|setup| {
-                        let added = setup.clone();
+                    .map(|(id, name)| {
+                        let id = *id;
                         targets_item(
                             &this,
                             &targets,
-                            setup.clone(),
-                            move |manager, targets, _, cx| {
-                                manager.add_to_setup(&added, targets, cx)
-                            },
+                            name.clone(),
+                            move |manager, targets, _, cx| manager.add_to_setup(id, targets, cx),
                         )
                     })
                     .collect();
@@ -2128,11 +2117,11 @@ impl Manager {
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
             Ask::Start {
-                setup, conflicts, ..
+                name, conflicts, ..
             } => {
                 let one = conflicts.len() == 1;
                 (
-                    format!("Start {setup}?"),
+                    format!("Start {name}?"),
                     match conflicts.as_slice() {
                         [one] => format!("{one} is already running another script."),
                         many => format!("{} are already running other scripts.", join_names(many)),
@@ -2259,9 +2248,9 @@ impl Manager {
                     ),
                 ],
             ),
-            Ask::Delete { setup } => (
-                format!("Delete {setup}?"),
-                format!("The accounts in {setup} stay in Mira. Only the setup is deleted."),
+            Ask::Delete { name, .. } => (
+                format!("Delete {name}?"),
+                format!("The accounts in {name} stay in Mira. Only the setup is deleted."),
                 vec![
                     cancel(),
                     choose(
@@ -2289,10 +2278,10 @@ impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let layout = theme.layout;
-        if let View::Setup(name) = &self.view
+        if let View::Setup(id) = self.view
             && self.setup().is_none()
         {
-            tracing::debug!(setup = name, "the shown setup is gone");
+            tracing::debug!(setup = ?id, "the shown setup is gone");
             self.view = View::All;
             self.editing = None;
         }
@@ -2301,7 +2290,7 @@ impl Render for Manager {
         let editing = setup.as_ref().is_some_and(|setup| {
             self.editing
                 .as_ref()
-                .is_some_and(|editing| editing.setup == setup.name)
+                .is_some_and(|editing| editing.setup == setup.id())
         });
         let statuses: Vec<Status> = frame.cards.iter().map(|(_, card)| card.status).collect();
         let ticking = setup
@@ -2389,9 +2378,9 @@ impl Render for Manager {
                                     )
                                     .action(Button::new("edit-empty-setup", "Edit").on_click(
                                         cx.listener({
-                                            let name = setup.name.clone();
+                                            let id = setup.id();
                                             move |this, _, window, cx| {
-                                                this.edit_setup(&name, window, cx)
+                                                this.edit_setup(id, window, cx)
                                             }
                                         }),
                                     )),

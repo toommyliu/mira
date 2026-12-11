@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     data_file,
     domain::auth::Credentials,
-    setups::{self, Member, Setup},
+    setups::{self, Member, Setup, SetupId},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -118,31 +118,48 @@ pub(crate) enum SetupError {
     Io(#[from] io::Error),
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Saved {
     accounts: Vec<Account>,
-    setups: Vec<Setup>,
+    setups: Vec<setups::Saved>,
+    #[serde(default)]
+    next_setup_id: Option<SetupId>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct File<'a> {
+    accounts: &'a [Account],
+    setups: &'a [Setup],
+    next_setup_id: SetupId,
 }
 
 pub(crate) struct Accounts {
     path: PathBuf,
     list: Vec<Account>,
     setups: Vec<Setup>,
+    next_setup: SetupId,
 }
 
 impl Accounts {
     pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
-        let (list, setups) = match fs::read(&path) {
+        let (list, saved, next) = match fs::read(&path) {
             Ok(bytes) => {
-                let file = serde_json::from_slice::<File>(&bytes)
+                let file = serde_json::from_slice::<Saved>(&bytes)
                     .map_err(|error| format!("{} isn't valid: {error}", path.display()))?;
-                (file.accounts, file.setups)
+                (file.accounts, file.setups, file.next_setup_id)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), Vec::new(), None),
             Err(error) => return Err(format!("couldn't read {}: {error}", path.display())),
         };
-        Ok(Self { path, list, setups })
+        let (setups, next_setup) = setups::identified(saved, next);
+        Ok(Self {
+            path,
+            list,
+            setups,
+            next_setup,
+        })
     }
 
     pub(crate) fn list(&self) -> &[Account] {
@@ -153,7 +170,11 @@ impl Accounts {
         &self.setups
     }
 
-    pub(crate) fn setup(&self, name: &str) -> Option<&Setup> {
+    pub(crate) fn setup(&self, id: SetupId) -> Option<&Setup> {
+        self.setups.iter().find(|setup| setup.id() == id)
+    }
+
+    pub(crate) fn setup_named(&self, name: &str) -> Option<&Setup> {
         self.setups.iter().find(|setup| setup.name == name)
     }
 
@@ -161,60 +182,66 @@ impl Accounts {
         &mut self,
         script: Option<PathBuf>,
         members: Vec<Member>,
-    ) -> io::Result<String> {
+    ) -> io::Result<SetupId> {
+        let id = self.next_setup;
         let name = setups::unused_name(&self.setups, setups::NEW);
         let mut setups = self.setups.clone();
-        setups.push(Setup::new(name.clone(), script, members));
-        self.commit(self.list.clone(), setups)?;
-        Ok(name)
+        setups.push(Setup::new(id, name, script, members));
+        self.commit_setups(setups, id.next())?;
+        Ok(id)
     }
 
-    pub(crate) fn rename_setup(&mut self, old: &str, name: &str) -> Result<String, SetupError> {
-        let setups = setups::renamed_setup(&self.setups, old, name)?;
-        self.commit(self.list.clone(), setups)?;
-        Ok(name.trim().to_owned())
+    pub(crate) fn rename_setup(&mut self, id: SetupId, name: &str) -> Result<(), SetupError> {
+        let setups = setups::renamed_setup(&self.setups, id, name)?;
+        self.commit_setups(setups, self.next_setup)?;
+        Ok(())
     }
 
     pub(crate) fn edit_setup(
         &mut self,
-        name: &str,
+        id: SetupId,
         edit: impl FnOnce(&mut Setup),
     ) -> io::Result<()> {
         let mut setups = self.setups.clone();
-        if let Some(setup) = setups.iter_mut().find(|setup| setup.name == name) {
+        if let Some(setup) = setups.iter_mut().find(|setup| setup.id() == id) {
             edit(setup);
         }
-        self.commit(self.list.clone(), setups)
+        self.commit_setups(setups, self.next_setup)
     }
 
-    pub(crate) fn duplicate_setup(&mut self, name: &str) -> io::Result<Option<String>> {
-        let Some(original) = self.setup(name).cloned() else {
+    pub(crate) fn duplicate_setup(&mut self, id: SetupId) -> io::Result<Option<SetupId>> {
+        let Some(original) = self.setup(id) else {
             return Ok(None);
         };
-        let copy = setups::unused_name(&self.setups, &format!("{name} copy"));
+        let copy = self.next_setup;
+        let name = setups::unused_name(&self.setups, &format!("{} copy", original.name));
         let mut setups = self.setups.clone();
-        setups.push(Setup {
-            name: copy.clone(),
-            ..original
-        });
-        self.commit(self.list.clone(), setups)?;
+        setups.push(original.copy(copy, name));
+        self.commit_setups(setups, copy.next())?;
         Ok(Some(copy))
     }
 
-    pub(crate) fn remove_setup(&mut self, name: &str) -> io::Result<()> {
+    pub(crate) fn remove_setup(&mut self, id: SetupId) -> io::Result<()> {
         let setups = self
             .setups
             .iter()
-            .filter(|setup| setup.name != name)
+            .filter(|setup| setup.id() != id)
             .cloned()
             .collect();
-        self.commit(self.list.clone(), setups)
+        self.commit_setups(setups, self.next_setup)
     }
 
     fn commit(&mut self, list: Vec<Account>, setups: Vec<Setup>) -> io::Result<()> {
-        write(&self.path, &list, &setups)?;
+        write(&self.path, &list, &setups, self.next_setup)?;
         self.list = list;
         self.setups = setups;
+        Ok(())
+    }
+
+    fn commit_setups(&mut self, setups: Vec<Setup>, next_setup: SetupId) -> io::Result<()> {
+        write(&self.path, &self.list, &setups, next_setup)?;
+        self.setups = setups;
+        self.next_setup = next_setup;
         Ok(())
     }
 
@@ -300,10 +327,16 @@ fn server_name(server: Option<String>) -> Option<String> {
         .filter(|server| !server.is_empty())
 }
 
-fn write(path: &Path, accounts: &[Account], setups: &[Setup]) -> io::Result<()> {
+fn write(
+    path: &Path,
+    accounts: &[Account],
+    setups: &[Setup],
+    next_setup_id: SetupId,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(&File {
-        accounts: accounts.to_vec(),
-        setups: setups.to_vec(),
+        accounts,
+        setups,
+        next_setup_id,
     })
     .map_err(io::Error::other)?;
     bytes.push(b'\n');
@@ -468,8 +501,9 @@ mod tests {
         assert!(!path.exists());
     }
 
-    fn setup(name: &str, members: &[&str]) -> Setup {
+    fn setup(number: u64, name: &str, members: &[&str]) -> Setup {
         Setup::new(
+            SetupId::numbered(number),
             name.into(),
             Some("/scripts/daily.ts".into()),
             members
@@ -481,9 +515,10 @@ mod tests {
         )
     }
 
-    fn add_setup(accounts: &mut Accounts, setup: Setup) {
-        let name = accounts.create_setup(setup.script, setup.members).unwrap();
-        accounts.rename_setup(&name, &setup.name).unwrap();
+    fn add_setup(accounts: &mut Accounts, setup: Setup) -> SetupId {
+        let id = accounts.create_setup(setup.script, setup.members).unwrap();
+        accounts.rename_setup(id, &setup.name).unwrap();
+        id
     }
 
     #[test]
@@ -492,16 +527,16 @@ mod tests {
         let mut accounts = Accounts::open(path.clone()).unwrap();
         let main = accounts.save(None, draft("main")).unwrap();
         let alt = accounts.save(None, draft("alt1")).unwrap();
-        add_setup(&mut accounts, setup("Dailies", &["main", "alt1"]));
-        add_setup(&mut accounts, setup("Bosses", &["Alt1"]));
+        add_setup(&mut accounts, setup(1, "Dailies", &["main", "alt1"]));
+        add_setup(&mut accounts, setup(2, "Bosses", &["Alt1"]));
         accounts.save(Some(&alt), draft("alt-one")).unwrap();
         accounts.remove(&main).unwrap();
         let reopened = Accounts::open(path.clone()).unwrap();
         assert_eq!(
             reopened.setups(),
             [
-                setup("Dailies", &["alt-one"]),
-                setup("Bosses", &["alt-one"])
+                setup(1, "Dailies", &["alt-one"]),
+                setup(2, "Bosses", &["alt-one"])
             ]
         );
         fs::remove_file(path).unwrap();
@@ -512,41 +547,32 @@ mod tests {
         let path = temporary_path();
         let mut accounts = Accounts::open(path.clone()).unwrap();
         accounts.save(None, draft("main")).unwrap();
-        assert_eq!(
-            accounts.create_setup(None, Vec::new()).unwrap(),
-            "New setup"
-        );
-        assert_eq!(
-            accounts.create_setup(None, Vec::new()).unwrap(),
-            "New setup 2"
-        );
+        let dailies = accounts.create_setup(None, Vec::new()).unwrap();
+        let second = accounts.create_setup(None, Vec::new()).unwrap();
+        assert_eq!(accounts.setup(dailies).unwrap().name, "New setup");
+        assert_eq!(accounts.setup(second).unwrap().name, "New setup 2");
         assert!(matches!(
-            accounts.rename_setup("New setup", " "),
+            accounts.rename_setup(dailies, " "),
             Err(SetupError::Invalid(crate::setups::Invalid::NoName))
         ));
-        assert_eq!(
-            accounts.rename_setup("New setup", " Dailies ").unwrap(),
-            "Dailies"
-        );
+        accounts.rename_setup(dailies, " Dailies ").unwrap();
+        assert_eq!(accounts.setup(dailies).unwrap().name, "Dailies");
         accounts
-            .edit_setup("Dailies", |setup| {
+            .edit_setup(dailies, |setup| {
                 setup.add(["main".to_owned()]);
                 setup.launch.grid = true;
             })
             .unwrap();
-        assert_eq!(
-            accounts.duplicate_setup("Dailies").unwrap().as_deref(),
-            Some("Dailies copy")
-        );
-        accounts.remove_setup("Dailies").unwrap();
+        let copy = accounts.duplicate_setup(dailies).unwrap().unwrap();
+        accounts.remove_setup(dailies).unwrap();
         let reopened = Accounts::open(path.clone()).unwrap();
         let names: Vec<_> = reopened
             .setups()
             .iter()
-            .map(|setup| setup.name.clone())
+            .map(|setup| (setup.id(), setup.name.as_str()))
             .collect();
-        assert_eq!(names, ["New setup 2", "Dailies copy"]);
-        let copy = reopened.setup("Dailies copy").unwrap();
+        assert_eq!(names, [(second, "New setup 2"), (copy, "Dailies copy")]);
+        let copy = reopened.setup(copy).unwrap();
         assert_eq!(
             copy.members,
             [Member {
@@ -554,6 +580,69 @@ mod tests {
             }]
         );
         assert!(copy.launch.grid);
+        fs::remove_file(path).unwrap();
+    }
+
+    fn saved_setups(path: &Path) -> serde_json::Value {
+        let file: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        file["setups"].clone()
+    }
+
+    #[test]
+    fn a_file_saved_without_setup_ids_loads_and_saves_them_on_the_next_write() {
+        let path = temporary_path();
+        let without_ids = serde_json::json!({
+            "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
+            "setups": [
+                { "name": "Dailies", "members": [{ "username": "main" }] },
+                { "name": "Bosses", "script": "/scripts/boss.ts", "members": [] },
+            ],
+        })
+        .to_string();
+        fs::write(&path, &without_ids).unwrap();
+
+        let mut accounts = Accounts::open(path.clone()).unwrap();
+        let ids: Vec<_> = accounts.setups().iter().map(Setup::id).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), without_ids);
+        let again = Accounts::open(path.clone()).unwrap();
+        assert_eq!(again.setups(), accounts.setups());
+
+        accounts.rename_setup(ids[1], "Weekly bosses").unwrap();
+        assert_eq!(
+            saved_setups(&path),
+            serde_json::json!([
+                { "id": ids[0], "name": "Dailies", "members": [{ "username": "main" }] },
+                { "id": ids[1], "name": "Weekly bosses", "script": "/scripts/boss.ts", "members": [] },
+            ])
+        );
+        assert_eq!(
+            Accounts::open(path.clone()).unwrap().setups(),
+            accounts.setups()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_setup_never_gets_an_id_another_setup_has_or_had() {
+        let path = temporary_path();
+        let mut accounts = Accounts::open(path.clone()).unwrap();
+        let mut seen = HashSet::new();
+        let daily = add_setup(&mut accounts, setup(0, "Daily", &[]));
+        assert!(seen.insert(daily));
+        assert!(seen.insert(accounts.duplicate_setup(daily).unwrap().unwrap()));
+
+        accounts.remove_setup(daily).unwrap();
+        let recreated = add_setup(&mut accounts, setup(0, "Daily", &[]));
+        assert!(seen.insert(recreated), "a deleted setup's id came back");
+
+        accounts.remove_setup(recreated).unwrap();
+        let mut reopened = Accounts::open(path.clone()).unwrap();
+        let after_reopening = add_setup(&mut reopened, setup(0, "Daily", &[]));
+        assert!(
+            seen.insert(after_reopening),
+            "a deleted setup's id came back after the file was reopened"
+        );
         fs::remove_file(path).unwrap();
     }
 
