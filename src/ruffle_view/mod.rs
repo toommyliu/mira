@@ -97,7 +97,7 @@ pub(crate) use jobs::{ScriptPhase, Shown};
 pub(crate) use manager::{
     Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
     open as open_manager, open_manager_entity, saved_setups, setup_at_work, setup_done,
-    start_saved_setup, stop_saved_setup,
+    start_saved_setup, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
