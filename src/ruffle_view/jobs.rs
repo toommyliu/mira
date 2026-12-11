@@ -980,6 +980,676 @@ mod tests {
     use super::*;
     use crate::{automation::watchdog::Trigger, scripting::Limit};
 
+    struct Scene {
+        jobs: Jobs<u32>,
+        tab: Tab,
+        runs: u32,
+        launches: Vec<Launch>,
+        log: Vec<String>,
+        done: Vec<Effect>,
+    }
+
+    fn launch(script: &str) -> Launch {
+        Launch {
+            entry: script.into(),
+            inputs: given(),
+        }
+    }
+
+    fn load(script: &str, start: bool) -> Event<u32> {
+        Event::Load {
+            script: script.into(),
+            start,
+        }
+    }
+
+    const EXITED: Outcome = Outcome::Exited {
+        logout: false,
+        close_tab: false,
+    };
+
+    impl Scene {
+        fn offline() -> Self {
+            Self {
+                jobs: Jobs::default(),
+                tab: Tab {
+                    now: Instant::now(),
+                    who: None,
+                    safe: false,
+                },
+                runs: 0,
+                launches: Vec::new(),
+                log: Vec::new(),
+                done: Vec::new(),
+            }
+        }
+
+        fn online(who: &str) -> Self {
+            let mut scene = Self::offline();
+            scene.come_online(who);
+            scene
+        }
+
+        fn send(&mut self, event: Event<u32>) {
+            self.tab.now += Duration::from_secs(1);
+            let effects = self.jobs.handle(event, &self.tab);
+            self.carry_out(effects);
+        }
+
+        fn edit(&mut self, edit: impl FnOnce(&mut Queue)) {
+            let effects = self.jobs.edit(edit, &self.tab);
+            self.carry_out(effects);
+        }
+
+        fn carry_out(&mut self, effects: Vec<Effect>) {
+            for effect in effects {
+                match effect {
+                    Effect::Launch(launch) => {
+                        self.launches.push(launch);
+                        self.runs += 1;
+                        self.send(Event::Launched(Ok(self.runs)));
+                    }
+                    Effect::Log(script, logged) => {
+                        let what = match logged {
+                            Logged::Started { place: None } => "started".to_owned(),
+                            Logged::Started {
+                                place: Some((at, of)),
+                            } => format!("started {at} of {of}"),
+                            Logged::Ended { outcome, .. } => format!("ended {outcome:?}"),
+                            Logged::Watchdog { .. } => "watchdog".to_owned(),
+                            other => format!("{other:?}"),
+                        };
+                        self.log.push(format!("{} {what}", script.display()));
+                    }
+                    effect => self.done.push(effect),
+                }
+            }
+        }
+
+        fn come_online(&mut self, who: &str) {
+            let who = AccountId::of(who);
+            self.send(Event::Identified(who.clone()));
+            self.tab.who = Some(who);
+            self.send(Event::Online);
+        }
+
+        fn go_offline(&mut self) {
+            self.tab.who = None;
+            self.send(Event::Offline { lost: None });
+        }
+
+        fn lose_connection(&mut self) {
+            let lost = self.tab.who.take();
+            self.send(Event::Offline { lost });
+        }
+
+        fn run(&mut self, script: &str) {
+            self.send(Event::Run(launch(script)));
+        }
+
+        fn queue(&mut self, scripts: &[&str]) {
+            self.edit(|queue| {
+                for script in scripts {
+                    queue.add(script.into(), Values::new());
+                }
+                queue.play();
+            });
+        }
+
+        fn end(&mut self, outcome: Outcome) {
+            self.send(Event::RunEnded(outcome));
+        }
+
+        fn watchdog(&mut self, action: Action) {
+            let run = self.jobs.seen(false).watched.unwrap_or(self.tab.now);
+            let fired = Fired {
+                run,
+                trigger: Trigger::Stalled,
+                action,
+                minutes: 15,
+            };
+            self.send(Event::Watchdog { fired, action });
+        }
+
+        fn checking(&self) -> EntryId {
+            let asked = self.done.iter().rev().find_map(|effect| match effect {
+                Effect::Check { id, .. } => Some(*id),
+                _ => None,
+            });
+            asked.expect("the tab asked to check a script's inputs")
+        }
+
+        fn answer_check(&mut self, inputs: Option<Supplied>) {
+            let id = self.checking();
+            self.send(Event::Checked { id, inputs });
+        }
+
+        fn arrive(&mut self) {
+            let moving = self.done.iter().rev().find_map(|effect| match effect {
+                Effect::Retreat(id) => Some(*id),
+                _ => None,
+            });
+            self.send(Event::Retreated(moving.expect("the tab asked to retreat")));
+        }
+
+        fn shows(&self) -> Option<(&str, Stage<'_>)> {
+            let script = self.jobs.script()?.to_str()?;
+            Some((script, self.jobs.seen(false).stage?))
+        }
+
+        fn can_stop(&self) -> bool {
+            self.jobs.seen(false).can_stop
+        }
+
+        fn rows(&self) -> Vec<String> {
+            let row = |entry: Entry| {
+                let state = match entry.state {
+                    State::Waiting => "waiting",
+                    State::Running { .. } => "running",
+                    State::Ended { .. } => "ended",
+                };
+                format!("{} {state}", entry.script.display())
+            };
+            self.jobs.entries().into_iter().map(row).collect()
+        }
+    }
+
+    #[test]
+    fn a_file_loaded_to_start_still_starts_when_the_list_plays_before_the_run_ends() {
+        let mut tab = Scene::online("main");
+        tab.run("a.ts");
+        tab.send(load("b.ts", true));
+        tab.queue(&["c.ts"]);
+        tab.end(Outcome::Stopped);
+        tab.answer_check(Some(given()));
+        tab.end(Outcome::Completed);
+        tab.end(Outcome::Completed);
+
+        assert_eq!(
+            tab.log,
+            [
+                "a.ts started",
+                "a.ts ended Stopped",
+                "b.ts started",
+                "b.ts ended Completed",
+                "c.ts started 1 of 1",
+                "c.ts ended Completed",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_held_for_its_character_is_not_started_by_a_start_request() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+
+        tab.send(Event::Start { again: true });
+        tab.run("hunt.ts");
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
+        assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn a_run_that_ends_by_itself_while_a_restart_is_planned_does_not_restart() {
+        for outcome in [Outcome::Completed, EXITED, Outcome::Killed(Limit::Turn)] {
+            let mut tab = Scene::online("main");
+            tab.run("hunt.ts");
+            tab.watchdog(Action::Restart);
+            tab.end(outcome.clone());
+
+            assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Ended(&outcome))));
+            assert_eq!(tab.runs, 1);
+        }
+    }
+
+    #[test]
+    fn stopping_a_start_that_asks_for_inputs_takes_the_question_away() {
+        let mut tab = Scene::online("main");
+        tab.send(load("hunt.ts", true));
+        tab.answer_check(None);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+        assert!(tab.can_stop());
+
+        tab.send(Event::Stop);
+
+        assert!(tab.done.contains(&Effect::Unask));
+        assert_eq!(
+            tab.shows(),
+            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+        );
+        assert_eq!(tab.runs, 0);
+    }
+
+    #[test]
+    fn closing_the_question_ends_the_start_and_answering_it_runs_the_script() {
+        let mut tab = Scene::online("main");
+        tab.send(load("hunt.ts", true));
+        tab.answer_check(None);
+        tab.send(Event::Unasked("hunt.ts".into()));
+        assert_eq!(
+            tab.shows(),
+            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+        );
+        assert!(tab.log.is_empty());
+
+        tab.send(Event::Start { again: false });
+        tab.answer_check(None);
+        tab.run("hunt.ts");
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.log, ["hunt.ts started"]);
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_check_does_not_start_the_file_loaded_since() {
+        let mut tab = Scene::online("main");
+        tab.send(load("old.ts", true));
+        let earlier = tab.checking();
+        tab.send(load("new.ts", true));
+
+        tab.send(Event::Checked {
+            id: earlier,
+            inputs: Some(given()),
+        });
+        assert_eq!(tab.shows(), Some(("new.ts", Stage::Starting)));
+        assert!(tab.can_stop());
+        assert_eq!(tab.runs, 0);
+
+        tab.answer_check(Some(given()));
+        assert_eq!(tab.shows(), Some(("new.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_list_waiting_for_the_tab_to_come_online_can_be_stopped() {
+        let mut tab = Scene::offline();
+        tab.queue(&["hunt.ts"]);
+        assert!(tab.can_stop());
+
+        tab.send(Event::Stop);
+        assert!(!tab.can_stop());
+        tab.come_online("main");
+
+        assert_eq!(tab.rows(), ["hunt.ts waiting"]);
+        assert_eq!(tab.runs, 0);
+    }
+
+    #[test]
+    fn a_run_the_watchdog_is_stopping_can_still_be_stopped_for_good() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.watchdog(Action::Restart);
+        assert!(tab.can_stop());
+
+        tab.send(Event::Stop);
+        assert!(!tab.can_stop());
+        tab.end(Outcome::Stopped);
+
+        assert_eq!(
+            tab.shows(),
+            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+        );
+        assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn a_script_held_for_its_character_is_shown_over_the_next_in_the_list() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["hunt.ts", "farm.ts"]);
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
+        assert_eq!(tab.jobs.seen(false).next, None);
+        assert!(tab.can_stop());
+
+        tab.come_online("main");
+        assert_eq!(tab.rows(), ["hunt.ts running", "farm.ts waiting"]);
+    }
+
+    #[test]
+    fn stopping_a_held_script_ends_it_and_nothing_restarts() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["hunt.ts", "farm.ts"]);
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+
+        tab.send(Event::Stop);
+        tab.come_online("main");
+
+        assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
+        assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        let fired = Fired {
+            run: tab.tab.now - Duration::from_secs(60),
+            trigger: Trigger::Stalled,
+            action: Action::Restart,
+            minutes: 15,
+        };
+        tab.send(Event::Watchdog {
+            fired,
+            action: Action::Restart,
+        });
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_watchdog_fire_is_ignored_while_the_tab_is_offline() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.go_offline();
+        tab.watchdog(Action::Restart);
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_run_waiting_for_an_answer_needs_the_person_and_is_not_watched() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        assert!(tab.jobs.seen(false).watched.is_some());
+
+        let seen = tab.jobs.seen(true);
+        assert_eq!(seen.stage, Some(Stage::NeedsYou));
+        assert_eq!(seen.watched, None);
+    }
+
+    #[test]
+    fn a_watchdog_restart_starts_the_script_again_as_soon_as_the_run_ends() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.watchdog(Action::Restart);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+
+        tab.end(Outcome::Stopped);
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(
+            tab.log,
+            ["hunt.ts started", "hunt.ts watchdog", "hunt.ts started"]
+        );
+        assert_eq!(tab.launches[1], tab.launches[0]);
+    }
+
+    #[test]
+    fn a_watchdog_relog_starts_the_script_again_only_after_the_tab_dropped_and_returned() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.watchdog(Action::Relogin);
+        tab.end(Outcome::Stopped);
+        assert!(tab.done.contains(&Effect::Relog));
+
+        tab.send(Event::Online);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
+        assert_eq!(tab.runs, 1);
+
+        tab.go_offline();
+        tab.come_online("main");
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.runs, 2);
+    }
+
+    #[test]
+    fn a_script_stopped_by_a_lost_connection_starts_again_when_its_character_returns() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+        assert!(!tab.done.contains(&Effect::Relog));
+
+        tab.come_online("main");
+
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(
+            tab.log,
+            ["hunt.ts started", "hunt.ts Interrupted", "hunt.ts started"]
+        );
+    }
+
+    #[test]
+    fn a_held_script_ends_and_pauses_the_list_when_another_character_comes_online() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["hunt.ts", "farm.ts"]);
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+
+        tab.come_online("alt");
+
+        assert_eq!(
+            tab.shows(),
+            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+        );
+        assert_eq!(tab.log.last().unwrap(), "hunt.ts NotRestarted");
+        assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
+        assert!(!tab.jobs.queue().playing());
+        assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn a_run_stops_for_good_when_another_character_signs_in() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["hunt.ts", "farm.ts"]);
+        tab.go_offline();
+
+        tab.come_online("alt");
+        assert!(tab.done.contains(&Effect::Refuse));
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+        assert!(!tab.can_stop());
+
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
+        assert_eq!(tab.log.last().unwrap(), "hunt.ts ended Stopped");
+        assert_eq!(tab.runs, 1);
+    }
+
+    #[test]
+    fn starting_again_reruns_the_inputs_the_run_had_and_starting_reads_the_saved_ones() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        tab.end(Outcome::Completed);
+
+        tab.send(Event::Start { again: true });
+        assert_eq!(tab.launches[1], tab.launches[0]);
+        tab.end(Outcome::Completed);
+
+        tab.send(Event::Start { again: false });
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.runs, 2);
+        tab.answer_check(Some(Supplied::StoreUnreadable));
+        assert_eq!(tab.launches[2].inputs, Supplied::StoreUnreadable);
+    }
+
+    #[test]
+    fn a_loaded_file_replaces_the_run_once_it_ends_and_starts_only_when_asked() {
+        let mut tab = Scene::online("main");
+        tab.run("old.ts");
+        tab.send(load("new.ts", false));
+        assert_eq!(tab.shows(), Some(("old.ts", Stage::Stopping)));
+        assert_eq!(tab.jobs.upcoming(), Some(&PathBuf::from("new.ts")));
+        assert!(!tab.can_stop());
+
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.shows(), Some(("new.ts", Stage::Loaded)));
+        assert_eq!(tab.runs, 1);
+
+        tab.send(Event::Start { again: false });
+        tab.answer_check(Some(given()));
+        assert_eq!(tab.shows(), Some(("new.ts", Stage::Running)));
+    }
+
+    #[test]
+    fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.run("hunt.ts");
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.runs, 0);
+
+        tab.arrive();
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+        assert!(tab.jobs.seen(false).free);
+
+        tab.arrive();
+        assert_eq!(
+            tab.shows(),
+            Some(("hunt.ts", Stage::Ended(&Outcome::Completed)))
+        );
+    }
+
+    #[test]
+    fn a_list_goes_from_one_entry_to_the_next_without_retreating_between() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.queue(&["a.ts", "b.ts"]);
+        tab.arrive();
+
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("b.ts", Stage::Running)));
+
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("b.ts", Stage::Stopping)));
+    }
+
+    #[test]
+    fn a_script_that_logs_out_or_closes_its_tab_is_not_followed_by_a_retreat_or_the_list() {
+        for (logout, close_tab) in [(true, false), (false, true)] {
+            let mut tab = Scene::online("main");
+            tab.tab.safe = true;
+            tab.queue(&["a.ts", "b.ts"]);
+            tab.arrive();
+            let before = tab.done.len();
+
+            tab.end(Outcome::Exited { logout, close_tab });
+
+            assert_eq!(tab.rows(), ["a.ts ended", "b.ts waiting"]);
+            assert!(!tab.jobs.queue().playing());
+            let retreated = |effect: &Effect| matches!(effect, Effect::Retreat(_));
+            assert!(!tab.done[before..].iter().any(retreated));
+            assert_eq!(tab.runs, 1);
+        }
+    }
+
+    #[test]
+    fn a_list_runs_its_entries_in_order_and_keeps_how_each_ended() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["a.ts", "b.ts", "c.ts"]);
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.rows(), ["a.ts ended", "b.ts running", "c.ts waiting"]);
+
+        tab.end(Outcome::Killed(Limit::Turn));
+        tab.end(Outcome::Completed);
+
+        assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts ended"]);
+        assert!(!tab.jobs.queue().playing());
+        assert_eq!(
+            tab.log,
+            [
+                "a.ts started 1 of 3",
+                "a.ts ended Completed",
+                "b.ts started 2 of 3",
+                "b.ts ended Killed(Turn)",
+                "c.ts started 3 of 3",
+                "c.ts ended Completed",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_without_inputs_holds_the_list_until_it_gets_them() {
+        let mut tab = Scene::online("main");
+        let mut first = None;
+        tab.edit(|queue| {
+            first = Some(queue.add("a.ts".into(), Values::new()));
+            queue.add("b.ts".into(), Values::new());
+        });
+        let first = first.unwrap();
+
+        tab.edit(|queue| {
+            queue.set_values(first, None);
+            queue.play();
+        });
+        assert_eq!(tab.runs, 0);
+        assert!(tab.jobs.queue().playing());
+
+        tab.edit(|queue| queue.set_values(first, Some(Values::new())));
+        assert_eq!(tab.rows(), ["a.ts running", "b.ts waiting"]);
+    }
+
+    #[test]
+    fn skipping_goes_on_with_the_list_and_stopping_pauses_it() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["a.ts", "b.ts", "c.ts"]);
+
+        tab.send(Event::Skip);
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.rows(), ["a.ts ended", "b.ts running", "c.ts waiting"]);
+
+        tab.send(Event::Stop);
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts waiting"]);
+        assert_eq!(tab.runs, 2);
+    }
+
+    #[test]
+    fn an_entry_put_next_runs_before_the_ones_already_waiting() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["a.ts", "b.ts"]);
+        tab.edit(|queue| {
+            queue.add_next("first.ts".into(), Values::new());
+        });
+
+        tab.end(Outcome::Completed);
+
+        assert_eq!(
+            tab.rows(),
+            ["a.ts ended", "first.ts running", "b.ts waiting"]
+        );
+    }
+
+    #[test]
+    fn editing_the_list_leaves_the_entry_that_runs_alone() {
+        let mut tab = Scene::online("main");
+        tab.queue(&["a.ts", "b.ts", "c.ts", "d.ts"]);
+        tab.end(Outcome::Completed);
+        let ids: Vec<EntryId> = tab.jobs.entries().iter().map(|entry| entry.id).collect();
+
+        tab.edit(|queue| queue.move_entry(ids[3], ids[2]));
+        tab.edit(|queue| queue.move_entry(ids[1], ids[3]));
+        assert_eq!(
+            tab.rows(),
+            ["a.ts ended", "b.ts running", "d.ts waiting", "c.ts waiting"]
+        );
+
+        tab.edit(|queue| queue.remove(ids[1]));
+        tab.edit(|queue| queue.remove(ids[2]));
+        tab.edit(Queue::clear_finished);
+        assert_eq!(tab.rows(), ["b.ts running", "d.ts waiting"]);
+
+        tab.edit(Queue::clear);
+        assert_eq!(tab.rows(), ["b.ts running"]);
+    }
+
+    #[test]
+    fn a_script_run_by_hand_is_not_a_row_in_the_list() {
+        let mut tab = Scene::online("main");
+        tab.run("hunt.ts");
+        assert!(tab.rows().is_empty());
+
+        tab.end(Outcome::Completed);
+        assert!(tab.rows().is_empty());
+        assert!(tab.jobs.seen(false).free);
+    }
+
     const SEQUENCES: u64 = 100_000;
     const HAPPENINGS: usize = 40;
     const SCRIPTS: [&str; 3] = ["a.ts", "b.ts", "c.ts"];
