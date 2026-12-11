@@ -1494,6 +1494,41 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn the_manager_starts_a_setup_as_the_file_holds_it_and_says_when_it_cannot(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("saved-file", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let start = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        cx.run_until_parked();
+        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        (started, notice(&manager, cx))
+    };
+    let path = dir.join("accounts.json");
+    let saved = std::fs::read(&path).unwrap();
+
+    let mut without: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let setups = without["setups"].as_array_mut().unwrap();
+    setups.retain(|setup| setup["name"] != "Warlord farm");
+    std::fs::write(&path, without.to_string()).unwrap();
+    let gone = "This setup is no longer in the saved setups.";
+    assert_eq!(start(cx), (false, Some(gone.into())));
+
+    std::fs::write(&path, "{").unwrap();
+    let unreadable = "Couldn't read the saved setups.";
+    assert_eq!(start(cx), (false, Some(unreadable.into())));
+
+    std::fs::write(&path, saved).unwrap();
+    assert_eq!(start(cx), (true, None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const BROKEN: &str = "Army.\nexport default function* () {}";
 const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
 export default function* () {}"#;
