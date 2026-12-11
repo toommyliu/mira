@@ -6,7 +6,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSString, ns_string};
 
-use crate::{quit::Quit, ruffle_view as game, settings};
+use crate::{
+    quit::Quit,
+    ruffle_view::{self as game, OpenTool, Tool},
+    settings,
+};
 
 actions!(
     mira,
@@ -107,10 +111,10 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Manager", game::OpenManager),
             MenuItem::action("Combat profiles", game::OpenCombatProfiles),
             MenuItem::separator(),
-            MenuItem::action("Scripts", game::OpenScripts),
-            MenuItem::action("Environment", game::OpenEnvironment),
-            MenuItem::action("Loader/Grabber", game::OpenLoaderGrabber),
-            MenuItem::action("Packets", game::OpenPackets),
+            MenuItem::action("Scripts", OpenTool(Tool::Scripts)),
+            MenuItem::action("Environment", OpenTool(Tool::Environment)),
+            MenuItem::action("Loader/Grabber", OpenTool(Tool::LoaderGrabber)),
+            MenuItem::action("Packets", OpenTool(Tool::Packets)),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
