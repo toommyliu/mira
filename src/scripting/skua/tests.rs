@@ -189,6 +189,37 @@ fn stopping_asks_the_worker_and_waits_for_it_to_end_the_run() {
 }
 
 #[test]
+fn a_run_that_fails_after_its_stop_is_stopped_and_logs_the_failure() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let harness = harness(Worker::connected(ours), STOP_GRACE);
+    harness.inbox.send(Command::Stop).unwrap();
+    let fake = thread::spawn(move || {
+        let _start = next(&mut theirs);
+        let _stop = next(&mut theirs);
+        frame(
+            &mut theirs,
+            json!({ "type": "ended", "run": 7, "outcome": {
+                "kind": "failed", "message": "cleanup broke", "stack": "at Script.Stopping()"
+            }}),
+        );
+        theirs
+    });
+    let outcome = harness.session.run(
+        &compiled(),
+        Path::new("/x.cs"),
+        Values::new(),
+        &Clock::new(),
+        &harness.commands,
+    );
+    let _open = fake.join().unwrap();
+    assert_eq!(outcome, Outcome::Stopped);
+    assert_eq!(
+        harness.logs.try_iter().collect::<Vec<_>>(),
+        ["cleanup broke\nat Script.Stopping()"]
+    );
+}
+
+#[test]
 fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     theirs
