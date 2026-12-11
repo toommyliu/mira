@@ -388,6 +388,7 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
             .ok()
             .and_then(|event| world::departure(&event));
         while let Some(departure) = flying {
+            loader.moves().depart();
             flying = tokio::select! {
                 biased;
                 later = rerouted(&events, &departure) => later,
@@ -1439,6 +1440,30 @@ mod tests {
                 assert!(!loader.moves().moving());
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_sent_as_a_refusal_arrives_keeps_fights_paused() {
+        for next in [
+            "%xt%zm%moveToCell%1%r2%Left%",
+            "%xt%zm%cmd%1%tfer%player1%yulgar-2%Enter%Spawn%",
+        ] {
+            tokio::task::LocalSet::new()
+                .run_until(async {
+                    let Watched { loader, events, .. } = watched().await;
+                    events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    events.publish(&Event::ExtensionResponse {
+                        packet:
+                            r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#
+                                .into(),
+                    });
+                    events.publish(&sent(next));
+                    tokio::time::sleep(POLL / 2).await;
+                    assert!(loader.moves().moving(), "{next}");
+                })
+                .await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
