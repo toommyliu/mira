@@ -2195,6 +2195,7 @@ mod tests {
         runs: u32,
         live: Vec<PathBuf>,
         ran: Option<PathBuf>,
+        unlaunched: bool,
         launched: HashSet<EntryId>,
         bound: HashMap<EntryId, AccountId>,
         checks: Vec<EntryId>,
@@ -2233,6 +2234,7 @@ mod tests {
                 runs: 0,
                 live: Vec::new(),
                 ran: None,
+                unlaunched: false,
                 launched: HashSet::new(),
                 bound: HashMap::new(),
                 checks: Vec::new(),
@@ -2328,9 +2330,13 @@ mod tests {
                     Effect::Retreat(id) => {
                         self.retreats.push(id);
                         let script = if begins { &self.started } else { &self.ran };
+                        let script = script.clone();
+                        if script.is_none() {
+                            self.fail("the player set off after a run and none had just ended");
+                        }
                         self.walks.push(Walk {
                             id,
-                            script: script.clone().unwrap_or_default(),
+                            script: script.unwrap_or_default(),
                             follows_a_run: !begins,
                         });
                     }
@@ -2417,7 +2423,8 @@ mod tests {
             if !self.launched.insert(id) {
                 self.reach("restarted");
             }
-            if self.dice.chance(1, 12) {
+            if self.dice.chance(if self.ran.is_some() { 4 } else { 1 }, 12) {
+                self.unlaunched = true;
                 return self.send(Event::Launched(Err("no thread".into())));
             }
             self.runs += 1;
@@ -2572,7 +2579,7 @@ mod tests {
 
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
-            self.ran = None;
+            (self.ran, self.unlaunched) = (None, false);
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
@@ -2708,6 +2715,9 @@ mod tests {
             let rests = !self.jobs.seen(false).busy && self.tab.safe && self.tab.online;
             let walks = self.walks.iter().any(|walk| walk.follows_a_run);
             let expected = rests && !left;
+            if expected && self.unlaunched {
+                self.reach("walk after a run whose next entry never launched");
+            }
             if walks != expected {
                 self.fail(format!(
                     "after a run ended {outcome:?} the player walks somewhere safe: {walks}, \
@@ -2978,6 +2988,7 @@ mod tests {
             "walk recalled",
             "walk before the run failed",
             "walk after the run failed",
+            "walk after a run whose next entry never launched",
             "an earlier retreat answered",
             "question closed by the tab",
         ] {
