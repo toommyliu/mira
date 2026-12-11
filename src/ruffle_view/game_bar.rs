@@ -2538,7 +2538,7 @@ mod tests {
 
     #[test]
     fn snapshot_bar() {
-        for path in mira_ui::snapshot("game-bar", gpui::size(px(900.0), px(300.0)), |_, cx| {
+        for path in mira_ui::snapshot("game-bar", gpui::size(px(900.0), px(346.0)), |_, cx| {
             cx.new(|_| {
                 Bars(
                     || {
@@ -2584,6 +2584,7 @@ mod tests {
                                 false,
                                 ScriptControl::Start(Some("hunt.ts".into())),
                             ),
+                            bar(true, None, true, ScriptControl::Stopping("hunt.ts".into())),
                             Bar {
                                 live: false,
                                 login_captured: false,

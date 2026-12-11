@@ -700,12 +700,24 @@ fn snapshot_every_card_state() {
         ),
         ("reconnecting", signing_in(Login::Reconnecting)),
         ("script-queued", playing(daily(ScriptPhase::Queued, now))),
+        (
+            "waiting-to-restart",
+            playing(daily(ScriptPhase::Held, minutes(2))),
+        ),
         ("running", playing(daily(ScriptPhase::Running, minutes(14)))),
         (
             "stopping",
             playing(daily(ScriptPhase::Stopping, minutes(14))),
         ),
         ("idle", playing(None)),
+        (
+            "script-loaded",
+            playing(Some(ScriptState::test(
+                script("daily.ts").to_str().unwrap(),
+                ScriptPhase::Loaded,
+                None,
+            ))),
+        ),
         (
             "finished-before-run",
             playing(daily(ScriptPhase::Finished, minutes(90))),

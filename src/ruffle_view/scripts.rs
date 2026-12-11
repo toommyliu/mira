@@ -5674,10 +5674,20 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 state,
             });
         }
-        for (name, width, height) in [
-            ("scripts-queue", WIDTH - 208.0, HEIGHT - 78.0),
-            ("scripts-queue-narrow", MIN_WIDTH - 208.0, MIN_HEIGHT - 78.0),
+        for (name, width, height, held) in [
+            ("scripts-queue", WIDTH - 208.0, HEIGHT - 78.0, false),
+            (
+                "scripts-queue-narrow",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            ("scripts-queue-held", WIDTH - 208.0, HEIGHT - 78.0, true),
         ] {
+            let mut entries = entries.clone();
+            if held {
+                entries[1].state = queue::State::Held;
+            }
             let size = gpui::size(px(width), px(height));
             for written in mira_ui::snapshot(name, size, |window, cx| {
                 crate::settings::init(temp.join("settings.json"), |_| {}, cx);
