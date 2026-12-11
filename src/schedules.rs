@@ -38,8 +38,12 @@ struct Store {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("the schedules saved by an earlier version of Mira couldn't be converted")]
-pub(crate) struct Unconverted;
+pub(crate) enum Unsaved {
+    #[error("the schedules saved by an earlier version of Mira couldn't be converted")]
+    Unconverted,
+    #[error("couldn't save the setups' ids: {0}")]
+    Ids(String),
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -264,11 +268,14 @@ pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     })
 }
 
-pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unconverted> {
+pub(crate) fn save(setup: SetupId, plan: Plan, cx: &mut App) -> Result<(), Unsaved> {
     let scheduler = cx.global_mut::<Scheduler>();
     if scheduler.store.unconverted {
-        return Err(Unconverted);
+        return Err(Unsaved::Unconverted);
     }
+    Accounts::open(scheduler.accounts.clone())
+        .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
+        .map_err(Unsaved::Ids)?;
     let through = (scheduler.now)();
     let last = scheduler
         .store

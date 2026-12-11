@@ -581,3 +581,34 @@ fn turning_a_schedule_back_on_skips_what_passed_while_it_was_off(cx: &mut gpui::
     );
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+fn saving_a_schedule_first_saves_the_ids_of_a_file_that_has_none(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-save-pins");
+    save_setups(&folder, &["Dailies", "Bosses", "Farm"]);
+    let accounts = folder.join("accounts.json");
+    let opened: DateTime<Utc> = "2026-12-10T05:00:00Z".parse().unwrap();
+    open_scheduler(&folder, opened, cx);
+    let bosses = crate::accounts::Accounts::open(accounts.clone())
+        .unwrap()
+        .setup_named("Bosses")
+        .unwrap()
+        .id();
+    cx.update(|cx| super::save(bosses, daily_at(chrono::NaiveTime::MIN), cx))
+        .unwrap();
+
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&accounts).unwrap()).unwrap();
+    saved["setups"].as_array_mut().unwrap().remove(0);
+    fs::write(&accounts, saved.to_string()).unwrap();
+    let reopened = crate::accounts::Accounts::open(accounts.clone()).unwrap();
+    assert_eq!(reopened.setup(bosses).unwrap().name, "Bosses");
+
+    save_setups(&folder, &["Dailies", "Bosses"]);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = cx.update(|cx| super::save(id(1), daily_at(chrono::NaiveTime::MIN), cx));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused.is_err());
+    assert_eq!(cx.read(|cx| super::planned(id(1), cx)), None);
+    fs::remove_dir_all(folder).unwrap();
+}
