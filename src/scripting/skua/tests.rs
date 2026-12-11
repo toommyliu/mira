@@ -885,6 +885,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
             let _ = logged.send(text.to_owned());
         }),
         link,
+        tokio::sync::oneshot::channel().0,
     );
     let logs: Vec<String> = logs.try_iter().collect();
     assert_eq!(outcome, Outcome::Completed, "{logs:#?}");

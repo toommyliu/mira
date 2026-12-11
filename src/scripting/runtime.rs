@@ -17,6 +17,7 @@ use rquickjs::{
     CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Module, Object, Persistent,
     Promise, Runtime, function::Opt, promise::PromiseState,
 };
+use tokio::sync::oneshot;
 
 use super::{
     calls::{self, Call, CallId, Replier, Reply, Request, RunId, ToPlayer},
@@ -100,7 +101,7 @@ impl Run {
         player: Player,
         dialogs: Dialogs,
         finish: impl FnOnce(Outcome) + Send + 'static,
-    ) -> std::io::Result<Self> {
+    ) -> std::io::Result<(Self, Option<oneshot::Receiver<bool>>)> {
         static RUNS: AtomicU64 = AtomicU64::new(0);
         let run = RunId(RUNS.fetch_add(1, Ordering::Relaxed));
         let refusing = Arc::new(AtomicBool::new(false));
@@ -114,6 +115,7 @@ impl Run {
         let replies = commands.clone();
         let clock = Clock::new();
         let shared = clock.clone();
+        let (report, skua_inputs) = skua::is_entry(&launch.entry).then(oneshot::channel).unzip();
         let span = tracing::Span::current();
         let thread = thread::Builder::new()
             .name("mira-script".into())
@@ -126,6 +128,9 @@ impl Run {
                     commands: replies,
                 };
                 let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                    if let Some(report) = report {
+                        return skua::execute(&launch, &shared, &inbox, log, link.clone(), report);
+                    }
                     execute(
                         &launch,
                         &packages,
@@ -140,12 +145,13 @@ impl Run {
                 (link.player)(ToPlayer::Ended(run));
                 finish(outcome);
             })?;
-        Ok(Self {
+        let run = Self {
             commands,
             clock,
             refusing,
             thread: Some(thread),
-        })
+        };
+        Ok((run, skua_inputs))
     }
 
     pub(crate) fn stop(&self) {
@@ -184,9 +190,6 @@ fn execute(
     log: Log,
     link: Link,
 ) -> Outcome {
-    if skua::is_entry(&launch.entry) {
-        return skua::execute(launch, clock, commands, log, link);
-    }
     let modules = match Modules::for_entry(&launch.entry, packages) {
         Ok(modules) => modules,
         Err(message) => return failed(message),

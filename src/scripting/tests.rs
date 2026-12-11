@@ -116,7 +116,7 @@ fn start_with(
     let sink = logs.clone();
     let (finished, outcome) = mpsc::channel();
     let started = Instant::now();
-    let run = Run::start(
+    let (run, _) = Run::start(
         Launch {
             entry: folder.0.join(entry),
             inputs,

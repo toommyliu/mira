@@ -106,11 +106,10 @@ impl Script {
         issued == self.reads
     }
 
-    fn read(&mut self, entry: &Path, read: &Read, issued: u64) -> bool {
-        if issued != self.reads {
+    fn read(&mut self, entry: &Path, declares: bool, issued: u64) -> bool {
+        if !self.latest(issued) || self.jobs.upcoming().is_none_or(|path| path != entry) {
             return false;
         }
-        let declares = declares_inputs(read);
         let before = self.has_inputs();
         self.declares = Some((entry.to_path_buf(), declares));
         self.has_inputs() != before
@@ -308,9 +307,7 @@ impl RuffleView {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 let latest = this.script.latest(issued);
-                if this.script.jobs.upcoming() == Some(&entry)
-                    && this.script.read(&entry, &read, issued)
-                {
+                if this.script.read(&entry, declares_inputs(&read), issued) {
                     this.changed(cx);
                 }
                 then(this, entry, read, latest, cx)
@@ -390,7 +387,6 @@ impl RuffleView {
             return Err("couldn't spawn the script thread".into());
         }
         let entry = launch.entry.clone();
-        self.read_inputs(entry.clone(), cx, |_, _, _, _, _| {});
         script_names::refresh(&entry, cx);
         let inbox = self.session.inbox();
         let path = entry.clone();
@@ -431,10 +427,26 @@ impl RuffleView {
             )
         });
         match started {
-            Ok(run) => {
+            Ok((run, skua_inputs)) => {
                 let dialogs = self.script_dialogs(cx);
-                dialogs.update(cx, |dialogs, cx| dialogs.start(entry, asked, cx));
+                dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
+                let inputs = match skua_inputs {
+                    Some(inputs) => Some((entry, self.script.next_read(), inputs)),
+                    None => {
+                        self.read_inputs(entry, cx, |_, _, _, _, _| {});
+                        None
+                    }
+                };
                 cx.spawn(async move |this, cx| {
+                    if let Some((entry, issued, inputs)) = inputs
+                        && let Ok(declares) = inputs.await
+                    {
+                        let _ = this.update(cx, |this, cx| {
+                            if this.script.read(&entry, declares, issued) {
+                                this.changed(cx);
+                            }
+                        });
+                    }
                     let outcome = outcome.recv().await.unwrap_or_else(|_| Outcome::Failed {
                         message: "The script stopped without reporting how it ended.".into(),
                         stack: None,
@@ -659,10 +671,10 @@ mod tests {
             start: false,
         };
         let declares = |inputs| {
-            Ok(Declared {
+            declares_inputs(&Ok(Declared {
                 meta: Default::default(),
                 inputs,
-            })
+            }))
         };
 
         let mut script = Script::default();
@@ -670,25 +682,28 @@ mod tests {
         script.jobs.handle(load("farm.ts"), &idle);
         assert!(script.has_inputs(), "the file hasn't been read yet");
         let issued = script.next_read();
-        script.read(Path::new("farm.ts"), &declares(Ok(None)), issued);
+        script.read(Path::new("farm.ts"), declares(Ok(None)), issued);
         assert!(!script.has_inputs());
 
         let stale = script.next_read();
         let issued = script.next_read();
-        script.read(
-            Path::new("farm.ts"),
-            &Ok(scripting::extract("farm.ts", Path::new("farm.ts"), KILLS).unwrap()),
-            issued,
-        );
+        let farm = Path::new("farm.ts");
+        let definition = scripting::extract("farm.ts", farm, KILLS).unwrap();
+        script.read(farm, declares(definition.inputs), issued);
         assert!(script.has_inputs(), "inputs added to the file show up");
-        script.read(Path::new("farm.ts"), &declares(Ok(None)), stale);
+        script.read(Path::new("farm.ts"), declares(Ok(None)), stale);
         assert!(script.has_inputs(), "an older read doesn't win");
 
         script.jobs.handle(load("hunt.ts"), &idle);
         assert!(script.has_inputs());
         let issued = script.next_read();
-        script.read(Path::new("hunt.ts"), &declares(Err("bad".into())), issued);
+        script.read(Path::new("hunt.ts"), declares(Err("bad".into())), issued);
         assert!(script.has_inputs(), "invalid inputs still show their error");
+
+        let issued = script.next_read();
+        script.forget_reads();
+        script.read(Path::new("hunt.ts"), false, issued);
+        assert!(script.has_inputs(), "stopping invalidates the pending read");
     }
 
     pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";
@@ -847,6 +862,83 @@ export default function* () {
     fn with_no_inputs(entry: PathBuf) -> Launch {
         let inputs = Supplied::Values(Values::new());
         Launch { entry, inputs }
+    }
+
+    #[gpui::test]
+    #[ignore = "needs dotnet and scripts/build-skua"]
+    fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
+        use std::{env, fs, process::Command, thread};
+
+        // Skua keeps one home and cache for the process. This fixture deletes both.
+        const CHILD: &str = "MIRA_SKUA_LAUNCH_TEST";
+        if env::var_os(CHILD).is_none() {
+            let test = thread::current();
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--ignored", "--exact", test.name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let (tab, folder, cx) = running_tab(cx);
+        let scripts = folder.join("Scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        scripting::init_skua(scripting::SkuaSetup {
+            runner: std::env::current_dir()
+                .unwrap()
+                .join("target/Resources/skua/Mira.Skua.dll"),
+            home: folder.clone(),
+            cache: folder.join("cache"),
+        });
+        let entry = scripts.join("Hunt.cs");
+        let helper = scripts.join("Settings.cs");
+        let reads = folder.join("reads");
+        let hunt = "//cs_include Settings.cs
+public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }";
+        fs::write(&entry, hunt).unwrap();
+        let unavailable = format!(
+            r#"public class Settings {{
+    public Settings() {{
+        File.AppendAllText(@"{}", "x");
+        throw new InvalidOperationException("Options unavailable");
+    }}
+}}"#,
+            reads.display()
+        );
+        fs::write(&helper, unavailable).unwrap();
+        let launch = Launch {
+            entry: entry.clone(),
+            inputs: Supplied::StoreUnreadable,
+        };
+        tab.update(cx, |tab, cx| tab.start_script(launch, cx));
+        let failed = |tab: &RuffleView, cx: &App| {
+            matches!(shown(tab, cx), Some((_, ScriptPhase::Failed(_))))
+        };
+        settle(&tab, cx, failed);
+        assert_eq!(fs::read_to_string(reads).unwrap(), "x");
+        assert!(!tab.read_with(cx, |tab, _| tab.script.has_inputs()));
+
+        let available = r#"public class Settings {
+    public List<IOption> Options = new() { new Option<bool>("Collect", "Collect", "", true) };
+}"#;
+        fs::write(&helper, available).unwrap();
+        let invalid = json!({ "Collect": 3 }).as_object().unwrap().clone();
+        tab.update(cx, |tab, cx| {
+            script_inputs::save(&entry, invalid, cx);
+            let inputs = script_inputs::saved(&entry, cx);
+            tab.start_script(Launch { entry, inputs }, cx);
+        });
+        settle(&tab, cx, failed);
+        tab.update(cx, |tab, cx| {
+            assert!(tab.script.has_inputs());
+            let failure = shown(tab, cx).unwrap().1.failure().unwrap();
+            assert!(failure.contains("Collect"), "{failure}");
+            tab.request_start(cx);
+        });
+        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
