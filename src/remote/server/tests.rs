@@ -12,7 +12,7 @@ use flate2::write::GzDecoder;
 use super::*;
 use crate::remote::{catalog, setups};
 
-const SNAPSHOT: &str = r#"{"api":1,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":2,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -330,7 +330,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":1,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":2,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -549,8 +549,8 @@ impl Stream {
 fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_start() {
     let harness = harness_with(|request, _| match request {
         Request::Setup { command, reply } => {
-            let _ = reply.send(match (command.setup.as_str(), command.order) {
-                ("Daily", _) => Ok(()),
+            let _ = reply.send(match (command.name.as_str(), command.order) {
+                ("Daily", _) if command.id == SetupId::numbered(7) => Ok(()),
                 (
                     "Farm",
                     setups::Order::Start {
@@ -582,7 +582,7 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     };
     let start = |body: &str| send_as("/api/v1/setups/start", &controller, LOOPBACK, body);
     let stop = |body: &str| send_as("/api/v1/setups/stop", &controller, LOOPBACK, body);
-    let daily = r#"{"setup":"Daily","mode":"continue"}"#;
+    let daily = r#"{"id":7,"name":"Daily","mode":"continue"}"#;
 
     assert_eq!(
         send_as(
@@ -598,34 +598,41 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         send_as("/api/v1/setups/start", "Bearer forged", LOOPBACK, daily).status,
         401
     );
-    assert_eq!(start(r#"{"setup":"Daily"}"#).status, 400);
+    assert_eq!(start(r#"{"id":7,"name":"Daily"}"#).status, 400);
     assert_eq!(stop(daily).status, 400);
+    assert_eq!(start(r#"{"setup":"Daily","mode":"continue"}"#).status, 400);
+    assert_eq!(stop(r#"{"name":"Daily"}"#).status, 400);
+    assert_eq!(stop(r#"{"id":7}"#).status, 400);
+    assert_eq!(stop(r#"{"id":8,"name":"Daily"}"#).status, 404);
 
     assert_eq!(start(daily).status, 202);
-    let farm = start(r#"{"setup":"Farm","mode":"fresh"}"#);
+    let farm = start(r#"{"id":8,"name":"Farm","mode":"fresh"}"#);
     assert_eq!(farm.status, 409);
     assert_eq!(farm.body, br#"{"error":"conflicts","names":["Main"]}"#);
     assert_eq!(
-        start(r#"{"setup":"Farm","mode":"fresh","conflicts":"skip"}"#).status,
+        start(r#"{"id":8,"name":"Farm","mode":"fresh","conflicts":"skip"}"#).status,
         202
     );
-    let empty = start(r#"{"setup":"Empty","mode":"fresh"}"#);
+    let empty = start(r#"{"id":9,"name":"Empty","mode":"fresh"}"#);
     assert_eq!(
         (empty.status, empty.body),
         (409, br#"{"error":"script"}"#.to_vec())
     );
-    let locked = start(r#"{"setup":"Locked","mode":"fresh"}"#);
+    let locked = start(r#"{"id":10,"name":"Locked","mode":"fresh"}"#);
     assert_eq!(
         (locked.status, locked.body),
         (422, br#"{"error":"inputs"}"#.to_vec())
     );
-    let broken = start(r#"{"setup":"Broken","mode":"fresh"}"#);
+    let broken = start(r#"{"id":11,"name":"Broken","mode":"fresh"}"#);
     assert_eq!(
         (broken.status, broken.body),
         (422, br#"{"error":"broken"}"#.to_vec())
     );
-    assert_eq!(start(r#"{"setup":"Renamed","mode":"fresh"}"#).status, 404);
-    assert_eq!(stop(r#"{"setup":"Daily"}"#).status, 202);
+    assert_eq!(
+        start(r#"{"id":12,"name":"Renamed","mode":"fresh"}"#).status,
+        404
+    );
+    assert_eq!(stop(r#"{"id":7,"name":"Daily"}"#).status, 202);
 }
 
 #[test]
@@ -637,7 +644,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":1,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":2,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));
