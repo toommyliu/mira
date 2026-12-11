@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 pub(crate) use compile::{Compiled, Described, Halt, compile, describe};
+pub(super) use worker::Greeting;
 pub(crate) use worker::Inbound;
 use worker::{Ended, Worker};
 
@@ -282,6 +283,7 @@ pub(super) fn execute(
     log: Log,
     link: Link,
     has_inputs: tokio::sync::oneshot::Sender<bool>,
+    greeting: &Greeting,
 ) -> Outcome {
     let display = launch.entry.file_name().map_or_else(
         || launch.entry.display().to_string(),
@@ -308,12 +310,10 @@ pub(super) fn execute(
         Ok(options) => options,
         Err(message) => return failed(message),
     };
-    if clock.stop_requested() {
-        return Outcome::Stopped;
-    }
-    let worker = match worker::attach(link.run, &link.commands) {
+    let worker = match worker::attach(link.run, &link.commands, clock, greeting) {
         Ok(worker) => worker,
-        Err(message) => return failed(message),
+        Err(Halt::Stopped) => return Outcome::Stopped,
+        Err(Halt::Failed(message)) => return failed(message),
     };
     Session {
         worker,
@@ -348,6 +348,10 @@ impl Session {
         commands: &mpsc::Receiver<Command>,
     ) -> Outcome {
         let run = self.link.run;
+        if clock.stop_requested() {
+            self.worker.leave(run);
+            return Outcome::Stopped;
+        }
         let sent = self.worker.send(&json!({
             "type": "start",
             "run": run.0,

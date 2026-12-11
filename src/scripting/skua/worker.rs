@@ -23,9 +23,10 @@ use serde_json::{Value as Json, json};
 use super::{
     super::{
         calls::RunId,
+        limits::Clock,
         runtime::{Command, Level},
     },
-    Event,
+    Event, Halt,
 };
 
 const PROTOCOL: u32 = 1;
@@ -143,20 +144,61 @@ impl State {
 static CURRENT: Mutex<Option<Arc<Worker>>> = Mutex::new(None);
 static DRAINING: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) fn attach(run: RunId, inbox: &mpsc::Sender<Command>) -> Result<Arc<Worker>, String> {
+#[derive(Default)]
+pub(in crate::scripting) struct Greeting(Mutex<Option<UnixStream>>);
+
+impl Greeting {
+    pub(in crate::scripting) fn interrupt(&self) {
+        if let Some(socket) = lock(&self.0).take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn wait(
+        &self,
+        socket: UnixStream,
+        clock: &Clock,
+        read: impl FnOnce() -> Result<(), Option<String>>,
+    ) -> Result<UnixStream, Option<String>> {
+        *lock(&self.0) = Some(socket);
+        let result = if clock.stop_requested() {
+            Err(None)
+        } else {
+            read()
+        };
+        let socket = lock(&self.0).take().ok_or(None)?;
+        result.map(|()| socket)
+    }
+}
+
+pub(super) fn attach(
+    run: RunId,
+    inbox: &mpsc::Sender<Command>,
+    clock: &Clock,
+    greeting: &Greeting,
+) -> Result<Arc<Worker>, Halt> {
     let mut current = lock(&CURRENT);
+    if clock.stop_requested() {
+        return Err(Halt::Stopped);
+    }
     if let Some(worker) = current.as_ref()
         && worker.admit(run, inbox)
     {
         return Ok(worker.clone());
     }
-    let worker = spawn()?;
+    let worker = spawn(clock, greeting).map_err(|message| {
+        if clock.stop_requested() {
+            Halt::Stopped
+        } else {
+            Halt::Failed(message)
+        }
+    })?;
     worker.admit(run, inbox);
     *current = Some(worker.clone());
     Ok(worker)
 }
 
-fn spawn() -> Result<Arc<Worker>, String> {
+fn spawn(clock: &Clock, greeting: &Greeting) -> Result<Arc<Worker>, String> {
     let setup = super::setup()?;
     let (ours, theirs) = UnixStream::pair()
         .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
@@ -171,6 +213,11 @@ fn spawn() -> Result<Arc<Worker>, String> {
     unsafe {
         process.pre_exec(move || inherit(fd));
     }
+    ours.set_write_timeout(Some(WRITE_WAIT))
+        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+    let mut reader = ours
+        .try_clone()
+        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
     let mut child = process
         .spawn()
         .map_err(|error| super::not_started(&error))?;
@@ -180,24 +227,22 @@ fn spawn() -> Result<Arc<Worker>, String> {
         echo(child.stdout.take(), tail.clone()),
         echo(child.stderr.take(), tail.clone()),
     ];
-    ours.set_write_timeout(Some(WRITE_WAIT))
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
-    let mut reader = ours
-        .try_clone()
-        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
-    let greeted = greet(&mut reader);
-    if let Err(problem) = greeted {
-        let _ = child.kill();
-        let status = child.wait();
-        for echo in echoes {
-            let _ = echo.join();
-        }
-        let stderr = text(&tail);
-        return Err(match status {
-            Ok(status) if !status.success() && problem.is_none() => super::quit(status, &stderr),
-            _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
-        });
-    }
+    let ours = greeting
+        .wait(ours, clock, || greet(&mut reader))
+        .map_err(|problem| {
+            let _ = child.kill();
+            let status = child.wait();
+            for echo in echoes {
+                let _ = echo.join();
+            }
+            let stderr = text(&tail);
+            match status {
+                Ok(status) if !status.success() && problem.is_none() => {
+                    super::quit(status, &stderr)
+                }
+                _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
+            }
+        })?;
     let worker = Arc::new(Worker {
         child: Mutex::new(Some(child)),
         writer: Mutex::new(ours),
@@ -514,4 +559,35 @@ pub(super) fn write(stream: &mut impl Write, frame: &Json) -> io::Result<()> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_interrupts_an_incomplete_greeting() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        let mut reader = socket.try_clone().unwrap();
+        runner.write_all(&[0, 0]).unwrap();
+        let greeting = Greeting::default();
+        let clock = Clock::new();
+        let (reading, ready) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = greeting.wait(socket, &clock, || {
+                    reading.send(()).unwrap();
+                    greet(&mut reader)
+                });
+                done.send(result.is_err()).unwrap();
+            });
+            ready.recv().unwrap();
+            clock.stop_now();
+            greeting.interrupt();
+            let interrupted = finished.recv_timeout(Duration::from_secs(2));
+            drop(runner);
+            assert_eq!(interrupted, Ok(true));
+        });
+    }
 }

@@ -315,16 +315,12 @@ fn a_start_too_large_to_send_fails_the_run() {
 }
 
 #[test]
-fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
+fn a_stop_during_startup_never_sends_start_to_the_worker() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    theirs
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
     let worker = Worker::connected(ours);
     let harness = harness(worker.clone(), STOP_GRACE);
     let clock = Clock::new();
     clock.stop_now();
-    harness.inbox.send(Command::Stop).unwrap();
     let outcome = harness.session.run(
         &compiled(),
         Path::new("/x.cs"),
@@ -333,7 +329,34 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
         &harness.commands,
     );
     assert_eq!(outcome, Outcome::Stopped);
-    let _start = next(&mut theirs);
+    worker.send(&json!({"type": "next"})).unwrap();
+    assert_eq!(next(&mut theirs), json!({"type": "next"}));
+}
+
+#[test]
+fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    theirs
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let worker = Worker::connected(ours);
+    let harness = harness(worker.clone(), STOP_GRACE);
+    let clock = Clock::new();
+    let outcome = thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(next(&mut theirs)["type"], "start");
+            clock.stop_now();
+            harness.inbox.send(Command::Stop).unwrap();
+        });
+        harness.session.run(
+            &compiled(),
+            Path::new("/x.cs"),
+            Values::new(),
+            &clock,
+            &harness.commands,
+        )
+    });
+    assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
     frame(
         &mut theirs,
@@ -886,6 +909,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         }),
         link,
         tokio::sync::oneshot::channel().0,
+        &Greeting::default(),
     );
     let logs: Vec<String> = logs.try_iter().collect();
     assert_eq!(outcome, Outcome::Completed, "{logs:#?}");

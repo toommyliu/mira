@@ -88,6 +88,7 @@ pub(crate) struct Run {
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
+    greeting: Option<Arc<skua::Greeting>>,
 }
 
 impl Run {
@@ -113,7 +114,14 @@ impl Run {
         let replies = commands.clone();
         let clock = Clock::new();
         let shared = clock.clone();
-        let (report, skua_inputs) = skua::is_entry(&launch.entry).then(oneshot::channel).unzip();
+        let greeting = skua::is_entry(&launch.entry).then(Arc::<skua::Greeting>::default);
+        let (startup, skua_inputs) = greeting
+            .as_ref()
+            .map(|greeting| {
+                let (report, inputs) = oneshot::channel();
+                ((report, greeting.clone()), inputs)
+            })
+            .unzip();
         let span = tracing::Span::current();
         let worker = crate::worker::Worker::spawn("mira-script", move || {
             let _span = span.entered();
@@ -124,8 +132,16 @@ impl Run {
                 commands: replies,
             };
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                if let Some(report) = report {
-                    return skua::execute(&launch, &shared, &inbox, log, link.clone(), report);
+                if let Some((report, greeting)) = startup {
+                    return skua::execute(
+                        &launch,
+                        &shared,
+                        &inbox,
+                        log,
+                        link.clone(),
+                        report,
+                        &greeting,
+                    );
                 }
                 execute(
                     &launch,
@@ -145,12 +161,20 @@ impl Run {
             commands,
             clock,
             refusing,
+            greeting,
         };
         Ok((run, skua_inputs, worker))
     }
 
     pub(crate) fn stop(&self) {
         self.clock.request_stop();
+        self.signal_stop();
+    }
+
+    fn signal_stop(&self) {
+        if let Some(greeting) = &self.greeting {
+            greeting.interrupt();
+        }
         let _ = self.commands.send(Command::Stop);
     }
 
@@ -163,7 +187,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.refuse_game_calls();
         self.clock.stop_now();
-        let _ = self.commands.send(Command::Stop);
+        self.signal_stop();
     }
 }
 
