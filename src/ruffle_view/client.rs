@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::{
-    Changed, Identified, RuffleView, ScriptPhase, ScriptState, Summary, TabRequest, Target,
+    Changed, Identified, RuffleView, ScriptPhase, ScriptState, Summary, TabRequest, Target, Tool,
     Updated,
     account_card::{self, Glance},
     clock,
@@ -532,20 +532,14 @@ fn tab_preview(
         )
 }
 
-type OpenTool = fn(Entity<Client>, Target, &mut App);
-
 fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) -> Vec<MenuItem> {
-    let tools: [(&str, OpenTool); 3] = [
-        ("Environment", super::open_environment),
-        ("Loader/grabber", super::open_loader_grabber),
-        ("Packets", super::open_packets),
-    ];
+    let tools = [Tool::Environment, Tool::LoaderGrabber, Tool::Packets];
     std::iter::once(MenuItem::header(format!("Open for {title}")))
-        .chain(tools.into_iter().map(|(label, open)| {
+        .chain(tools.into_iter().map(|tool| {
             let client = client.clone();
-            MenuItem::action(label, move |_, cx| {
+            MenuItem::action(tool.label(), move |_, cx| {
                 if let Some(client) = client.upgrade() {
-                    cx.defer(move |cx| open(client, Target::Pinned(view), cx));
+                    cx.defer(move |cx| tool.open(client, Target::Pinned(view), cx));
                 }
             })
         }))
@@ -665,7 +659,7 @@ pub(crate) fn init(
             return;
         };
         let client = windows.remove(index).client.entity_id();
-        cx.defer(move |cx| super::close_tools(client, cx));
+        cx.defer(move |cx| super::tools::close(client, cx));
     })
     .detach();
 }
@@ -2984,9 +2978,7 @@ mod tests {
 
     #[gpui::test]
     async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
-        use crate::ruffle_view::{
-            LoadScript, OpenEnvironment, OpenLoaderGrabber, OpenPackets, OpenScripts, init_tools,
-        };
+        use crate::ruffle_view::{LoadScript, OpenTool, Tool, init_tools};
         let folder = std::env::temp_dir().join(format!("mira-tools-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -3001,18 +2993,14 @@ mod tests {
             );
             init_tools(folder.join("scripts"), folder.join("types"), cx);
         });
-        let tools: [&dyn gpui::Action; 5] = [
-            &OpenPackets,
-            &OpenEnvironment,
-            &OpenLoaderGrabber,
-            &OpenScripts,
-            &LoadScript,
-        ];
-        for tool in tools {
-            cx.update(|cx| cx.dispatch_action(tool));
+        for tool in Tool::ALL {
+            cx.update(|cx| cx.dispatch_action(&OpenTool(tool)));
             cx.run_until_parked();
-            assert!(cx.windows().is_empty(), "{} opened a window", tool.name());
+            assert!(cx.windows().is_empty(), "{tool:?} opened a window");
         }
+        cx.update(|cx| cx.dispatch_action(&LoadScript));
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "Load script opened a window");
         let client = cx
             .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
             .await
@@ -3020,10 +3008,81 @@ mod tests {
         cx.update(|cx| cx.dispatch_action(&LoadScript));
         cx.run_until_parked();
         assert_eq!(cx.windows(), [client.into()], "Load script opened a window");
-        cx.update(|cx| cx.dispatch_action(&OpenPackets));
+        cx.update(|cx| cx.dispatch_action(&OpenTool(Tool::Packets)));
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 2);
         assert!(cx.windows().contains(&client.into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{
+                environment::Environment, init_tools, loader_grabber::LoaderGrabber,
+                packets::Packets, scripts::ScriptsWindow,
+            },
+            single_window::shown,
+        };
+        let folder = std::env::temp_dir().join(format!("mira-tool-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("settings.json"),
+            r#"{"shortcuts":{"scripts":"ctrl-alt-s","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::shortcuts::apply(cx);
+            crate::packages::init(
+                folder.join("packages"),
+                folder.join("skua"),
+                folder.join("github-token"),
+                cx,
+            );
+            crate::script_inputs::init(folder.join("inputs.json"), cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+            init_tools(folder.join("scripts"), folder.join("types"), cx);
+        });
+        let client = cx
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        type Shows = fn(&App) -> bool;
+        let tools: [(&str, Shows); 4] = [
+            ("ctrl-alt-s", |cx| shown::<ScriptsWindow>(cx).is_some()),
+            ("ctrl-alt-e", |cx| shown::<Environment>(cx).is_some()),
+            ("ctrl-alt-l", |cx| shown::<LoaderGrabber>(cx).is_some()),
+            ("ctrl-alt-p", |cx| shown::<Packets>(cx).is_some()),
+        ];
+        for (opened, (keys, shows)) in tools.into_iter().enumerate() {
+            assert!(
+                !cx.update(|cx| shows(cx)),
+                "{keys} showed before it was pressed"
+            );
+            cx.simulate_keystrokes(client.into(), keys);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.windows().len(),
+                opened + 2,
+                "{keys} didn't open one window"
+            );
+            assert!(cx.update(|cx| shows(cx)), "{keys} opened another window");
+        }
+        client
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

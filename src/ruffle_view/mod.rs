@@ -30,13 +30,13 @@ mod scripts;
 mod shown_tab;
 mod stats;
 mod text_input;
+mod tools;
 
 #[path = "macos.rs"]
 mod native;
 
 use std::{
     ops::Range,
-    path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
@@ -85,19 +85,16 @@ pub(crate) use client::{
     bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window,
     open_tabs, refocus_root_when_lost, show as show_client, tabs, window_bar,
 };
-pub(crate) use environment::{OpenEnvironment, open as open_environment};
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
 pub(crate) use inputs_form::read as read_inputs;
-pub(crate) use loader_grabber::{OpenLoaderGrabber, open as open_loader_grabber};
 pub(crate) use manager::{
     Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable,
     open as open_manager, open_manager_entity, saved_setups, setup_at_work, setup_done,
     start_saved_setup, stop_saved_setup,
 };
-pub(crate) use packets::{OpenPackets, open as open_packets};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
@@ -106,41 +103,9 @@ pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPag
 pub(crate) use script_names::{Names as ScriptNames, name as script_name};
 #[cfg(any(test, feature = "storyboard"))]
 pub(crate) use scripts::board as scripts_board;
-pub(crate) use scripts::{LoadScript, OpenScripts, runnable_scripts};
+pub(crate) use scripts::{LoadScript, runnable_scripts};
 pub(crate) use shown_tab::Target;
-
-pub(crate) fn init_tools(folder: PathBuf, types: PathBuf, cx: &mut App) {
-    cx.on_action(|_: &LoadScript, cx| cx.defer(scripts::load));
-    on_tool::<OpenScripts>(cx, move |client, cx| {
-        scripts::open(client, folder.clone(), types.clone(), Target::Selected, cx)
-    });
-    on_tool::<OpenEnvironment>(cx, |client, cx| {
-        environment::open(client, Target::Selected, cx)
-    });
-    on_tool::<OpenLoaderGrabber>(cx, |client, cx| {
-        loader_grabber::open(client, Target::Selected, cx)
-    });
-    on_tool::<OpenPackets>(cx, |client, cx| packets::open(client, Target::Selected, cx));
-}
-
-fn on_tool<A: gpui::Action>(cx: &mut App, open: impl Fn(Entity<Client>, &mut App) + 'static) {
-    let open = Rc::new(open);
-    cx.on_action(move |_: &A, cx| {
-        let open = open.clone();
-        cx.defer(move |cx| {
-            if let Some(client) = client::frontmost(cx) {
-                open(client, cx);
-            }
-        });
-    });
-}
-
-fn close_tools(client: gpui::EntityId, cx: &mut gpui::App) {
-    scripts::close(client, cx);
-    environment::close(client, cx);
-    loader_grabber::close(client, cx);
-    packets::close(client, cx);
-}
+pub(crate) use tools::{OpenTool, Tool, init as init_tools};
 
 const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);

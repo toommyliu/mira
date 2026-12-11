@@ -23,7 +23,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::RuffleView;
+use super::{OpenTool, RuffleView, Tool};
 use crate::{
     automation::{
         auto_attack,
@@ -983,15 +983,14 @@ fn windows_menu(cx: &App) -> Vec<MenuItem> {
             None => item,
         }
     };
-    vec![
+    [
         open("Manager", Box::new(super::OpenManager)),
         open("Combat profiles", Box::new(super::OpenCombatProfiles)),
         MenuItem::separator(),
-        open("Scripts", Box::new(super::OpenScripts)),
-        open("Environment", Box::new(super::OpenEnvironment)),
-        open("Loader/grabber", Box::new(super::OpenLoaderGrabber)),
-        open("Packets", Box::new(super::OpenPackets)),
     ]
+    .into_iter()
+    .chain(Tool::ALL.map(|tool| open(tool.label(), Box::new(OpenTool(tool)))))
+    .collect()
 }
 
 fn attack_panel(

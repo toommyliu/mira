@@ -6,7 +6,7 @@ use serde::de::value::StringDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    ruffle_view::{self as game, GameOption},
+    ruffle_view::{self as game, GameOption, OpenTool, Tool},
     settings,
 };
 
@@ -118,6 +118,16 @@ impl Shortcut {
         })
     }
 
+    fn tool(self) -> Option<Tool> {
+        Some(match self {
+            Shortcut::Scripts => Tool::Scripts,
+            Shortcut::Environment => Tool::Environment,
+            Shortcut::LoaderGrabber => Tool::LoaderGrabber,
+            Shortcut::Packets => Tool::Packets,
+            _ => return None,
+        })
+    }
+
     pub(crate) fn category(self) -> Category {
         match self {
             Shortcut::LoadScript | Shortcut::StartStopScript => Category::Scripts,
@@ -138,6 +148,9 @@ impl Shortcut {
         if let Some(option) = self.option() {
             return option.label();
         }
+        if let Some(tool) = self.tool() {
+            return tool.label();
+        }
         match self {
             Shortcut::LoadScript => "Load script",
             Shortcut::StartStopScript => "Start/stop script",
@@ -150,11 +163,7 @@ impl Shortcut {
             Shortcut::Sidebar => "Sidebar",
             Shortcut::GridView => "Grid view",
             Shortcut::Manager => "Manager",
-            Shortcut::Scripts => "Scripts",
             Shortcut::CombatProfiles => "Combat profiles",
-            Shortcut::Environment => "Environment",
-            Shortcut::LoaderGrabber => "Loader/grabber",
-            Shortcut::Packets => "Packets",
             _ => unreachable!("{self:?} is a game option"),
         }
     }
@@ -177,6 +186,9 @@ impl Shortcut {
         if let Some(option) = self.option() {
             return Box::new(game::ToggleOption(option));
         }
+        if let Some(tool) = self.tool() {
+            return Box::new(OpenTool(tool));
+        }
         match self {
             Shortcut::LoadScript => Box::new(game::LoadScript),
             Shortcut::StartStopScript => Box::new(game::ToggleScript),
@@ -189,11 +201,7 @@ impl Shortcut {
             Shortcut::Sidebar => Box::new(game::ToggleSidebar),
             Shortcut::GridView => Box::new(game::ToggleGrid),
             Shortcut::Manager => Box::new(game::OpenManager),
-            Shortcut::Scripts => Box::new(game::OpenScripts),
             Shortcut::CombatProfiles => Box::new(game::OpenCombatProfiles),
-            Shortcut::Environment => Box::new(game::OpenEnvironment),
-            Shortcut::LoaderGrabber => Box::new(game::OpenLoaderGrabber),
-            Shortcut::Packets => Box::new(game::OpenPackets),
             _ => unreachable!("{self:?} is a game option"),
         }
     }
@@ -408,7 +416,10 @@ mod tests {
             settings::init(path.clone(), |_| {}, cx);
             apply(cx);
             apply(cx);
-            assert_eq!(keys_for(&game::OpenPackets, cx).as_deref(), Some("⇧⌘K"));
+            assert_eq!(
+                keys_for(&OpenTool(Tool::Packets), cx).as_deref(),
+                Some("⇧⌘K")
+            );
             assert_eq!(keys_for(&game::OpenBank, cx), None);
             assert_eq!(
                 keys_for(&game::ToggleInterfaceRendering, cx).as_deref(),

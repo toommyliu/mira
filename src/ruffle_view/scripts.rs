@@ -71,7 +71,7 @@ use crate::{
     shortcuts,
 };
 
-actions!(mira, [OpenScripts, LoadScript, AddToQueue]);
+actions!(mira, [LoadScript, AddToQueue]);
 
 const CONTEXT: &str = "Scripts";
 
