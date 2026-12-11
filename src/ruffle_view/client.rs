@@ -3028,6 +3028,77 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{
+                environment::Environment, init_tools, loader_grabber::LoaderGrabber,
+                packets::Packets, scripts::ScriptsWindow,
+            },
+            single_window::shown,
+        };
+        let folder = std::env::temp_dir().join(format!("mira-tool-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("settings.json"),
+            r#"{"shortcuts":{"scripts":"ctrl-alt-s","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::shortcuts::apply(cx);
+            crate::packages::init(
+                folder.join("packages"),
+                folder.join("skua"),
+                folder.join("github-token"),
+                cx,
+            );
+            crate::script_inputs::init(folder.join("inputs.json"), cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+            init_tools(folder.join("scripts"), folder.join("types"), cx);
+        });
+        let client = cx
+            .update(|cx| open(Home::Setup("Daily".into()), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        type Shows = fn(&App) -> bool;
+        let tools: [(&str, Shows); 4] = [
+            ("ctrl-alt-s", |cx| shown::<ScriptsWindow>(cx).is_some()),
+            ("ctrl-alt-e", |cx| shown::<Environment>(cx).is_some()),
+            ("ctrl-alt-l", |cx| shown::<LoaderGrabber>(cx).is_some()),
+            ("ctrl-alt-p", |cx| shown::<Packets>(cx).is_some()),
+        ];
+        for (opened, (keys, shows)) in tools.into_iter().enumerate() {
+            assert!(
+                !cx.update(|cx| shows(cx)),
+                "{keys} showed before it was pressed"
+            );
+            cx.simulate_keystrokes(client.into(), keys);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.windows().len(),
+                opened + 2,
+                "{keys} didn't open one window"
+            );
+            assert!(cx.update(|cx| shows(cx)), "{keys} opened another window");
+        }
+        client
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
         cx.update(mira_ui::init);
         let opened = |attention| {
