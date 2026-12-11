@@ -9,7 +9,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use gpui::{App, AsyncApp, Global, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -18,7 +18,8 @@ use objc2_foundation::{
     NSSystemTimeZoneDidChangeNotification, NSTimeZone,
 };
 
-use self::schedule::{Due, Outcome, RunResult, Schedule};
+pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
+use self::schedule::{Due, Schedule};
 use crate::{
     accounts::Accounts,
     data_file,
@@ -90,7 +91,7 @@ impl Store {
     }
 }
 
-struct Scheduler {
+pub(crate) struct Scheduler {
     store: Store,
     accounts: PathBuf,
     now: Box<dyn Fn() -> DateTime<Utc>>,
@@ -157,6 +158,91 @@ pub(crate) fn wake_on_system_changes(cx: &App) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) enabled: bool,
+    pub(crate) trigger: Trigger,
+    pub(crate) grace_minutes: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub(crate) plan: Plan,
+    pub(crate) last: Option<Outcome>,
+    pub(crate) next: Option<DateTime<Utc>>,
+}
+
+pub(crate) fn planned(setup: &str, cx: &App) -> Option<Planned> {
+    let scheduler = cx.global::<Scheduler>();
+    let schedule = scheduler.store.schedules.get(setup)?;
+    let from = schedule.through.max((scheduler.now)());
+    let next = schedule
+        .enabled
+        .then(|| match system_zone() {
+            Some(zone) => schedule.trigger.after(from, &zone),
+            None => schedule.trigger.after(from, &Local),
+        })
+        .flatten();
+    Some(Planned {
+        plan: Plan {
+            enabled: schedule.enabled,
+            trigger: schedule.trigger,
+            grace_minutes: schedule.grace_minutes,
+        },
+        last: schedule.last,
+        next,
+    })
+}
+
+pub(crate) fn save(setup: &str, plan: Plan, cx: &mut App) {
+    let scheduler = cx.global_mut::<Scheduler>();
+    let through = (scheduler.now)();
+    let last = scheduler
+        .store
+        .schedules
+        .get(setup)
+        .and_then(|schedule| schedule.last);
+    scheduler.store.schedules.insert(
+        setup.to_owned(),
+        Schedule {
+            enabled: plan.enabled,
+            trigger: plan.trigger,
+            grace_minutes: plan.grace_minutes,
+            through,
+            last,
+        },
+    );
+    scheduler.store.save();
+    let _ = scheduler.wake.try_send(());
+}
+
+pub(crate) fn now(cx: &App) -> DateTime<Utc> {
+    (cx.global::<Scheduler>().now)()
+}
+
+pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
+    match system_zone() {
+        Some(zone) => at.with_timezone(&zone).naive_local(),
+        None => at.with_timezone(&Local).naive_local(),
+    }
+}
+
+pub(crate) fn instant(wall: NaiveDateTime) -> DateTime<Utc> {
+    match system_zone() {
+        Some(zone) => schedule::instant(&zone, wall),
+        None => schedule::instant(&Local, wall),
+    }
+}
+
+pub(crate) fn reset_today(cx: &App) -> Option<DateTime<Utc>> {
+    let midnight = instant(local(now(cx)).date().and_time(NaiveTime::MIN));
+    let reset = Trigger::Reset { after_minutes: 0 };
+    match system_zone() {
+        Some(zone) => reset.after(midnight - TimeDelta::seconds(1), &zone),
+        None => reset.after(midnight - TimeDelta::seconds(1), &Local),
+    }
+}
+
 pub(crate) fn rename(old: &str, name: &str, cx: &mut App) {
     cx.global_mut::<Scheduler>().store.rename(old, name);
 }
@@ -175,6 +261,7 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
     let scheduler = cx.global_mut::<Scheduler>();
     let now = (scheduler.now)();
     let schedules = &mut scheduler.store.schedules;
+    NSTimeZone::resetSystemTimeZone();
     let step = match system_zone() {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
@@ -194,7 +281,6 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
 }
 
 fn system_zone() -> Option<Tz> {
-    NSTimeZone::resetSystemTimeZone();
     NSTimeZone::systemTimeZone().name().to_string().parse().ok()
 }
 

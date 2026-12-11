@@ -13,6 +13,19 @@ use crate::{
 
 const INSET: gpui::Pixels = px(2.0);
 
+type SegmentToggle = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
+
+enum Pick {
+    One {
+        selected: usize,
+        on_select: Option<IndexHandler>,
+    },
+    Many {
+        on: Vec<bool>,
+        on_toggle: Option<SegmentToggle>,
+    },
+}
+
 pub struct ToggleItem {
     label: SharedString,
     start: Option<AnyElement>,
@@ -62,11 +75,10 @@ pub struct ToggleGroup {
     id: ElementId,
     label: SharedString,
     options: Vec<ToggleItem>,
-    selected: usize,
+    pick: Pick,
     full_width: bool,
     small: bool,
     disabled: bool,
-    on_select: Option<IndexHandler>,
 }
 
 impl ToggleGroup {
@@ -80,11 +92,33 @@ impl ToggleGroup {
             id: id.into(),
             label: label.into(),
             options: options.into_iter().map(Into::into).collect(),
-            selected,
+            pick: Pick::One {
+                selected,
+                on_select: None,
+            },
             full_width: false,
             small: false,
             disabled: false,
-            on_select: None,
+        }
+    }
+
+    pub fn multiple(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        options: impl IntoIterator<Item = impl Into<ToggleItem>>,
+        on: impl IntoIterator<Item = bool>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            options: options.into_iter().map(Into::into).collect(),
+            pick: Pick::Many {
+                on: on.into_iter().collect(),
+                on_toggle: None,
+            },
+            full_width: false,
+            small: false,
+            disabled: false,
         }
     }
 
@@ -104,7 +138,18 @@ impl ToggleGroup {
     }
 
     pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        self.on_select = Some(Rc::new(f));
+        match &mut self.pick {
+            Pick::One { on_select, .. } => *on_select = Some(Rc::new(f)),
+            Pick::Many { .. } => debug_assert!(false, "a multiple toggle group takes on_toggle"),
+        }
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl Fn(usize, bool, &mut Window, &mut App) + 'static) -> Self {
+        match &mut self.pick {
+            Pick::Many { on_toggle, .. } => *on_toggle = Some(Rc::new(f)),
+            Pick::One { .. } => debug_assert!(false, "a single toggle group takes on_select"),
+        }
         self
     }
 }
@@ -118,9 +163,37 @@ impl RenderOnce for ToggleGroup {
         let disabled = self.disabled;
         let ring = !disabled && nav::keyboard_focused(&focus, window, cx);
         let count = self.options.len().max(1);
-        let selected = self.selected;
-        let on_select = self.on_select.filter(|_| !disabled);
-        let on_key = on_select.clone();
+        let cursor = matches!(self.pick, Pick::Many { .. })
+            .then(|| window.use_keyed_state((self.id.clone(), "cursor"), cx, |_, _| 0));
+        let (current, on): (usize, Rc<[bool]>) = match &self.pick {
+            Pick::One { selected, .. } => (
+                *selected,
+                (0..count).map(|index| index == *selected).collect(),
+            ),
+            Pick::Many { on, .. } => (
+                cursor.as_ref().map_or(0, |cursor| *cursor.read(cx)),
+                on.as_slice().into(),
+            ),
+        };
+        let multiple = cursor.is_some();
+        let choose: Option<IndexHandler> = match self.pick {
+            Pick::One { on_select, .. } => on_select,
+            Pick::Many { on_toggle, .. } => on_toggle.map(|on_toggle| {
+                let on = on.clone();
+                let cursor = cursor.clone();
+                Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
+                    if let Some(cursor) = &cursor {
+                        cursor.update(cx, |cursor, cx| {
+                            *cursor = index;
+                            cx.notify();
+                        });
+                    }
+                    on_toggle(index, !on.get(index).copied().unwrap_or(false), window, cx);
+                }) as IndexHandler
+            }),
+        }
+        .filter(|_| !disabled);
+        let on_key = choose.clone();
         let full_width = self.full_width;
         let (height, text, line) = if self.small {
             (
@@ -134,21 +207,40 @@ impl RenderOnce for ToggleGroup {
         let (plate, plate_edge) = theme.plate();
         let group = div()
             .id(self.id.clone())
-            .role(Role::RadioGroup)
+            .role(if multiple {
+                Role::Group
+            } else {
+                Role::RadioGroup
+            })
             .aria_label(self.label)
             .when(!disabled, |group| {
                 group.track_focus(&focus.clone().tab_stop(true))
             })
             .when(disabled, |group| group.opacity(DISABLED_OPACITY))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let pressed = matches!(event.keystroke.key.as_str(), "space" | "enter");
+                if multiple && pressed {
+                    if let Some(choose) = on_key.as_ref().filter(|_| !event.is_held) {
+                        choose(current, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 let Some(step) = Step::from_key(event, Axis::Horizontal) else {
                     return;
                 };
-                if let (Some(next), Some(on_select)) = (
-                    nav::step(Some(selected), count, step, true, |_| true),
-                    &on_key,
-                ) {
-                    on_select(next, window, cx);
+                let next = nav::step(Some(current), count, step, true, |_| true);
+                match (next, &cursor) {
+                    (Some(next), Some(cursor)) => cursor.update(cx, |cursor, cx| {
+                        *cursor = next;
+                        cx.notify();
+                    }),
+                    (Some(next), None) => {
+                        if let Some(choose) = &on_key {
+                            choose(next, window, cx);
+                        }
+                    }
+                    (None, _) => {}
                 }
                 cx.stop_propagation();
             })
@@ -159,12 +251,16 @@ impl RenderOnce for ToggleGroup {
             .bg(theme.muted)
             .when(full_width, |group| group.w_full())
             .children(self.options.into_iter().enumerate().map(|(index, option)| {
-                let checked = index == selected;
-                let on_select = on_select.clone();
+                let checked = on.get(index).copied().unwrap_or(false);
+                let choose = choose.clone();
                 let focus = focus.clone();
                 div()
                     .id(index)
-                    .role(Role::RadioButton)
+                    .role(if multiple {
+                        Role::Button
+                    } else {
+                        Role::RadioButton
+                    })
                     .aria_label(option.label.clone())
                     .aria_toggled(if checked {
                         Toggled::True
@@ -173,7 +269,7 @@ impl RenderOnce for ToggleGroup {
                     })
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
-                    .when(checked, |segment| segment.aria_active_descendant())
+                    .when(index == current, |segment| segment.aria_active_descendant())
                     .relative()
                     .flex()
                     .map(|segment| {
@@ -194,7 +290,7 @@ impl RenderOnce for ToggleGroup {
                     .when(checked, |segment| {
                         segment.bg(plate).border_color(plate_edge)
                     })
-                    .when(checked && ring, |segment| {
+                    .when(index == current && ring, |segment| {
                         segment.border_color(theme.ring).child(theme.halo(
                             theme.ring.opacity(0.5),
                             theme.radius.small,
@@ -214,10 +310,10 @@ impl RenderOnce for ToggleGroup {
                         segment.hover(|style| style.text_color(theme.foreground))
                     })
                     .when(!disabled, |segment| segment.pointer_cursor(&theme))
-                    .when_some(on_select, |segment, on_select| {
+                    .when_some(choose, |segment, choose| {
                         segment.on_click(move |_, window, cx| {
                             window.focus(&focus, cx);
-                            on_select(index, window, cx);
+                            choose(index, window, cx);
                         })
                     })
                     .children(option.start)

@@ -1,4 +1,5 @@
 mod run;
+mod schedule;
 mod view;
 
 use std::{
@@ -17,6 +18,7 @@ use reqwest::header::HeaderValue;
 
 use self::run::{Filter, Stoppable, plan, setup_work, stoppable};
 pub(crate) use self::run::{Runs, Start};
+use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
@@ -128,6 +130,7 @@ pub(crate) struct Manager {
     columns: usize,
     recent: Vec<PathBuf>,
     form: Option<Form>,
+    schedule: Option<ScheduleForm>,
     confirm: Option<Confirming>,
     notice: Option<SharedString>,
     search: Entity<Input>,
@@ -654,6 +657,8 @@ impl Manager {
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
+            .detach();
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
             Input::new("Filter accounts", cx)
@@ -701,6 +706,7 @@ impl Manager {
             columns: 1,
             recent: Vec::new(),
             form: None,
+            schedule: None,
             confirm: None,
             notice: None,
             search,
@@ -1279,6 +1285,7 @@ impl Manager {
 
     fn dialog_open(&self) -> bool {
         self.form.as_ref().is_some_and(|form| form.open)
+            || self.schedule.as_ref().is_some_and(|form| form.open)
             || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
     }
 

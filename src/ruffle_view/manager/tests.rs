@@ -5,12 +5,13 @@ use std::{
 };
 
 use gpui::{AppContext as _, Context, Focusable as _, Size, Window, px, size};
-use mira_ui::primitives::text_field::Find;
+use mira_ui::{Tone, primitives::text_field::Find};
 use reqwest::header::HeaderValue;
 
 use super::{
     Ask, Fake, FakePresences, Manager, View, games, presence_across,
     run::{Runs, Start},
+    schedule::{Kind, Part},
 };
 use crate::{
     accounts::{Account, AccountId, Accounts},
@@ -214,6 +215,25 @@ fn fake(scene: Scene, now: Instant) -> (Fake, Option<Instant>) {
     )
 }
 
+const NOW: &str = "2026-12-10T12:00:00Z";
+
+fn init_schedules(
+    dir: &std::path::Path,
+    now: impl Fn() -> chrono::DateTime<chrono::Utc> + 'static,
+    cx: &mut gpui::App,
+) {
+    crate::schedules::init(
+        dir.join("schedules.json"),
+        dir.join("scheduled-accounts.json"),
+        now,
+        cx,
+    );
+}
+
+fn fixed_now() -> chrono::DateTime<chrono::Utc> {
+    NOW.parse().unwrap()
+}
+
 fn write_accounts(dir: &std::path::Path) -> PathBuf {
     let accounts: Vec<_> = ROSTER
         .iter()
@@ -327,6 +347,7 @@ fn shoot_with(
         window_size,
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
             let (fake, started) = fake(scene, now);
             cx.new(|cx| {
@@ -748,6 +769,7 @@ fn snapshot_every_card_state() {
         size(px(1000.0), px(1040.0)),
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            init_schedules(&dir, fixed_now, cx);
             let presences = states
                 .iter()
                 .map(|(name, presence)| (id(name), presence.clone()))
@@ -789,6 +811,9 @@ fn open_manager<'a>(
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        let executor = cx.background_executor().clone();
+        let since = executor.now();
+        init_schedules(&dir, move || fixed_now() + (executor.now() - since), cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
         let mut manager = Manager::new(path, HeaderValue::from_static("test"), window, cx);
@@ -855,6 +880,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
     let client = cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(settings, |_| {}, cx);
+        init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
             dir.join("accounts.json"),
@@ -1627,6 +1653,7 @@ fn snapshot_accounts_that_fail_to_load() {
         size(px(720.0), px(420.0)),
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            init_schedules(&dir, fixed_now, cx);
             cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), window, cx))
         },
     ) {
@@ -1644,6 +1671,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
         let manager = Manager::new(path, HeaderValue::from_static("test"), window, cx);
@@ -1848,6 +1876,7 @@ fn snapshot_stress() {
         let view = view.map(str::to_owned);
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            init_schedules(&dir, fixed_now, cx);
             let presences = states
                 .iter()
                 .map(|(_, username, presence)| (id(username), presence.clone()))
@@ -1871,4 +1900,421 @@ fn snapshot_stress() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn schedules_file(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("schedules.json")).ok()
+}
+
+fn set_text(input: &gpui::Entity<mira_ui::primitives::Input>, text: &str, cx: &mut gpui::App) {
+    input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+}
+
+fn schedule_form<R>(
+    manager: &gpui::Entity<Manager>,
+    cx: &mut gpui::VisualTestContext,
+    edit: impl FnOnce(&mut super::ScheduleForm, &mut gpui::App) -> R,
+) -> R {
+    manager.update(cx, |manager, cx| {
+        edit(manager.schedule.as_mut().unwrap(), cx)
+    })
+}
+
+#[gpui::test]
+fn a_new_schedule_starts_daily_on_every_day_and_saves_what_was_entered(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-new", View::All, cx);
+    manager.update(cx, |manager, cx| manager.edit_schedule("Daily", cx));
+    schedule_form(&manager, cx, |form, cx| {
+        assert!(form.enabled);
+        assert_eq!(form.kind, Kind::Daily);
+        assert_eq!(form.days, chrono::WeekdaySet::ALL);
+        assert_eq!(form.time.read(cx).text(), "");
+        set_text(&form.time, "18:30", cx);
+        form.days = [chrono::Weekday::Mon, chrono::Weekday::Fri]
+            .into_iter()
+            .collect();
+    });
+    manager.update(cx, |manager, cx| manager.save_schedule(cx));
+    let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+    assert_eq!(
+        saved["Daily"],
+        serde_json::json!({
+            "enabled": true,
+            "trigger": { "kind": "daily", "at": "18:30:00", "days": ["Mon", "Fri"] },
+            "graceMinutes": 60,
+            "through": NOW,
+        })
+    );
+    assert!(manager.read_with(cx, |manager, _| !manager.dialog_open()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct Refused {
+    case: &'static str,
+    kind: Kind,
+    texts: &'static [(&'static str, &'static str)],
+    no_days: bool,
+    part: Part,
+    message: &'static str,
+}
+
+#[gpui::test]
+fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-empty", View::Setup("Daily".into()), cx);
+    cx.simulate_resize(size(px(720.0), px(420.0)));
+    manager.update(cx, |manager, cx| {
+        crate::schedules::save(
+            "Daily",
+            crate::schedules::Plan {
+                enabled: true,
+                trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
+                grace_minutes: 60,
+            },
+            cx,
+        );
+        let accounts = manager.accounts.as_mut().ok().unwrap();
+        accounts
+            .edit_setup("Daily", |setup| setup.members.clear())
+            .unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let trigger = gpui::point(px(705.0), px(62.0));
+    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+    cx.simulate_click(trigger, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-refused", View::All, cx);
+    manager.update(cx, |_, cx| {
+        crate::schedules::save(
+            "Daily",
+            crate::schedules::Plan {
+                enabled: true,
+                trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
+                grace_minutes: 15,
+            },
+            cx,
+        );
+    });
+    let before = schedules_file(&dir).unwrap();
+    let cases = [
+        Refused {
+            case: "a time that isn't HH:MM",
+            kind: Kind::Daily,
+            texts: &[("time", "6pm")],
+            no_days: false,
+            part: Part::Time,
+            message: "Enter a time as HH:MM, like 18:30.",
+        },
+        Refused {
+            case: "a time with one minute digit",
+            kind: Kind::Daily,
+            texts: &[("time", "6:3")],
+            no_days: false,
+            part: Part::Time,
+            message: "Enter a time as HH:MM, like 18:30.",
+        },
+        Refused {
+            case: "a time with a space for a minute digit",
+            kind: Kind::Daily,
+            texts: &[("time", "6: 3")],
+            no_days: false,
+            part: Part::Time,
+            message: "Enter a time as HH:MM, like 18:30.",
+        },
+        Refused {
+            case: "an hour past 23",
+            kind: Kind::Daily,
+            texts: &[("time", "24:00")],
+            no_days: false,
+            part: Part::Time,
+            message: "Enter a time as HH:MM, like 18:30.",
+        },
+        Refused {
+            case: "no weekday",
+            kind: Kind::Daily,
+            texts: &[("time", "18:00")],
+            no_days: true,
+            part: Part::Days,
+            message: "Choose at least one day.",
+        },
+        Refused {
+            case: "a date that doesn't parse",
+            kind: Kind::Once,
+            texts: &[("date", "2026-13-40"), ("time", "18:00")],
+            no_days: false,
+            part: Part::Date,
+            message: "Enter a date as YYYY-MM-DD, like 2026-12-24.",
+        },
+        Refused {
+            case: "a once that has passed",
+            kind: Kind::Once,
+            texts: &[("date", "2026-12-09"), ("time", "18:00")],
+            no_days: false,
+            part: Part::Date,
+            message: "Choose a date and time in the future.",
+        },
+        Refused {
+            case: "minutes past the end of the day",
+            kind: Kind::Reset,
+            texts: &[("after", "1440")],
+            no_days: false,
+            part: Part::After,
+            message: "Enter whole minutes from 0 to 1439.",
+        },
+        Refused {
+            case: "no minutes",
+            kind: Kind::Reset,
+            texts: &[("after", "")],
+            no_days: false,
+            part: Part::After,
+            message: "Enter whole minutes from 0 to 1439.",
+        },
+        Refused {
+            case: "a grace below one minute",
+            kind: Kind::Reset,
+            texts: &[("after", "30"), ("grace", "0")],
+            no_days: false,
+            part: Part::Grace,
+            message: "Enter whole minutes, at least 1.",
+        },
+    ];
+    for Refused {
+        case,
+        kind,
+        texts,
+        no_days,
+        part,
+        message,
+    } in cases
+    {
+        manager.update(cx, |manager, cx| manager.edit_schedule("Daily", cx));
+        schedule_form(&manager, cx, |form, cx| {
+            form.kind = kind;
+            if no_days {
+                form.days = chrono::WeekdaySet::EMPTY;
+            }
+            for (field, text) in texts {
+                let input = match *field {
+                    "time" => &form.time,
+                    "date" => &form.date,
+                    "after" => &form.after,
+                    _ => &form.grace,
+                };
+                set_text(input, text, cx);
+            }
+        });
+        manager.update(cx, |manager, cx| manager.save_schedule(cx));
+        let shown = schedule_form(&manager, cx, |form, _| {
+            (
+                form.open,
+                form.error
+                    .clone()
+                    .map(|(part, text)| (part, text.to_string())),
+            )
+        });
+        assert_eq!(shown, (true, Some((part, message.to_owned()))), "{case}");
+        assert_eq!(schedules_file(&dir).unwrap(), before, "{case}");
+        manager.update(cx, |manager, cx| manager.close_schedule(cx));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-removed", View::All, cx);
+    let reset = crate::schedules::Plan {
+        enabled: true,
+        trigger: crate::schedules::Trigger::Reset { after_minutes: 30 },
+        grace_minutes: 15,
+    };
+    manager.update(cx, |_, cx| {
+        crate::schedules::save("Daily", reset, cx);
+        crate::schedules::save("Warlord farm", reset, cx);
+    });
+    manager.update(cx, |manager, cx| manager.edit_schedule("Daily", cx));
+    manager.update(cx, |manager, cx| manager.remove_schedule(cx));
+    let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+    assert_eq!(
+        saved.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["Warlord farm"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-card-updates", View::All, cx);
+    manager.update(cx, |manager, _| {
+        manager.fake = Some(Fake {
+            presences: HashMap::new(),
+            finished: HashMap::new(),
+        });
+    });
+    let at = fixed_now() + chrono::TimeDelta::minutes(1);
+    let local = |at: chrono::DateTime<chrono::Utc>| {
+        at.with_timezone(&chrono::Local)
+            .format("%b %-d at %H:%M")
+            .to_string()
+    };
+    manager.update(cx, |_, cx| {
+        crate::schedules::save(
+            "Warlord farm",
+            crate::schedules::Plan {
+                enabled: true,
+                trigger: crate::schedules::Trigger::Once { at },
+                grace_minutes: 15,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let planned = crate::schedules::planned("Warlord farm", cx).unwrap();
+            super::schedule::card_rows(&planned, crate::schedules::now(cx))
+        })
+    };
+    assert_eq!(
+        rows(cx),
+        [
+            ("Schedule", local(at), Tone::Neutral),
+            ("Next run", local(at), Tone::Neutral),
+        ]
+    );
+    assert!(cx.debug_bounds("scheduled-Warlord farm").is_some());
+
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        [
+            ("Schedule", local(at), Tone::Neutral),
+            (
+                "Last run",
+                format!("Setup not found · {}", local(at)),
+                Tone::Danger
+            ),
+        ]
+    );
+    assert!(cx.debug_bounds("scheduled-Warlord farm").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const LONG_SETUP: &str = "Warlord farm and every daily quest on the alts";
+
+fn shoot_scheduled(
+    name: &str,
+    interact: impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle),
+    act: impl Fn(&mut Manager, &mut Window, &mut Context<Manager>) + 'static,
+) {
+    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("schedules.json"),
+        serde_json::json!({
+            LONG_SETUP: {
+                "enabled": true,
+                "trigger": { "kind": "daily", "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
+                "graceMinutes": 60,
+                "through": NOW,
+                "last": { "at": "2026-12-09T11:00:00Z", "result": "missed" },
+            },
+            "Daily": {
+                "enabled": false,
+                "trigger": { "kind": "reset", "afterMinutes": 30 },
+                "graceMinutes": 15,
+                "through": NOW,
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    shoot_with(
+        name,
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some(LONG_SETUP),
+        interact,
+        move |manager, window, cx| {
+            let Ok(accounts) = &mut manager.accounts else {
+                panic!("the accounts didn't load");
+            };
+            if accounts.setup(LONG_SETUP).is_none() {
+                accounts.rename_setup("Warlord farm", LONG_SETUP).unwrap();
+            }
+            act(manager, window, cx);
+        },
+    );
+}
+
+fn edit_long_schedule(
+    edit: impl Fn(&mut super::ScheduleForm, &mut gpui::App) + 'static,
+) -> impl Fn(&mut Manager, &mut Window, &mut Context<Manager>) + 'static {
+    move |manager, _, cx| {
+        manager.edit_schedule(LONG_SETUP, cx);
+        edit(manager.schedule.as_mut().unwrap(), cx);
+    }
+}
+
+#[test]
+fn snapshot_scheduling_a_setup() {
+    shoot_scheduled(
+        "manager-schedule-daily",
+        |_, _| {},
+        edit_long_schedule(|_, _| {}),
+    );
+    shoot_scheduled(
+        "manager-schedule-once",
+        |_, _| {},
+        edit_long_schedule(|form, cx| {
+            form.kind = Kind::Once;
+            set_text(&form.date, "2026-12-24", cx);
+            set_text(&form.time, "18:00", cx);
+        }),
+    );
+    shoot_scheduled(
+        "manager-schedule-reset",
+        |_, _| {},
+        edit_long_schedule(|form, cx| {
+            form.kind = Kind::Reset;
+            set_text(&form.after, "30", cx);
+        }),
+    );
+    shoot_scheduled(
+        "manager-schedule-error",
+        |_, _| {},
+        |manager, _, cx| {
+            manager.edit_schedule(LONG_SETUP, cx);
+            let time = manager.schedule.as_ref().unwrap().time.clone();
+            set_text(&time, "6pm", cx);
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |manager, cx| manager.save_schedule(cx))
+                    .unwrap();
+            });
+        },
+    );
+    shoot_scheduled(
+        "manager-schedule-start-menu",
+        click_at(705.0, 62.0),
+        |_, _, _| {},
+    );
+    shoot_scheduled(
+        "manager-schedule-hover-card",
+        hover_at(100.0, 165.0),
+        |_, _, _| {},
+    );
+    shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
 }
