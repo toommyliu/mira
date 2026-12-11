@@ -1,4 +1,4 @@
-use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc, time::Duration};
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Timelike as _, Utc};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -104,7 +104,7 @@ fn a_written_file_loads_and_saves_back_unchanged() {
             .unwrap()
         }
     );
-    store.save();
+    store.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), WRITTEN);
     assert_eq!(open(&folder).schedules, store.schedules);
     fs::remove_dir_all(folder).unwrap();
@@ -142,7 +142,7 @@ fn left_out_until_the_next_save(case: &str, damaged: serde_json::Value, kept: &[
     assert_eq!(fs::read_to_string(&path).unwrap(), text, "{case}");
     assert!(!data_file::backed_up(&folder, &text), "{case}");
 
-    store.save();
+    store.save().unwrap();
     assert!(data_file::backed_up(&folder, &text), "{case}");
     let rewritten: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let expected: serde_json::Map<_, _> = kept
@@ -230,13 +230,13 @@ fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules()
     fs::remove_dir_all(folder).unwrap();
 }
 
-#[test]
-fn a_schedule_goes_when_its_setup_is_deleted() {
+#[gpui::test]
+fn a_schedule_goes_when_its_setup_is_deleted(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-forget");
     fs::write(folder.join("schedules.json"), WRITTEN).unwrap();
-    let mut store = open(&folder);
-    assert!(store.forget(id(1)));
-    assert!(!store.forget(id(9)));
+    open_scheduler(&folder, "2026-12-01T09:00:00Z".parse().unwrap(), cx);
+    cx.update(|cx| super::forget(id(1), cx)).unwrap();
+    cx.update(|cx| super::forget(id(9), cx)).unwrap();
     let reopened = open(&folder);
     assert_eq!(
         reopened.schedules.keys().copied().collect::<Vec<_>>(),
@@ -249,6 +249,84 @@ const AFTER_RESET: &str = r#"{ "setups": { "7": {
     "trigger": { "kind": "reset" },
     "through": "2026-12-09T06:00:00Z"
 }}}"#;
+
+#[gpui::test]
+fn removing_the_last_schedule_retries_even_with_nothing_left_to_run(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-remove-last");
+    fs::write(folder.join("schedules.json"), AFTER_RESET).unwrap();
+    open_scheduler(&folder, "2026-12-10T05:01:59Z".parse().unwrap(), cx);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = cx.update(|cx| super::forget(id(7), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(matches!(removed, Err(super::Unsaved::Write(_))));
+    assert_eq!(cx.read(|cx| super::planned(id(7), cx)), None);
+    assert!(open(&folder).schedules.contains_key(&id(7)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(open(&folder).schedules.contains_key(&id(7)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    open_scheduler(&folder, "2026-12-10T06:00:00Z".parse().unwrap(), cx);
+    assert_eq!(cx.read(|cx| super::planned(id(7), cx)), None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn restarting_before_a_failed_removal_is_saved_loads_the_previous_schedule(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-restart-unsaved");
+    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    saved["setups"]["8"] = serde_json::json!({ "trigger": "unknown" });
+    fs::write(folder.join("schedules.json"), saved.to_string()).unwrap();
+    let now = "2026-12-09T09:00:00Z".parse().unwrap();
+    open_scheduler(&folder, now, cx);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = cx.update(|cx| super::forget(id(7), cx));
+    cx.run_until_parked();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(removed, Err(super::Unsaved::Backup(_))));
+    assert_eq!(cx.read(|cx| super::planned(id(7), cx)), None);
+
+    let path = open_scheduler(&folder, now, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(cx.read(|cx| super::planned(id(7), cx)).is_some());
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-retry");
+    let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    let trigger = Trigger::Reset {
+        days: Days::default(),
+    };
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let saved = cx.update(|cx| super::save(id(7), trigger, cx));
+    cx.run_until_parked();
+    for seconds in [1, 2, 4, 8, 16, 32] {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+    }
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(matches!(saved, Err(super::Unsaved::Write(_))));
+    assert_eq!(
+        cx.read(|cx| super::planned(id(7), cx)).unwrap().trigger,
+        trigger
+    );
+    cx.executor().advance_clock(Duration::from_secs(59));
+    assert!(open(&folder).schedules.is_empty());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!(open(&folder).schedules[&id(7)].trigger, trigger);
+    fs::remove_file(&path).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(3600));
+    assert!(!path.exists());
+    fs::remove_dir_all(folder).unwrap();
+}
 
 #[gpui::test]
 fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::TestAppContext) {
@@ -267,8 +345,7 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
     assert_eq!(last, ran);
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    cx.update(|cx| cx.global::<Scheduler>().wake.try_send(()).unwrap());
-    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
     assert_eq!(open(&folder).schedules[&id(7)].last, ran);
     fs::remove_dir_all(folder).unwrap();
 }

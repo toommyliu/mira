@@ -2583,7 +2583,7 @@ fn a_setup_deleted_before_its_scheduled_start_never_starts() {
         |_| {},
         |scheduled, cx| {
             scheduled.save_setups(&[]);
-            crate::schedules::forget(scheduled.farm, cx);
+            crate::schedules::forget(scheduled.farm, cx).unwrap();
         },
         assert_warlord_farm_never_starts,
     );
@@ -2641,7 +2641,7 @@ fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
                 &scheduled.script("retired.ts"),
                 &["alt3"],
             )]);
-            crate::schedules::forget(scheduled.farm, cx);
+            crate::schedules::forget(scheduled.farm, cx).unwrap();
         },
         assert_warlord_farm_never_starts,
     );
@@ -3566,6 +3566,106 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
         Accounts::open(path).unwrap().setup(farm).unwrap().name,
         "Warlord farm"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn schedule_warning(cx: &mut gpui::VisualTestContext) -> bool {
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .unwrap()
+        .contains("unsaved")
+}
+
+#[gpui::test]
+fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-edit-retry", None, app);
+    cx.simulate_accessibility_activation();
+    let daily = manager.update(cx, |manager, cx| {
+        let daily = manager.id_of("Daily");
+        crate::schedules::save(daily, every_reset(), cx).unwrap();
+        manager.edit_schedule(daily, cx);
+        daily
+    });
+    let original = schedules_file(&dir).unwrap();
+    let blocker = dir.join("schedules.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    schedule_form(&manager, cx, |form, cx| {
+        form.kind = Kind::Time;
+        set_text(&form.time, "18:30", cx);
+    });
+    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(schedule_warning(cx));
+    assert_eq!(schedules_file(&dir).unwrap(), original);
+    let planned = cx.read(|cx| crate::schedules::planned(daily, cx)).unwrap();
+    assert!(matches!(
+        planned.trigger,
+        crate::schedules::Trigger::Daily { .. }
+    ));
+
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    let (_, cx) = app.add_window_view(|_, cx| {
+        Manager::new(
+            dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            cx,
+        )
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert!(schedule_warning(cx));
+    std::fs::remove_dir(&blocker).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+    assert_eq!(
+        saved["setups"][schedule_key(daily)]["trigger"]["at"],
+        "18:30:00"
+    );
+    assert!(!schedule_warning(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_disk(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-remove-retry", Some("Daily"), cx);
+    cx.simulate_accessibility_activation();
+    let daily = manager.read_with(cx, |manager, _| manager.id_of("Daily"));
+    let blocker = dir.join("schedules.json.tmp");
+    for delete_setup in [false, true] {
+        cx.update(|window, cx| {
+            crate::schedules::save(daily, every_reset(), cx).unwrap();
+            std::fs::create_dir(&blocker).unwrap();
+            manager.update(cx, |manager, cx| {
+                if delete_setup {
+                    let accounts = manager.accounts.as_mut().ok().unwrap();
+                    while let Some(account) = accounts.list().first() {
+                        accounts.remove(&account.id()).unwrap();
+                    }
+                    manager.delete_setup(daily, window, cx);
+                } else {
+                    manager.edit_schedule(daily, cx);
+                    manager.remove_schedule(cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        assert!(schedule_warning(cx), "delete setup: {delete_setup}");
+        assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);
+        manager.update(cx, |manager, cx| {
+            manager.warn(super::Topic::Actions, super::UNAVAILABLE);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(schedule_warning(cx));
+        std::fs::remove_dir(&blocker).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!schedule_warning(cx));
+        assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
+        let saved: serde_json::Value =
+            serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
+        assert_eq!(saved["setups"], serde_json::json!({}));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
