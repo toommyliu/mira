@@ -464,7 +464,7 @@ pub(crate) async fn start_as_saved(
                 Unstarted::Unreadable
             })?;
             let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
-            if let Some(reached) = ruffle_view::setup_starting(setup.id(), cx) {
+            if let Some(reached) = ruffle_view::join_saved_setup(&setup, attention, cx) {
                 return Ok(Step::Started(reached));
             }
             if let Some(chosen) = &chosen {

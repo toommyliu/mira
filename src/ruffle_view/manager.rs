@@ -390,8 +390,41 @@ fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
-pub(crate) fn setup_starting(setup: SetupId, cx: &App) -> Option<Reached> {
+fn setup_starting(setup: SetupId, cx: &App) -> Option<Reached> {
     cx.try_global::<Runs>()?.starting(setup)
+}
+
+fn home_of(setup: &Setup) -> Home {
+    if setup.launch.new_window {
+        Home::Setup {
+            id: setup.id(),
+            name: setup.name.clone().into(),
+        }
+    } else {
+        Home::Shared
+    }
+}
+
+pub(crate) fn join_saved_setup(
+    setup: &Setup,
+    attention: Attention,
+    cx: &mut App,
+) -> Option<Reached> {
+    let starting = setup_starting(setup.id(), cx)?;
+    if attention == Attention::Background {
+        return Some(starting);
+    }
+    let home = home_of(setup);
+    let shown = cx.spawn(async move |cx| {
+        let reached = starting.await;
+        cx.update(|cx| {
+            if let Some(game) = client::home_window(&home, cx) {
+                client::reveal(game, cx);
+            }
+        });
+        reached
+    });
+    Some(shown.shared())
 }
 
 pub(crate) fn prepare_saved_setup(
@@ -423,14 +456,7 @@ pub(crate) fn prepare_saved_setup(
         setup: setup.id(),
         fresh: start == Start::Fresh,
         script,
-        home: if setup.launch.new_window {
-            Home::Setup {
-                id: setup.id(),
-                name: setup.name.clone().into(),
-            }
-        } else {
-            Home::Shared
-        },
+        home: home_of(setup),
         grid: setup.launch.grid,
         runs,
         logins: named(accounts, &plan.login),

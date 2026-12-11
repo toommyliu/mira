@@ -2144,6 +2144,115 @@ fn a_dashboard_start_and_a_schedule_coming_due_start_the_same_setup_once() {
     });
 }
 
+fn shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
+    name: &str,
+    front: impl Fn(&Scheduled, &mut gpui::TestAppContext) -> Box<dyn FnMut() -> bool>,
+) {
+    let mut joined = 0;
+    for ahead in 0.. {
+        let mut cx = gpui::TestAppContext::single();
+        let scheduled = open_with_due_schedules(&format!("{name}-{ahead}"), &mut cx);
+        cx.update(unfake);
+        for _ in 0..ahead {
+            assert!(cx.executor().tick());
+        }
+        let home = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| client::home_window(&farm_home(&scheduled.dir), cx))
+        };
+        let late = home(&mut cx).is_some();
+        let opening = cx.read(|cx| super::setup_starting(scheduled.farm, cx).is_some());
+        joined += usize::from(opening);
+        let mut reached = front(&scheduled, &mut cx);
+        cx.run_until_parked();
+        let home = home(&mut cx).unwrap();
+        assert!(reached());
+        assert!(
+            cx.read(|cx| client::was_shown(home.window_id(), cx)),
+            "left hidden by a start {ahead} ticks in"
+        );
+        if opening || late {
+            assert_eq!(cx.update(|cx| cx.active_window()), Some(home.into()));
+        }
+        cx.quit();
+        std::fs::remove_dir_all(&scheduled.dir).unwrap();
+        if late {
+            break;
+        }
+    }
+    assert!(joined > 0, "the front start never met the scheduled one");
+}
+
+#[test]
+fn a_manager_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_opening() {
+    shown_by_a_front_start_at_each_moment_of_a_scheduled_one("manager-reveals", |scheduled, cx| {
+        let path = scheduled.dir.join("accounts.json");
+        let farm = scheduled.farm;
+        let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        });
+        let cx = cx.clone();
+        Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
+    });
+}
+
+#[test]
+fn a_dashboard_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_opening() {
+    shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
+        "dashboard-reveals",
+        |scheduled, cx| {
+            let mut sent = cx.update(|cx| {
+                let phone = [("Phone", "https://phone.test", 0)];
+                crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+                crate::remote::start_fresh("Warlord farm", cx)
+            });
+            Box::new(move || sent.reply() == Some(Ok(())))
+        },
+    );
+}
+
+#[gpui::test]
+fn a_background_start_that_joins_another_leaves_the_window_hidden(cx: &mut gpui::TestAppContext) {
+    use futures::FutureExt as _;
+    let (_, cx, dir) = open_manager("background-join", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let path = dir.join("accounts.json");
+    let saved = Accounts::open(path.clone()).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
+    let Ok(first) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            farm,
+            saved.list(),
+            Start::Fresh,
+            Conflicts::Ask,
+            Attention::Background,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    let request = crate::schedules::Request {
+        setup: crate::schedules::SavedSetup::Id(farm.id()),
+        start: Start::Fresh,
+        conflicts: Conflicts::Replace,
+        attention: Attention::Background,
+        script: None,
+    };
+    let mut app = cx.to_async();
+    let Some(Ok(joined)) =
+        crate::schedules::start_as_saved(&path, request, |_| true, &mut app).now_or_never()
+    else {
+        panic!("a start in flight is joined at once");
+    };
+    assert!(cx.foreground_executor().block_test(joined));
+    assert!(cx.foreground_executor().block_test(first));
+    cx.run_until_parked();
+    let home = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
+    assert!(!cx.update(|_, cx| client::was_shown(home.unwrap().window_id(), cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::TestAppContext) {
     let Scheduled { dir, .. } = open_with_due_schedules("reopen-hidden", cx);
