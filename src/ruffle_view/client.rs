@@ -44,7 +44,7 @@ use crate::{
     characters,
     file_panel::{self, Pick},
     roster::{Roster, TabId},
-    ruffle::{Inbox, Msg, extras},
+    ruffle::extras,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     setups::SetupId,
     shared_objects,
@@ -160,7 +160,6 @@ struct Status {
 struct Session {
     number: usize,
     view: Entity<RuffleView>,
-    player: Inbox,
     unseen: bool,
     _changes: Subscription,
     _moved: Subscription,
@@ -682,7 +681,9 @@ pub(crate) fn init(
         else {
             return;
         };
-        let client = windows.remove(index).client.entity_id();
+        let client = windows.remove(index).client;
+        let _ = client.update(cx, |client, cx| client.shutdown(cx));
+        let client = client.entity_id();
         cx.defer(move |cx| super::tools::close(client, cx));
     })
     .detach();
@@ -1068,6 +1069,8 @@ impl Client {
             pace,
         } = shared;
         let client = cx.new(|cx| {
+            cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
+                .detach();
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
             cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
@@ -1197,7 +1200,6 @@ impl Client {
         self.numbered += 1;
         self.sessions.push(Session {
             number: self.numbered,
-            player: view.read(cx).session.inbox(),
             unseen: false,
             _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
             _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
@@ -1851,6 +1853,12 @@ impl Client {
         )
     }
 
+    fn shutdown(&self, cx: &mut App) {
+        for session in &self.sessions {
+            session.view.update(cx, |tab, _| tab.shutdown());
+        }
+    }
+
     fn close_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.sessions.len() {
             return;
@@ -1880,6 +1888,7 @@ impl Client {
         {
             self.ended.insert(account, last);
         }
+        session.view.update(cx, |tab, _| tab.shutdown());
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -2898,15 +2907,6 @@ pub(super) fn load_script(cx: &mut App) {
     }
 }
 
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Each session's view waits for its player thread when dropped; stopping every player first lets those teardowns overlap.
-        for session in &self.sessions {
-            session.player.post(Msg::Stop);
-        }
-    }
-}
-
 impl gpui::EventEmitter<Updated> for Client {}
 
 pub(crate) struct SessionsChanged;
@@ -2959,11 +2959,10 @@ mod tests {
         }
     }
 
-    fn session(view: Entity<RuffleView>, cx: &App) -> Session {
+    fn session(view: Entity<RuffleView>) -> Session {
         let quiet = || Subscription::new(|| {});
         Session {
             number: 1,
-            player: view.read(cx).session.inbox(),
             view,
             unseen: false,
             _changes: quiet(),
@@ -3062,9 +3061,7 @@ mod tests {
             tab.signed_in(Status::Offline, cx);
         });
         cx.update(|_, cx| {
-            client.update(cx, |client, cx| {
-                client.sessions.push(session(tab.clone(), cx))
-            });
+            client.update(cx, |client, _| client.sessions.push(session(tab.clone())));
         });
         assert!(tab.read_with(cx, |tab, _| tab.signed_out()));
         tab
@@ -3277,6 +3274,68 @@ mod tests {
                 class: None,
             },
         }
+    }
+
+    #[gpui::test]
+    fn another_window_can_switch_tabs_while_a_player_is_stopping(cx: &mut gpui::TestAppContext) {
+        use crate::ruffle::{Msg, Runtime};
+        use std::sync::mpsc;
+
+        cx.executor().allow_parking();
+        let mut app = cx.clone();
+        let (client, cx, folder) = launching("slow-shutdown", cx);
+        app.update(bind_keys);
+        let other = app.add_window(|window, cx| {
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                for _ in 0..2 {
+                    let tab = cx.new(|cx| RuffleView::detached(window, cx));
+                    client.hold(tab, window, cx);
+                }
+                client.show(window, cx);
+            });
+            Shown(client)
+        });
+        app.run_until_parked();
+
+        let (session, player) = Runtime::observed();
+        let (stopping, stopped) = mpsc::channel();
+        let (resume, stalled) = mpsc::channel();
+        let (exited, exit) = mpsc::channel();
+        let worker = crate::worker::Worker::spawn("player", move || {
+            if player.into_iter().any(|msg| matches!(msg, Msg::Stop)) {
+                stopping.send(()).unwrap();
+                let result = stalled.recv_timeout(Duration::from_secs(5));
+                exited.send(result).unwrap();
+            }
+        })
+        .unwrap();
+        let retained = Rc::new(());
+        let resource = Rc::downgrade(&retained);
+        app.update(|cx| {
+            crate::worker::on_quit(cx, move || assert_eq!(exit.try_recv(), Ok(Ok(()))));
+            worker.track(retained, cx);
+        });
+        let tab = opened_by_hand(&client, cx);
+        tab.update(cx, |tab, _| tab.session = session);
+        let closed = tab.downgrade();
+        drop(tab);
+        cx.update(|window, cx| client.update(cx, |client, cx| client.close_session(0, window, cx)));
+        stopped.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(closed.upgrade().is_none());
+
+        app.simulate_keystrokes(other.into(), "ctrl-tab");
+        assert_eq!(
+            other
+                .read_with(&app, |other, cx| other.0.read(cx).active)
+                .unwrap(),
+            1
+        );
+        assert!(resource.upgrade().is_some());
+        resume.send(()).unwrap();
+        app.quit();
+        assert!(resource.upgrade().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     fn drops_while_signing_in(
@@ -3527,7 +3586,7 @@ mod tests {
         let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
         cx.update(|_, cx| {
             client.update(cx, |client, cx| {
-                client.sessions.push(session(tab.clone(), cx));
+                client.sessions.push(session(tab.clone()));
                 client.link(&tab, "main", cx);
             })
         });
@@ -3581,7 +3640,7 @@ mod tests {
             cx.update(|window, cx| {
                 client.update(cx, |client, cx| {
                     client.ended.clear();
-                    client.sessions.push(session(tab, cx));
+                    client.sessions.push(session(tab));
                     client.close_session(0, window, cx);
                     client.ended.get(&main.id()).cloned()
                 })
@@ -3682,8 +3741,8 @@ mod tests {
                     client.closing = None;
                     client.sessions.clear();
                     let idle = cx.new(|cx| RuffleView::detached(window, cx));
-                    client.sessions.push(session(idle, cx));
-                    client.sessions.push(session(tab, cx));
+                    client.sessions.push(session(idle));
+                    client.sessions.push(session(tab));
                     client.active = 0;
                     client.request_close(1, window, cx);
                     client.closing.as_ref().is_some_and(|closing| closing.open)

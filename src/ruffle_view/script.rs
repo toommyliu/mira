@@ -306,6 +306,9 @@ impl RuffleView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.stopped() {
+                    return;
+                }
                 let latest = this.script.latest(issued);
                 if this.script.read(&entry, declares_inputs(&read), issued) {
                     this.changed(cx);
@@ -382,6 +385,9 @@ impl RuffleView {
     }
 
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
+        if self.session.stopped() {
+            return Err("The tab is closing.".into());
+        }
         #[cfg(test)]
         if launch.entry.ends_with(tests::UNLAUNCHABLE) {
             return Err("couldn't spawn the script thread".into());
@@ -427,7 +433,8 @@ impl RuffleView {
             )
         });
         match started {
-            Ok((run, skua_inputs)) => {
+            Ok((run, skua_inputs, worker)) => {
+                worker.track((), cx);
                 let dialogs = self.script_dialogs(cx);
                 dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
                 let inputs = match skua_inputs {
@@ -492,6 +499,9 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        if self.session.stopped() {
+            return;
+        }
         if let Some(dialogs) = &self.script.dialogs {
             dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
@@ -862,6 +872,36 @@ export default function* () {
     fn with_no_inputs(entry: PathBuf) -> Launch {
         let inputs = Supplied::Values(Values::new());
         Launch { entry, inputs }
+    }
+
+    #[gpui::test]
+    fn quitting_stops_a_live_script_and_player_even_if_the_tab_is_retained(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app = cx.clone();
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("hunt.ts");
+        std::fs::write(&entry, FOREVER).unwrap();
+        let (runtime, player) = crate::ruffle::Runtime::observed();
+        tab.update(cx, |tab, cx| {
+            tab.session = runtime;
+            tab.start_script(with_no_inputs(entry), cx);
+        });
+        assert!(tab.read_with(cx, |tab, _| tab.script.status().live));
+        app.update(|cx| {
+            crate::worker::on_quit(cx, move || {
+                let messages: Vec<_> = player.try_iter().collect();
+                assert!(messages.iter().any(|msg| matches!(msg, Msg::Stop)));
+                assert!(
+                    messages
+                        .iter()
+                        .any(|msg| matches!(msg, Msg::Script(scripting::ToPlayer::Ended(_))))
+                );
+            })
+        });
+        app.quit();
+        drop(tab);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

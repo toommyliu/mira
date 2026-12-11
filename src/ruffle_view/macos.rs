@@ -175,6 +175,16 @@ impl NativeView {
         })
     }
 
+    pub(super) fn detach(&mut self) {
+        if let Some(clock) = self.frame_clock.take() {
+            clock.invalidate();
+        }
+        if let Some(observer) = self.occlusion_observer.take() {
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(&observer) };
+        }
+        self.view.removeFromSuperview();
+    }
+
     pub(super) fn connect_frames(&mut self, on_frame: impl Fn(Instant) + 'static) {
         let target = Callback::new(move |sender| {
             if let Some(clock) = sender.downcast_ref::<CADisplayLink>() {
@@ -254,6 +264,10 @@ impl NativeView {
         self.layer.invalidate_presented();
     }
 
+    pub(super) fn player_views(&self) -> (Retained<NSView>, Retained<PlayerLayer>) {
+        (self.view.clone(), self.layer.clone())
+    }
+
     pub(super) fn menu_views(&self) -> (Retained<NSView>, Retained<NSView>) {
         (self.view.clone(), self.input_view.clone())
     }
@@ -328,13 +342,7 @@ impl NativeView {
 
 impl Drop for NativeView {
     fn drop(&mut self) {
-        if let Some(clock) = &self.frame_clock {
-            clock.invalidate();
-        }
-        if let Some(observer) = &self.occlusion_observer {
-            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
-        }
-        self.view.removeFromSuperview();
+        self.detach();
     }
 }
 

@@ -9,7 +9,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -89,7 +88,6 @@ pub(crate) struct Run {
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Run {
@@ -101,7 +99,7 @@ impl Run {
         player: Player,
         dialogs: Dialogs,
         finish: impl FnOnce(Outcome) + Send + 'static,
-    ) -> std::io::Result<(Self, Option<oneshot::Receiver<bool>>)> {
+    ) -> std::io::Result<(Self, Option<oneshot::Receiver<bool>>, crate::worker::Worker)> {
         static RUNS: AtomicU64 = AtomicU64::new(0);
         let run = RunId(RUNS.fetch_add(1, Ordering::Relaxed));
         let refusing = Arc::new(AtomicBool::new(false));
@@ -117,41 +115,38 @@ impl Run {
         let shared = clock.clone();
         let (report, skua_inputs) = skua::is_entry(&launch.entry).then(oneshot::channel).unzip();
         let span = tracing::Span::current();
-        let thread = thread::Builder::new()
-            .name("mira-script".into())
-            .spawn(move || {
-                let _span = span.entered();
-                let link = Link {
-                    run,
-                    player: Rc::new(player),
-                    dialogs: Rc::new(dialogs),
-                    commands: replies,
-                };
-                let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                    if let Some(report) = report {
-                        return skua::execute(&launch, &shared, &inbox, log, link.clone(), report);
-                    }
-                    execute(
-                        &launch,
-                        &packages,
-                        limits,
-                        &shared,
-                        &inbox,
-                        log,
-                        link.clone(),
-                    )
-                }))
-                .unwrap_or_else(panicked);
-                (link.player)(ToPlayer::Ended(run));
-                finish(outcome);
-            })?;
+        let worker = crate::worker::Worker::spawn("mira-script", move || {
+            let _span = span.entered();
+            let link = Link {
+                run,
+                player: Rc::new(player),
+                dialogs: Rc::new(dialogs),
+                commands: replies,
+            };
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                if let Some(report) = report {
+                    return skua::execute(&launch, &shared, &inbox, log, link.clone(), report);
+                }
+                execute(
+                    &launch,
+                    &packages,
+                    limits,
+                    &shared,
+                    &inbox,
+                    log,
+                    link.clone(),
+                )
+            }))
+            .unwrap_or_else(panicked);
+            (link.player)(ToPlayer::Ended(run));
+            finish(outcome);
+        })?;
         let run = Self {
             commands,
             clock,
             refusing,
-            thread: Some(thread),
         };
-        Ok((run, skua_inputs))
+        Ok((run, skua_inputs, worker))
     }
 
     pub(crate) fn stop(&self) {
@@ -166,11 +161,9 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        self.refuse_game_calls();
         self.clock.stop_now();
         let _ = self.commands.send(Command::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

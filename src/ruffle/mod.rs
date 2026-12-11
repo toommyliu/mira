@@ -12,7 +12,6 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -135,7 +134,7 @@ impl Inbox {
 
 pub(crate) struct Runtime {
     inbox: Inbox,
-    thread: Option<thread::JoinHandle<()>>,
+    stopped: bool,
     viewport: Option<Viewport>,
 }
 
@@ -155,42 +154,54 @@ impl Runtime {
         armies: Armies,
         roster: Viewer,
         span: tracing::Span,
-    ) -> std::io::Result<Self> {
+    ) -> std::io::Result<(Self, crate::worker::Worker)> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox {
             messages: tx,
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
-        let thread = thread::Builder::new()
-            .name("mira-player".into())
-            .spawn(move || {
-                let _session = span.entered();
-                if let Err(error) = run(
-                    surface,
-                    preferences,
-                    storage,
-                    device,
-                    rx,
-                    outbox,
-                    outputs,
-                    captured,
-                    stats,
-                    automation,
-                    extras,
-                    profiles,
-                    armies,
-                    roster,
-                ) {
-                    tracing::error!(%error, "player failed");
-                    let _ = failures.try_send(error.to_string());
-                }
-            })?;
-        Ok(Self {
-            inbox,
-            thread: Some(thread),
-            viewport: None,
-        })
+        let worker = crate::worker::Worker::spawn("mira-player", move || {
+            let _session = span.entered();
+            if let Err(error) = run(
+                surface,
+                preferences,
+                storage,
+                device,
+                rx,
+                outbox,
+                outputs,
+                captured,
+                stats,
+                automation,
+                extras,
+                profiles,
+                armies,
+                roster,
+            ) {
+                tracing::error!(%error, "player failed");
+                let _ = failures.try_send(error.to_string());
+            }
+        })?;
+        Ok((
+            Self {
+                inbox,
+                stopped: false,
+                viewport: None,
+            },
+            worker,
+        ))
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            self.inbox.post(Msg::Stop);
+        }
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
@@ -223,7 +234,9 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        self.inbox.post(Msg::Command(command));
+        if !self.stopped {
+            self.inbox.post(Msg::Command(command));
+        }
     }
 
     pub(crate) fn set_full_screen(&self, full: bool) {
@@ -257,7 +270,7 @@ impl Runtime {
                 messages,
                 shown_at: Arc::default(),
             },
-            thread: None,
+            stopped: false,
             viewport: None,
         };
         (runtime, received)
@@ -266,10 +279,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.inbox.post(Msg::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.stop();
     }
 }
 
@@ -958,7 +968,7 @@ mod tests {
                 messages,
                 shown_at: Arc::default(),
             },
-            thread: None,
+            stopped: false,
             viewport: None,
         };
         let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
@@ -985,7 +995,7 @@ mod tests {
                 messages,
                 shown_at: Arc::default(),
             },
-            thread: None,
+            stopped: false,
             viewport: None,
         };
         let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
@@ -1012,7 +1022,7 @@ mod tests {
             messages,
             shown_at: Arc::default(),
         };
-        thread::scope(|scope| {
+        std::thread::scope(|scope| {
             for _ in 0..8 {
                 let inbox = &inbox;
                 scope.spawn(move || {
