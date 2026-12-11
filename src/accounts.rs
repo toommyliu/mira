@@ -235,9 +235,8 @@ impl Accounts {
         change: impl FnOnce(&mut Setups) -> Result<T, E>,
     ) -> Result<T, E> {
         let mut setups = self.setups.clone();
-        if let Ok(saved) = Self::open(self.path.clone()) {
-            setups.keep_ahead_of(&saved.setups);
-        }
+        let saved = Self::open(self.path.clone()).map_err(io::Error::other)?;
+        setups.keep_ahead_of(&saved.setups);
         let changed = change(&mut setups)?;
         write(&self.path, list.as_deref().unwrap_or(&self.list), &setups)?;
         if let Some(list) = list {
@@ -791,6 +790,34 @@ mod tests {
             Accounts::open(path.clone()).unwrap().setups(),
             accounts.setups()
         );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_store_that_cant_read_the_file_again_writes_nothing_over_it() {
+        let path = temporary_path();
+        let mut stale = Accounts::open(path.clone()).unwrap();
+        let mut writer = Accounts::open(path.clone()).unwrap();
+        let used = writer.create_setup(None, Vec::new()).unwrap();
+        writer.remove_setup(used).unwrap();
+        let written = fs::read(&path).unwrap();
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = stale.change(&HashSet::new(), Change::default());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(unreadable.is_err());
+        assert_eq!(fs::read(&path).unwrap(), written);
+
+        fs::write(&path, "{ not json").unwrap();
+        assert!(stale.save(None, draft("main")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+        assert!(stale.list().is_empty());
+
+        fs::write(&path, &written).unwrap();
+        assert_ne!(stale.create_setup(None, Vec::new()).unwrap(), used);
+        fs::remove_file(&path).unwrap();
+        stale.save(None, draft("main")).unwrap();
+        assert_eq!(Accounts::open(path.clone()).unwrap().list().len(), 1);
         fs::remove_file(path).unwrap();
     }
 
