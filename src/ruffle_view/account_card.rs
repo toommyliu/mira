@@ -335,14 +335,15 @@ fn open(summary: &Summary, status: Status, saved: Line, now: Instant) -> Card {
         (!parts.is_empty()).then(|| parts.join(" · ").into())
     });
     let (state, job) = job(summary, now);
+    let held = held(summary);
     Card {
         status,
         state: state.into(),
         job,
-        held: held(summary),
+        actions: actions(summary, held.is_some()),
+        held,
         place,
         who,
-        actions: actions(summary),
     }
 }
 
@@ -357,30 +358,33 @@ fn waiting_to_restart(name: &SharedString, script: &Shown) -> Line {
     Line::new(format!("Waiting to restart {name}"), Mood::Quiet).path(&script.entry)
 }
 
-fn actions(summary: &Summary) -> Vec<Action> {
+fn actions(summary: &Summary, names_held: bool) -> Vec<Action> {
     let script = &summary.script;
-    let login = match &summary.login {
-        Login::ChooseServer => Some(Action::Show),
-        Login::Disconnected => Some(Action::LogIn),
-        Login::Failed(_) => Some(Action::EditLogin),
+    let stop = script.can_stop.then_some(Action::Stop);
+    let signed_out = |login: Option<Action>| {
+        let stop = stop.filter(|_| names_held);
+        login.into_iter().chain(stop).collect()
+    };
+    match &summary.login {
+        Login::Online => {
+            let show = script.asks.then_some(Action::Show);
+            let restart = script.can_retry.then_some(Action::Restart);
+            let actions: Vec<Action> = show.into_iter().chain(stop).chain(restart).collect();
+            if actions.is_empty() && script.can_run {
+                vec![Action::Show]
+            } else {
+                actions
+            }
+        }
+        Login::ChooseServer => signed_out(Some(Action::Show)),
+        Login::Disconnected => signed_out(Some(Action::LogIn)),
+        Login::Failed(_) => signed_out(Some(Action::EditLogin)),
         Login::Loading(_)
         | Login::LoggingIn { .. }
         | Login::Retrying { .. }
         | Login::Reconnecting
-        | Login::Broken(_)
-        | Login::Online => None,
-    };
-    let mut actions: Vec<Action> = login
-        .into_iter()
-        .chain(script.asks.then_some(Action::Show))
-        .chain(script.can_stop.then_some(Action::Stop))
-        .chain(script.can_retry.then_some(Action::Restart))
-        .collect();
-    actions.dedup();
-    if actions.is_empty() && summary.login == Login::Online && script.can_run {
-        actions.push(Action::Show);
+        | Login::Broken(_) => signed_out(None),
     }
-    actions
 }
 
 fn job(summary: &Summary, now: Instant) -> (String, Job) {
@@ -781,10 +785,49 @@ pub(super) mod tests {
             actions(Login::Failed("x".into()), Some(ScriptPhase::Finished)),
             [Action::EditLogin]
         );
-        assert_eq!(
-            actions(Login::ChooseServer, Some(ScriptPhase::Asking)),
-            [Action::Show, Action::Stop]
-        );
+        assert_eq!(actions(Login::ChooseServer, None), [Action::Show]);
+    }
+
+    #[test]
+    fn a_signed_out_card_offers_its_login_action_and_stop_only_for_the_script_it_names() {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: None,
+        };
+        let now = Instant::now();
+        let logins = [
+            (Login::Loading(Some(40)), None),
+            (Login::LoggingIn { attempt: 2, of: 3 }, None),
+            (Login::Retrying { attempt: 2, of: 3 }, None),
+            (Login::Reconnecting, None),
+            (Login::ChooseServer, Some(Action::Show)),
+            (Login::Disconnected, Some(Action::LogIn)),
+            (Login::Failed("x".into()), Some(Action::EditLogin)),
+            (Login::Broken("x".into()), None),
+        ];
+        for (login, action) in logins {
+            for phase in phases() {
+                for flags in 0..8 {
+                    let script = ScriptState::test("/s/daily.ts", phase.clone(), None);
+                    let mut summary = Summary::test(login.clone(), Some(script));
+                    let can_stop = flags & 2 != 0;
+                    summary.script = Arc::new(ScriptStatus {
+                        asks: flags & 1 != 0,
+                        can_stop,
+                        can_retry: flags & 4 != 0,
+                        ..(*summary.script).clone()
+                    });
+                    let card = card(&account, &Presence::Open(summary), false, now);
+                    let named = card.held.is_some();
+                    assert_eq!(named, phase == ScriptPhase::Held, "{login:?} {phase:?}");
+                    let stop = (named && can_stop).then_some(Action::Stop);
+                    let offered: Vec<Action> = action.into_iter().chain(stop).collect();
+                    assert_eq!(card.actions, offered, "{login:?} {phase:?} {flags}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1515,24 +1515,37 @@ export default function* () {
         cx: &mut gpui::TestAppContext,
     ) {
         let (tab, _, cx) = running_tab(cx);
-        for phase in account_card::tests::phases() {
-            for can_stop in [true, false] {
-                tab.update(cx, |tab, cx| {
-                    tab.script.jobs.publish_as(ScriptStatus {
-                        can_stop,
-                        ..ScriptStatus::showing("/s/hunt.ts", phase.clone(), None)
+        for online in [true, false] {
+            tab.update(cx, |tab, cx| {
+                let status = if online {
+                    online_as("main")
+                } else {
+                    Status::Offline
+                };
+                tab.signed_in(status, cx);
+            });
+            for phase in account_card::tests::phases() {
+                for can_stop in [true, false] {
+                    tab.update(cx, |tab, cx| {
+                        tab.script.jobs.publish_as(ScriptStatus {
+                            can_stop,
+                            ..ScriptStatus::showing("/s/hunt.ts", phase.clone(), None)
+                        });
+                        let readers = readers(tab, cx);
+                        let held = readers.held.is_some();
+                        assert_eq!(held, !online && phase == ScriptPhase::Held, "{phase:?}");
+                        let shows = online || held;
+                        let card = readers.card.2.contains(&account_card::Action::Stop);
+                        assert_eq!(card, can_stop && shows, "the card, {phase:?} {online}");
+                        let bar = readers.bar.starts_with("Stop ");
+                        assert_eq!(bar, can_stop, "the game bar, {phase:?}");
+                        if let Some((_, stop)) = &readers.header {
+                            assert_eq!(stop.is_some(), can_stop, "the header, {phase:?}");
+                        }
+                        let dashboard = offers_stop(&readers.dashboard);
+                        assert_eq!(dashboard, can_stop, "the dashboard, {phase:?}");
                     });
-                    let readers = readers(tab, cx);
-                    let card = readers.card.2.contains(&account_card::Action::Stop);
-                    assert_eq!(card, can_stop, "the card, {phase:?}");
-                    let bar = readers.bar.starts_with("Stop ");
-                    assert_eq!(bar, can_stop, "the game bar, {phase:?}");
-                    if let Some((_, stop)) = &readers.header {
-                        assert_eq!(stop.is_some(), can_stop, "the header, {phase:?}");
-                    }
-                    let dashboard = offers_stop(&readers.dashboard);
-                    assert_eq!(dashboard, can_stop, "the dashboard, {phase:?}");
-                });
+                }
             }
         }
     }
