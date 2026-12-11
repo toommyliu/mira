@@ -2027,6 +2027,8 @@ mod tests {
         checks: Vec<EntryId>,
         retreats: Vec<RetreatId>,
         walks: Vec<RetreatId>,
+        asked: Option<PathBuf>,
+        relogging: bool,
         did: u64,
         accepted: HashSet<EntryId>,
         began: HashSet<EntryId>,
@@ -2037,7 +2039,7 @@ mod tests {
         waiting: Vec<EntryId>,
         loading: bool,
         halted: bool,
-        list_halted: bool,
+        list_halted: Option<&'static str>,
         reached: BTreeMap<&'static str, u64>,
         trail: Option<Vec<String>>,
         fault: Option<String>,
@@ -2061,6 +2063,8 @@ mod tests {
                 checks: Vec::new(),
                 retreats: Vec::new(),
                 walks: Vec::new(),
+                asked: None,
+                relogging: false,
                 did: 0,
                 accepted: HashSet::new(),
                 began: HashSet::new(),
@@ -2071,7 +2075,7 @@ mod tests {
                 waiting: Vec::new(),
                 loading: false,
                 halted: false,
-                list_halted: false,
+                list_halted: None,
                 reached: BTreeMap::new(),
                 trail: trace.then(Vec::new),
                 fault: None,
@@ -2150,7 +2154,14 @@ mod tests {
                     Effect::Stop | Effect::Refuse if self.live.is_empty() => {
                         self.fail("asked a run to stop when none is live");
                     }
-                    Effect::Stop | Effect::Refuse | Effect::Relog | Effect::Unask => {}
+                    Effect::Unask => {
+                        self.reach("question closed by the tab");
+                        if self.asked.take().is_none() {
+                            self.fail("closed an inputs question that was not open");
+                        }
+                    }
+                    Effect::Relog => self.relogging = true,
+                    Effect::Stop | Effect::Refuse => {}
                     Effect::Log(..) => {}
                 }
             }
@@ -2222,7 +2233,7 @@ mod tests {
                 if self.jobs.queue.playing && !self.jobs.queue.waiting.is_empty() {
                     self.reach("list paused for another character");
                 }
-                self.list_halted = true;
+                self.list_halted = Some("another character was identified");
             }
             self.know(&character);
             self.send(Event::Identified(character));
@@ -2245,7 +2256,7 @@ mod tests {
             self.send(Event::SigningIn(account));
             if self.dice.chance(1, 2) {
                 let script = self.dice.script();
-                (self.halted, self.list_halted) = (false, false);
+                self.played();
                 let mut added = None;
                 self.edit("sign in with a script", |queue| {
                     added = Some(queue.add(script, Values::new()));
@@ -2262,10 +2273,7 @@ mod tests {
                     job,
                     step: Step::Checking { .. },
                     ..
-                }) => {
-                    let (id, inputs) = (job.id, self.dice.chance(2, 3).then(given));
-                    self.send(Event::Checked { id, inputs });
-                }
+                }) => self.answer_check(job.id),
                 Some(Current::Starting {
                     step: Step::Retreating { walk, .. },
                     ..
@@ -2287,11 +2295,20 @@ mod tests {
         fn go_offline(&mut self) {
             let was = std::mem::take(&mut self.tab.online);
             let lost = self.dice.chance(if was { 2 } else { 1 }, 3);
+            self.relogging = false;
             self.send(Event::Offline { lost });
         }
 
         fn played(&mut self) {
-            (self.halted, self.list_halted) = (false, false);
+            (self.halted, self.list_halted) = (false, None);
+        }
+
+        fn answer_check(&mut self, id: EntryId) {
+            let inputs = self.dice.chance(2, 3).then(given);
+            self.send(Event::Checked { id, inputs });
+            if self.jobs.asking(id) {
+                self.asked = self.jobs.script().cloned();
+            }
         }
 
         fn arrive(&mut self, walk: RetreatId) {
@@ -2334,12 +2351,12 @@ mod tests {
                         entry: self.dice.script(),
                         inputs: given(),
                     };
+                    self.asked.take_if(|asked| *asked == launch.entry);
                     self.go(!self.jobs.busy(), Event::Run(launch));
                 }
                 6..=9 => {
                     if let Some(id) = self.dice.recent(&self.checks) {
-                        let inputs = self.dice.chance(2, 3).then(given);
-                        self.send(Event::Checked { id, inputs });
+                        self.answer_check(id);
                     }
                 }
                 10 => {
@@ -2347,6 +2364,7 @@ mod tests {
                     let script = asked
                         .filter(|_| self.dice.chance(1, 2))
                         .unwrap_or_else(|| self.dice.script());
+                    self.asked.take_if(|asked| *asked == script);
                     self.send(Event::Unasked(script));
                 }
                 11..=14 => {
@@ -2424,6 +2442,12 @@ mod tests {
                 current => return self.fail(format!("a run is live under {current:?}")),
             };
             let outcome = self.dice.outcome(why.is_some());
+            if matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab) {
+                if self.jobs.queue.playing && !self.jobs.queue.waiting.is_empty() {
+                    self.reach("list halted by a script that left");
+                }
+                self.list_halted = Some("a script logged out or closed its tab");
+            }
             self.send(Event::RunEnded(outcome.clone()));
             let after = &self.jobs.current;
             let fault = match &why {
@@ -2535,12 +2559,32 @@ mod tests {
                 }
             }
 
+            let asking = match &self.jobs.current {
+                Some(Current::Starting {
+                    job,
+                    step: Step::Asking { .. },
+                    ..
+                }) => Some(&job.script),
+                _ => None,
+            };
+            if asking != self.asked.as_ref() {
+                let open = format!("{:?}", self.asked);
+                self.fail(format!(
+                    "the tab asks for the inputs of {asking:?} and the question open is for {open}"
+                ));
+            }
+
             let pending = self.jobs.retreat();
             if self.walks != pending.as_slice() {
                 let walks = format!("{:?}", self.walks);
                 self.fail(format!(
                     "the player walks {walks} and the tab waits for {pending:?}"
                 ));
+            }
+
+            let held = matches!(self.jobs.current, Some(Current::Held { .. }));
+            if held && self.tab.online && !self.relogging {
+                self.fail("a script waits to restart on an online tab that was not asked to relog");
             }
 
             let unbegun = match &self.jobs.current {
@@ -2584,8 +2628,10 @@ mod tests {
             let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
             let before = std::mem::replace(&mut self.waiting, waiting);
             let taken = |id: &EntryId| !self.waiting.contains(id) && !self.removed.contains(id);
-            if self.list_halted && before.iter().any(taken) {
-                self.fail("a list entry started after another character was identified");
+            if let Some(why) = self.list_halted
+                && before.iter().any(taken)
+            {
+                self.fail(format!("a list entry started after {why}"));
             }
 
             let seen = self.jobs.seen(false);
@@ -2684,8 +2730,10 @@ mod tests {
             "restarted",
             "restart refused",
             "list paused for another character",
+            "list halted by a script that left",
             "walk recalled",
             "an earlier retreat answered",
+            "question closed by the tab",
         ] {
             let times = reached.get(stage).copied().unwrap_or(0);
             assert!(
