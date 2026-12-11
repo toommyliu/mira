@@ -1295,34 +1295,44 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         let id = account.id();
-        match self.session_of(&id, cx) {
-            Some(index) if !self.needs_login(&id, cx) => {
-                if self.launches.remove(&id) {
-                    launches_changed(cx);
-                }
-                let values = match script_inputs::values(&script, cx) {
-                    Ok(values) => values,
-                    Err(error) => {
-                        self.unopened.insert(id, format!("{error:#}").into());
-                        cx.notify();
-                        return;
-                    }
-                };
-                self.sessions[index].view.update(cx, |view, cx| {
-                    view.queue_script(script, values, replace, cx);
-                });
+        let Some(index) = self.session_of(&id, cx) else {
+            let launch = Launch {
+                account: id,
+                script: Some(script),
+                replace,
+                tab: None,
+                attention,
+            };
+            return self.wait_to_launch(launch, window, cx);
+        };
+        let view = self.sessions[index].view.clone();
+        let signed_out = view.read(cx).signed_out();
+        if !signed_out && self.launches.remove(&id) {
+            launches_changed(cx);
+        }
+        let values = match script_inputs::values(&script, cx) {
+            Ok(values) => values,
+            Err(error) => {
+                self.unopened.insert(id, format!("{error:#}").into());
+                cx.notify();
+                return;
             }
-            _ => self.wait_to_launch(
-                Launch {
-                    account: id,
-                    script: Some(script),
-                    replace,
-                    tab: None,
-                    attention,
-                },
-                window,
-                cx,
-            ),
+        };
+        view.update(cx, |view, cx| {
+            if signed_out {
+                view.signing_in(id.clone(), None, cx);
+            }
+            view.queue_script(script, values, replace, cx);
+        });
+        if signed_out {
+            let launch = Launch {
+                account: id,
+                script: None,
+                replace: false,
+                tab: None,
+                attention,
+            };
+            self.wait_to_launch(launch, window, cx);
         }
     }
 
@@ -2942,6 +2952,133 @@ mod tests {
             _finished: quiet(),
             _tab_requests: quiet(),
         }
+    }
+
+    fn account(name: &str) -> Account {
+        Account {
+            name: name.into(),
+            username: name.into(),
+            password: "hunter2".into(),
+            server: None,
+        }
+    }
+
+    fn launching<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<Client>, &'a mut gpui::VisualTestContext, PathBuf) {
+        let (client, cx) = client_window(cx);
+        let folder = std::env::temp_dir().join(format!("mira-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let accounts = ["main", "alt"].map(
+            |name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }),
+        );
+        let saved = serde_json::json!({ "accounts": accounts, "setups": [] });
+        std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+        cx.update(|_, cx| {
+            characters::init(folder.join("characters"), cx);
+            script_inputs::init(folder.join("inputs.json"), cx);
+        });
+        client.update(cx, |client, _| {
+            client.accounts = folder.join("accounts.json");
+            client.data = folder.clone();
+            client.pacing = true;
+        });
+        (client, cx, folder)
+    }
+
+    fn take_turn(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.launches.skip_the_gap();
+                client.launch_due(window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn listed(
+        client: &Entity<Client>,
+        account: &Account,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<(PathBuf, Option<Values>)> {
+        client.read_with(cx, |client, cx| {
+            let tab = client
+                .session_of(&account.id(), cx)
+                .unwrap_or_else(|| panic!("no tab opened: {:?}", client.unopened));
+            let entries = client.sessions[tab].view.read(cx).script.entries();
+            entries
+                .into_iter()
+                .map(|entry| (entry.script, entry.values))
+                .collect()
+        })
+    }
+
+    fn run(
+        client: &Entity<Client>,
+        account: &Account,
+        script: &Path,
+        replace: bool,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let script = script.to_path_buf();
+                client.run_script(account, script, replace, Attention::Background, window, cx);
+            })
+        });
+    }
+
+    fn signed_out_tab(
+        client: &Entity<Client>,
+        account: &Account,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<RuffleView> {
+        use crate::automation::sign_in::Status;
+
+        let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
+        tab.update(cx, |tab, cx| {
+            tab.adopt(account, cx);
+            tab.signed_in(Status::Offline, cx);
+        });
+        cx.update(|_, cx| {
+            client.update(cx, |client, cx| {
+                client.sessions.push(session(tab.clone(), cx))
+            });
+        });
+        assert!(tab.read_with(cx, |tab, _| tab.signed_out()));
+        tab
+    }
+
+    fn queued(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> Option<PathBuf> {
+        tab.read_with(cx, |tab, _| {
+            let shown = tab.script.status().shown.clone()?;
+            (shown.phase == super::super::ScriptPhase::Queued).then_some(shown.entry)
+        })
+    }
+
+    #[gpui::test]
+    fn a_signed_out_tab_lists_a_script_as_soon_as_it_is_asked_for(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("signed-out-entry", cx);
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+        let tab = signed_out_tab(&client, &main, cx);
+
+        run(&client, &main, &hunt, false, cx);
+
+        let asked = [(hunt.clone(), Some(Values::new()))];
+        assert_eq!(listed(&client, &main, cx), asked);
+        assert_eq!(queued(&tab, cx), Some(hunt.clone()));
+        assert!(tab.read_with(cx, |tab, _| tab.signed_out()));
+        let waits = client.read_with(cx, |client, _| client.waiting(&main.id()));
+        assert_eq!(waits, Some((1, 1)), "the login waits for its turn");
+
+        take_turn(&client, cx);
+
+        assert!(!tab.read_with(cx, |tab, _| tab.signed_out()));
+        assert_eq!(listed(&client, &main, cx), asked);
+        assert_eq!(queued(&tab, cx), Some(hunt));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

@@ -104,6 +104,13 @@ impl Launches {
     }
 }
 
+#[cfg(test)]
+impl Launches {
+    pub(super) fn skip_the_gap(&mut self) {
+        self.next.0.set(None);
+    }
+}
+
 pub(super) fn jitter() -> Duration {
     crate::jitter::up_to(JITTER)
 }
