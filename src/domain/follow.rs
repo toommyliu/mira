@@ -432,7 +432,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
         roster::{Roster, Seat, Status},
     };
 
@@ -593,8 +593,8 @@ mod tests {
                     *left -= 1;
                 }
                 let reply = match callback {
-                    "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded"
-                    | "player.hasAvatar" => Value::Bool(world.online),
+                    "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(world.online),
+                    "player.getReadiness" => readiness(world.online, world.online, world.online),
                     "player.getHp" => Value::Number(if world.dead { 0.0 } else { 100.0 }),
                     "player.getState" => Value::Number(match (world.dead, world.fighting) {
                         (true, _) => 0.0,

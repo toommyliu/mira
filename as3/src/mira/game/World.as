@@ -35,7 +35,7 @@ public class World
       return left != null && right != null && String(left).toLowerCase() == String(right).toLowerCase();
     }
 
-    [BridgeExport]
+    [BridgeIgnore]
     public static function isLoaded():Boolean
     {
       var game:Object = Main.Game;

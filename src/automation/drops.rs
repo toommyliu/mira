@@ -299,7 +299,7 @@ mod tests {
     use crate::{
         automation::{quests::Registered, register_items},
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     struct Drop {
@@ -391,8 +391,8 @@ mod tests {
         FakeLoader::new(move |callback, args| {
             let mut list = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "player.hasAvatar" | "world.isLoaded" => Value::Bool(true),
-                "player.isLoaded" => Value::Bool(!list.loading),
+                "player.hasAvatar" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, !list.loading),
                 "drops.getItems" => Value::List(list.waiting.iter().map(row).collect()),
                 "drops.accept" => match take(&mut list, args) {
                     Some(drop) => {

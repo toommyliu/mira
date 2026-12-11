@@ -101,7 +101,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value as Flash},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
         roster::{Place, Roster, Status},
     };
 
@@ -149,9 +149,8 @@ mod tests {
                         "flash.getGameObjectS" if args == ["loginInfo.strUsername".into()] => {
                             quoted("Follower")
                         }
-                        "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => {
-                            Flash::Bool(true)
-                        }
+                        "auth.isLoggedIn" => Flash::Bool(true),
+                        "player.getReadiness" => readiness(true, true, true),
                         "player.getHp" => Flash::Number(100.0),
                         "player.getState" => Flash::Number(1.0),
                         "world.isActionAvailable" => Flash::Bool(true),

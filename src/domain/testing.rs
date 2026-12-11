@@ -81,3 +81,8 @@ pub(crate) fn debug_logs() -> DebugLogs {
             .set_default(),
     }
 }
+
+pub(crate) fn readiness(logged_in: bool, world_loaded: bool, avatar_loaded: bool) -> Value {
+    let facts = [logged_in, world_loaded, avatar_loaded];
+    Value::Number(facts.iter().take_while(|fact| **fact).count() as f64)
+}

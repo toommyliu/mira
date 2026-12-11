@@ -35,12 +35,16 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bridge::Value, domain::testing::FakeLoader};
+    use crate::{
+        bridge::Value,
+        domain::testing::{FakeLoader, readiness},
+    };
 
     #[test]
     fn out_of_game_reads_are_empty() {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
+            "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [

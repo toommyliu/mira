@@ -421,7 +421,10 @@ mod tests {
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;
-    use crate::{bridge::Value, domain::testing::FakeLoader};
+    use crate::{
+        bridge::Value,
+        domain::testing::{FakeLoader, readiness},
+    };
 
     type Sent = Rc<RefCell<Vec<(&'static str, Vec<Value>)>>>;
 
@@ -433,7 +436,9 @@ mod tests {
         let log = sent.clone();
         let loader = Rc::new(FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(*in_game.borrow()),
+                "player.getReadiness" => {
+                    readiness(*in_game.borrow(), *in_game.borrow(), *in_game.borrow())
+                }
                 _ => {
                     log.borrow_mut().push((callback, args.to_vec()));
                     Value::Null
@@ -529,7 +534,7 @@ mod tests {
                     start(Rc::new(RefCell::new(true)), Settings::default());
                 ticks(4).await;
                 assert!(drain(&sent).is_empty());
-                assert_eq!(loader.count("auth.isLoggedIn"), 0);
+                assert_eq!(loader.count("player.getReadiness"), 0);
             })
             .await;
     }

@@ -62,7 +62,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Event, Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     #[derive(Default)]
@@ -96,7 +96,7 @@ mod tests {
         let loader = Rc::new(FakeLoader::new(move |callback, args| {
             let mut fight = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" => Value::Bool(fight.in_game),
+                "player.getReadiness" => readiness(fight.in_game, fight.in_game, fight.in_game),
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
                 "player.getAuras" => Value::List(Vec::new()),
                 "world.getAvailableMonsterMapIds" => {

@@ -257,7 +257,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     #[derive(Default)]
@@ -290,7 +290,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut log = state.borrow_mut();
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "world.isActionAvailable" => Value::Bool(!log.action_blocked),
                 "quests.getPresence" => {
                     log.checks += 1;

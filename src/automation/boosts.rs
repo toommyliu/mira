@@ -164,7 +164,7 @@ mod tests {
     use crate::{
         automation::register_items,
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, readiness},
     };
 
     const ITEMS: [(f64, &str, &str, &str); 4] = [
@@ -199,7 +199,7 @@ mod tests {
                 })
             };
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
                 "inventory.getItem" => match find() {
                     Some((id, name, category, link)) => Value::Object(
                         [
@@ -333,9 +333,8 @@ mod tests {
     async fn fetching_lists_owned_boosts_by_kind_and_where_they_are() {
         let loader = FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" | "bank.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "bank.isLoaded" => Value::Bool(true),
                 "inventory.getItems" => Value::List(vec![
                     item_row(1.0, "Short XP Boost", "xpboost::20", 3.0),
                     item_row(4.0, "Potion", "", 9.0),
@@ -376,9 +375,8 @@ mod tests {
                 })
             };
             Ok(match callback {
-                "auth.isLoggedIn" | "world.isLoaded" | "player.isLoaded" | "bank.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "player.getReadiness" => readiness(true, true, true),
+                "bank.isLoaded" => Value::Bool(true),
                 "bank.getItem" => find().map_or(Value::Null, |(id, name)| {
                     item_row(*id, name, "xpboost::60", 1.0)
                 }),
