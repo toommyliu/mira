@@ -429,6 +429,7 @@ fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
         runs.start(work.setup, Instant::now());
     }
     let Work {
+        setup,
         script,
         home,
         grid,
@@ -449,6 +450,7 @@ fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
         targets,
         Some(home),
         attention,
+        move |cx| setup_started(setup, cx).is_some(),
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
                 Some(&replace) => {
@@ -471,6 +473,7 @@ fn act_on(
     targets: Vec<Account>,
     home: Option<Home>,
     attention: Attention,
+    wanted: impl Fn(&App) -> bool + 'static,
     act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     cx: &mut App,
 ) -> Task<bool> {
@@ -492,12 +495,19 @@ fn act_on(
     let Some(home) = home.filter(|_| !waiting.is_empty()) else {
         return Task::ready(reached);
     };
+    let own = home.setup().is_some();
     let opening = client::open(home, false, attention, cx);
     cx.spawn(async move |cx| {
         let Some(opened) = opening.await else {
             return false;
         };
         cx.update(|cx| {
+            if !wanted(cx) {
+                if own {
+                    client::close(opened, cx);
+                }
+                return reached;
+            }
             waiting.iter().fold(reached, |reached, account| {
                 let game = client::holding(&account.id(), cx).unwrap_or(opened);
                 act_in(game, account, attention, &act, cx) && reached
@@ -885,7 +895,7 @@ impl Manager {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
-        let acted = act_on(targets, home, attention, act, cx);
+        let acted = act_on(targets, home, attention, |_| true, act, cx);
         self.report(acted, cx);
     }
 

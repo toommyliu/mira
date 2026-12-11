@@ -1299,6 +1299,33 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
 }
 
 #[gpui::test]
+fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("delete-opening", None, cx);
+    init_client(&dir, cx);
+    let mut start_then_delete = |name: &str| {
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.fake = None;
+                let setup = manager.id_of(name);
+                manager.start_setup(setup, Start::Fresh, None, None, cx);
+                manager.delete_setup(setup, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let held = ROSTER
+                .iter()
+                .filter(|(username, ..)| client::holding(&id(username), cx).is_some())
+                .count();
+            (held, client::clients(cx).len())
+        })
+    };
+    assert_eq!(start_then_delete("Warlord farm"), (0, 0));
+    assert_eq!(start_then_delete("Daily"), (0, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     cx: &mut gpui::TestAppContext,
 ) {

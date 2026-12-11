@@ -591,7 +591,7 @@ impl Attention {
 }
 
 impl Home {
-    fn setup(&self) -> Option<SetupId> {
+    pub(crate) fn setup(&self) -> Option<SetupId> {
         match self {
             Home::Shared => None,
             Home::Setup { id, .. } => Some(*id),
@@ -866,6 +866,12 @@ pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
     game.shown = true;
     handle
         .update(cx, |_, window, _| window.activate_window())
+        .ok();
+}
+
+pub(crate) fn close(handle: WindowHandle<Client>, cx: &mut App) {
+    handle
+        .update(cx, |_, window, _| window.remove_window())
         .ok();
 }
 
