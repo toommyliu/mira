@@ -313,7 +313,7 @@ pub(crate) enum Unstartable {
 }
 
 struct Work {
-    setup: String,
+    setup: SetupId,
     fresh: bool,
     script: PathBuf,
     home: Home,
@@ -365,7 +365,7 @@ pub(crate) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
     handle.update(cx, |_, _, cx| cx.entity()).ok()
 }
 
-fn setup_started(setup: &str, cx: &App) -> Option<Instant> {
+fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
@@ -397,7 +397,7 @@ fn prepare_start(
         return Err(Unstartable::InputsUnreadable);
     }
     Ok(Work {
-        setup: setup.name.clone(),
+        setup: setup.id(),
         fresh: start == Start::Fresh,
         script,
         home: if setup.launch.new_window {
@@ -413,8 +413,8 @@ fn prepare_start(
 
 fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
     let runs = cx.default_global::<Runs>();
-    if work.fresh || runs.started(&work.setup).is_none() {
-        runs.start(&work.setup, Instant::now());
+    if work.fresh || runs.started(work.setup).is_none() {
+        runs.start(work.setup, Instant::now());
     }
     let Work {
         script,
@@ -555,7 +555,7 @@ fn done_by(
     cx: &App,
     finished_at: impl Fn(&AccountId, &Path) -> Option<Instant>,
 ) -> HashSet<AccountId> {
-    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(&setup.name, cx))
+    let (Some(script), Some(started)) = (setup.script.as_deref(), setup_started(setup.id(), cx))
     else {
         return HashSet::new();
     };
@@ -1676,7 +1676,6 @@ impl Manager {
         if let Some(old) = old.filter(|old| *old != name) {
             match accounts.rename_setup(editing.setup, &name) {
                 Ok(()) => {
-                    cx.global_mut::<Runs>().rename(&old, &name);
                     client::rename_setup(&old, &name, cx);
                     schedules::rename(&old, &name, cx);
                     self.settle(Topic::Edits);
@@ -1801,7 +1800,7 @@ impl Manager {
         match accounts.remove_setup(id) {
             Ok(()) => {
                 self.settle(Topic::Edits);
-                cx.global_mut::<Runs>().forget(&name);
+                cx.global_mut::<Runs>().forget(id);
                 schedules::forget(&name, cx);
                 if self
                     .editing

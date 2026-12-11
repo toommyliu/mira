@@ -871,7 +871,7 @@ impl Manager {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let started = cx.global::<Runs>().started(&setup.name);
+        let started = cx.global::<Runs>().started(setup.id());
         let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
         let when = started.map(|started| {
             let finished = setup
@@ -1004,7 +1004,7 @@ impl Manager {
         let name = setup.name.clone();
         let current = setup.script.clone();
         let launch = setup.launch;
-        let started = cx.global::<Runs>().started(&setup.name).is_some();
+        let started = cx.global::<Runs>().started(setup.id()).is_some();
         let scripts = scripts.to_vec();
         let empty = setup.members.is_empty();
         let scheduled = schedules::planned(&setup.name, cx).is_some();
@@ -2295,7 +2295,7 @@ impl Render for Manager {
         let statuses: Vec<Status> = frame.cards.iter().map(|(_, card)| card.status).collect();
         let ticking = setup
             .as_ref()
-            .is_some_and(|setup| cx.global::<Runs>().started(&setup.name).is_some())
+            .is_some_and(|setup| cx.global::<Runs>().started(setup.id()).is_some())
             || frame.presences.values().any(|presence| {
                 match presence {
                     Presence::Closed(last) => last.as_ref(),

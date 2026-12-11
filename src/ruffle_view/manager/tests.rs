@@ -367,7 +367,8 @@ fn shoot_with(
                 manager.fake = Some(fake);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
-                    cx.global_mut::<Runs>().start("Daily", started);
+                    cx.global_mut::<Runs>()
+                        .start(manager.id_of("Daily"), started);
                 }
                 if let Some(view) = &view {
                     manager.view = View::Setup(manager.id_of(view));
@@ -794,7 +795,8 @@ fn snapshot_every_card_state() {
                     (id("finished-before-run"), minutes(90)),
                 ]),
             });
-            cx.global_mut::<Runs>().start("Every state", minutes(30));
+            cx.global_mut::<Runs>()
+                .start(manager.id_of("Every state"), minutes(30));
             manager.view = View::Setup(manager.id_of("Every state"));
             manager
         })
@@ -1099,7 +1101,8 @@ fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::Test
     manager.update(cx, |manager, cx| {
         let (fake, started) = fake(Scene::Done, Instant::now());
         manager.fake = Some(fake);
-        cx.global_mut::<Runs>().start("Daily", started.unwrap());
+        cx.global_mut::<Runs>()
+            .start(manager.id_of("Daily"), started.unwrap());
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
         manager.set_setup_script(manager.id_of("Daily"), Some(long), cx);
         cx.notify();
@@ -1483,6 +1486,7 @@ struct Scheduled {
     dir: PathBuf,
     schedules: PathBuf,
     warlord: PathBuf,
+    farm: SetupId,
 }
 
 impl Scheduled {
@@ -1547,7 +1551,7 @@ fn edited_at_each_moment_before_its_scheduled_start(
         for _ in 0..moment {
             assert!(cx.executor().tick());
         }
-        let started = cx.read(|cx| super::setup_started("Warlord farm", cx).is_some());
+        let started = cx.read(|cx| super::setup_started(scheduled.farm, cx).is_some());
         if !started {
             cx.update(|cx| edit(&scheduled, cx));
             check(&scheduled, &mut cx);
@@ -1561,10 +1565,10 @@ fn edited_at_each_moment_before_its_scheduled_start(
     }
 }
 
-fn assert_warlord_farm_never_starts(cx: &mut gpui::TestAppContext) {
+fn assert_warlord_farm_never_starts(scheduled: &Scheduled, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(super::setup_started("Warlord farm", cx), None);
+        assert_eq!(super::setup_started(scheduled.farm, cx), None);
         assert_eq!(client::holding(&id("main"), cx), None);
         assert_eq!(client::holding(&id("alt2"), cx), None);
     });
@@ -1629,10 +1633,16 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
             cx,
         );
     });
+    let farm = Accounts::open(path)
+        .unwrap()
+        .setup_named("Warlord farm")
+        .unwrap()
+        .id();
     Scheduled {
         dir,
         schedules,
         warlord,
+        farm,
     }
 }
 
@@ -1655,6 +1665,7 @@ fn a_due_schedule_starts_its_setup_with_no_manager_and_fires_again_when_next_due
         dir,
         schedules,
         warlord,
+        ..
     } = open_with_due_schedules("scheduled", cx);
     let last = |setup: &str| {
         let saved: serde_json::Value =
@@ -1728,7 +1739,7 @@ fn a_setup_deleted_before_its_scheduled_start_never_starts() {
             scheduled.save_setups(&[]);
             crate::schedules::forget("Warlord farm", cx);
         },
-        |_, cx| assert_warlord_farm_never_starts(cx),
+        assert_warlord_farm_never_starts,
     );
 }
 
@@ -1742,7 +1753,7 @@ fn a_setup_renamed_before_its_scheduled_start_skips_that_run() {
             crate::schedules::rename("Warlord farm", "Boss farm", cx);
         },
         |scheduled, cx| {
-            assert_warlord_farm_never_starts(cx);
+            assert_warlord_farm_never_starts(scheduled, cx);
             assert_eq!(
                 scheduled.saved("Boss farm", "last"),
                 serde_json::Value::Null
@@ -1763,7 +1774,7 @@ fn a_setup_renamed_onto_another_due_schedule_skips_that_run() {
         |scheduled, cx| {
             cx.run_until_parked();
             cx.read(|cx| {
-                assert_eq!(super::setup_started("Retired farm", cx), None);
+                assert_eq!(super::setup_started(scheduled.farm, cx), None);
                 assert_eq!(client::holding(&id("alt2"), cx), None);
             });
             assert_eq!(
@@ -1789,7 +1800,7 @@ fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
             crate::schedules::forget("Warlord farm", cx);
             crate::schedules::rename("Retired farm", "Warlord farm", cx);
         },
-        |_, cx| assert_warlord_farm_never_starts(cx),
+        assert_warlord_farm_never_starts,
     );
 }
 
@@ -2076,7 +2087,8 @@ fn snapshot_stress() {
                     presences,
                     finished: HashMap::new(),
                 });
-                cx.global_mut::<Runs>().start(long_setup, minutes(60 * 30));
+                cx.global_mut::<Runs>()
+                    .start(manager.id_of(long_setup), minutes(60 * 30));
                 if let Some(view) = &view {
                     manager.view = View::Setup(manager.id_of(view));
                 }
