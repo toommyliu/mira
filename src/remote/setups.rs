@@ -1,12 +1,14 @@
-use gpui::{App, AppContext as _, AsyncApp, SharedString};
+use std::path::Path;
+
+use gpui::{App, AsyncApp, SharedString};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
-    ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
-    script_inputs,
+    ruffle_view::{self, Attention, SetupStart, Unready},
+    schedules::{self, Unstarted},
     setups::Setup,
 };
 
@@ -62,76 +64,68 @@ impl From<Unready> for Refusal {
 pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
-    let Some(path) = cx
+    let Some(accounts) = cx
         .try_global::<Remote>()
         .map(|remote| remote.accounts.clone())
         .filter(|_| !reply.is_closed())
     else {
         return;
     };
-    let read = cx.background_spawn(async move { Accounts::open(path) });
     cx.spawn(async move |cx| {
-        let accounts = read.await;
-        if reply.is_closed() {
-            return;
-        }
-        let done = commit(command, accounts, cx).await;
+        let done = commit(command, &accounts, cx).await;
         let _ = reply.send(done);
     })
     .detach();
 }
 
-async fn commit(
-    command: Command,
-    accounts: Result<Accounts, String>,
-    cx: &mut AsyncApp,
-) -> Result<(), Refusal> {
-    let (_, setup) = cx.update(|cx| held(&command, &accounts, cx))?;
-    let (mode, conflicts) = match &command.order {
-        Order::Stop => {
-            cx.update(|cx| ruffle_view::stop_saved_setup(setup, cx));
-            return Ok(());
-        }
-        Order::Start { mode, conflicts } => (*mode, *conflicts),
+async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<(), Refusal> {
+    let (mode, conflicts) = match command.order {
+        Order::Stop => return cx.update(|cx| stop(&command, accounts, cx)),
+        Order::Start { mode, conflicts } => (mode, conflicts),
     };
-    let script = setup.script.clone().ok_or(Refusal::NoScript)?;
-    let read = cx
-        .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
-        .await;
     let start = match mode {
         Mode::Continue => SetupStart::Continue,
         Mode::Fresh => SetupStart::Fresh,
     };
-    let replace = conflicts.map(|conflicts| conflicts == Conflicts::Replace);
-    let started = cx.update(|cx| {
-        let (accounts, setup) = held(&command, &accounts, cx)?;
-        ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx))?;
-        ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, Attention::Front, cx)
-            .map_err(|unstartable| match unstartable {
-                Unstartable::NoScript => Refusal::NoScript,
-                Unstartable::Conflicts(accounts) => {
-                    Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())
-                }
-                Unstartable::InputsUnreadable => Refusal::Inputs,
-            })
+    let reached = schedules::start_as_saved(
+        accounts,
+        &command.setup,
+        |cx| holds(&command.device, cx),
+        start,
+        conflicts.map(|conflicts| conflicts == Conflicts::Replace),
+        Attention::Front,
+        cx,
+    )
+    .await
+    .map_err(|unstarted| match unstarted {
+        Unstarted::Withdrawn => Refusal::Revoked,
+        Unstarted::Unreadable => Refusal::Unreadable,
+        Unstarted::Gone => Refusal::Gone,
+        Unstarted::NoScript => Refusal::NoScript,
+        Unstarted::Unready(unready) => unready.into(),
+        Unstarted::Conflicts(accounts) => {
+            Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())
+        }
+        Unstarted::InputsUnreadable => Refusal::Inputs,
     })?;
-    started.await.then_some(()).ok_or(Refusal::Window)
+    reached.await.then_some(()).ok_or(Refusal::Window)
 }
 
-fn held<'a>(
-    command: &Command,
-    accounts: &'a Result<Accounts, String>,
-    cx: &App,
-) -> Result<(&'a Accounts, &'a Setup), Refusal> {
-    if !super::devices(cx).is_some_and(|devices| devices.holds(&command.device, now())) {
+fn stop(command: &Command, accounts: &Path, cx: &mut App) -> Result<(), Refusal> {
+    if !holds(&command.device, cx) {
         return Err(Refusal::Revoked);
     }
-    let accounts = accounts.as_ref().map_err(|error| {
+    let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
         tracing::error!(%error, "couldn't read the saved setups");
         Refusal::Unreadable
     })?;
     let setup = accounts.setup(&command.setup).ok_or(Refusal::Gone)?;
-    Ok((accounts, setup))
+    ruffle_view::stop_saved_setup(setup, cx);
+    Ok(())
+}
+
+fn holds(device: &DeviceId, cx: &App) -> bool {
+    super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -248,6 +242,119 @@ export default function* () {}"#,
             "a ready script reaches the start, which has no game client to open"
         );
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn save_setups(folder: &Path, setups: &[(&str, &Path)]) {
+        let setups: Vec<_> = setups
+            .iter()
+            .map(|(name, script)| {
+                json!({ "name": name, "script": script, "members": [{ "username": "main" }] })
+            })
+            .collect();
+        std::fs::write(
+            folder.join("accounts.json"),
+            json!({
+                "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
+                "setups": setups,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn edited_at_each_moment_before_a_dashboard_start(
+        name: &str,
+        edit: impl Fn(&Path),
+        refusal: Refusal,
+    ) {
+        for moment in 0.. {
+            let cx = gpui::TestAppContext::single();
+            let folder = std::env::temp_dir().join(format!(
+                "mira-remote-setups-{name}-{moment}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            let hunt = folder.join("hunt.ts");
+            std::fs::write(&hunt, "export default function* () {}").unwrap();
+            save_setups(&folder, &[("Hunt", &hunt)]);
+            let (reply, mut replied) = oneshot::channel();
+            cx.update(|cx| {
+                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                crate::remote::fake(
+                    &folder,
+                    &[("Phone", "https://phone.test", 0)],
+                    None,
+                    None,
+                    cx,
+                );
+                let command = Command {
+                    device: crate::remote::devices(cx).unwrap().list(now())[0]
+                        .id
+                        .clone(),
+                    setup: "Hunt".into(),
+                    order: Order::Start {
+                        mode: Mode::Fresh,
+                        conflicts: Some(Conflicts::Replace),
+                    },
+                };
+                handle(command, reply, cx);
+            });
+            for _ in 0..moment {
+                assert!(cx.executor().tick());
+            }
+            let started = cx.read(|cx| cx.has_global::<ruffle_view::SetupRuns>());
+            if !started {
+                edit(&folder);
+                cx.run_until_parked();
+                assert_eq!(
+                    replied.try_recv().unwrap().as_ref(),
+                    Err(&refusal),
+                    "edited after {moment} ticks"
+                );
+            }
+            cx.quit();
+            std::fs::remove_dir_all(&folder).unwrap();
+            if started {
+                assert!(moment > 1);
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn a_setup_deleted_before_its_dashboard_start_never_starts() {
+        edited_at_each_moment_before_a_dashboard_start(
+            "deleted",
+            |folder| save_setups(folder, &[]),
+            Refusal::Gone,
+        );
+    }
+
+    #[test]
+    fn a_setup_renamed_before_its_dashboard_start_never_starts() {
+        edited_at_each_moment_before_a_dashboard_start(
+            "renamed",
+            |folder| save_setups(folder, &[("Boss", &folder.join("hunt.ts"))]),
+            Refusal::Gone,
+        );
+    }
+
+    #[test]
+    fn a_setup_given_another_script_before_its_dashboard_start_checks_the_new_one() {
+        edited_at_each_moment_before_a_dashboard_start(
+            "rescripted",
+            |folder| {
+                let legion = folder.join("legion.ts");
+                std::fs::write(
+                    &legion,
+                    r#"export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {}"#,
+                )
+                .unwrap();
+                save_setups(folder, &[("Hunt", &legion)]);
+            },
+            Refusal::Inputs,
+        );
     }
 
     #[gpui::test]

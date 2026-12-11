@@ -21,7 +21,7 @@ use objc2_foundation::{
 pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
 use self::schedule::{Due, Schedule};
 use crate::{
-    accounts::Accounts,
+    accounts::{Account, Accounts},
     data_file,
     ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
     script_inputs,
@@ -293,68 +293,97 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
     .detach();
 }
 
-enum Step {
+async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
+    let started = start_as_saved(
+        accounts,
+        &due.setup,
+        |cx| cx.global::<Scheduler>().store.awaits(due),
+        SetupStart::Fresh,
+        Some(true),
+        Attention::Background,
+        cx,
+    )
+    .await;
+    Some(match started {
+        Ok(reached) => {
+            if reached.await {
+                RunResult::Started
+            } else {
+                RunResult::Unavailable
+            }
+        }
+        Err(Unstarted::Withdrawn) => return None,
+        Err(Unstarted::Unreadable) => RunResult::AccountsUnreadable,
+        Err(Unstarted::Gone) => RunResult::NoSetup,
+        Err(Unstarted::NoScript) => RunResult::NoScript,
+        Err(Unstarted::Unready(Unready::Broken)) => RunResult::ScriptBroken,
+        Err(Unstarted::Unready(Unready::Inputs)) => RunResult::NeedsInputs,
+        Err(Unstarted::InputsUnreadable) => RunResult::InputsUnreadable,
+        Err(Unstarted::Conflicts(_)) => {
+            unreachable!("a start that replaces conflicts never refuses over them")
+        }
+    })
+}
+
+pub(crate) enum Unstarted {
     Withdrawn,
+    Unreadable,
+    Gone,
+    NoScript,
+    Unready(Unready),
+    Conflicts(Vec<Account>),
+    InputsUnreadable,
+}
+
+enum Step {
     Read(PathBuf),
     Started(Task<bool>),
 }
 
-async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
+pub(crate) async fn start_as_saved(
+    accounts: &Path,
+    setup: &str,
+    wanted: impl Fn(&App) -> bool,
+    start: SetupStart,
+    replace: Option<bool>,
+    attention: Attention,
+    cx: &mut AsyncApp,
+) -> Result<Task<bool>, Unstarted> {
     let mut read = None;
-    let reached = loop {
+    loop {
         let step = cx.update(|cx| {
-            if !cx.global::<Scheduler>().store.awaits(due) {
-                return Ok(Step::Withdrawn);
+            if !wanted(cx) {
+                return Err(Unstarted::Withdrawn);
             }
             let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
                 tracing::error!(%error, "couldn't read the saved setups");
-                RunResult::AccountsUnreadable
+                Unstarted::Unreadable
             })?;
-            let setup = accounts.setup(&due.setup).ok_or(RunResult::NoSetup)?;
-            let script = setup.script.clone().ok_or(RunResult::NoScript)?;
+            let setup = accounts.setup(setup).ok_or(Unstarted::Gone)?;
+            let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
             let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
                 return Ok(Step::Read(script));
             };
-            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx)).map_err(
-                |unready| match unready {
-                    Unready::Broken => RunResult::ScriptBroken,
-                    Unready::Inputs => RunResult::NeedsInputs,
-                },
-            )?;
-            ruffle_view::start_saved_setup(
-                setup,
-                accounts.list(),
-                SetupStart::Fresh,
-                Some(true),
-                Attention::Background,
-                cx,
-            )
-            .map(Step::Started)
-            .map_err(|unstartable| match unstartable {
-                Unstartable::NoScript => RunResult::NoScript,
-                Unstartable::InputsUnreadable => RunResult::InputsUnreadable,
-                Unstartable::Conflicts(_) => {
-                    unreachable!("a start that replaces conflicts never refuses over them")
-                }
-            })
-        });
+            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
+                .map_err(Unstarted::Unready)?;
+            ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, attention, cx)
+                .map(Step::Started)
+                .map_err(|unstartable| match unstartable {
+                    Unstartable::NoScript => Unstarted::NoScript,
+                    Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
+                    Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
+                })
+        })?;
         match step {
-            Ok(Step::Withdrawn) => return None,
-            Ok(Step::Read(script)) => {
+            Step::Read(script) => {
                 let inputs = cx
                     .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
                     .await;
                 read = Some((script, inputs));
             }
-            Ok(Step::Started(reached)) => break reached,
-            Err(result) => return Some(result),
+            Step::Started(reached) => return Ok(reached),
         }
-    };
-    Some(if reached.await {
-        RunResult::Started
-    } else {
-        RunResult::Unavailable
-    })
+    }
 }
 
 #[cfg(test)]
