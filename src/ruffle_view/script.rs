@@ -1383,6 +1383,7 @@ export default function* () {
         card: (String, String, Option<account_card::Action>),
         header: Option<(String, Option<String>)>,
         bar: String,
+        queue: Vec<Option<String>>,
         dashboard: serde_json::Value,
         roster: Option<String>,
     }
@@ -1398,11 +1399,13 @@ export default function* () {
         let header = scripts::status_of(tab, cx)
             .map(|status| (status.text.to_string(), status.stop.map(String::from)));
         let listed = tab.seat.viewer().get("main");
+        let row = |entry: &Entry| scripts::progress(&entry.state).map(String::from);
         Readers {
             sidebar: tab.glance(now, cx).sentence().to_string(),
             card: (card.state.to_string(), line, card.action),
             header,
             bar: game_bar::script_control(tab, cx).label(),
+            queue: tab.script.entries().iter().map(row).collect(),
             dashboard: crate::remote::sent(tab, cx),
             roster: listed.and_then(|listed| listed.status.script),
         }
@@ -1469,6 +1472,27 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn the_queue_page_shows_a_list_entry_as_stopping_once_stop_is_pressed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let forever = folder.join("forever.ts");
+        std::fs::write(&forever, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(forever, Values::new(), false, cx)
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
+        tab.update(cx, |tab, cx| {
+            assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
+            tab.stop_script(cx);
+            let readers = readers(tab, cx);
+            assert_eq!(readers.sidebar, "Stopping · forever.ts");
+            assert_eq!(readers.queue, [Some("Stopping".to_owned())]);
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
+    }
+
+    #[gpui::test]
     fn every_reader_shows_a_queued_script_held_for_a_reconnect_as_waiting_to_restart(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1483,13 +1507,7 @@ export default function* () {
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            let rows: Vec<_> = tab
-                .script
-                .entries()
-                .iter()
-                .map(|entry| scripts::progress(&entry.state).map(String::from))
-                .collect();
-            assert_eq!(rows, [Some("Waiting to restart".to_owned())]);
+            assert_eq!(readers.queue, [Some("Waiting to restart".to_owned())]);
             assert_eq!(
                 readers.header,
                 Some((

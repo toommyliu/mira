@@ -1242,30 +1242,30 @@ impl<R> Jobs<R> {
 
     pub(super) fn entries(&self) -> Vec<Entry> {
         let ended = self.queue.ended.iter().cloned();
-        let held = matches!(self.current, Some(Current::Held { .. }));
-        let running = self.listed().map(|(job, started)| match held {
-            true => job.row(State::Held),
-            false => job.row(State::Running { started }),
-        });
+        let shown = self.status.shown.as_ref();
+        let underway = self
+            .listed()
+            .zip(shown)
+            .map(|(job, shown)| job.row(State::Underway(shown.phase.clone())));
         let waiting = self.queue.waiting.iter().map(|job| job.row(State::Waiting));
-        ended.chain(running).chain(waiting).collect()
+        ended.chain(underway).chain(waiting).collect()
     }
 
     pub(super) fn ids(&self) -> impl Iterator<Item = EntryId> {
         let ended = self.queue.ended.iter().map(|entry| entry.id);
-        let running = self.listed().map(|(job, _)| job.id);
+        let running = self.listed().map(|job| job.id);
         let waiting = self.queue.waiting.iter().map(|job| job.id);
         ended.chain(running).chain(waiting)
     }
 
-    fn listed(&self) -> Option<(&Job, Instant)> {
+    fn listed(&self) -> Option<&Job> {
         match &self.current {
             Some(
-                Current::Starting { job, since, .. }
-                | Current::Running { job, since, .. }
-                | Current::Stopping { job, since, .. }
-                | Current::Held { job, since, .. },
-            ) if job.listed() => Some((job, *since)),
+                Current::Starting { job, .. }
+                | Current::Running { job, .. }
+                | Current::Stopping { job, .. }
+                | Current::Held { job, .. },
+            ) if job.listed() => Some(job),
             _ => None,
         }
     }
@@ -1472,8 +1472,8 @@ mod tests {
             let row = |entry: Entry| {
                 let state = match entry.state {
                     State::Waiting => "waiting",
-                    State::Running { .. } => "running",
-                    State::Held => "held",
+                    State::Underway(ScriptPhase::Held) => "held",
+                    State::Underway(_) => "running",
                     State::Ended { .. } => "ended",
                 };
                 format!("{} {state}", entry.script.display())

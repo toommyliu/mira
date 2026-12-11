@@ -2634,7 +2634,7 @@ impl ScriptsWindow {
                         _ => None,
                     }
                     .map(|meta| (meta, theme.muted_foreground)),
-                    queue::State::Running { .. } | queue::State::Held => {
+                    queue::State::Underway(_) => {
                         progress(&queued.state).map(|progress| (progress, theme.foreground))
                     }
                     queue::State::Ended { .. } => {
@@ -3331,8 +3331,19 @@ pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
 pub(super) fn progress(state: &queue::State) -> Option<SharedString> {
     match state {
         queue::State::Waiting => None,
-        queue::State::Running { .. } => Some("Running".into()),
-        queue::State::Held => Some("Waiting to restart".into()),
+        queue::State::Underway(phase) => match phase {
+            ScriptPhase::Starting | ScriptPhase::Running => Some("Running".into()),
+            ScriptPhase::Asking | ScriptPhase::NeedsInput => Some("Needs input".into()),
+            ScriptPhase::Stopping => Some("Stopping".into()),
+            ScriptPhase::Held => Some("Waiting to restart".into()),
+            ScriptPhase::Loaded
+            | ScriptPhase::Queued
+            | ScriptPhase::Finished
+            | ScriptPhase::Exited
+            | ScriptPhase::Stopped
+            | ScriptPhase::Failed(_)
+            | ScriptPhase::Killed(_) => None,
+        },
         queue::State::Ended { outcome, took } => {
             Some(format!("{} · {}", ended(outcome), duration(*took)).into())
         }
@@ -5652,13 +5663,12 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 include_str!("../../examples/hunt.ts"),
             ),
         ];
-        let now = Instant::now();
         let states = [
             queue::State::Ended {
                 outcome: Outcome::Completed,
                 took: Duration::from_secs(150),
             },
-            queue::State::Running { started: now },
+            queue::State::Underway(ScriptPhase::Running),
             queue::State::Waiting,
             queue::State::Waiting,
         ];
@@ -5686,7 +5696,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         ] {
             let mut entries = entries.clone();
             if held {
-                entries[1].state = queue::State::Held;
+                entries[1].state = queue::State::Underway(ScriptPhase::Held);
             }
             let size = gpui::size(px(width), px(height));
             for written in mira_ui::snapshot(name, size, |window, cx| {
