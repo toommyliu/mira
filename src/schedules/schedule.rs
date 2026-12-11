@@ -5,41 +5,60 @@ use chrono::{
     Weekday, WeekdaySet,
 };
 use chrono_tz::America::New_York;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::setups::SetupId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Schedule {
-    pub(super) enabled: bool,
     pub(super) trigger: Trigger,
-    pub(super) grace_minutes: u32,
     pub(super) through: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) last: Option<Outcome>,
+}
+
+fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<Outcome>, D::Error> {
+    Ok(Outcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
+    rename_all_fields = "camelCase"
 )]
 pub(crate) enum Trigger {
-    Daily { at: NaiveTime, days: Days },
-    Once { at: DateTime<Utc> },
-    Reset { after_minutes: u32 },
+    Daily {
+        at: NaiveTime,
+        days: Days,
+    },
+    Reset {
+        #[serde(default)]
+        days: Days,
+    },
 }
+
+// A Mac clock a little ahead of the game server would otherwise start the run before the reset.
+const RESET_MARGIN: TimeDelta = TimeDelta::minutes(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Weekday>", into = "Vec<Weekday>")]
 pub(crate) struct Days(WeekdaySet);
 
 #[derive(Debug, thiserror::Error)]
-#[error("a daily schedule needs at least one day")]
+#[error("a schedule needs at least one day")]
 pub(crate) struct NoDays;
+
+impl Default for Days {
+    fn default() -> Self {
+        Self(WeekdaySet::ALL)
+    }
+}
 
 impl Days {
     pub(crate) fn of(days: WeekdaySet) -> Option<Self> {
@@ -66,7 +85,7 @@ impl From<Days> for Vec<Weekday> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Outcome {
     pub(crate) at: DateTime<Utc>,
     pub(crate) result: RunResult,
@@ -76,7 +95,6 @@ pub(crate) struct Outcome {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum RunResult {
     Started,
-    Missed,
     NoSetup,
     AccountsUnreadable,
     NoScript,
@@ -89,15 +107,12 @@ pub(crate) enum RunResult {
 impl Trigger {
     fn near(self, around: DateTime<Utc>, local: &impl TimeZone) -> Vec<DateTime<Utc>> {
         match self {
-            Trigger::Daily { at, days } => daily(local, at, days.0, TimeDelta::zero(), around),
-            Trigger::Once { at } => vec![at],
-            Trigger::Reset { after_minutes } => daily(
-                &New_York,
-                NaiveTime::MIN,
-                WeekdaySet::ALL,
-                TimeDelta::minutes(after_minutes.into()),
-                around,
-            ),
+            Trigger::Daily { at, days } => daily(local, at, days.0, around),
+            Trigger::Reset { days } => daily(&New_York, NaiveTime::MIN, WeekdaySet::ALL, around)
+                .into_iter()
+                .map(|midnight| midnight + RESET_MARGIN)
+                .filter(|at| days.0.contains(at.with_timezone(local).weekday()))
+                .collect(),
         }
     }
 
@@ -120,18 +135,17 @@ fn daily(
     zone: &impl TimeZone,
     at: NaiveTime,
     days: WeekdaySet,
-    after: TimeDelta,
     around: DateTime<Utc>,
 ) -> Vec<DateTime<Utc>> {
-    let anchor = (around - after).with_timezone(zone).date_naive();
+    let anchor = around.with_timezone(zone).date_naive();
     (-8..=8)
         .map(|offset| anchor + TimeDelta::days(offset))
         .filter(|day| days.contains(day.weekday()))
-        .map(|day| instant(zone, day.and_time(at)) + after)
+        .map(|day| instant(zone, day.and_time(at)))
         .collect()
 }
 
-pub(super) fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
+fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
     if let Some(at) = zone.from_local_datetime(&wall).earliest() {
         return at.to_utc();
     }
@@ -172,10 +186,7 @@ pub(super) fn step(
         changed: false,
         wake: None,
     };
-    for (setup, schedule) in schedules
-        .iter_mut()
-        .filter(|(_, schedule)| schedule.enabled)
-    {
+    for (setup, schedule) in schedules.iter_mut() {
         let trigger = schedule.trigger;
         if let Some(at) = trigger
             .latest(now, local)
@@ -183,14 +194,7 @@ pub(super) fn step(
         {
             schedule.through = at;
             step.changed = true;
-            if now - at <= TimeDelta::minutes(schedule.grace_minutes.max(1).into()) {
-                step.due.push(Due { setup: *setup, at });
-            } else {
-                schedule.last = Some(Outcome {
-                    at,
-                    result: RunResult::Missed,
-                });
-            }
+            step.due.push(Due { setup: *setup, at });
         }
         step.wake = step
             .wake
@@ -247,20 +251,15 @@ mod tests {
         }
     }
 
-    fn schedule(trigger: Trigger, grace_minutes: u32, through: DateTime<Utc>) -> Schedule {
+    fn schedule(trigger: Trigger, through: DateTime<Utc>) -> Schedule {
         Schedule {
-            enabled: true,
             trigger,
-            grace_minutes,
             through,
             last: None,
         }
     }
 
     const DAILY: SetupId = SetupId::numbered(1);
-    const ONCE: SetupId = SetupId::numbered(2);
-    const INSIDE: SetupId = SetupId::numbered(3);
-    const OUTSIDE: SetupId = SetupId::numbered(4);
 
     fn fired(step: &Step) -> Vec<(SetupId, DateTime<Utc>)> {
         step.due.iter().map(|due| (due.setup, due.at)).collect()
@@ -295,55 +294,70 @@ mod tests {
     }
 
     #[test]
-    fn the_reset_follows_new_york_midnight_whatever_the_viewers_zone_does() {
-        let trigger = Trigger::Reset { after_minutes: 30 };
+    fn the_reset_runs_two_minutes_after_new_york_midnight_whatever_the_viewers_zone_does() {
+        let trigger = Trigger::Reset {
+            days: Days::default(),
+        };
         assert_eq!(
             upcoming(trigger, &London, "2026-03-07 00:00", 3),
             [
-                "Sat 2026-03-07 05:30 +00:00",
-                "Sun 2026-03-08 05:30 +00:00",
-                "Mon 2026-03-09 04:30 +00:00",
+                "Sat 2026-03-07 05:02 +00:00",
+                "Sun 2026-03-08 05:02 +00:00",
+                "Mon 2026-03-09 04:02 +00:00",
             ]
         );
         assert_eq!(
             upcoming(trigger, &London, "2026-03-28 00:00", 2),
-            ["Sat 2026-03-28 04:30 +00:00", "Sun 2026-03-29 05:30 +01:00"]
+            ["Sat 2026-03-28 04:02 +00:00", "Sun 2026-03-29 05:02 +01:00"]
         );
         assert_eq!(
             upcoming(trigger, &London, "2026-10-24 00:00", 2),
-            ["Sat 2026-10-24 05:30 +01:00", "Sun 2026-10-25 04:30 +00:00"]
+            ["Sat 2026-10-24 05:02 +01:00", "Sun 2026-10-25 04:02 +00:00"]
         );
         assert_eq!(
             upcoming(trigger, &London, "2026-11-01 00:00", 2),
-            ["Sun 2026-11-01 04:30 +00:00", "Mon 2026-11-02 05:30 +00:00"]
+            ["Sun 2026-11-01 04:02 +00:00", "Mon 2026-11-02 05:02 +00:00"]
         );
     }
 
     #[test]
-    fn once_runs_at_one_instant_whatever_zone_the_mac_moves_to() {
-        let due = at(&London, "2026-12-10 03:00");
-        let once = Trigger::Once { at: due };
+    fn a_reset_day_is_the_weekday_on_the_macs_clock_when_the_run_starts() {
+        let thursday = Trigger::Reset { days: days(&[Thu]) };
+        let runs = iter::successors(
+            thursday.after(at(&Los_Angeles, "2026-12-07 12:00"), &Los_Angeles),
+            |previous| thursday.after(*previous, &Los_Angeles),
+        )
+        .take(2)
+        .collect::<Vec<_>>();
+        let shown_in = |zone| runs.iter().map(|run| shown(zone, *run)).collect::<Vec<_>>();
         assert_eq!(
-            upcoming(once, &London, "2026-12-01 00:00", 2),
-            ["Thu 2026-12-10 03:00 +00:00"]
+            shown_in(&Los_Angeles),
+            ["Thu 2026-12-10 21:02 -08:00", "Thu 2026-12-17 21:02 -08:00"]
         );
-        let mut schedules = BTreeMap::from([(ONCE, schedule(once, 15, due - TimeDelta::days(1)))]);
-        assert_eq!(fired(&step(&mut schedules, due, &London)), [(ONCE, due)]);
-        let three_in_new_york = at(&New_York, "2026-12-10 03:00");
-        let moved = step(&mut schedules, three_in_new_york, &New_York);
-        assert!(moved.due.is_empty());
-        assert_eq!(moved.wake, None);
+        assert_eq!(
+            shown_in(&New_York),
+            ["Fri 2026-12-11 00:02 -05:00", "Fri 2026-12-18 00:02 -05:00"]
+        );
     }
 
     #[test]
-    fn a_daily_schedule_needs_a_day() {
+    fn a_schedule_needs_a_day_and_a_reset_without_days_runs_every_day() {
         let parsed =
             serde_json::from_str::<Trigger>(r#"{"kind":"daily","at":"03:00:00","days":[]}"#);
+        assert!(parsed.is_err());
+        let parsed = serde_json::from_str::<Trigger>(r#"{"kind":"reset","days":[]}"#);
         assert!(parsed.is_err());
         let parsed = serde_json::from_str::<Trigger>(
             r#"{"kind":"daily","at":"03:00:00","days":["Mon","Fri"]}"#,
         );
         assert_eq!(parsed.unwrap(), daily_at("03:00", &[Mon, Fri]));
+        let parsed = serde_json::from_str::<Trigger>(r#"{"kind":"reset"}"#);
+        assert_eq!(
+            parsed.unwrap(),
+            Trigger::Reset {
+                days: days(&[Mon, Tue, Wed, Thu, Fri, Sat, Sun])
+            }
+        );
     }
 
     #[test]
@@ -351,7 +365,7 @@ mod tests {
         let now = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
             DAILY,
-            schedule(daily_at("03:00", &[Thu]), 15, now - TimeDelta::days(1)),
+            schedule(daily_at("03:00", &[Thu]), now - TimeDelta::days(1)),
         )]);
         let first = step(&mut schedules, now, &London);
         assert_eq!(fired(&first), [(DAILY, now)]);
@@ -367,7 +381,7 @@ mod tests {
     fn a_schedule_created_after_todays_time_first_fires_tomorrow() {
         let created = at(&London, "2026-12-10 09:00");
         let mut schedules =
-            BTreeMap::from([(DAILY, schedule(daily_at("03:00", &[Thu, Fri]), 15, created))]);
+            BTreeMap::from([(DAILY, schedule(daily_at("03:00", &[Thu, Fri]), created))]);
         let today = step(&mut schedules, created, &London);
         assert!(today.due.is_empty());
         let tomorrow = at(&London, "2026-12-11 03:00");
@@ -379,50 +393,28 @@ mod tests {
     }
 
     #[test]
-    fn a_grace_of_zero_still_fires_an_occurrence_reached_a_moment_late() {
+    fn an_occurrence_reached_hours_late_still_fires() {
         let due = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
             DAILY,
-            schedule(daily_at("03:00", &[Thu]), 0, due - TimeDelta::days(1)),
+            schedule(daily_at("03:00", &[Thu]), due - TimeDelta::days(1)),
         )]);
-        let woken = due + TimeDelta::milliseconds(13);
+        let woken = due + TimeDelta::hours(9);
         assert_eq!(fired(&step(&mut schedules, woken, &London)), [(DAILY, due)]);
+        assert!(step(&mut schedules, woken, &London).due.is_empty());
     }
 
     #[test]
-    fn a_late_occurrence_fires_inside_the_grace_period_and_is_missed_past_it() {
-        let due = at(&London, "2026-12-10 03:00");
-        let through = due - TimeDelta::days(1);
-        let mut schedules = BTreeMap::from([
-            (INSIDE, schedule(daily_at("03:00", &[Thu]), 15, through)),
-            (OUTSIDE, schedule(daily_at("03:00", &[Thu]), 10, through)),
-        ]);
-        let late = due + TimeDelta::minutes(15);
-        let step_now = step(&mut schedules, late, &London);
-        assert_eq!(fired(&step_now), [(INSIDE, due)]);
-        assert_eq!(schedules[&INSIDE].last, None);
-        assert_eq!(
-            schedules[&OUTSIDE].last,
-            Some(Outcome {
-                at: due,
-                result: RunResult::Missed,
-            })
-        );
-        assert!(step(&mut schedules, late, &London).due.is_empty());
-    }
-
-    #[test]
-    fn three_missed_days_fire_once_for_the_latest() {
+    fn days_of_missed_occurrences_fire_once_for_the_latest() {
         let latest = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
             DAILY,
             schedule(
                 daily_at("03:00", &[Mon, Tue, Wed, Thu, Fri, Sat, Sun]),
-                15,
-                latest - TimeDelta::days(3) - TimeDelta::hours(1),
+                latest - TimeDelta::days(30),
             ),
         )]);
-        let now = latest + TimeDelta::minutes(5);
+        let now = latest + TimeDelta::hours(5);
         assert_eq!(
             fired(&step(&mut schedules, now, &London)),
             [(DAILY, latest)]
@@ -436,11 +428,7 @@ mod tests {
         let due = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
             DAILY,
-            schedule(
-                daily_at("03:00", &[Wed, Thu]),
-                15,
-                due - TimeDelta::hours(1),
-            ),
+            schedule(daily_at("03:00", &[Wed, Thu]), due - TimeDelta::hours(1)),
         )]);
         assert_eq!(fired(&step(&mut schedules, due, &London)), [(DAILY, due)]);
         for now in [
@@ -453,37 +441,5 @@ mod tests {
             assert!(again.due.is_empty());
             assert_eq!(again.wake, Some(at(&London, "2026-12-16 03:00")));
         }
-    }
-
-    #[test]
-    fn a_disabled_schedule_never_fires_and_arms_no_wake_up() {
-        let now = at(&London, "2026-12-10 03:00");
-        let mut disabled = schedule(daily_at("03:00", &[Thu]), 15, now - TimeDelta::days(1));
-        disabled.enabled = false;
-        let mut schedules = BTreeMap::from([(DAILY, disabled.clone())]);
-        let step_now = step(&mut schedules, now, &London);
-        assert_eq!(
-            step_now,
-            Step {
-                due: Vec::new(),
-                changed: false,
-                wake: None,
-            }
-        );
-        assert_eq!(schedules[&DAILY], disabled);
-    }
-
-    #[test]
-    fn a_settled_once_arms_no_wake_up() {
-        let due = at(&London, "2026-12-10 03:00");
-        let mut schedules = BTreeMap::from([(
-            ONCE,
-            schedule(Trigger::Once { at: due }, 15, due - TimeDelta::days(1)),
-        )]);
-        let before = step(&mut schedules, due - TimeDelta::hours(1), &London);
-        assert_eq!(before.wake, Some(due));
-        let firing = step(&mut schedules, due, &London);
-        assert_eq!(fired(&firing), [(ONCE, due)]);
-        assert_eq!(firing.wake, None);
     }
 }
