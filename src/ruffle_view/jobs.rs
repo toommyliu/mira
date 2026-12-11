@@ -2196,6 +2196,7 @@ mod tests {
         live: Vec<PathBuf>,
         ran: Option<PathBuf>,
         unlaunched: bool,
+        ending: Option<Outcome>,
         launched: HashSet<EntryId>,
         bound: HashMap<EntryId, AccountId>,
         checks: Vec<EntryId>,
@@ -2235,6 +2236,7 @@ mod tests {
                 live: Vec::new(),
                 ran: None,
                 unlaunched: false,
+                ending: None,
                 launched: HashSet::new(),
                 bound: HashMap::new(),
                 checks: Vec::new(),
@@ -2274,6 +2276,12 @@ mod tests {
 
         fn who(&self) -> Option<&AccountId> {
             self.expected.as_ref().filter(|_| self.tab.online)
+        }
+
+        fn end_with(&mut self, outcome: Outcome, event: Event<u32>) {
+            self.ending = Some(outcome);
+            self.send(event);
+            self.ending = None;
         }
 
         fn send(&mut self, event: Event<u32>) {
@@ -2327,6 +2335,17 @@ mod tests {
                     Effect::Log(script, Logged::RetreatFailed(error)) => {
                         self.blocked.push((script, error));
                     }
+                    Effect::Log(script, Logged::Ended { outcome, .. }) => {
+                        let expected = self.ending.as_ref().unwrap_or(&Outcome::Stopped);
+                        if outcome != *expected {
+                            let script = script.display();
+                            let fault = format!(
+                                "the log says {script} ended {outcome:?} on an event that ends it \
+                                 {expected:?}"
+                            );
+                            self.fail(fault);
+                        }
+                    }
                     Effect::Retreat(id) => {
                         self.retreats.push(id);
                         let script = if begins { &self.started } else { &self.ran };
@@ -2360,9 +2379,16 @@ mod tests {
                         script,
                         outcome,
                     } => {
+                        let expected = self.ending.take().unwrap_or(Outcome::Stopped);
+                        if outcome != expected {
+                            let script = script.display();
+                            self.fail(format!(
+                                "{script} ended {outcome:?} on an event that ends it {expected:?}"
+                            ));
+                        }
                         self.accepted.insert(id);
                         *self.ended.entry(id).or_default() += 1;
-                        self.showed = Some((script, Some((outcome, self.tab.now))));
+                        self.showed = Some((script, Some((expected, self.tab.now))));
                         if let Some((by, start)) = self.replacing.take() {
                             self.open(by, start);
                         }
@@ -2425,7 +2451,9 @@ mod tests {
             }
             if self.dice.chance(if self.ran.is_some() { 4 } else { 1 }, 12) {
                 self.unlaunched = true;
-                return self.send(Event::Launched(Err("no thread".into())));
+                let (message, stack) = ("no thread".to_owned(), None);
+                let failed = Event::Launched(Err(message.clone()));
+                return self.end_with(Outcome::Failed { message, stack }, failed);
             }
             self.runs += 1;
             self.live.push(script);
@@ -2711,7 +2739,7 @@ mod tests {
                 self.replacing = Some((by.clone(), *start));
             }
             self.ran = (!left).then_some(script);
-            self.send(Event::RunEnded(outcome.clone()));
+            self.end_with(outcome.clone(), Event::RunEnded(outcome.clone()));
             let rests = !self.jobs.seen(false).busy && self.tab.safe && self.tab.online;
             let walks = self.walks.iter().any(|walk| walk.follows_a_run);
             let expected = rests && !left;
