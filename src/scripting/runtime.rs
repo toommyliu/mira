@@ -242,8 +242,9 @@ fn run(
 ) -> Outcome {
     let settled: Settled = Rc::default();
     let started = Instant::now();
+    let log = Rc::new(log);
     let setup = context.with(|ctx| {
-        setup(&ctx, entry, inputs, started, Rc::new(log), link, clock)
+        setup(&ctx, entry, inputs, started, log.clone(), link, clock)
             .map_err(|error| describe(error, modules))
     });
     let (hooks, start, import) = match setup {
@@ -264,7 +265,7 @@ fn run(
                     .map_or_else(|error| error, |value| ctx.throw(value));
                 describe(CaughtError::from_error(&ctx, error), modules)
             });
-            return finalize(outcome, stopping.is_some());
+            return finalize(outcome, stopping.is_some(), &**log);
         }
         if let Some(outcome) = clock_outcome(clock) {
             return outcome;
@@ -314,7 +315,7 @@ fn run(
             }
         }
         if let Some(outcome) = settled.borrow_mut().take() {
-            return finalize(outcome, stopping.is_some());
+            return finalize(outcome, stopping.is_some(), &**log);
         }
         let next_timer = context.with(|ctx| {
             hooks
@@ -364,7 +365,8 @@ fn run(
         let fired = delivered
             .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
         if let Err(outcome) = fired {
-            return clock_outcome(clock).unwrap_or(finalize(outcome, stopping.is_some()));
+            return clock_outcome(clock)
+                .unwrap_or_else(|| finalize(outcome, stopping.is_some(), &**log));
         }
     }
 }
@@ -594,11 +596,18 @@ fn clock_outcome(clock: &Clock) -> Option<Outcome> {
     })
 }
 
-fn finalize(outcome: Outcome, stopping: bool) -> Outcome {
+pub(super) fn finalize(outcome: Outcome, stopping: bool, log: &dyn Fn(Level, &str)) -> Outcome {
     match outcome {
         Outcome::Exited { .. } => outcome,
-        _ if stopping => Outcome::Stopped,
-        _ => outcome,
+        _ if !stopping => outcome,
+        Outcome::Failed { message, stack } => {
+            match stack {
+                Some(stack) => log(Level::Error, &format!("{message}\n{stack}")),
+                None => log(Level::Error, &message),
+            }
+            Outcome::Stopped
+        }
+        _ => Outcome::Stopped,
     }
 }
 

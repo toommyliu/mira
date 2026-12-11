@@ -25,7 +25,7 @@ use super::{
     feeds::{Feed, FeedId, Feeds},
     inputs::{self, Supplied, Values},
     limits::Clock,
-    runtime::{Command, Launch, Level, Link, Log, Outcome},
+    runtime::{Command, Launch, Level, Link, Log, Outcome, finalize},
 };
 use crate::bridge::{
     self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
@@ -388,10 +388,12 @@ impl Session {
                 Ok(Command::Skua(Event::Frame(frame))) => {
                     if let Some(outcome) = self.handle(frame) {
                         self.worker.leave(run);
-                        return outcome;
+                        return finalize(outcome, stopping.is_some(), &*self.log);
                     }
                 }
-                Ok(Command::Skua(Event::Lost(message))) => return failed(message),
+                Ok(Command::Skua(Event::Lost(message))) => {
+                    return finalize(failed(message), stopping.is_some(), &*self.log);
+                }
                 Err(_) => break,
             }
         }
