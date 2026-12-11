@@ -854,7 +854,7 @@ async fn fight(
     let cell = bridge::player::get_cell(loader)?;
     let mut first_attack = true;
     loop {
-        if calm.broken() || !auth::in_game(loader)? || bridge::player::get_cell(loader)? != cell {
+        if calm.broken() || !bridge::player::is_in_game_at(loader, cell.as_deref())? {
             return Ok(false);
         }
         if let Some(wanted) = wanted(loader, counter_attacks, id, priority)? {
@@ -1043,6 +1043,9 @@ mod tests {
                 }
                 "player.getMap" => Value::String(fight.map.into()),
                 "player.getCell" => Value::String(fight.cell.into()),
+                "player.isInGameAt" => {
+                    Value::Bool(fight.in_game() && args == [Value::String(fight.cell.into())])
+                }
                 "player.getPad" => Value::String("Spawn".into()),
                 "player.getHp" => number(100.0),
                 "player.getState" => number(if fight.target.is_some() { 2.0 } else { 1.0 }),
@@ -1759,6 +1762,9 @@ mod tests {
                     "player.getReadiness" => readiness(true, true, true),
                     "player.hasAvatar" => Value::Bool(true),
                     "player.getCell" => Value::String(state.borrow().clone()),
+                    "player.isInGameAt" => {
+                        Value::Bool(args == [Value::String(state.borrow().clone())])
+                    }
                     "world.getCells" => Value::List(
                         ["Enter", "r2", "r3", "r4"]
                             .map(|cell| Value::String(cell.into()))
@@ -1923,6 +1929,9 @@ mod tests {
                     "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(!logged_out),
                     "player.getReadiness" => readiness(!logged_out, true, true),
                     "player.getCell" => Value::String(at.0.clone()),
+                    "player.isInGameAt" => {
+                        Value::Bool(!logged_out && args == [Value::String(at.0.clone())])
+                    }
                     "player.getPad" => Value::String("Left".into()),
                     "player.getHp" => number(if died { 0.0 } else { 100.0 }),
                     "player.getState" => number(match at.1 {
@@ -2760,7 +2769,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_kill_tick_makes_six_game_calls() {
+    async fn a_kill_tick_makes_five_game_calls() {
         let (loader, _, events) = fighting(Fight {
             cell: "r2",
             monsters: sturdy_frogzard(),
@@ -2781,7 +2790,7 @@ mod tests {
         let before = loader.total_calls();
         assert!(timeout(TICK, &mut kill).await.is_err());
         let tick = &loader.calls()[before..];
-        assert_eq!(tick.len(), 6, "{tick:?}");
+        assert_eq!(tick.len(), 5, "{tick:?}");
     }
 
     #[tokio::test(start_paused = true)]

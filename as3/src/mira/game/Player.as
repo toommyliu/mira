@@ -220,6 +220,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function isInGameAt(cell:String = null):Boolean {
+      return Auth.isLoggedIn() && World.isLoaded() && Main.Game.world.strFrame == cell;
+    }
+
+    [BridgeExport]
     public static function goToPlayer(name:String):void {
       if (!name) {
         return;

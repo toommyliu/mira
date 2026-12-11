@@ -105,6 +105,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.hasActiveBoost",
     "player.hasAvatar",
     "player.isAfk",
+    "player.isInGameAt",
     "player.isMember",
     "player.joinMap",
     "player.jump",
@@ -1043,6 +1044,15 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.isAfk", call_args)?;
         Ok(decode("player.isAfk", reply)?)
+    }
+
+    pub(crate) fn is_in_game_at(
+        loader: &impl Loader,
+        cell: Option<&str>,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![cell.map_or(Value::Null, |value| Value::String(value.to_owned()))];
+        let reply = loader.call("player.isInGameAt", call_args)?;
+        Ok(decode("player.isInGameAt", reply)?)
     }
 
     pub(crate) fn is_member(loader: &impl Loader) -> Result<bool, CallError> {

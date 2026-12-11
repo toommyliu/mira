@@ -126,6 +126,7 @@ package mira.generated
       external.externalize("player.hasActiveBoost", Player.hasActiveBoost);
       external.externalize("player.hasAvatar", Player.hasAvatar);
       external.externalize("player.isAfk", Player.isAfk);
+      external.externalize("player.isInGameAt", Player.isInGameAt);
       external.externalize("player.isMember", Player.isMember);
       external.externalize("player.joinMap", Player.joinMap);
       external.externalize("player.jump", Player.jump);
