@@ -12,9 +12,12 @@ impl SetupId {
     const FIRST: Self = Self(1);
     // A reader that holds numbers as doubles keeps whole numbers exact only up to here.
     const LAST: Self = Self((1 << 53) - 1);
+    const NONE_LEFT: u64 = Self::LAST.0 + 1;
 
-    fn next(self) -> Self {
-        Self(self.0 + 1)
+    fn counted(counter: u64) -> Option<Self> {
+        (Self::FIRST.0..=Self::LAST.0)
+            .contains(&counter)
+            .then_some(Self(counter))
     }
 
     #[cfg(test)]
@@ -39,7 +42,7 @@ pub(crate) struct Setup {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Saved {
     #[serde(default)]
-    id: Option<SetupId>,
+    id: Option<u64>,
     name: String,
     #[serde(default)]
     script: Option<PathBuf>,
@@ -51,50 +54,69 @@ pub(crate) struct Saved {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Setups {
     list: Vec<Setup>,
-    next: SetupId,
+    next: Option<SetupId>,
 }
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("no setup ids are left")]
+pub(crate) struct Full;
 
 impl Default for Setups {
     fn default() -> Self {
         Self {
             list: Vec::new(),
-            next: SetupId::FIRST,
+            next: Some(SetupId::FIRST),
         }
     }
 }
 
 impl Setups {
-    pub(crate) fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> (Self, bool) {
-        let ids = SetupId::FIRST..=SetupId::LAST;
-        let counters = SetupId::FIRST..=SetupId::LAST.next();
-        let mut seen = HashSet::new();
+    pub(crate) fn identified(saved: Vec<Saved>, counter: Option<u64>) -> (Self, bool) {
+        let mut held = HashSet::new();
         let ids: Vec<Option<SetupId>> = saved
             .iter()
-            .map(|setup| setup.id.filter(|id| ids.contains(id) && seen.insert(*id)))
+            .map(|setup| {
+                let id = setup.id.and_then(SetupId::counted)?;
+                held.insert(id).then_some(id)
+            })
             .collect();
         let unsaved = ids.contains(&None);
-        let mut next = ids
+        let counter = ids
             .iter()
             .flatten()
-            .map(|id| id.next())
-            .chain(next.filter(|next| counters.contains(next)))
+            .map(|id| id.0 + 1)
+            .chain(counter)
             .max()
-            .unwrap_or(SetupId::FIRST);
-        let list = saved
-            .into_iter()
-            .zip(ids)
-            .map(|(saved, id)| Setup {
-                id: id.unwrap_or_else(|| {
-                    let id = next;
-                    next = next.next();
-                    id
-                }),
+            .unwrap_or(SetupId::FIRST.0)
+            .clamp(SetupId::FIRST.0, SetupId::NONE_LEFT);
+        let mut next = SetupId::counted(counter);
+        let mut spare = SetupId::FIRST;
+        let mut list = Vec::with_capacity(saved.len());
+        for (saved, id) in saved.into_iter().zip(ids) {
+            let id = id.unwrap_or_else(|| {
+                let id = match next {
+                    Some(id) => {
+                        next = SetupId::counted(id.0 + 1);
+                        id
+                    }
+                    None => {
+                        while held.contains(&spare) {
+                            spare = SetupId(spare.0 + 1);
+                        }
+                        spare
+                    }
+                };
+                held.insert(id);
+                id
+            });
+            list.push(Setup {
+                id,
                 name: saved.name,
                 script: saved.script,
                 members: saved.members,
                 launch: saved.launch,
-            })
-            .collect();
+            });
+        }
         (Self { list, next }, unsaved)
     }
 
@@ -102,8 +124,8 @@ impl Setups {
         &self.list
     }
 
-    pub(crate) fn next_id(&self) -> SetupId {
-        self.next
+    pub(crate) fn counter(&self) -> u64 {
+        self.next.map_or(SetupId::NONE_LEFT, |id| id.0)
     }
 
     pub(crate) fn get(&self, id: SetupId) -> Option<&Setup> {
@@ -111,17 +133,21 @@ impl Setups {
     }
 
     pub(crate) fn keep_ahead_of(&mut self, other: &Self) {
-        self.next = self.next.max(other.next);
+        self.next = SetupId::counted(self.counter().max(other.counter()));
     }
 
-    fn take_id(&mut self) -> SetupId {
-        let id = self.next;
-        self.next = id.next();
-        id
+    fn take_id(&mut self) -> Result<SetupId, Full> {
+        let id = self.next.ok_or(Full)?;
+        self.next = SetupId::counted(id.0 + 1);
+        Ok(id)
     }
 
-    pub(crate) fn create(&mut self, script: Option<PathBuf>, members: Vec<Member>) -> SetupId {
-        let id = self.take_id();
+    pub(crate) fn create(
+        &mut self,
+        script: Option<PathBuf>,
+        members: Vec<Member>,
+    ) -> Result<SetupId, Full> {
+        let id = self.take_id()?;
         self.list.push(Setup {
             id,
             name: unused_name(&self.list, NEW),
@@ -129,18 +155,20 @@ impl Setups {
             members,
             launch: Launch::default(),
         });
-        id
+        Ok(id)
     }
 
-    pub(crate) fn duplicate(&mut self, id: SetupId) -> Option<SetupId> {
-        let original = self.get(id)?.clone();
-        let id = self.take_id();
+    pub(crate) fn duplicate(&mut self, id: SetupId) -> Result<Option<SetupId>, Full> {
+        let Some(original) = self.get(id).cloned() else {
+            return Ok(None);
+        };
+        let id = self.take_id()?;
         self.list.push(Setup {
             id,
             name: unused_name(&self.list, &format!("{} copy", original.name)),
             ..original
         });
-        Some(id)
+        Ok(Some(id))
     }
 
     pub(crate) fn rename(&mut self, id: SetupId, name: &str) -> Result<(), Invalid> {
@@ -314,7 +342,7 @@ mod tests {
                 setup(1, "Dailies", vec![member("main")]),
                 setup(2, "Bosses", Vec::new()),
             ],
-            next: SetupId(3),
+            next: Some(SetupId(3)),
         };
         let before = setups.clone();
         assert_eq!(setups.rename(dailies, "  "), Err(Invalid::NoName));
@@ -337,7 +365,7 @@ mod tests {
         serde_json::from_value(setups).unwrap()
     }
 
-    fn identified(saved: Vec<Saved>, next: Option<SetupId>) -> Setups {
+    fn identified(saved: Vec<Saved>, next: Option<u64>) -> Setups {
         Setups::identified(saved, next).0
     }
 
@@ -353,7 +381,7 @@ mod tests {
         ]);
         let first = identified(saved(file.clone()), None);
         assert_eq!(ids(&first), [1, 2]);
-        assert_eq!(first.next, SetupId(3));
+        assert_eq!(first.counter(), 3);
         assert_eq!(identified(saved(file.clone()), None), first);
         assert!(Setups::identified(saved(file), None).1);
     }
@@ -368,11 +396,11 @@ mod tests {
         ]);
         let setups = identified(saved(file.clone()), None);
         assert_eq!(ids(&setups), [7, 8, 9, 3]);
-        assert_eq!(setups.next, SetupId(10));
+        assert_eq!(setups.counter(), 10);
 
-        let setups = identified(saved(file), Some(SetupId(20)));
+        let setups = identified(saved(file), Some(20));
         assert_eq!(ids(&setups), [7, 20, 21, 3]);
-        assert_eq!(setups.next, SetupId(22));
+        assert_eq!(setups.counter(), 22);
 
         let file = serde_json::json!([{ "id": 7, "name": "Dailies", "members": [] }]);
         assert!(!Setups::identified(saved(file), None).1);
@@ -381,25 +409,48 @@ mod tests {
     #[test]
     fn an_id_or_counter_past_the_last_id_is_replaced_and_no_setup_is_lost() {
         let top = u64::MAX;
+        let last = SetupId::LAST.0;
         let file = serde_json::json!([
             { "id": top, "name": "Dailies", "members": [] },
             { "id": 0, "name": "Bosses", "members": [] },
-            { "id": top, "name": "Farm", "members": [] },
+            { "id": last + 1, "name": "Farm", "members": [] },
             { "id": 5, "name": "Hunt", "members": [] },
         ]);
-        for counter in [None, Some(0), Some(4), Some(top)] {
-            let setups = identified(saved(file.clone()), counter.map(SetupId));
+        for counter in [None, Some(0), Some(4)] {
+            let setups = identified(saved(file.clone()), counter);
             assert_eq!(ids(&setups), [6, 7, 8, 5], "{counter:?}");
-            assert_eq!(setups.next, SetupId(9), "{counter:?}");
+            assert_eq!(setups.counter(), 9, "{counter:?}");
         }
-        let empty = identified(Vec::new(), Some(SetupId(0)));
-        assert_eq!(empty.next, SetupId::FIRST);
+        for counter in [last + 1, last + 2, top] {
+            let setups = identified(saved(file.clone()), Some(counter));
+            assert_eq!(ids(&setups), [1, 2, 3, 5], "{counter}");
+            assert_eq!(setups.counter(), last + 1, "{counter}");
+        }
+        assert_eq!(identified(Vec::new(), Some(0)).counter(), 1);
+    }
 
+    #[test]
+    fn the_last_id_is_the_last_one_handed_out() {
         let last = SetupId::LAST.0;
-        let file = serde_json::json!([{ "id": last, "name": "Dailies", "members": [] }]);
-        let mut setups = identified(saved(file), Some(SetupId(last + 1)));
-        assert_eq!(ids(&setups), [last]);
-        assert_eq!(setups.create(None, Vec::new()), SetupId(last + 1));
+        let file = serde_json::json!([
+            { "name": "Dailies", "members": [] },
+            { "name": "Bosses", "members": [] },
+            { "id": 1, "name": "Farm", "members": [] },
+        ]);
+        let mut setups = identified(saved(file.clone()), Some(last));
+        assert_eq!(ids(&setups), [last, 2, 1]);
+        assert_eq!(setups.counter(), last + 1);
+        let before = setups.clone();
+        assert_eq!(setups.create(None, Vec::new()), Err(Full));
+        assert_eq!(setups.duplicate(SetupId(1)), Err(Full));
+        assert_eq!(setups.duplicate(SetupId(9)), Ok(None));
+        assert_eq!(setups, before);
+
+        let mut behind = identified(saved(file), Some(3));
+        behind.keep_ahead_of(&setups);
+        assert_eq!(behind.counter(), last + 1);
+        setups.keep_ahead_of(&identified(Vec::new(), None));
+        assert_eq!(setups.counter(), last + 1);
     }
 
     #[test]

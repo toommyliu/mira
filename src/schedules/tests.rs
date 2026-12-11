@@ -612,3 +612,38 @@ fn saving_a_schedule_first_saves_the_ids_of_a_file_that_has_none(cx: &mut gpui::
     assert_eq!(cx.read(|cx| super::planned(id(1), cx)), None);
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+fn a_schedule_is_keyed_by_an_id_a_file_with_no_ids_left_still_holds(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-no-ids-left");
+    let accounts = folder.join("accounts.json");
+    fs::write(
+        &accounts,
+        serde_json::json!({
+            "accounts": [],
+            "setups": [
+                { "id": 3, "name": "Bosses", "members": [] },
+                { "name": "Farm", "members": [] },
+            ],
+            "nextSetupId": 1_u64 << 53,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let farm = crate::accounts::Accounts::open(accounts.clone())
+        .unwrap()
+        .setup_named("Farm")
+        .unwrap()
+        .id();
+    open_scheduler(&folder, "2026-12-10T05:00:00Z".parse().unwrap(), cx);
+    cx.update(|cx| super::save(farm, daily_at(chrono::NaiveTime::MIN), cx))
+        .unwrap();
+
+    let reopened = crate::accounts::Accounts::open(accounts).unwrap();
+    assert_eq!(reopened.setup(farm).unwrap().name, "Farm");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(folder.join("schedules.json")).unwrap()).unwrap();
+    let keys: Vec<_> = saved["setups"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, [&serde_json::to_string(&farm).unwrap()]);
+    fs::remove_dir_all(folder).unwrap();
+}
