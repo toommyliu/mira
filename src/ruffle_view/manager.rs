@@ -340,7 +340,7 @@ pub(crate) struct Work {
 #[cfg(test)]
 pub(crate) fn start_saved_setup(
     setup: &Setup,
-    accounts: &[Account],
+    accounts: &Accounts,
     start: Start,
     conflicts: Conflicts,
     attention: Attention,
@@ -454,7 +454,7 @@ pub(crate) fn join_saved_setup(
 
 pub(crate) fn prepare_saved_setup(
     setup: &Setup,
-    accounts: &[Account],
+    accounts: &Accounts,
     start: Start,
     conflicts: Conflicts,
     cx: &App,
@@ -464,12 +464,13 @@ pub(crate) fn prepare_saved_setup(
     let plan = plan(setup, &presences, &done_with_saved_script(setup, cx), start);
     let replaced = match conflicts {
         Conflicts::Ask if !plan.conflicts.is_empty() => {
-            return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
+            return Err(Unstartable::Conflicts(accounts.named(&plan.conflicts)));
         }
         Conflicts::Ask | Conflicts::Leave => Vec::new(),
-        Conflicts::Replace => named(accounts, &plan.conflicts),
+        Conflicts::Replace => accounts.named(&plan.conflicts),
     };
-    let runs: Vec<(Account, bool)> = named(accounts, &plan.start)
+    let runs: Vec<(Account, bool)> = accounts
+        .named(&plan.start)
         .into_iter()
         .map(|account| (account, false))
         .chain(replaced.into_iter().map(|account| (account, true)))
@@ -483,7 +484,7 @@ pub(crate) fn prepare_saved_setup(
         home: home_of(setup),
         grid: setup.launch.grid,
         runs,
-        logins: named(accounts, &plan.login),
+        logins: accounts.named(&plan.login),
     })
 }
 
@@ -628,12 +629,6 @@ pub(crate) fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
             let _ = game.update(cx, |client, _, cx| client.stop_script(account, cx));
         }
     }
-}
-
-fn named(accounts: &[Account], ids: &[AccountId]) -> Vec<Account> {
-    ids.iter()
-        .filter_map(|id| accounts.iter().find(|account| &account.id() == id).cloned())
-        .collect()
 }
 
 fn presences_of(
@@ -863,14 +858,13 @@ impl Manager {
     }
 
     fn members(&self, setup: &Setup) -> Vec<Account> {
-        let mut accounts = HashMap::with_capacity(self.account_list().len());
-        for account in self.account_list() {
-            accounts.entry(account.id()).or_insert(account);
-        }
+        let Ok(accounts) = &self.accounts else {
+            return Vec::new();
+        };
         setup
             .members
             .iter()
-            .filter_map(|member| accounts.get(&member.id()).copied().cloned())
+            .filter_map(|member| accounts.get(&member.id()).cloned())
             .collect()
     }
 
@@ -894,7 +888,10 @@ impl Manager {
     }
 
     fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        named(self.account_list(), ids)
+        self.accounts
+            .as_ref()
+            .map(|accounts| accounts.named(ids))
+            .unwrap_or_default()
     }
 
     fn act(

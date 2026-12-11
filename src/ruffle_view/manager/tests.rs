@@ -599,7 +599,7 @@ fn snapshot_every_confirmation() {
                 ),
             );
             let daily = manager.setup().unwrap();
-            let accounts = manager.account_list();
+            let accounts = manager.accounts.as_ref().ok().unwrap();
             let start = Start::Continue;
             let Err(super::Unstartable::Conflicts(conflicts)) =
                 super::prepare_saved_setup(daily, accounts, start, Conflicts::Ask, cx)
@@ -1276,7 +1276,7 @@ fn a_setup_whose_script_changes_mid_run_keeps_the_runs_stop_and_done_marks(
             let setup = manager.setup().unwrap();
             let work = super::prepare_saved_setup(
                 setup,
-                manager.account_list(),
+                manager.accounts.as_ref().ok().unwrap(),
                 Start::Continue,
                 Conflicts::Leave,
                 cx,
@@ -1431,7 +1431,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     let Ok(started) = app.update(|cx| {
         super::start_saved_setup(
             farm,
-            saved.list(),
+            &saved,
             Start::Continue,
             Conflicts::Ask,
             Attention::Front,
@@ -1584,7 +1584,7 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
     let farm = saved.setup_named("Warlord farm").unwrap();
     let mut runs = |conflicts| {
         cx.update(|_, cx| {
-            super::prepare_saved_setup(farm, saved.list(), Start::Fresh, conflicts, cx)
+            super::prepare_saved_setup(farm, &saved, Start::Fresh, conflicts, cx)
                 .map(|work| {
                     let runs = work.runs.iter();
                     runs.map(|(account, replace)| (account.id(), *replace))
@@ -1802,7 +1802,7 @@ fn start_farm(
     let farm = saved.setup_named("Warlord farm").unwrap();
     let Ok(started) = cx.update(|_, cx| {
         unfake(cx);
-        super::start_saved_setup(farm, saved.list(), start, Conflicts::Ask, attention, cx)
+        super::start_saved_setup(farm, &saved, start, Conflicts::Ask, attention, cx)
     }) else {
         panic!("the setup should start");
     };
@@ -1917,7 +1917,7 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
     let Ok(started) = cx.update(|_, cx| {
         super::start_saved_setup(
             saved.setup_named("Hunt").unwrap(),
-            saved.list(),
+            &saved,
             Start::Fresh,
             Conflicts::Replace,
             Attention::Front,
@@ -1947,7 +1947,7 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
         let Ok(started) = cx.update(|_, cx| {
             super::start_saved_setup(
                 farm,
-                saved.list(),
+                &saved,
                 Start::Fresh,
                 Conflicts::Ask,
                 Attention::Front,
@@ -2014,7 +2014,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     let Ok(started) = app.update(|cx| {
         super::start_saved_setup(
             farm,
-            saved.list(),
+            &saved,
             Start::Continue,
             Conflicts::Ask,
             Attention::Front,
@@ -2418,7 +2418,7 @@ fn a_background_start_that_joins_another_leaves_the_window_hidden(cx: &mut gpui:
     let Ok(first) = cx.update(|_, cx| {
         super::start_saved_setup(
             farm,
-            saved.list(),
+            &saved,
             Start::Fresh,
             Conflicts::Ask,
             Attention::Background,
@@ -2464,7 +2464,7 @@ fn a_foreground_start_that_joins_another_shows_the_window_that_start_opens(
     let Ok(first) = cx.update(|_, cx| {
         super::start_saved_setup(
             &farm,
-            saved.list(),
+            &saved,
             Start::Fresh,
             Conflicts::Ask,
             Attention::Background,

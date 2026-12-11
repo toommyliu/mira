@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -138,6 +138,7 @@ struct File<'a> {
 pub(crate) struct Accounts {
     path: PathBuf,
     list: Vec<Account>,
+    by_id: HashMap<AccountId, usize>,
     setups: Setups,
     unsaved_ids: bool,
 }
@@ -158,6 +159,7 @@ impl Accounts {
         };
         Ok(Self {
             path,
+            by_id: index(&list),
             list,
             setups,
             unsaved_ids,
@@ -244,6 +246,7 @@ impl Accounts {
         let changed = change(&mut setups)?;
         write(&self.path, list.as_deref().unwrap_or(&self.list), &setups)?;
         if let Some(list) = list {
+            self.by_id = index(&list);
             self.list = list;
         }
         self.setups = setups;
@@ -252,7 +255,11 @@ impl Accounts {
     }
 
     pub(crate) fn get(&self, id: &AccountId) -> Option<&Account> {
-        self.list.iter().find(|account| &account.id() == id)
+        self.by_id.get(id).map(|&index| &self.list[index])
+    }
+
+    pub(crate) fn named(&self, ids: &[AccountId]) -> Vec<Account> {
+        ids.iter().filter_map(|id| self.get(id).cloned()).collect()
     }
 
     pub(crate) fn check(&self, editing: Option<&AccountId>, draft: &Draft) -> Result<(), Invalid> {
@@ -293,7 +300,7 @@ impl Accounts {
             .filter(|editing| **editing != id)
             .map(|old| (old, account.username.clone()));
         let mut list = self.list.clone();
-        match editing.and_then(|editing| list.iter().position(|account| &account.id() == editing)) {
+        match editing.and_then(|editing| self.by_id.get(editing).copied()) {
             Some(index) => list[index] = account,
             None => list.push(account),
         }
@@ -332,6 +339,14 @@ impl Accounts {
             Ok(())
         })
     }
+}
+
+fn index(list: &[Account]) -> HashMap<AccountId, usize> {
+    let mut by_id = HashMap::with_capacity(list.len());
+    for (index, account) in list.iter().enumerate() {
+        by_id.entry(account.id()).or_insert(index);
+    }
+    by_id
 }
 
 fn server_name(server: Option<String>) -> Option<String> {

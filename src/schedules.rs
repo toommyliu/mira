@@ -454,13 +454,12 @@ pub(crate) async fn start_as_saved(
             };
             ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
                 .map_err(Unstarted::Unready)?;
-            let work =
-                ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, conflicts, cx)
-                    .map_err(|unstartable| match unstartable {
-                        Unstartable::NoScript => Unstarted::NoScript,
-                        Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
-                        Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
-                    })?;
+            let work = ruffle_view::prepare_saved_setup(&setup, &accounts, start, conflicts, cx)
+                .map_err(|unstartable| match unstartable {
+                    Unstartable::NoScript => Unstarted::NoScript,
+                    Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
+                    Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
+                })?;
             if keep.take().is_some_and(|keep| !keep(cx)) {
                 return Err(Unstarted::Withdrawn);
             }

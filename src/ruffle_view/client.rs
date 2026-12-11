@@ -5391,7 +5391,7 @@ mod tests {
             let started = cx.update(|cx| {
                 super::super::start_saved_setup(
                     setup,
-                    saved.list(),
+                    &saved,
                     super::super::SetupStart::Fresh,
                     super::super::SetupConflicts::Ask,
                     attention,
