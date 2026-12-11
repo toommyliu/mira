@@ -1332,7 +1332,7 @@ impl ScriptsWindow {
         view.update(cx, |view, cx| view.start_script(launch, cx));
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.view() {
             view.update(cx, |view, cx| view.stop_script(cx));
         }

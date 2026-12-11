@@ -107,14 +107,14 @@ pub(super) fn plan(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Reach<'a> {
+pub(in crate::ruffle_view) enum Reach<'a> {
     Start,
     Replace(&'a Path),
     LogIn,
     Leave,
 }
 
-pub(super) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
+pub(in crate::ruffle_view) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
     match presence.busy_with() {
         None => Reach::Start,
         Some(kept) if kept != script => Reach::Replace(kept),
@@ -236,7 +236,10 @@ mod tests {
     use crate::{
         ruffle_view::{
             Login, ScriptPhase, ScriptStatus,
-            account_card::tests::{online, queued, signing_in},
+            account_card::{
+                Waits,
+                tests::{online, queued, signing_in},
+            },
         },
         setups::Member,
     };
@@ -288,13 +291,7 @@ mod tests {
         let presences = HashMap::from([
             (id("main"), online("/s/daily.ts", ScriptPhase::Running)),
             (id("alt1"), online("/s/hunt.ts", ScriptPhase::NeedsInput)),
-            (
-                id("alt2"),
-                Presence::Waiting {
-                    script: None,
-                    open: Some(dropped),
-                },
-            ),
+            (id("alt2"), Presence::Waiting(Waits::ToLogIn(dropped))),
             (id("alt3"), online("/s/hunt.ts", ScriptPhase::Finished)),
         ]);
         assert_eq!(
@@ -345,10 +342,7 @@ mod tests {
 
     #[test]
     fn stopping_a_setup_targets_its_own_script_including_ones_still_waiting_to_start() {
-        let waiting = Presence::Waiting {
-            script: Some(queued("/s/daily.ts")),
-            open: None,
-        };
+        let waiting = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
         let queued = online("/s/daily.ts", ScriptPhase::Queued);
         let other = online("/s/hunt.ts", ScriptPhase::Running);
         let running = online("/s/daily.ts", ScriptPhase::Running);

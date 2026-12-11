@@ -457,7 +457,7 @@ impl RuffleView {
         self.bar.location.is_some()
     }
 
-    fn toggle_script(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_script(&mut self, cx: &mut Context<Self>) {
         let status = self.script.status();
         if status.can_stop {
             self.stop_script(cx);

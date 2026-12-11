@@ -1,15 +1,11 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
+use std::{path::Path, sync::Arc, time::Instant};
 
 use gpui::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
-    jobs::{ScriptPhase, ScriptStatus, Shown},
+    jobs::{Queue, ScriptPhase, ScriptStatus, Shown},
     script_names,
 };
 use crate::{
@@ -17,7 +13,6 @@ use crate::{
     automation::{auto_relogin::Phase, sign_in::Status},
     domain::player::Identity,
     roster,
-    scripting::Values,
 };
 
 pub(crate) struct Changed;
@@ -139,23 +134,19 @@ impl Summary {
 }
 
 impl RuffleView {
-    pub(super) fn sign_in(
-        &mut self,
-        account: &Account,
-        script: Option<(PathBuf, Values)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
         self.link(account);
         self.status = None;
-        self.signing_in(account.id(), script, cx);
+        self.signing_in(account.id(), asked, cx);
         self.use_account_settings(account.id(), cx);
         self.session
             .sign_in(account.credentials(), account.server.clone());
         self.changed(cx);
     }
 
-    pub(super) fn adopt(&mut self, account: &Account, cx: &mut Context<Self>) {
+    pub(super) fn adopt(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
         self.link(account);
+        self.signing_in(account.id(), asked, cx);
         self.changed(cx);
     }
 
@@ -389,7 +380,13 @@ impl RuffleView {
 
     pub(super) fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {
         if self.signed_out() {
-            self.sign_in(account, None, cx);
+            self.sign_in(account, Queue::default(), cx);
+        }
+    }
+
+    pub(super) fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.signed_out() {
+            self.signed_in(Status::Failed(error), cx);
         }
     }
 }
@@ -420,7 +417,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::automation::auto_relogin::Countdown;
+    use crate::{automation::auto_relogin::Countdown, scripting::Values};
 
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -462,7 +459,7 @@ mod tests {
     ) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
@@ -481,7 +478,7 @@ mod tests {
     ) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
@@ -497,7 +494,7 @@ mod tests {
     fn a_queued_script_does_not_start_for_another_character(cx: &mut TestAppContext) {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account("main"), cx);
+            tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             tab.signed_in(Status::Offline, cx);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
@@ -515,7 +512,10 @@ mod tests {
         tab.update(cx, |tab, cx| {
             tab.signed_in(online_as("main"), cx);
             tab.signed_in(Status::Offline, cx);
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            tab.edit_queue(cx, |queue| {
+                queue.add("hunt.ts".into(), Values::default());
+                queue.play();
+            });
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);

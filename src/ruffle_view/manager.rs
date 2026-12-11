@@ -18,13 +18,16 @@ use gpui::{
 use reqwest::header::HeaderValue;
 
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Reach, Starting, Stoppable, plan, reach, setup_work, stoppable};
+use self::run::{Filter, Starting, Stoppable, plan, setup_work, stoppable};
+pub(super) use self::run::{Reach, reach};
 use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Unready, Updated,
-    account_card::Presence,
+    account_card::{Presence, Waits},
     client::{self, Attention, Home, Layout},
-    clock, script_names,
+    clock,
+    jobs::Asked,
+    script_names,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
@@ -33,6 +36,7 @@ use crate::{
     characters, file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
+    scripting::Values,
     setups::{Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
@@ -326,6 +330,7 @@ pub(crate) struct Work {
     setup: SetupId,
     fresh: bool,
     script: PathBuf,
+    values: Values,
     home: Home,
     grid: bool,
     runs: Vec<(Account, bool)>,
@@ -449,18 +454,24 @@ pub(crate) fn prepare_saved_setup(
         .map(|account| (account, false))
         .chain(replaced.into_iter().map(|account| (account, true)))
         .collect();
-    if !runs.is_empty() && script_inputs::unreadable(cx) {
-        return Err(Unstartable::InputsUnreadable);
-    }
+    let values = asked_values(&script, !runs.is_empty(), cx)?;
     Ok(Work {
         setup: setup.id(),
         fresh: start == Start::Fresh,
         script,
+        values,
         home: home_of(setup),
         grid: setup.launch.grid,
         runs,
         logins: named(accounts, &plan.login),
     })
+}
+
+fn asked_values(script: &Path, runs: bool, cx: &App) -> Result<Values, Unstartable> {
+    if !runs {
+        return Ok(Values::new());
+    }
+    script_inputs::values(script, cx).map_err(|_| Unstartable::InputsUnreadable)
 }
 
 pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Reached {
@@ -471,6 +482,7 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
     let Work {
         setup,
         script,
+        values,
         home,
         grid,
         runs,
@@ -494,7 +506,12 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
                 Some(&replace) => {
-                    client.run_script(account, script.clone(), replace, attention, window, cx)
+                    let asked = Asked {
+                        script: script.clone(),
+                        values: values.clone(),
+                        replace,
+                    };
+                    client.run_script(account, asked, attention, window, cx)
                 }
                 None => client.launch(account, attention, window, cx),
             }
@@ -633,25 +650,27 @@ fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presen
     if let Some(client) = clients.iter().find(|client| client.holds(account, cx)) {
         return presence(client, account, cx);
     }
-    if let Some(error) = clients.iter().find_map(|client| client.unopened(account)) {
+    if let Some(error) = client::unopened(account, cx) {
         return Presence::Unopened(error);
     }
     Presence::Closed(clients.iter().find_map(|client| client.ended(account)))
 }
 
-fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
+pub(super) fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
     if client.waiting(account).is_some() {
-        return Presence::Waiting {
-            script: client
-                .waiting_script(account)
-                .map(|script| ScriptState::queued(&script, cx)),
-            open: client.summary(account, cx),
-        };
+        return Presence::Waiting(match client.summary(account, cx) {
+            Some(open) => Waits::ToLogIn(open),
+            None => Waits::ToOpen(
+                client
+                    .waiting_script(account)
+                    .map(|script| ScriptState::queued(&script, cx)),
+            ),
+        });
     }
     if let Some(summary) = client.summary(account, cx) {
         return Presence::Open(summary);
     }
-    match client.unopened(account) {
+    match client::unopened(account, cx) {
         Some(error) => Presence::Unopened(error),
         None => Presence::Closed(client.ended(account)),
     }
@@ -1000,11 +1019,11 @@ impl Manager {
         cx: &mut Context<Self>,
     ) {
         self.remember(&script, cx);
-        if !targets.is_empty() && script_inputs::unreadable(cx) {
+        let Ok(values) = asked_values(&script, !targets.is_empty(), cx) else {
             self.warn(Topic::Actions, INPUTS_UNREADABLE);
             cx.notify();
             return;
-        }
+        };
         let runs: HashSet<AccountId> = targets.iter().map(Account::id).collect();
         self.act(
             targets.into_iter().chain(logins).collect(),
@@ -1013,7 +1032,12 @@ impl Manager {
             cx,
             move |client, account, window, cx| {
                 if runs.contains(&account.id()) {
-                    client.run_script(account, script.clone(), true, Attention::Front, window, cx);
+                    let asked = Asked {
+                        script: script.clone(),
+                        values: values.clone(),
+                        replace: true,
+                    };
+                    client.run_script(account, asked, Attention::Front, window, cx);
                 } else {
                     client.launch(account, Attention::Front, window, cx);
                 }

@@ -1,12 +1,13 @@
 use std::{
     cell::Cell,
     collections::VecDeque,
-    path::PathBuf,
+    mem,
+    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use super::client::Attention;
+use super::{client::Attention, jobs::Queue};
 use crate::{accounts::AccountId, roster::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
@@ -14,8 +15,7 @@ const JITTER: Duration = Duration::from_millis(250);
 
 pub(super) struct Launch {
     pub(super) account: AccountId,
-    pub(super) script: Option<PathBuf>,
-    pub(super) replace: bool,
+    pub(super) asked: Queue,
     pub(super) tab: Option<TabId>,
     pub(super) attention: Attention,
 }
@@ -37,27 +37,49 @@ impl Launches {
         }
     }
 
-    pub(super) fn add(&mut self, launch: Launch) {
-        let Some(waiting) = self
+    pub(super) fn add(
+        &mut self,
+        account: AccountId,
+        tab: Option<TabId>,
+        attention: Attention,
+    ) -> &mut Queue {
+        let waiting = self
             .waiting
+            .iter()
+            .position(|launch| launch.account == account);
+        let at = waiting.unwrap_or_else(|| {
+            self.waiting.push_back(Launch {
+                account,
+                asked: Queue::default(),
+                tab,
+                attention,
+            });
+            self.waiting.len() - 1
+        });
+        let launch = &mut self.waiting[at];
+        if tab.is_none() {
+            launch.tab = None;
+        }
+        if attention == Attention::Front {
+            launch.attention = Attention::Front;
+        }
+        &mut launch.asked
+    }
+
+    pub(super) fn unload(&mut self, account: &AccountId) -> Queue {
+        self.waiting_mut(account)
+            .map_or_else(Queue::default, |launch| mem::take(&mut launch.asked))
+    }
+
+    pub(super) fn reload(&mut self, account: &AccountId, asked: Queue) -> bool {
+        let launch = self.waiting_mut(account);
+        launch.map(|launch| launch.asked.take(asked)).is_some()
+    }
+
+    fn waiting_mut(&mut self, account: &AccountId) -> Option<&mut Launch> {
+        self.waiting
             .iter_mut()
-            .find(|waiting| waiting.account == launch.account)
-        else {
-            self.waiting.push_back(launch);
-            return;
-        };
-        if launch.script.is_some() && launch.script == waiting.script {
-            waiting.replace |= launch.replace;
-        } else if launch.script.is_some() {
-            waiting.script = launch.script;
-            waiting.replace = launch.replace;
-        }
-        if launch.tab.is_none() {
-            waiting.tab = None;
-        }
-        if launch.attention == Attention::Front {
-            waiting.attention = Attention::Front;
-        }
+            .find(|launch| &launch.account == account)
     }
 
     pub(super) fn remove(&mut self, account: &AccountId) -> bool {
@@ -66,12 +88,12 @@ impl Launches {
         self.waiting.len() != before
     }
 
-    pub(super) fn script(&self, account: &AccountId) -> Option<&PathBuf> {
+    pub(super) fn script(&self, account: &AccountId) -> Option<&Path> {
         self.waiting
             .iter()
             .find(|launch| &launch.account == account)?
-            .script
-            .as_ref()
+            .asked
+            .next()
     }
 
     pub(super) fn position(&self, account: &AccountId) -> Option<(usize, usize)> {
@@ -104,13 +126,21 @@ impl Launches {
     }
 }
 
+#[cfg(test)]
+impl Launches {
+    pub(super) fn skip_the_gap(&mut self) {
+        self.next.0.set(None);
+    }
+}
+
 pub(super) fn jitter() -> Duration {
     crate::jitter::up_to(JITTER)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::jobs::Asked, *};
+    use crate::scripting::Values;
 
     fn id(name: &str) -> AccountId {
         AccountId::of(name)
@@ -122,14 +152,16 @@ mod tests {
             .map(|launch| launch.account.as_str().to_owned())
     }
 
-    fn queued(name: &str, script: Option<PathBuf>, replace: bool) -> Launch {
-        Launch {
-            account: id(name),
-            script,
+    fn add<'a>(launches: &'a mut Launches, name: &str) -> &'a mut Queue {
+        launches.add(id(name), None, Attention::Front)
+    }
+
+    fn ask(launches: &mut Launches, name: &str, script: &str, replace: bool) {
+        add(launches, name).ask(Asked {
+            script: script.into(),
+            values: Values::new(),
             replace,
-            tab: None,
-            attention: Attention::Front,
-        }
+        });
     }
 
     #[test]
@@ -137,7 +169,7 @@ mod tests {
         let start = Instant::now();
         let mut launches = Launches::default();
         for name in ["main", "alt1", "alt2"] {
-            launches.add(queued(name, None, false));
+            add(&mut launches, name);
         }
         assert_eq!(names(&mut launches, start).as_deref(), Some("main"));
         assert_eq!(names(&mut launches, start + GAP / 2), None);
@@ -154,8 +186,8 @@ mod tests {
     fn jitter_pushes_the_next_launch_back() {
         let start = Instant::now();
         let mut launches = Launches::default();
-        launches.add(queued("main", None, false));
-        launches.add(queued("alt1", None, false));
+        add(&mut launches, "main");
+        add(&mut launches, "alt1");
         let jitter = Duration::from_millis(700);
         assert!(launches.take_due(start, jitter).is_some());
         assert!(launches.take_due(start + GAP, Duration::ZERO).is_none());
@@ -172,8 +204,8 @@ mod tests {
         let pace = Pace::default();
         let mut first = Launches::paced(pace.clone());
         let mut second = Launches::paced(pace);
-        first.add(queued("main", None, false));
-        second.add(queued("alt1", None, false));
+        add(&mut first, "main");
+        add(&mut second, "alt1");
         assert_eq!(names(&mut first, start).as_deref(), Some("main"));
         assert_eq!(names(&mut second, start + GAP / 2), None);
         assert_eq!(second.wait(start + GAP / 2), Some(GAP / 2));
@@ -184,25 +216,26 @@ mod tests {
     fn a_second_launch_press_keeps_the_spacing() {
         let start = Instant::now();
         let mut launches = Launches::default();
-        launches.add(queued("main", None, false));
+        add(&mut launches, "main");
         assert!(names(&mut launches, start).is_some());
-        launches.add(queued("alt1", None, false));
+        add(&mut launches, "alt1");
         assert_eq!(names(&mut launches, start + GAP / 4), None);
         assert_eq!(names(&mut launches, start + GAP).as_deref(), Some("alt1"));
     }
 
     #[test]
     fn a_launch_asked_for_in_front_keeps_a_waiting_background_one_in_front() {
-        let background = |name| Launch {
-            attention: Attention::Background,
-            ..queued(name, None, false)
-        };
         let mut launches = Launches::default();
-        launches.add(background("main"));
-        launches.add(queued("main", None, false));
-        launches.add(queued("alt1", None, false));
-        launches.add(background("alt1"));
-        launches.add(background("alt2"));
+        let asks = [
+            ("main", Attention::Background),
+            ("main", Attention::Front),
+            ("alt1", Attention::Front),
+            ("alt1", Attention::Background),
+            ("alt2", Attention::Background),
+        ];
+        for (name, attention) in asks {
+            launches.add(id(name), None, attention);
+        }
         let start = Instant::now();
         let attention: Vec<_> = (0..3)
             .map(|step| {
@@ -219,55 +252,39 @@ mod tests {
     }
 
     #[test]
-    fn launching_a_waiting_account_again_keeps_its_place_and_script() {
+    fn launching_a_waiting_account_again_keeps_its_place_and_scripts() {
         let mut launches = Launches::default();
-        launches.add(queued("main", None, false));
-        launches.add(queued("alt1", Some("daily.ts".into()), false));
-        launches.add(queued("alt1", None, false));
-        launches.add(queued("main", Some("hunt.ts".into()), true));
-        launches.add(queued("main", None, false));
+        add(&mut launches, "main");
+        ask(&mut launches, "alt1", "daily.ts", false);
+        add(&mut launches, "alt1");
+        ask(&mut launches, "main", "hunt.ts", true);
+        add(&mut launches, "main");
         assert_eq!(launches.position(&id("main")), Some((1, 2)));
         assert_eq!(launches.position(&id("alt1")), Some((2, 2)));
-        let start = Instant::now();
-        let first = launches.take_due(start, Duration::ZERO).unwrap();
-        assert_eq!(first.script, Some("hunt.ts".into()));
-        assert!(first.replace);
-        let second = launches.take_due(start + GAP, Duration::ZERO).unwrap();
-        assert_eq!(second.script, Some("daily.ts".into()));
+        assert_eq!(launches.script(&id("main")), Some(Path::new("hunt.ts")));
+        assert_eq!(launches.script(&id("alt1")), Some(Path::new("daily.ts")));
     }
 
     #[test]
-    fn asking_for_the_same_script_again_keeps_a_pending_replace() {
+    fn a_waiting_account_runs_first_the_script_last_asked_to_replace() {
         let mut launches = Launches::default();
-        launches.add(queued("main", Some("b.ts".into()), true));
-        launches.add(queued("main", Some("b.ts".into()), false));
-        launches.add(queued("alt1", Some("a.ts".into()), true));
-        launches.add(queued("alt1", Some("b.ts".into()), false));
-        let start = Instant::now();
-        let first = launches.take_due(start, Duration::ZERO).unwrap();
-        assert!(first.replace);
-        let second = launches.take_due(start + GAP, Duration::ZERO).unwrap();
-        assert_eq!(second.script, Some("b.ts".into()));
-        assert!(!second.replace);
+        ask(&mut launches, "main", "a.ts", false);
+        ask(&mut launches, "main", "b.ts", false);
+        assert_eq!(launches.script(&id("main")), Some(Path::new("a.ts")));
+        ask(&mut launches, "main", "b.ts", true);
+        assert_eq!(launches.script(&id("main")), Some(Path::new("b.ts")));
+        ask(&mut launches, "main", "a.ts", false);
+        assert_eq!(launches.script(&id("main")), Some(Path::new("b.ts")));
     }
 
     #[test]
     fn a_launch_for_one_tab_may_open_another_once_a_launch_that_may_joins_it() {
         let tab = crate::roster::Roster::default().seat().tab();
         let mut launches = Launches::default();
-        launches.add(Launch {
-            tab: Some(tab),
-            ..queued("main", None, false)
-        });
-        launches.add(Launch {
-            tab: Some(tab),
-            ..queued("main", None, false)
-        });
-        launches.add(Launch {
-            tab: Some(tab),
-            ..queued("alt1", None, false)
-        });
-        launches.add(queued("alt1", None, false));
+        launches.add(id("main"), Some(tab), Attention::Front);
+        launches.add(id("main"), Some(tab), Attention::Front);
+        launches.add(id("alt1"), Some(tab), Attention::Front);
+        add(&mut launches, "alt1");
         let start = Instant::now();
         assert_eq!(
             launches.take_due(start, Duration::ZERO).unwrap().tab,
@@ -283,7 +300,7 @@ mod tests {
     fn removing_a_waiting_account_moves_the_rest_up() {
         let mut launches = Launches::default();
         for name in ["main", "alt1", "alt2"] {
-            launches.add(queued(name, None, false));
+            add(&mut launches, name);
         }
         assert!(launches.remove(&id("alt1")));
         assert!(!launches.remove(&id("alt1")));
