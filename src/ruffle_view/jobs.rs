@@ -379,7 +379,9 @@ pub(crate) struct ScriptStatus {
     pub(crate) running: bool,
     pub(crate) engaged: bool,
     pub(crate) live: bool,
+    pub(crate) asks: bool,
     pub(crate) can_run: bool,
+    pub(crate) can_restart: bool,
     pub(crate) can_stop: bool,
     pub(crate) can_skip: bool,
     pub(crate) can_stop_queue: bool,
@@ -396,7 +398,9 @@ impl Default for ScriptStatus {
             running: false,
             engaged: false,
             live: false,
+            asks: false,
             can_run: true,
+            can_restart: false,
             can_stop: false,
             can_skip: false,
             can_stop_queue: false,
@@ -416,11 +420,21 @@ impl ScriptStatus {
         let stopping = phase == ScriptPhase::Stopping;
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
         let busy = starting || run || stopping || phase == ScriptPhase::Held;
+        let ended = matches!(
+            phase,
+            ScriptPhase::Finished
+                | ScriptPhase::Exited
+                | ScriptPhase::Stopped
+                | ScriptPhase::Failed(_)
+                | ScriptPhase::Killed(_)
+        );
         Self {
             running: starting || run || stopping,
             engaged: starting || run,
             live: run || stopping,
+            asks: matches!(phase, ScriptPhase::Asking | ScriptPhase::NeedsInput),
             can_run: !busy,
+            can_restart: ended,
             can_stop: starting || run || waits,
             shown: Some(Shown {
                 entry: entry.into(),
@@ -615,6 +629,12 @@ impl<R> Jobs<R> {
             _ => None,
         };
         let listed = self.listed().is_some();
+        let asks = match &self.current {
+            Some(Current::Starting { step, .. }) => matches!(step, Step::Asking { .. }),
+            Some(Current::Running { .. }) => self.asked,
+            _ => false,
+        };
+        let ended = matches!(self.current, Some(Current::Ended(_)));
         let can_stop = (busy && !halted) || next.is_some();
         ScriptStatus {
             shown: queued.or(current),
@@ -628,7 +648,9 @@ impl<R> Jobs<R> {
                 Some(Current::Starting { .. } | Current::Running { .. })
             ),
             live: self.run().is_some(),
+            asks,
             can_run: !busy,
+            can_restart: ended && next.is_none(),
             can_stop,
             can_skip: self.queue.playing && listed,
             can_stop_queue: can_stop && (self.queue.playing || listed),
@@ -3263,6 +3285,31 @@ mod tests {
                 self.fail(format!(
                     "can run is {can_run} and running another script starts it: {starts}"
                 ));
+            }
+            let mut again = self.jobs.clone();
+            again.handle(Event::Start { again: true }, &self.tab);
+            let restarts = again.current != self.jobs.current
+                && matches!(
+                    (&again.current, &status.shown),
+                    (Some(Current::Starting { job, .. }), Some(shown)) if job.script == shown.entry
+                );
+            let ran = !matches!(
+                status.shown.as_ref().map(|shown| &shown.phase),
+                Some(ScriptPhase::Loaded | ScriptPhase::Queued)
+            );
+            if status.can_restart != (restarts && ran) {
+                let can_restart = status.can_restart;
+                self.fail(format!(
+                    "can restart is {can_restart} and starting the shown script again starts it: \
+                     {restarts}"
+                ));
+            }
+            let waits = matches!(
+                status.shown.as_ref().map(|shown| &shown.phase),
+                Some(ScriptPhase::Asking | ScriptPhase::NeedsInput)
+            );
+            if status.asks != waits {
+                self.fail("the status and the phase differ on whether the script asks");
             }
             if next && self.jobs.busy() {
                 self.fail("the tab shows the next in its list over the job it holds");

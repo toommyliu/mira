@@ -1350,13 +1350,13 @@ impl Manager {
             }
         };
         let fix = card.status.needs_you();
-        let action = card.action.map(|action| {
+        let mut actions = card.actions.iter().enumerate().map(|(at, &action)| {
             let target = account.clone();
             Button::new(
-                SharedString::from(format!("card-action-{}", account.username)),
+                SharedString::from(format!("card-action-{at}-{}", account.username)),
                 action.label(),
             )
-            .variant(if fix {
+            .variant(if fix && at == 0 {
                 Variant::Outline
             } else {
                 Variant::Ghost
@@ -1364,7 +1364,8 @@ impl Manager {
             .size(Size::XSmall)
             .on_click(cx.listener(move |this, _, _, cx| this.perform(action, &target, cx)))
         });
-        let (pinned, quick) = if fix { (action, None) } else { (None, action) };
+        let pinned = fix.then(|| actions.next()).flatten();
+        let quick: Vec<Button> = actions.collect();
         let text = |line: &Line| {
             div()
                 .min_w_0()

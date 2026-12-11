@@ -228,7 +228,7 @@ pub(super) struct Card {
     pub(super) job: Job,
     pub(super) place: Line,
     pub(super) who: Option<SharedString>,
-    pub(super) action: Option<Action>,
+    pub(super) actions: Vec<Action>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -271,13 +271,13 @@ impl Card {
 pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Instant) -> Card {
     let status = status(presence, done);
     let saved = Line::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
-    let closed = |state: &str, job: Job, action| Card {
+    let closed = |state: &str, job: Job, action: Option<Action>| Card {
         status,
         state: state.to_owned().into(),
         job,
         place: saved.clone(),
         who: None,
-        action,
+        actions: action.into_iter().collect(),
     };
     match presence {
         Presence::Open(summary) => open(summary, status, saved, now),
@@ -330,18 +330,44 @@ fn open(summary: &Summary, status: Status, saved: Line, now: Instant) -> Card {
         .collect();
         (!parts.is_empty()).then(|| parts.join(" · ").into())
     });
-    let (state, job, action) = job(summary, now);
+    let (state, job) = job(summary, now);
     Card {
         status,
         state: state.into(),
         job,
         place,
         who,
-        action,
+        actions: actions(summary),
     }
 }
 
-fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
+fn actions(summary: &Summary) -> Vec<Action> {
+    let script = &summary.script;
+    let login = match &summary.login {
+        Login::ChooseServer => Some(Action::Show),
+        Login::Disconnected => Some(Action::LogIn),
+        Login::Failed(_) => Some(Action::EditLogin),
+        Login::Loading(_)
+        | Login::LoggingIn { .. }
+        | Login::Retrying { .. }
+        | Login::Reconnecting
+        | Login::Broken(_)
+        | Login::Online => None,
+    };
+    let mut actions: Vec<Action> = login
+        .into_iter()
+        .chain(script.asks.then_some(Action::Show))
+        .chain(script.can_stop.then_some(Action::Stop))
+        .chain(script.can_restart.then_some(Action::Restart))
+        .collect();
+    actions.dedup();
+    if actions.is_empty() && summary.login == Login::Online && script.can_run {
+        actions.push(Action::Show);
+    }
+    actions
+}
+
+fn job(summary: &Summary, now: Instant) -> (String, Job) {
     let line = |text: String, mood| Job::Line(Line::new(text, mood));
     match &summary.login {
         Login::Loading(percent) => (
@@ -350,40 +376,32 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                 |percent| format!("Loading {percent}%"),
             ),
             Job::Loading(*percent),
-            None,
         ),
-        Login::LoggingIn { attempt: 1, .. } => (
-            "Logging in".into(),
-            line("Logging in".into(), Mood::Quiet),
-            None,
-        ),
+        Login::LoggingIn { attempt: 1, .. } => {
+            ("Logging in".into(), line("Logging in".into(), Mood::Quiet))
+        }
         Login::LoggingIn { attempt, of } => (
             format!("Logging in {attempt}/{of}"),
             line(
                 format!("Logging in, attempt {attempt} of {of}"),
                 Mood::Quiet,
             ),
-            None,
         ),
         Login::Retrying { attempt, of } => (
             format!("Retrying {attempt}/{of}"),
             line(format!("Retrying, attempt {attempt} of {of}"), Mood::Quiet),
-            None,
         ),
         Login::Reconnecting => (
             "Reconnecting".into(),
             line("Lost connection, logging back in".into(), Mood::Quiet),
-            None,
         ),
         Login::ChooseServer => (
             "Choose server".into(),
             line("Pick a server in the game".into(), Mood::Warning),
-            Some(Action::Show),
         ),
         Login::Disconnected => (
             "Disconnected".into(),
             line("Disconnected, auto relogin is off".into(), Mood::Warning),
-            Some(Action::LogIn),
         ),
         Login::Failed(error) => (
             "Login failed".into(),
@@ -392,7 +410,6 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                 "Login failed",
                 capitalized(error),
             )),
-            Some(Action::EditLogin),
         ),
         Login::Broken(error) => (
             "Couldn't start".into(),
@@ -401,7 +418,6 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                 "Couldn't start",
                 capitalized(error),
             )),
-            None,
         ),
         Login::Online => match summary.script.shown.as_ref().zip(summary.name.as_ref()) {
             Some((script, name)) => {
@@ -415,17 +431,14 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                                 .path(&script.entry)
                                 .time(script.since.map(|since| span(now - since))),
                         ),
-                        summary.script.can_stop.then_some(Action::Stop),
                     ),
                     ScriptPhase::Asking | ScriptPhase::NeedsInput => (
                         "Needs input".into(),
                         text(format!("{name} is waiting for you"), Mood::Warning),
-                        Some(Action::Show),
                     ),
                     ScriptPhase::Stopping => (
                         "Stopping".into(),
                         text(format!("Stopping {name}"), Mood::Quiet),
-                        None,
                     ),
                     ScriptPhase::Failed(_) | ScriptPhase::Killed(_) => {
                         let message = script.phase.failure().unwrap_or_default();
@@ -439,27 +452,17 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                                 )
                                 .path(&script.entry),
                             ),
-                            Some(Action::Restart),
                         )
                     }
-                    ScriptPhase::Queued => {
-                        ("Queued".into(), text(name.to_string(), Mood::Quiet), None)
-                    }
+                    ScriptPhase::Queued => ("Queued".into(), text(name.to_string(), Mood::Quiet)),
                     ScriptPhase::Held => (
                         "Waiting to restart".into(),
                         text(format!("Waiting to restart {name}"), Mood::Quiet),
-                        None,
                     ),
-                    ScriptPhase::Loaded => (
-                        "Online".into(),
-                        text(name.to_string(), Mood::Quiet),
-                        Some(Action::Show),
-                    ),
-                    ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped => (
-                        "Online".into(),
-                        Job::Line(ended(name, script, now)),
-                        Some(Action::Show),
-                    ),
+                    ScriptPhase::Loaded => ("Online".into(), text(name.to_string(), Mood::Quiet)),
+                    ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped => {
+                        ("Online".into(), Job::Line(ended(name, script, now)))
+                    }
                 }
             }
             None => (
@@ -468,7 +471,6 @@ fn job(summary: &Summary, now: Instant) -> (String, Job, Option<Action>) {
                     about: About::Script,
                     ..Line::new("No script", Mood::Quiet)
                 }),
-                Some(Action::Show),
             ),
         },
     }
@@ -546,7 +548,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
         .place
         .as_ref()
         .and_then(|place| place.server.clone());
-    let (state, job, _) = job(summary, now);
+    let (state, job) = job(summary, now);
     let line = match job {
         Job::Line(line) => Some(line),
         Job::Loading(_) => None,
@@ -619,7 +621,10 @@ pub(super) fn ago(elapsed: Duration) -> String {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::{ruffle_view::ScriptStatus, scripting::Limit};
 
     pub(in super::super) fn online(entry: &str, phase: ScriptPhase) -> Presence {
         let script = ScriptState::test(entry, phase, None);
@@ -632,6 +637,97 @@ pub(super) mod tests {
 
     pub(in super::super) fn signing_in(login: Login) -> Presence {
         Presence::Open(Summary::test(login, None))
+    }
+
+    pub(in super::super) fn phases() -> [ScriptPhase; 13] {
+        [
+            ScriptPhase::Loaded,
+            ScriptPhase::Queued,
+            ScriptPhase::Held,
+            ScriptPhase::Asking,
+            ScriptPhase::Starting,
+            ScriptPhase::Running,
+            ScriptPhase::NeedsInput,
+            ScriptPhase::Stopping,
+            ScriptPhase::Finished,
+            ScriptPhase::Exited,
+            ScriptPhase::Stopped,
+            ScriptPhase::Failed("Bank is full".into()),
+            ScriptPhase::Killed(Limit::Turn),
+        ]
+    }
+
+    #[test]
+    fn a_card_takes_stop_restart_and_show_from_the_status_flags_in_every_phase() {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: None,
+        };
+        let now = Instant::now();
+        for phase in phases() {
+            for flags in 0..8 {
+                let (asks, can_stop, can_restart) =
+                    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                let script = ScriptState::test("/s/daily.ts", phase.clone(), None);
+                let mut summary = Summary::test(Login::Online, Some(script));
+                summary.script = Arc::new(ScriptStatus {
+                    asks,
+                    can_stop,
+                    can_restart,
+                    can_run: false,
+                    ..(*summary.script).clone()
+                });
+                let card = card(&account, &Presence::Open(summary), false, now);
+                let allowed = [
+                    asks.then_some(Action::Show),
+                    can_stop.then_some(Action::Stop),
+                    can_restart.then_some(Action::Restart),
+                ];
+                let allowed: Vec<Action> = allowed.into_iter().flatten().collect();
+                assert_eq!(card.actions, allowed, "{phase:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_leads_with_its_login_action_and_falls_back_to_show_on_an_idle_tab() {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: None,
+        };
+        let now = Instant::now();
+        let actions = |login: Login, phase: Option<ScriptPhase>| {
+            let script = phase.map(|phase| ScriptState::test("/s/daily.ts", phase, None));
+            let presence = Presence::Open(Summary::test(login, script));
+            card(&account, &presence, false, now).actions
+        };
+        assert_eq!(actions(Login::Online, None), [Action::Show]);
+        assert_eq!(
+            actions(Login::Online, Some(ScriptPhase::Loaded)),
+            [Action::Show]
+        );
+        assert_eq!(actions(Login::Online, Some(ScriptPhase::Stopping)), []);
+        assert_eq!(actions(Login::Reconnecting, None), []);
+        assert_eq!(
+            actions(Login::Reconnecting, Some(ScriptPhase::Held)),
+            [Action::Stop]
+        );
+        assert_eq!(
+            actions(Login::Disconnected, Some(ScriptPhase::Held)),
+            [Action::LogIn, Action::Stop]
+        );
+        assert_eq!(
+            actions(Login::Failed("x".into()), Some(ScriptPhase::Finished)),
+            [Action::EditLogin, Action::Restart]
+        );
+        assert_eq!(
+            actions(Login::ChooseServer, Some(ScriptPhase::Asking)),
+            [Action::Show, Action::Stop]
+        );
     }
 
     #[test]

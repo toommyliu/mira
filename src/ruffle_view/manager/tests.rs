@@ -442,6 +442,14 @@ fn snapshot_manager_hover_states() {
         |_, _, _| {},
     );
     shoot_with(
+        "manager-hover-two-actions",
+        opening(),
+        Scene::MidRun,
+        Some("Daily"),
+        hover_at(700.0, 222.0),
+        |_, _, _| {},
+    );
+    shoot_with(
         "manager-hover-long-name",
         opening(),
         Scene::MidRun,
