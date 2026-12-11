@@ -194,6 +194,12 @@ struct Ending {
     at: Instant,
 }
 
+impl Ending {
+    fn shown(&self) -> (Stage<'_>, Option<Instant>) {
+        (Stage::Ended(&self.outcome), Some(self.at))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Checking { after: Option<Ending> },
@@ -323,7 +329,7 @@ pub(super) enum Stage<'a> {
 pub(super) struct Seen<'a> {
     pub(super) stage: Option<Stage<'a>>,
     pub(super) since: Option<Instant>,
-    pub(super) before: Option<(Stage<'a>, Option<Instant>)>,
+    pub(super) settled: Option<(Stage<'a>, Option<Instant>)>,
     pub(super) next: Option<&'a Path>,
     pub(super) watched: Option<Instant>,
     pub(super) busy: bool,
@@ -1052,19 +1058,23 @@ impl<R> Jobs<R> {
             Some(Current::Ended(Ending { at, .. })) if self.leaving.is_some() => {
                 (Some(Stage::Stopping), Some(*at))
             }
-            Some(Current::Ended(Ending { outcome, at, .. })) => {
-                (Some(Stage::Ended(outcome)), Some(*at))
+            Some(Current::Ended(ending)) => {
+                let (ended, at) = ending.shown();
+                (Some(ended), at)
             }
         };
-        let before = match &self.current {
+        let settled = match &self.current {
+            Some(Current::Loaded { .. }) => Some((Stage::Loaded, None)),
             Some(Current::Starting {
                 step: Step::Checking { after } | Step::Asking { after },
                 ..
-            }) => Some(match after {
-                Some(Ending { outcome, at, .. }) => (Stage::Ended(outcome), Some(*at)),
-                None => (Stage::Loaded, None),
-            }),
-            _ => None,
+            }) => Some(after.as_ref().map_or((Stage::Loaded, None), Ending::shown)),
+            Some(Current::Held { since, .. }) => Some((Stage::Held, Some(*since))),
+            Some(Current::Ended(ending)) => Some(ending.shown()),
+            None
+            | Some(Current::Starting { .. } | Current::Running { .. } | Current::Stopping { .. }) => {
+                None
+            }
         };
         let busy = self.busy();
         let halted = matches!(&self.current, Some(Current::Stopping { why, .. }) if why.halts());
@@ -1072,7 +1082,7 @@ impl<R> Jobs<R> {
         Seen {
             stage,
             since,
-            before,
+            settled,
             next: next.filter(|_| !busy).map(|job| job.script.as_path()),
             watched: since.filter(|_| stage == Some(Stage::Running)),
             busy,
@@ -1772,17 +1782,39 @@ mod tests {
         tab.send(Event::Start { again: false });
         tab.answer_check(None);
         assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
-        assert_eq!(tab.jobs.seen(false).before, Some(killed));
+        assert_eq!(tab.jobs.seen(false).settled, Some(killed));
 
         tab.send(Event::Stop);
         let seen = tab.jobs.seen(false);
         assert_eq!((seen.stage, seen.since), (Some(killed.0), killed.1));
-        assert_eq!(seen.before, None);
+        assert_eq!(seen.settled, Some(killed));
 
         tab.send(load("farm.ts", true));
-        assert_eq!(tab.jobs.seen(false).before, Some((Stage::Loaded, None)));
+        assert_eq!(tab.jobs.seen(false).settled, Some((Stage::Loaded, None)));
         tab.answer_check(Some(given()));
-        assert_eq!(tab.jobs.seen(false).before, None, "the run has begun");
+        assert_eq!(tab.jobs.seen(false).settled, None, "the run has begun");
+    }
+
+    #[test]
+    fn a_run_that_ended_has_settled_before_the_walk_after_it_arrives() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.run("hunt.ts");
+        tab.arrive();
+        assert_eq!(tab.jobs.seen(false).settled, None, "the run is live");
+
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+        let completed = (
+            Stage::Ended(&Outcome::Completed),
+            tab.jobs.seen(false).since,
+        );
+        assert_eq!(tab.jobs.seen(false).settled, Some(completed));
+
+        tab.arrive();
+        let seen = tab.jobs.seen(false);
+        assert_eq!((seen.stage, seen.since), (Some(completed.0), completed.1));
+        assert_eq!(seen.settled, Some(completed));
     }
 
     #[test]

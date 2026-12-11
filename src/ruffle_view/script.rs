@@ -133,14 +133,8 @@ impl Script {
     }
 
     pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
-        let seen = self.seen();
-        let (stage, since) = match (seen.before, seen.stage?) {
-            (Some(before), _) => before,
-            (None, Stage::Starting | Stage::Running | Stage::NeedsYou | Stage::Stopping) => {
-                (Stage::Ended(&Outcome::Stopped), Some(Instant::now()))
-            }
-            (None, stage) => (stage, seen.since),
-        };
+        let stopped = (Stage::Ended(&Outcome::Stopped), Some(Instant::now()));
+        let (stage, since) = self.seen().settled.unwrap_or(stopped);
         self.shows(stage, since, cx)
     }
 
@@ -972,6 +966,37 @@ export default function* () {
         end_runs(&tab, cx);
         assert!(launched, "a tab not set to retreat launches at once");
         assert!(over, "hunt.ts launched while the player still walked");
+    }
+
+    #[gpui::test]
+    fn closing_during_the_walk_after_a_run_records_how_the_run_ended(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let quick = folder.join("quick.ts");
+        std::fs::write(&quick, "export default function* () {}").unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(quick), cx));
+        let before = walks(&player)
+            .pop()
+            .expect("the tab retreats before the run");
+        before.try_send(Ok(true)).unwrap();
+        let leaving = Some(("quick.ts".into(), ScriptPhase::Stopping));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == leaving);
+        let walk = walks(&player)
+            .pop()
+            .expect("the tab retreats after the run");
+
+        let walking = tab.read_with(cx, |tab, cx| tab.script.closed(cx));
+        walk.try_send(Ok(true)).unwrap();
+        cx.run_until_parked();
+        let arrived = tab.read_with(cx, |tab, cx| tab.script.closed(cx));
+
+        let phase = arrived.as_ref().map(|script| &script.phase);
+        assert_eq!(phase, Some(&ScriptPhase::Finished));
+        assert_eq!(
+            walking, arrived,
+            "the walk changes what a closed tab leaves"
+        );
     }
 
     #[gpui::test]
