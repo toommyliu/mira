@@ -2924,14 +2924,95 @@ mod tests {
             self.expected = Some(account.clone());
             self.send(Event::SigningIn(account));
             if self.dice.chance(1, 2) {
-                let script = self.dice.script();
-                self.played();
-                self.add("sign in with a script", |queue, values| {
-                    let added = queue.add(script, values);
-                    queue.play();
-                    added
+                self.take();
+            }
+        }
+
+        fn listed(&self, script: &Path) -> Vec<EntryId> {
+            let waiting = self.jobs.queue.waiting.iter();
+            let listed = waiting.filter(|job| job.script == script);
+            listed.map(|job| job.id).collect()
+        }
+
+        fn ask(&mut self) {
+            let asked = Asked {
+                script: self.dice.script(),
+                values: self.values(),
+                replace: self.dice.chance(1, 2),
+            };
+            let (script, values, replace) =
+                (asked.script.clone(), asked.values.clone(), asked.replace);
+            let before = self.listed(&script);
+            if !before.is_empty() {
+                self.reach(if replace {
+                    "asked to replace a script that waits"
+                } else {
+                    "asked again for a script that waits"
                 });
             }
+            let mut after = Vec::new();
+            self.played();
+            let effects = self.edited(if replace { "ask to replace" } else { "ask" }, |queue| {
+                queue.ask(asked);
+                let listed = queue.waiting.iter().filter(|job| job.script == script);
+                after = listed.map(|job| job.id).collect();
+            });
+            let expected = if replace { 1 } else { before.len().max(1) };
+            if after.len() != expected {
+                let (script, listed) = (script.display(), after.len());
+                self.fail(format!(
+                    "{script} was asked for and waits {listed} times, expected {expected}"
+                ));
+            }
+            for id in after.iter().filter(|id| !before.contains(id)) {
+                self.accepted.insert(*id);
+                self.inputs.insert(*id, Supplied::Values(values.clone()));
+            }
+            let replaced = before.iter().filter(|id| !after.contains(id));
+            self.removed.extend(replaced);
+            self.carry_out(effects, false);
+        }
+
+        fn take(&mut self) {
+            let mut carried = Queue::default();
+            for _ in 0..=self.dice.roll(2) {
+                carried.ask(Asked {
+                    script: self.dice.script(),
+                    values: self.values(),
+                    replace: self.dice.chance(1, 3),
+                });
+            }
+            let arriving = carried.waiting.clone();
+            let before: Vec<usize> = arriving
+                .iter()
+                .map(|job| self.listed(&job.script).len())
+                .collect();
+            let mut after = Vec::new();
+            self.played();
+            let effects = self.edited("take a launch's list", |queue| {
+                queue.take(carried);
+                after.clone_from(&queue.waiting);
+            });
+            for (job, before) in arriving.into_iter().zip(before) {
+                if before > 0 {
+                    self.reach("a launch carried a script that waits");
+                }
+                let listed = after.iter().filter(|listed| listed.script == job.script);
+                let (listed, expected) = (listed.count(), before.max(1));
+                if listed != expected {
+                    let script = job.script.display();
+                    self.fail(format!(
+                        "{script} arrived with a launch and waits {listed} times, expected \
+                         {expected}"
+                    ));
+                }
+                if after.iter().any(|listed| listed.id == job.id) {
+                    self.accepted.insert(job.id);
+                    self.inputs
+                        .extend(job.supplied().map(|inputs| (job.id, inputs)));
+                }
+            }
+            self.carry_out(effects, false);
         }
 
         fn follow(&mut self) -> bool {
@@ -3031,7 +3112,7 @@ mod tests {
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
-            match self.dice.roll(42) {
+            match self.dice.roll(45) {
                 0..=1 => {
                     let start = self.dice.chance(1, 2);
                     self.halted = !start;
@@ -3136,6 +3217,7 @@ mod tests {
                     self.edit("play the list", Queue::play);
                 }
                 38..=39 => self.sign_in(),
+                40..=42 => self.ask(),
                 _ => self.tidy(),
             }
         }
@@ -3553,6 +3635,9 @@ mod tests {
             "walk after a run whose next entry never launched",
             "an earlier retreat answered",
             "question closed by the tab",
+            "asked again for a script that waits",
+            "asked to replace a script that waits",
+            "a launch carried a script that waits",
         ] {
             let times = reached.get(stage).copied().unwrap_or(0);
             assert!(
