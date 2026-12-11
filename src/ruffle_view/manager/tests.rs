@@ -2527,3 +2527,75 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
     assert_eq!(announced(cx).as_deref(), Some("Daily"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn notice(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    manager.read_with(cx, |manager, _| {
+        manager
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.to_string())
+    })
+}
+
+#[gpui::test]
+fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("notice-while-acting", View::All, cx);
+    std::fs::write(dir.join("broken-inputs.json"), "{ not json").unwrap();
+    cx.update(|_, cx| crate::script_inputs::init(dir.join("broken-inputs.json"), cx));
+    manager.update(cx, |manager, cx| {
+        manager.launch(Vec::new(), cx);
+        let alt8 = accounts(manager, &["alt8"]);
+        manager.run_now(alt8, script("hunt.ts"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some(super::INPUTS_UNREADABLE)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_action(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("notice-out-of-order", View::All, cx);
+    let (older, older_done) = futures::channel::oneshot::channel();
+    let (newer, newer_done) = futures::channel::oneshot::channel();
+    manager.update(cx, |manager, cx| {
+        let older_done = cx.background_spawn(async move { older_done.await.unwrap_or(false) });
+        let newer_done = cx.background_spawn(async move { newer_done.await.unwrap_or(false) });
+        manager.report(older_done, cx);
+        manager.report(newer_done, cx);
+    });
+    newer.send(false).unwrap();
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
+    older.send(true).unwrap();
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
+    manager.update(cx, |manager, cx| manager.launch(Vec::new(), cx));
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("notice-save", View::All, cx);
+    let blocker = dir.join("accounts.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    let failed = notice(&manager, cx).expect("the save fails while the temporary path is taken");
+    assert!(failed.starts_with("couldn't save the setups"), "{failed}");
+    manager.update(cx, |manager, cx| {
+        manager.launch(Vec::new(), cx);
+        manager.stop_now(Vec::new(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), Some(failed));
+    std::fs::remove_dir(&blocker).unwrap();
+    manager.update(cx, |manager, cx| manager.move_member("Daily", 0, 1, cx));
+    assert_eq!(notice(&manager, cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
