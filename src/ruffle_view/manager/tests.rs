@@ -999,17 +999,18 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
                 .and_then(|setup| setup.script.clone())
         })
     };
-    manager.update(cx, |manager, cx| {
-        manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
-        manager.dismiss(cx);
-    });
-    assert_eq!(remembered(cx), Some(script("daily.ts")));
-    cx.update(|window, cx| {
+    let start_with_hunt = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
             manager.start_with(manager.id_of("Daily"), script("hunt.ts"), cx);
-            manager.confirm(false, window, cx);
-        })
-    });
+        });
+        cx.run_until_parked();
+    };
+    start_with_hunt(cx);
+    manager.update(cx, |manager, cx| manager.dismiss(cx));
+    assert_eq!(remembered(cx), Some(script("daily.ts")));
+    start_with_hunt(cx);
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(false, window, cx)));
+    cx.run_until_parked();
     assert_eq!(remembered(cx), Some(script("hunt.ts")));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1243,21 +1244,27 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
     }
     cx.run_until_parked();
+    let window = |username: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| client::holding(&id(username), cx).map(|game| game.window_id()))
+    };
     let start = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
             manager.start_setup(manager.id_of("Warlord farm"), Start::Fresh, None, None, cx)
         });
-    };
-    let window = |username: &str, cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| client::holding(&id(username), cx).map(|game| game.window_id()))
+        while window("alt2", cx).is_none() {
+            assert!(cx.executor().tick());
+        }
     };
     manager.update(cx, |manager, cx| {
         unfake(cx);
-        let alone = accounts(manager, &["main", "alt8"]);
+        let alone = accounts(manager, &["alt8", "main"]);
         manager.launch(alone, cx);
     });
     start(cx);
-    let shared = window("alt8", cx).unwrap();
+    let shared = cx
+        .update(|_, cx| client::home_window(&Home::Shared, cx))
+        .unwrap()
+        .window_id();
     let setup = window("alt2", cx).unwrap();
     assert_ne!(setup, shared);
     assert_eq!(window("main", cx), Some(shared));
@@ -1298,6 +1305,19 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn start_until_its_window_opens(
+    manager: &gpui::Entity<Manager>,
+    setup: SetupId,
+    cx: &mut gpui::VisualTestContext,
+) {
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(setup, Start::Fresh, None, None, cx);
+    });
+    while cx.update(|_, cx| super::setup_started(setup, cx).is_none()) {
+        assert!(cx.executor().tick());
+    }
+}
+
 impl Manager {
     fn rename(&mut self, id: SetupId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_setup(id, window, cx);
@@ -1313,13 +1333,13 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
 ) {
     let (manager, cx, dir) = open_manager("rename-opening", None, cx);
     init_client(&dir, cx);
-    let farm = cx.update(|window, cx| {
+    cx.update(|_, cx| unfake(cx));
+    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    start_until_its_window_opens(&manager, farm, cx);
+    assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            unfake(cx);
-            let farm = manager.id_of("Warlord farm");
-            manager.start_setup(farm, Start::Fresh, None, None, cx);
-            manager.rename(farm, "Boss farm", window, cx);
-            farm
+            manager.rename(farm, "Boss farm", window, cx)
         })
     });
     cx.run_until_parked();
@@ -1347,14 +1367,12 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
 fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("delete-opening", None, cx);
     init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
     let mut start_then_delete = |name: &str| {
+        let setup = manager.read_with(cx, |manager, _| manager.id_of(name));
+        start_until_its_window_opens(&manager, setup, cx);
         cx.update(|window, cx| {
-            manager.update(cx, |manager, cx| {
-                unfake(cx);
-                let setup = manager.id_of(name);
-                manager.start_setup(setup, Start::Fresh, None, None, cx);
-                manager.delete_setup(setup, window, cx);
-            })
+            manager.update(cx, |manager, cx| manager.delete_setup(setup, window, cx))
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

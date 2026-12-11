@@ -29,7 +29,9 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
-    characters, file_panel, net, schedules, script_inputs,
+    characters, file_panel, net,
+    schedules::{self, Chosen, Readiness, Request, SavedSetup, Unstarted},
+    script_inputs,
     setups::{Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
@@ -56,6 +58,8 @@ const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "Couldn't open the game window.";
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
+const SETUPS_UNREADABLE: &str = "Couldn't read the saved setups.";
+const SETUP_GONE: &str = "This setup is no longer in the saved setups.";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -312,7 +316,7 @@ pub(crate) enum Unstartable {
     InputsUnreadable,
 }
 
-struct Work {
+pub(crate) struct Work {
     setup: SetupId,
     fresh: bool,
     script: PathBuf,
@@ -322,6 +326,7 @@ struct Work {
     logins: Vec<Account>,
 }
 
+#[cfg(test)]
 pub(crate) fn start_saved_setup(
     setup: &Setup,
     accounts: &[Account],
@@ -330,10 +335,8 @@ pub(crate) fn start_saved_setup(
     attention: Attention,
     cx: &mut App,
 ) -> Result<Task<bool>, Unstartable> {
-    let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    let done = setup_done(setup, cx);
-    let work = prepare_start(setup, accounts, &presences, &done, start, replace, cx)?;
-    Ok(begin_start(work, attention, cx))
+    let work = prepare_saved_setup(setup, accounts, start, replace, cx)?;
+    Ok(begin_saved_setup(work, attention, cx))
 }
 
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
@@ -382,17 +385,16 @@ fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
-fn prepare_start(
+pub(crate) fn prepare_saved_setup(
     setup: &Setup,
     accounts: &[Account],
-    presences: &HashMap<AccountId, Presence>,
-    done: &HashSet<AccountId>,
     start: Start,
     replace: Option<bool>,
     cx: &App,
 ) -> Result<Work, Unstartable> {
     let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
-    let plan = plan(setup, presences, done, start);
+    let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    let plan = plan(setup, &presences, &setup_done(setup, cx), start);
     if !plan.conflicts.is_empty() && replace.is_none() {
         return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
     }
@@ -427,7 +429,7 @@ fn prepare_start(
     })
 }
 
-fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
+pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
     let runs = cx.default_global::<Runs>();
     if work.fresh || runs.started(work.setup).is_none() {
         runs.start(work.setup, Instant::now());
@@ -1398,46 +1400,62 @@ impl Manager {
         with: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut setup) = self.setup_by(id).cloned() else {
+        let Ok(accounts) = &self.accounts else {
             return;
         };
-        if let Some(script) = &with {
-            setup.script = Some(script.clone());
-        }
-        let presences = self.presences(cx);
-        let done = setup_done(&setup, cx);
-        let accounts = self.account_list();
-        let work = match prepare_start(&setup, &accounts, &presences, &done, start, replace, cx) {
-            Ok(work) => work,
-            Err(Unstartable::NoScript) => return,
-            Err(Unstartable::Conflicts(conflicts)) => {
-                let conflicts = conflicts.into_iter().map(|account| account.name).collect();
-                self.ask(
-                    Ask::Start {
-                        setup: id,
-                        name: setup.name,
-                        start,
-                        with,
-                        conflicts,
-                    },
-                    cx,
-                );
-                return;
-            }
-            Err(Unstartable::InputsUnreadable) => {
-                self.warn(Topic::Actions, INPUTS_UNREADABLE);
-                cx.notify();
-                return;
-            }
-        };
-        if let Some(script) = with {
-            self.remember(&script, cx);
-            if !self.change_setup(id, cx, |setup| setup.script = Some(script)) {
-                return;
-            }
-        }
-        let acted = begin_start(work, Attention::Front, cx);
-        self.report(acted, cx);
+        let accounts = accounts.path().to_path_buf();
+        let manager = cx.weak_entity();
+        let script = with.clone().map(|script| Chosen {
+            script: script.clone(),
+            keep: Box::new(move |cx| {
+                manager
+                    .update(cx, |manager, cx| {
+                        manager.remember(&script, cx);
+                        manager.change_setup(id, cx, |setup| setup.script = Some(script))
+                    })
+                    .unwrap_or(false)
+            }),
+        });
+        cx.spawn(async move |this, cx| {
+            let request = Request {
+                setup: SavedSetup::Id(id),
+                start,
+                replace,
+                attention: Attention::Front,
+                script,
+                readiness: Readiness::Unchecked,
+            };
+            let started = schedules::start_as_saved(&accounts, request, |_| true, cx).await;
+            this.update(cx, |this, cx| match started {
+                Ok(acted) => this.report(acted, cx),
+                Err(Unstarted::Conflicts(conflicts)) => {
+                    let Some(name) = this.setup_by(id).map(|setup| setup.name.clone()) else {
+                        return;
+                    };
+                    let conflicts = conflicts.into_iter().map(|account| account.name).collect();
+                    this.ask(
+                        Ask::Start {
+                            setup: id,
+                            name,
+                            start,
+                            with,
+                            conflicts,
+                        },
+                        cx,
+                    );
+                }
+                Err(Unstarted::InputsUnreadable) => this.refuse(INPUTS_UNREADABLE, cx),
+                Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
+                Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
+                Err(Unstarted::NoScript | Unstarted::Withdrawn | Unstarted::Unready(_)) => {}
+            })
+        })
+        .detach();
+    }
+
+    fn refuse(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.warn(Topic::Actions, text);
+        cx.notify();
     }
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {

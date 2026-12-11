@@ -373,11 +373,15 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
 async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = start_as_saved(
         accounts,
-        SavedSetup::Id(due.setup),
+        Request {
+            setup: SavedSetup::Id(due.setup),
+            start: SetupStart::Fresh,
+            replace: Some(true),
+            attention: Attention::Background,
+            script: None,
+            readiness: Readiness::Checked,
+        },
         |cx| cx.global::<Scheduler>().store.awaits(due),
-        SetupStart::Fresh,
-        Some(true),
-        Attention::Background,
         cx,
     )
     .await;
@@ -432,15 +436,41 @@ impl SavedSetup<'_> {
     }
 }
 
+pub(crate) struct Request<'a> {
+    pub(crate) setup: SavedSetup<'a>,
+    pub(crate) start: SetupStart,
+    pub(crate) replace: Option<bool>,
+    pub(crate) attention: Attention,
+    pub(crate) script: Option<Chosen>,
+    pub(crate) readiness: Readiness,
+}
+
+pub(crate) struct Chosen {
+    pub(crate) script: PathBuf,
+    pub(crate) keep: Box<dyn FnOnce(&mut App) -> bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    Checked,
+    Unchecked,
+}
+
 pub(crate) async fn start_as_saved(
     accounts: &Path,
-    setup: SavedSetup<'_>,
+    request: Request<'_>,
     wanted: impl Fn(&App) -> bool,
-    start: SetupStart,
-    replace: Option<bool>,
-    attention: Attention,
     cx: &mut AsyncApp,
 ) -> Result<Task<bool>, Unstarted> {
+    let Request {
+        setup,
+        start,
+        replace,
+        attention,
+        script: chosen,
+        readiness,
+    } = request;
+    let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
     let mut read = None;
     loop {
         let step = cx.update(|cx| {
@@ -451,20 +481,31 @@ pub(crate) async fn start_as_saved(
                 tracing::error!(%error, "couldn't read the saved setups");
                 Unstarted::Unreadable
             })?;
-            let setup = setup.of(&accounts).ok_or(Unstarted::Gone)?;
+            let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
+            if let Some(chosen) = &chosen {
+                setup.script = Some(chosen.clone());
+            }
             let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
-            let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
-                return Ok(Step::Read(script));
-            };
-            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
-                .map_err(Unstarted::Unready)?;
-            ruffle_view::start_saved_setup(setup, accounts.list(), start, replace, attention, cx)
-                .map(Step::Started)
-                .map_err(|unstartable| match unstartable {
-                    Unstartable::NoScript => Unstarted::NoScript,
-                    Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
-                    Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
-                })
+            if readiness == Readiness::Checked {
+                let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
+                    return Ok(Step::Read(script));
+                };
+                ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
+                    .map_err(Unstarted::Unready)?;
+            }
+            let work =
+                ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, replace, cx)
+                    .map_err(|unstartable| match unstartable {
+                        Unstartable::NoScript => Unstarted::NoScript,
+                        Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
+                        Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
+                    })?;
+            if keep.take().is_some_and(|keep| !keep(cx)) {
+                return Err(Unstarted::Withdrawn);
+            }
+            Ok(Step::Started(ruffle_view::begin_saved_setup(
+                work, attention, cx,
+            )))
         })?;
         match step {
             Step::Read(script) => {

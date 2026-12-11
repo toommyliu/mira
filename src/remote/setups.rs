@@ -8,7 +8,7 @@ use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
     ruffle_view::{self, Attention, SetupStart, Unready},
-    schedules::{self, SavedSetup, Unstarted},
+    schedules::{self, Readiness, Request, SavedSetup, Unstarted},
     setups::Setup,
 };
 
@@ -89,11 +89,15 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     };
     let reached = schedules::start_as_saved(
         accounts,
-        SavedSetup::Named(&command.setup),
+        Request {
+            setup: SavedSetup::Named(&command.setup),
+            start,
+            replace: conflicts.map(|conflicts| conflicts == Conflicts::Replace),
+            attention: Attention::Front,
+            script: None,
+            readiness: Readiness::Checked,
+        },
         |cx| holds(&command.device, cx),
-        start,
-        conflicts.map(|conflicts| conflicts == Conflicts::Replace),
-        Attention::Front,
         cx,
     )
     .await
