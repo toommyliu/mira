@@ -9,7 +9,7 @@ use mira_ui::{Tone, primitives::text_field::Find};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Fake, Manager, View, games, presence_across,
+    Ask, Fake, Manager, View, games,
     run::{Conflicts, Runs, Start},
     schedule::{Kind, Part},
 };
@@ -602,7 +602,7 @@ fn snapshot_every_confirmation() {
             let accounts = manager.account_list();
             let start = Start::Continue;
             let Err(super::Unstartable::Conflicts(conflicts)) =
-                super::prepare_saved_setup(daily, &accounts, start, Conflicts::Ask, cx)
+                super::prepare_saved_setup(daily, accounts, start, Conflicts::Ask, cx)
             else {
                 panic!("an account keeps another script");
             };
@@ -1276,7 +1276,7 @@ fn a_setup_whose_script_changes_mid_run_keeps_the_runs_stop_and_done_marks(
             let setup = manager.setup().unwrap();
             let work = super::prepare_saved_setup(
                 setup,
-                &manager.account_list(),
+                manager.account_list(),
                 Start::Continue,
                 Conflicts::Leave,
                 cx,
@@ -2222,9 +2222,10 @@ fn queued(
     cx: &mut gpui::TestAppContext,
 ) -> Option<(gpui::WindowHandle<client::Client>, PathBuf)> {
     cx.read(|cx| {
-        let window = client::holding(&id(username), cx)?;
-        let presence = presence_across(&games(cx), &id(username), cx);
-        Some((window, presence.queued()?.to_path_buf()))
+        let account = id(username);
+        let window = client::holding(&account, cx)?;
+        let states = client::presences_across(&games(cx), [account.clone()], cx);
+        Some((window, states[&account].queued()?.to_path_buf()))
     })
 }
 

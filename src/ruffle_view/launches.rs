@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     mem,
     path::Path,
     rc::Rc,
@@ -88,12 +88,11 @@ impl Launches {
         self.waiting.len() != before
     }
 
-    pub(super) fn script(&self, account: &AccountId) -> Option<&Path> {
+    pub(super) fn waiting_scripts(&self) -> HashMap<&AccountId, Option<&Path>> {
         self.waiting
             .iter()
-            .find(|launch| &launch.account == account)?
-            .asked
-            .next()
+            .map(|launch| (&launch.account, launch.asked.next()))
+            .collect()
     }
 
     pub(super) fn position(&self, account: &AccountId) -> Option<(usize, usize)> {
@@ -261,8 +260,9 @@ mod tests {
         add(&mut launches, "main");
         assert_eq!(launches.position(&id("main")), Some((1, 2)));
         assert_eq!(launches.position(&id("alt1")), Some((2, 2)));
-        assert_eq!(launches.script(&id("main")), Some(Path::new("hunt.ts")));
-        assert_eq!(launches.script(&id("alt1")), Some(Path::new("daily.ts")));
+        let scripts = launches.waiting_scripts();
+        assert_eq!(scripts[&id("main")], Some(Path::new("hunt.ts")));
+        assert_eq!(scripts[&id("alt1")], Some(Path::new("daily.ts")));
     }
 
     #[test]
@@ -270,11 +270,20 @@ mod tests {
         let mut launches = Launches::default();
         ask(&mut launches, "main", "a.ts", false);
         ask(&mut launches, "main", "b.ts", false);
-        assert_eq!(launches.script(&id("main")), Some(Path::new("a.ts")));
+        assert_eq!(
+            launches.waiting_scripts()[&id("main")],
+            Some(Path::new("a.ts"))
+        );
         ask(&mut launches, "main", "b.ts", true);
-        assert_eq!(launches.script(&id("main")), Some(Path::new("b.ts")));
+        assert_eq!(
+            launches.waiting_scripts()[&id("main")],
+            Some(Path::new("b.ts"))
+        );
         ask(&mut launches, "main", "a.ts", false);
-        assert_eq!(launches.script(&id("main")), Some(Path::new("b.ts")));
+        assert_eq!(
+            launches.waiting_scripts()[&id("main")],
+            Some(Path::new("b.ts"))
+        );
     }
 
     #[test]

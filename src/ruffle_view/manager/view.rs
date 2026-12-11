@@ -482,7 +482,7 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
 struct Frame {
     now: Instant,
     presences: Rc<HashMap<AccountId, Presence>>,
-    cards: Vec<(Account, Card)>,
+    cards: Rc<[(Account, Card)]>,
     scripts: Vec<PathBuf>,
 }
 
@@ -508,11 +508,7 @@ impl Manager {
             .into_iter()
             .map(|account| {
                 let id = account.id();
-                let presence = presences
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or(Presence::Closed(None));
-                let card = card(&account, &presence, done.contains(&id), now);
+                let card = card(&account, &presences[&id], done.contains(&id), now);
                 (account, card)
             })
             .collect();
@@ -1205,7 +1201,7 @@ impl Manager {
             });
         let members_menu = {
             let this = cx.weak_entity();
-            let all = self.account_list();
+            let all = self.account_list().to_vec();
             let setup = setup.clone();
             DropdownMenu::new("setup-accounts")
                 .width(px(220.0))
@@ -1586,8 +1582,8 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
-        let members = self.members(setup);
-        if members.is_empty() {
+        let cards = frame.cards.clone();
+        if cards.is_empty() {
             return div()
                 .flex()
                 .flex_1()
@@ -1604,32 +1600,16 @@ impl Manager {
         let gap = layout.space(2.0);
         let width = window.viewport_size().width - layout.sidebar - inset * 2.0;
         let card_width = (width - gap * (columns as f32 - 1.0)) / columns as f32;
-        let cards: Rc<Vec<(Account, Card)>> = Rc::new(
-            members
-                .iter()
-                .map(|account| {
-                    let card = frame
-                        .cards
-                        .iter()
-                        .find(|(shown, _)| shown.id() == account.id())
-                        .map(|(_, card)| card.clone())
-                        .unwrap_or_else(|| {
-                            card(account, &Presence::Closed(None), false, frame.now)
-                        });
-                    (account.clone(), card)
-                })
-                .collect(),
-        );
         let theme_for = theme.clone();
         let cursor = self
             .cursor
             .clone()
             .filter(|_| self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx));
-        let keys: Vec<SharedString> = members
+        let keys: Vec<SharedString> = cards
             .iter()
-            .map(|account| SharedString::from(format!("edit-{}", account.username)))
+            .map(|(account, _)| SharedString::from(format!("edit-{}", account.username)))
             .collect();
-        let count = members.len();
+        let count = cards.len();
         let this = cx.weak_entity();
         let id = setup.id();
         let sortable = Sortable::new(
@@ -2320,7 +2300,7 @@ impl Render for Manager {
             .accounts
             .is_ok()
             .then(|| self.sidebar(&theme, &frame.presences, &hours, cx));
-        let selected = if editing {
+        let selected = if editing || self.checked.is_empty() {
             Vec::new()
         } else {
             self.checked_accounts()

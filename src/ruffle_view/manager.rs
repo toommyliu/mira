@@ -22,8 +22,8 @@ use self::run::{Filter, Run, Starting, Stoppable, plan, setup_work, stoppable};
 pub(super) use self::run::{Reach, reach};
 use self::schedule::ScheduleForm;
 use super::{
-    Client, ScriptState, Unready, Updated,
-    account_card::{Presence, Waits},
+    Client, Unready, Updated,
+    account_card::Presence,
     client::{self, Attention, Home, Layout},
     clock,
     jobs::Asked,
@@ -654,44 +654,7 @@ fn presences_of(
             })
             .collect();
     }
-    let clients = games(cx);
-    accounts
-        .into_iter()
-        .map(|account| {
-            let presence = presence_across(&clients, &account, cx);
-            (account, presence)
-        })
-        .collect()
-}
-
-fn presence_across(clients: &[&Client], account: &AccountId, cx: &App) -> Presence {
-    if let Some(client) = clients.iter().find(|client| client.holds(account, cx)) {
-        return presence(client, account, cx);
-    }
-    if let Some(error) = client::unopened(account, cx) {
-        return Presence::Unopened(error);
-    }
-    Presence::Closed(clients.iter().find_map(|client| client.ended(account)))
-}
-
-pub(super) fn presence(client: &Client, account: &AccountId, cx: &App) -> Presence {
-    if client.waiting(account).is_some() {
-        return Presence::Waiting(match client.summary(account, cx) {
-            Some(open) => Waits::ToLogIn(open),
-            None => Waits::ToOpen(
-                client
-                    .waiting_script(account)
-                    .map(|script| ScriptState::queued(&script, cx)),
-            ),
-        });
-    }
-    if let Some(summary) = client.summary(account, cx) {
-        return Presence::Open(summary);
-    }
-    match client::unopened(account, cx) {
-        Some(error) => Presence::Unopened(error),
-        None => Presence::Closed(client.ended(account)),
-    }
+    client::presences_across(&games(cx), accounts, cx)
 }
 
 fn last_entry(presence: &Presence) -> Option<&Path> {
@@ -874,10 +837,10 @@ impl Manager {
         }
     }
 
-    fn account_list(&self) -> Vec<Account> {
+    fn account_list(&self) -> &[Account] {
         self.accounts
             .as_ref()
-            .map(|accounts| accounts.list().to_vec())
+            .map(Accounts::list)
             .unwrap_or_default()
     }
 
@@ -900,23 +863,21 @@ impl Manager {
     }
 
     fn members(&self, setup: &Setup) -> Vec<Account> {
-        let accounts = self.account_list();
+        let mut accounts = HashMap::with_capacity(self.account_list().len());
+        for account in self.account_list() {
+            accounts.entry(account.id()).or_insert(account);
+        }
         setup
             .members
             .iter()
-            .filter_map(|member| {
-                accounts
-                    .iter()
-                    .find(|account| account.id() == member.id())
-                    .cloned()
-            })
+            .filter_map(|member| accounts.get(&member.id()).copied().cloned())
             .collect()
     }
 
     fn view_accounts(&self) -> Vec<Account> {
         match self.setup() {
             Some(setup) => self.members(setup),
-            None => self.account_list(),
+            None => self.account_list().to_vec(),
         }
     }
 
@@ -926,13 +887,14 @@ impl Manager {
 
     fn checked_accounts(&self) -> Vec<Account> {
         self.account_list()
-            .into_iter()
+            .iter()
             .filter(|account| self.checked.contains(&account.id()))
+            .cloned()
             .collect()
     }
 
     fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        named(&self.account_list(), ids)
+        named(self.account_list(), ids)
     }
 
     fn act(
@@ -1288,11 +1250,8 @@ impl Manager {
             .into_iter()
             .filter(|account| {
                 let id = account.id();
-                let presence = presences
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or(Presence::Closed(None));
-                let card = super::account_card::card(account, &presence, done.contains(&id), now);
+                let card =
+                    super::account_card::card(account, &presences[&id], done.contains(&id), now);
                 self.filter.is_none_or(|filter| filter.admits(card.status))
                     && card.matches(account, &query)
             })
