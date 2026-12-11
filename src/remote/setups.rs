@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
-    ruffle_view::{self, Attention, SetupStart, Unready},
+    ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready},
     schedules::{self, Readiness, Request, SavedSetup, Unstarted},
     setups::Setup,
 };
@@ -92,7 +92,11 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Request {
             setup: SavedSetup::Named(&command.setup),
             start,
-            replace: conflicts.map(|conflicts| conflicts == Conflicts::Replace),
+            conflicts: match conflicts {
+                None => SetupConflicts::Ask,
+                Some(Conflicts::Replace) => SetupConflicts::Replace,
+                Some(Conflicts::Skip) => SetupConflicts::Leave,
+            },
             attention: Attention::Front,
             script: None,
             readiness: Readiness::Checked,

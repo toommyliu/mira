@@ -16,8 +16,8 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
+pub(crate) use self::run::{Conflicts, Runs, Start};
 use self::run::{Filter, Reach, Stoppable, plan, reach, setup_work, stoppable};
-pub(crate) use self::run::{Runs, Start};
 use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Updated,
@@ -331,11 +331,11 @@ pub(crate) fn start_saved_setup(
     setup: &Setup,
     accounts: &[Account],
     start: Start,
-    replace: Option<bool>,
+    conflicts: Conflicts,
     attention: Attention,
     cx: &mut App,
 ) -> Result<Task<bool>, Unstartable> {
-    let work = prepare_saved_setup(setup, accounts, start, replace, cx)?;
+    let work = prepare_saved_setup(setup, accounts, start, conflicts, cx)?;
     Ok(begin_saved_setup(work, attention, cx))
 }
 
@@ -389,24 +389,23 @@ pub(crate) fn prepare_saved_setup(
     setup: &Setup,
     accounts: &[Account],
     start: Start,
-    replace: Option<bool>,
+    conflicts: Conflicts,
     cx: &App,
 ) -> Result<Work, Unstartable> {
     let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
     let plan = plan(setup, &presences, &setup_done(setup, cx), start);
-    if !plan.conflicts.is_empty() && replace.is_none() {
-        return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
-    }
+    let replaced = match conflicts {
+        Conflicts::Ask if !plan.conflicts.is_empty() => {
+            return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
+        }
+        Conflicts::Ask | Conflicts::Leave => Vec::new(),
+        Conflicts::Replace => named(accounts, &plan.conflicts),
+    };
     let runs: Vec<(Account, bool)> = named(accounts, &plan.start)
         .into_iter()
         .map(|account| (account, false))
-        .chain(
-            named(accounts, &plan.conflicts)
-                .into_iter()
-                .filter(|_| replace == Some(true))
-                .map(|account| (account, true)),
-        )
+        .chain(replaced.into_iter().map(|account| (account, true)))
         .collect();
     if !runs.is_empty() && script_inputs::unreadable(cx) {
         return Err(Unstartable::InputsUnreadable);
@@ -1346,7 +1345,14 @@ impl Manager {
         match confirm.ask.clone() {
             Ask::Start {
                 setup, start, with, ..
-            } => self.start_setup(setup, start, Some(choice), with, cx),
+            } => {
+                let conflicts = if choice {
+                    Conflicts::Replace
+                } else {
+                    Conflicts::Leave
+                };
+                self.start_setup(setup, start, conflicts, with, cx)
+            }
             Ask::Run {
                 targets,
                 logins,
@@ -1384,19 +1390,19 @@ impl Manager {
             return;
         }
         if let Some(start) = self.primary_start(&setup, cx) {
-            self.start_setup(setup.id(), start, None, None, cx);
+            self.start_setup(setup.id(), start, Conflicts::Ask, None, cx);
         }
     }
 
     fn start_with(&mut self, id: SetupId, script: PathBuf, cx: &mut Context<Self>) {
-        self.start_setup(id, Start::Fresh, None, Some(script), cx);
+        self.start_setup(id, Start::Fresh, Conflicts::Ask, Some(script), cx);
     }
 
     fn start_setup(
         &mut self,
         id: SetupId,
         start: Start,
-        replace: Option<bool>,
+        conflicts: Conflicts,
         with: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
@@ -1420,7 +1426,7 @@ impl Manager {
             let request = Request {
                 setup: SavedSetup::Id(id),
                 start,
-                replace,
+                conflicts,
                 attention: Attention::Front,
                 script,
                 readiness: Readiness::Unchecked,

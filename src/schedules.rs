@@ -24,7 +24,7 @@ use self::schedule::{Due, Schedule};
 use crate::{
     accounts::{Account, Accounts},
     data_file,
-    ruffle_view::{self, Attention, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready, Unstartable},
     script_inputs,
     setups::{Setup, SetupId},
 };
@@ -376,7 +376,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
         Request {
             setup: SavedSetup::Id(due.setup),
             start: SetupStart::Fresh,
-            replace: Some(true),
+            conflicts: SetupConflicts::Replace,
             attention: Attention::Background,
             script: None,
             readiness: Readiness::Checked,
@@ -439,7 +439,7 @@ impl SavedSetup<'_> {
 pub(crate) struct Request<'a> {
     pub(crate) setup: SavedSetup<'a>,
     pub(crate) start: SetupStart,
-    pub(crate) replace: Option<bool>,
+    pub(crate) conflicts: SetupConflicts,
     pub(crate) attention: Attention,
     pub(crate) script: Option<Chosen>,
     pub(crate) readiness: Readiness,
@@ -465,7 +465,7 @@ pub(crate) async fn start_as_saved(
     let Request {
         setup,
         start,
-        replace,
+        conflicts,
         attention,
         script: chosen,
         readiness,
@@ -494,7 +494,7 @@ pub(crate) async fn start_as_saved(
                     .map_err(Unstarted::Unready)?;
             }
             let work =
-                ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, replace, cx)
+                ruffle_view::prepare_saved_setup(&setup, accounts.list(), start, conflicts, cx)
                     .map_err(|unstartable| match unstartable {
                         Unstartable::NoScript => Unstarted::NoScript,
                         Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),

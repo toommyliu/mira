@@ -97,9 +97,9 @@ pub(crate) use jobs::{ScriptPhase, Shown};
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    Manager, OpenManager, Runs as SetupRuns, Start as SetupStart, Unstartable, begin_saved_setup,
-    open as open_manager, open_manager_entity, prepare_saved_setup, saved_setups, setup_at_work,
-    setup_done, stop_accounts, stop_saved_setup,
+    Conflicts as SetupConflicts, Manager, OpenManager, Runs as SetupRuns, Start as SetupStart,
+    Unstartable, begin_saved_setup, open as open_manager, open_manager_entity, prepare_saved_setup,
+    saved_setups, setup_at_work, setup_done, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,

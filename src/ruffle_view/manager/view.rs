@@ -29,7 +29,8 @@ use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
     Problem, StartSetup, View, finished_at, join_names, plural,
     run::{
-        Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, setup_work, stoppable,
+        Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, setup_work,
+        stoppable,
     },
     schedule::{CardRow, card_rows},
     setup_done, shared,
@@ -1016,7 +1017,7 @@ impl Manager {
                 let this = this.clone();
                 items.push(MenuItem::action("Start over", move |_, cx| {
                     this.update(cx, |manager, cx| {
-                        manager.start_setup(id, Start::Fresh, None, None, cx)
+                        manager.start_setup(id, Start::Fresh, Conflicts::Ask, None, cx)
                     })
                     .ok();
                 }));
@@ -1133,7 +1134,7 @@ impl Manager {
                             .child("⌘⏎"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_setup(id, start, None, None, cx)
+                        this.start_setup(id, start, Conflicts::Ask, None, cx)
                     })),
             )
             .child(menu(None))

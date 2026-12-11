@@ -37,6 +37,13 @@ pub(crate) enum Start {
     Fresh,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Conflicts {
+    Ask,
+    Replace,
+    Leave,
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Plan {
     pub(super) start: Vec<AccountId>,
