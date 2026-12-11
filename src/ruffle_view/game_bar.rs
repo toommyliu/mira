@@ -56,7 +56,6 @@ actions!(
 );
 
 const LAST_SERVER: &str = "Last server";
-const MAX_NUMBER: u32 = 999;
 const MAX_TEXT: usize = 32;
 const VISIBLE_CELLS: f32 = 10.5;
 const SPOT_MARK: Pixels = px(12.0);
@@ -104,12 +103,24 @@ impl Setting {
         }
     }
 
-    fn range(self) -> Option<(u32, u32)> {
+    fn range(self, relogin: &auto_relogin::Settings) -> Option<(u32, u32)> {
         match self {
+            Setting::Delay => Some(auto_relogin::Settings::DELAY_SECONDS),
+            Setting::Retries => Some(auto_relogin::Settings::RETRIES),
+            Setting::Backoff => Some(auto_relogin::Settings::BACKOFF_SECONDS),
+            Setting::BackoffCap => Some(relogin.backoff_caps()),
+            Setting::WalkSpeed => Some(GameSettings::WALK_SPEEDS),
             Setting::FrameRate => Some(FrameRate::RANGE),
             Setting::CustomName | Setting::CustomGuild => None,
-            _ => Some((0, MAX_NUMBER)),
         }
+    }
+
+    fn numeric(self, relogin: &auto_relogin::Settings) -> Option<Numeric> {
+        self.range(relogin).map(|(min, max)| Numeric {
+            min: min.into(),
+            max: max.into(),
+            step: 1,
+        })
     }
 
     fn unit(self) -> Option<&'static str> {
@@ -126,12 +137,8 @@ impl Setting {
     fn input(self, cx: &mut App) -> Entity<Input> {
         cx.new(|cx| {
             let input = Input::new(self.label(), cx).small();
-            let input = match self.range() {
-                Some((min, max)) => input.numeric(Numeric {
-                    min: min.into(),
-                    max: max.into(),
-                    step: 1,
-                }),
+            let input = match self.numeric(&auto_relogin::Settings::default()) {
+                Some(numeric) => input.numeric(numeric),
                 None => input.max_length(MAX_TEXT),
             };
             if self.pill() { input.pill() } else { input }
@@ -1118,9 +1125,13 @@ fn setting_input(
 ) -> impl IntoElement + use<> {
     let input = inputs.get(setting).clone();
     let value = setting.value(automation);
+    let numeric = setting.numeric(&automation.auto_relogin());
     let focused = input.focus_handle(cx).is_focused(window);
     input.update(cx, |input, cx| {
         input.set_disabled(!enabled, cx);
+        if let Some(numeric) = numeric {
+            input.set_numeric(numeric);
+        }
         if !focused && input.text() != value {
             input.set_text(value.clone(), cx);
         }
@@ -1981,6 +1992,87 @@ mod tests {
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         assert!(focused(Setting::CustomName, cx));
+    }
+
+    fn tuned() -> Automation {
+        let automation = Automation::default();
+        automation.update_auto_relogin(|settings| settings.backoff_seconds = 10);
+        automation
+    }
+
+    fn stored(setting: Setting, value: u32) -> String {
+        let automation = tuned();
+        match setting {
+            Setting::Delay => {
+                automation.update_auto_relogin(|settings| settings.delay_seconds = value);
+            }
+            Setting::Retries => {
+                automation.update_auto_relogin(|settings| settings.retries = value);
+            }
+            Setting::Backoff => {
+                automation.update_auto_relogin(|settings| settings.backoff_seconds = value);
+            }
+            Setting::BackoffCap => {
+                automation.update_auto_relogin(|settings| settings.backoff_cap_seconds = value);
+            }
+            Setting::WalkSpeed => {
+                automation.update_game_settings(|settings| settings.walk_speed = value);
+            }
+            Setting::FrameRate => {
+                automation.set_frame_rate(value);
+            }
+            Setting::CustomName | Setting::CustomGuild => unreachable!("{setting:?} is text"),
+        }
+        setting.value(&automation)
+    }
+
+    #[test]
+    fn every_number_the_panel_allows_is_kept_and_no_other() {
+        for setting in Setting::ALL {
+            let Some((min, max)) = setting.range(&tuned().auto_relogin()) else {
+                continue;
+            };
+            for value in [min, max] {
+                assert_eq!(
+                    stored(setting, value),
+                    value.to_string(),
+                    "{setting:?} keeps {value}"
+                );
+            }
+            for value in [min.checked_sub(1), max.checked_add(1)]
+                .into_iter()
+                .flatten()
+            {
+                assert_ne!(
+                    stored(setting, value),
+                    value.to_string(),
+                    "{setting:?} changes {value}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_backoff_cap_stops_stepping_at_the_backoff(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let inputs = cx.update(Inputs::new);
+        let (_, cx) = cx.add_window_view(|window, _| {
+            window.activate_window();
+            relogin_scene(true, vec!["Twilly".into()], inputs.clone())
+        });
+        cx.run_until_parked();
+        let cap = inputs.get(Setting::BackoffCap).clone();
+        cx.update(|window, cx| window.focus(&cap.focus_handle(cx), cx));
+        cap.update(cx, |input, cx| input.set_text("11", cx));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        }
+        assert_eq!(cap.read_with(cx, |input, _| input.text().to_owned()), "10");
     }
 
     #[gpui::test]

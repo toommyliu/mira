@@ -1754,6 +1754,21 @@ fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn numeric_input_steps_within_a_range_set_later(cx: &mut TestAppContext) {
+    use mira_ui::primitives::Numeric;
+    let range = |min| Numeric {
+        min,
+        max: 30,
+        step: 1,
+    };
+    let (input, cx) = focused_input(move |input| input.numeric(range(0)), cx);
+    cx.simulate_input("12");
+    cx.update(|_, cx| input.update(cx, |input, _| input.set_numeric(range(10))));
+    press(cx, "shift-down");
+    assert_eq!(text(&input, cx), "10");
+}
+
+#[gpui::test]
 fn password_input_hides_its_text_and_keeps_it_off_the_clipboard_until_revealed(
     cx: &mut TestAppContext,
 ) {
