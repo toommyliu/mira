@@ -46,8 +46,15 @@ impl Moves {
         self.0.borrow().departed
     }
 
-    pub(crate) fn guarded(&self) -> bool {
-        self.0.borrow().in_flight > 0
+    pub(crate) fn hold(&self) {
+        self.0.send_if_modified(|count| {
+            let held = count.departed;
+            if !held {
+                count.begun += u64::from(!count.moving());
+                count.departed = true;
+            }
+            !held
+        });
     }
 
     pub(crate) async fn unguarded(&self) {

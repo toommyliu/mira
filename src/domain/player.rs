@@ -388,7 +388,7 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
             .ok()
             .and_then(|event| world::departure(&event));
         while let Some(departure) = flying {
-            loader.moves().depart();
+            loader.moves().hold();
             flying = tokio::select! {
                 biased;
                 later = rerouted(&events, &departure) => later,
@@ -432,9 +432,7 @@ async fn rerouted(events: &Subscription, flying: &world::Departure) -> Option<wo
 }
 
 async fn landed(loader: &impl Loader, flying: &world::Departure) {
-    if loader.moves().guarded() {
-        return loader.moves().unguarded().await;
-    }
+    loader.moves().unguarded().await;
     match flying {
         world::Departure::Cell { cell, .. } => {
             let ready = poll(POLL, JUMP_TIMEOUT, || {
@@ -1504,6 +1502,34 @@ mod tests {
                 assert!(loader.moves().moving());
                 jumping.abort();
                 landing.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_the_game_sent_stays_held_after_one_of_miras_own_gives_up() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched { loader, events, .. } = watched().await;
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                let moving = loader.moves().begin();
+                tokio::task::yield_now().await;
+                drop(moving);
+                tokio::time::sleep(POLL / 2).await;
+                assert!(loader.moves().moving());
+
+                events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
+                tokio::task::yield_now().await;
+                let moving = loader.moves().begin();
+                events.publish(&Event::ExtensionResponse {
+                    packet: r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#
+                        .into(),
+                });
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::task::yield_now().await;
+                drop(moving);
+                tokio::time::sleep(POLL / 2).await;
+                assert!(loader.moves().moving());
             })
             .await;
     }
