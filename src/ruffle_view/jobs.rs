@@ -1,7 +1,10 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
+
+use gpui::SharedString;
 
 use super::{
     queue::{Entry, EntryId, State},
@@ -10,7 +13,7 @@ use super::{
 use crate::{
     accounts::AccountId,
     automation::watchdog::{Action, Fired},
-    scripting::{Launch, Outcome, Supplied, Values},
+    scripting::{Launch, Limit, Outcome, Supplied, Values},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,14 +73,6 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    pub(super) fn playing(&self) -> bool {
-        self.playing
-    }
-
-    pub(super) fn ahead(&self) -> usize {
-        self.waiting.len()
-    }
-
     pub(super) fn waits_for(&self, script: &Path) -> bool {
         self.waiting.iter().any(|job| job.script == script)
     }
@@ -203,8 +198,12 @@ struct Ending {
 }
 
 impl Ending {
-    fn shown(&self) -> (Stage<'_>, Option<Instant>) {
-        (Stage::Ended(&self.outcome), Some(self.at))
+    fn shown(&self) -> Shown {
+        Shown {
+            entry: self.job.script.clone(),
+            phase: ScriptPhase::ended(&self.outcome),
+            since: Some(self.at),
+        }
     }
 }
 
@@ -252,6 +251,10 @@ impl Why {
             self,
             Why::User | Why::CharacterChanged | Why::Replaced { start: false, .. }
         )
+    }
+
+    fn restarts(&self) -> bool {
+        matches!(self, Why::Watchdog(_) | Why::ConnectionLost)
     }
 }
 
@@ -323,27 +326,130 @@ pub(super) struct Tab {
     pub(super) safe: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Stage<'a> {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ScriptPhase {
     Loaded,
+    Queued,
+    Held,
+    Asking,
     Starting,
     Running,
-    NeedsYou,
+    NeedsInput,
     Stopping,
-    Held,
-    Ended(&'a Outcome),
+    Finished,
+    Exited,
+    Stopped,
+    Failed(SharedString),
+    Killed(Limit),
 }
 
-pub(super) struct Seen<'a> {
-    pub(super) stage: Option<Stage<'a>>,
-    pub(super) since: Option<Instant>,
-    pub(super) settled: Option<(Stage<'a>, Option<Instant>)>,
-    pub(super) next: Option<&'a Path>,
-    pub(super) watched: Option<Instant>,
-    pub(super) busy: bool,
-    pub(super) running: bool,
-    pub(super) free: bool,
-    pub(super) can_stop: bool,
+impl ScriptPhase {
+    pub(super) fn ended(outcome: &Outcome) -> Self {
+        match outcome {
+            Outcome::Completed => ScriptPhase::Finished,
+            Outcome::Exited { .. } => ScriptPhase::Exited,
+            Outcome::Stopped => ScriptPhase::Stopped,
+            Outcome::Failed { message, .. } => ScriptPhase::Failed(message.into()),
+            Outcome::Killed(limit) => ScriptPhase::Killed(*limit),
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Option<SharedString> {
+        match self {
+            ScriptPhase::Failed(message) => Some(message.clone()),
+            ScriptPhase::Killed(Limit::Turn) => {
+                Some("Stopped for running too long without waiting".into())
+            }
+            ScriptPhase::Killed(Limit::Memory) => Some("Stopped for using too much memory".into()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shown {
+    pub(crate) entry: PathBuf,
+    pub(crate) phase: ScriptPhase,
+    pub(crate) since: Option<Instant>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScriptStatus {
+    pub(crate) shown: Option<Shown>,
+    pub(crate) left: Option<Shown>,
+    pub(crate) watched: Option<Instant>,
+    pub(crate) waiting: usize,
+    pub(crate) playing: bool,
+    pub(crate) running: bool,
+    pub(crate) engaged: bool,
+    pub(crate) keeps: bool,
+    pub(crate) live: bool,
+    pub(crate) asks: bool,
+    pub(crate) can_run: bool,
+    pub(crate) can_retry: bool,
+    pub(crate) can_stop: bool,
+    pub(crate) can_skip: bool,
+    pub(crate) can_stop_queue: bool,
+}
+
+impl Default for ScriptStatus {
+    fn default() -> Self {
+        Self {
+            shown: None,
+            left: None,
+            watched: None,
+            waiting: 0,
+            playing: false,
+            running: false,
+            engaged: false,
+            keeps: false,
+            live: false,
+            asks: false,
+            can_run: true,
+            can_retry: false,
+            can_stop: false,
+            can_skip: false,
+            can_stop_queue: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl ScriptStatus {
+    pub(crate) fn showing(
+        entry: impl Into<PathBuf>,
+        phase: ScriptPhase,
+        since: Option<Instant>,
+    ) -> Self {
+        let starting = matches!(phase, ScriptPhase::Asking | ScriptPhase::Starting);
+        let run = matches!(phase, ScriptPhase::Running | ScriptPhase::NeedsInput);
+        let stopping = phase == ScriptPhase::Stopping;
+        let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
+        let busy = starting || run || stopping || phase == ScriptPhase::Held;
+        Self {
+            running: starting || run || stopping,
+            engaged: starting || run,
+            keeps: starting || run || phase == ScriptPhase::Held,
+            live: run || stopping,
+            asks: matches!(phase, ScriptPhase::Asking | ScriptPhase::NeedsInput),
+            can_run: !busy,
+            can_retry: phase.failure().is_some(),
+            can_stop: starting || run || waits,
+            shown: Some(Shown {
+                entry: entry.into(),
+                phase,
+                since,
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+impl<R> Jobs<R> {
+    pub(super) fn publish_as(&mut self, status: ScriptStatus) {
+        self.status = Arc::new(status);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -353,6 +459,8 @@ pub(super) struct Jobs<R> {
     owner: Option<AccountId>,
     leaving: Option<Leaving>,
     retreats: u64,
+    asked: bool,
+    status: Arc<ScriptStatus>,
 }
 
 impl<R> Default for Jobs<R> {
@@ -363,15 +471,19 @@ impl<R> Default for Jobs<R> {
             owner: None,
             leaving: None,
             retreats: 0,
+            asked: false,
+            status: Arc::default(),
         }
     }
 }
 
 impl<R> Jobs<R> {
     pub(super) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {
+        let named = matches!(event, Event::Identified(_)).then_some(self.queue.playing);
         let mut walking = self.retreat();
         let mut effects = Vec::new();
         let (mut ended, mut unwalked) = (None, None);
+        let mut named_a_run = false;
         match event {
             Event::Load { script, start } => self.load(script, start, tab, &mut effects),
             Event::Start { again } => self.start_loaded(again, tab, &mut effects),
@@ -392,7 +504,9 @@ impl<R> Jobs<R> {
             Event::Skip => self.stop(Why::Skipped, tab, &mut effects),
             Event::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
             Event::SigningIn(account) => self.owner = Some(account),
-            Event::Identified(character) => self.identified(character, tab, &mut effects),
+            Event::Identified(character) => {
+                named_a_run = self.identified(character, tab, &mut effects);
+            }
             Event::Offline { lost } => self.offline(lost, tab, &mut effects),
             Event::Online => {}
         }
@@ -407,6 +521,11 @@ impl<R> Jobs<R> {
             effects.push(Effect::Retreat(walk));
         }
         self.recall(walking, &mut effects);
+        // The game names the character on every move packet. Naming it changes the status only
+        // through an effect, by pausing the list, or by naming a run that had no character.
+        if !effects.is_empty() || named != Some(self.queue.playing) || named_a_run {
+            self.publish();
+        }
         effects
     }
 
@@ -416,7 +535,139 @@ impl<R> Jobs<R> {
         edit(&mut self.queue);
         self.advance(None, tab, &mut effects);
         self.recall(walking, &mut effects);
+        self.publish();
         effects
+    }
+
+    pub(super) fn ask(&mut self, asked: bool) -> bool {
+        if self.asked == asked {
+            return false;
+        }
+        self.asked = asked;
+        self.publish();
+        true
+    }
+
+    pub(super) fn status(&self) -> &Arc<ScriptStatus> {
+        &self.status
+    }
+
+    fn publish(&mut self) {
+        self.status = Arc::new(self.fresh());
+    }
+
+    fn fresh(&self) -> ScriptStatus {
+        let at = |job: &Job, phase, since: &Instant| Shown {
+            entry: job.script.clone(),
+            phase,
+            since: Some(*since),
+        };
+        let stopped = |job: &Job, since| Shown {
+            entry: job.script.clone(),
+            phase: ScriptPhase::Stopped,
+            since,
+        };
+        let (current, left) = match &self.current {
+            None => (None, None),
+            Some(Current::Loaded { script }) => {
+                let loaded = Shown {
+                    entry: script.clone(),
+                    phase: ScriptPhase::Loaded,
+                    since: None,
+                };
+                (Some(loaded), None)
+            }
+            Some(Current::Starting {
+                job, step, since, ..
+            }) => match step {
+                Step::Checking { after } => (
+                    Some(at(job, ScriptPhase::Starting, since)),
+                    after.as_ref().map(Ending::shown),
+                ),
+                Step::Asking { after } => (
+                    Some(at(job, ScriptPhase::Asking, since)),
+                    after.as_ref().map(Ending::shown),
+                ),
+                Step::Retreating { .. } | Step::Launching { .. } => (
+                    Some(at(job, ScriptPhase::Starting, since)),
+                    Some(stopped(job, None)),
+                ),
+            },
+            Some(Current::Running { job, since, .. }) => {
+                let phase = match self.asked {
+                    true => ScriptPhase::NeedsInput,
+                    false => ScriptPhase::Running,
+                };
+                (Some(at(job, phase, since)), Some(stopped(job, None)))
+            }
+            Some(Current::Stopping { job, since, .. }) => (
+                Some(at(job, ScriptPhase::Stopping, since)),
+                Some(stopped(job, None)),
+            ),
+            Some(Current::Held { job, since, .. }) => (
+                Some(at(job, ScriptPhase::Held, since)),
+                Some(stopped(job, Some(*since))),
+            ),
+            Some(Current::Ended(ending)) => {
+                let ended = ending.shown();
+                let walking = self.leaving.is_some().then(|| Shown {
+                    phase: ScriptPhase::Stopping,
+                    ..ended.clone()
+                });
+                (Some(walking.unwrap_or_else(|| ended.clone())), Some(ended))
+            }
+        };
+        let busy = self.busy();
+        let held = matches!(self.current, Some(Current::Held { .. }));
+        let halted = matches!(&self.current, Some(Current::Stopping { why, .. }) if why.halts());
+        let next = self.queue.waiting.first().filter(|_| self.queue.playing);
+        let queued = next.filter(|_| !busy).map(|job| Shown {
+            entry: job.script.clone(),
+            phase: ScriptPhase::Queued,
+            since: None,
+        });
+        let watched = match &self.current {
+            Some(Current::Running { since, .. }) if !self.asked => Some(*since),
+            _ => None,
+        };
+        let listed = self.listed().is_some();
+        let asks = match &self.current {
+            Some(Current::Starting { step, .. }) => matches!(step, Step::Asking { .. }),
+            Some(Current::Running { .. }) => self.asked,
+            _ => false,
+        };
+        let failed = matches!(
+            &self.current,
+            Some(Current::Ended(Ending {
+                outcome: Outcome::Failed { .. } | Outcome::Killed(_),
+                ..
+            }))
+        );
+        let keeps = match &self.current {
+            Some(Current::Stopping { why, character, .. }) => why.restarts() && character.is_some(),
+            _ => busy,
+        };
+        let can_stop = (busy && !halted) || next.is_some();
+        ScriptStatus {
+            shown: queued.or(current),
+            left,
+            watched,
+            waiting: self.queue.waiting.len(),
+            playing: self.queue.playing,
+            running: busy && !held,
+            engaged: matches!(
+                self.current,
+                Some(Current::Starting { .. } | Current::Running { .. })
+            ),
+            keeps,
+            live: self.run().is_some(),
+            asks,
+            can_run: !busy,
+            can_retry: failed && next.is_none(),
+            can_stop,
+            can_skip: self.queue.playing && listed,
+            can_stop_queue: can_stop && (self.queue.playing || listed),
+        }
     }
 
     fn retreat(&self) -> Option<RetreatId> {
@@ -873,7 +1124,7 @@ impl<R> Jobs<R> {
         }
     }
 
-    fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) -> bool {
         if self
             .owner
             .replace(who.clone())
@@ -887,10 +1138,11 @@ impl<R> Jobs<R> {
             | Current::Stopping { job, character, .. },
         ) = &mut self.current
         else {
-            return;
+            return false;
         };
+        let unnamed = character.is_none();
         if *character.get_or_insert_with(|| who.clone()) == who {
-            return;
+            return unnamed;
         }
         effects.push(Effect::Log(job.script.clone(), Logged::CharacterChanged));
         if self.run().is_some() {
@@ -898,6 +1150,7 @@ impl<R> Jobs<R> {
         }
         self.queue.pause();
         self.stop(Why::CharacterChanged, tab, effects);
+        false
     }
 
     fn offline(&mut self, lost: bool, tab: &Tab, effects: &mut Vec<Effect>) {
@@ -1027,86 +1280,33 @@ impl<R> Jobs<R> {
         )
     }
 
-    pub(super) fn queue(&self) -> &Queue {
-        &self.queue
-    }
-
     pub(super) fn entries(&self) -> Vec<Entry> {
         let ended = self.queue.ended.iter().cloned();
-        let running = self
+        let shown = self.status.shown.as_ref();
+        let underway = self
             .listed()
-            .map(|(job, started)| job.row(State::Running { started }));
+            .zip(shown)
+            .map(|(job, shown)| job.row(State::Underway(shown.phase.clone())));
         let waiting = self.queue.waiting.iter().map(|job| job.row(State::Waiting));
-        ended.chain(running).chain(waiting).collect()
+        ended.chain(underway).chain(waiting).collect()
     }
 
     pub(super) fn ids(&self) -> impl Iterator<Item = EntryId> {
         let ended = self.queue.ended.iter().map(|entry| entry.id);
-        let running = self.listed().map(|(job, _)| job.id);
+        let running = self.listed().map(|job| job.id);
         let waiting = self.queue.waiting.iter().map(|job| job.id);
         ended.chain(running).chain(waiting)
     }
 
-    fn listed(&self) -> Option<(&Job, Instant)> {
+    fn listed(&self) -> Option<&Job> {
         match &self.current {
             Some(
-                Current::Starting { job, since, .. }
-                | Current::Running { job, since, .. }
-                | Current::Stopping { job, since, .. }
-                | Current::Held { job, since, .. },
-            ) if job.listed() => Some((job, *since)),
+                Current::Starting { job, .. }
+                | Current::Running { job, .. }
+                | Current::Stopping { job, .. }
+                | Current::Held { job, .. },
+            ) if job.listed() => Some(job),
             _ => None,
-        }
-    }
-
-    pub(super) fn seen(&self, asked: bool) -> Seen<'_> {
-        let (stage, since) = match &self.current {
-            None => (None, None),
-            Some(Current::Loaded { .. }) => (Some(Stage::Loaded), None),
-            Some(Current::Starting {
-                step: Step::Asking { .. },
-                since,
-                ..
-            }) => (Some(Stage::NeedsYou), Some(*since)),
-            Some(Current::Starting { since, .. }) => (Some(Stage::Starting), Some(*since)),
-            Some(Current::Running { since, .. }) if asked => (Some(Stage::NeedsYou), Some(*since)),
-            Some(Current::Running { since, .. }) => (Some(Stage::Running), Some(*since)),
-            Some(Current::Stopping { since, .. }) => (Some(Stage::Stopping), Some(*since)),
-            Some(Current::Held { since, .. }) => (Some(Stage::Held), Some(*since)),
-            Some(Current::Ended(Ending { at, .. })) if self.leaving.is_some() => {
-                (Some(Stage::Stopping), Some(*at))
-            }
-            Some(Current::Ended(ending)) => {
-                let (ended, at) = ending.shown();
-                (Some(ended), at)
-            }
-        };
-        let settled = match &self.current {
-            Some(Current::Loaded { .. }) => Some((Stage::Loaded, None)),
-            Some(Current::Starting {
-                step: Step::Checking { after } | Step::Asking { after },
-                ..
-            }) => Some(after.as_ref().map_or((Stage::Loaded, None), Ending::shown)),
-            Some(Current::Held { since, .. }) => Some((Stage::Held, Some(*since))),
-            Some(Current::Ended(ending)) => Some(ending.shown()),
-            None
-            | Some(Current::Starting { .. } | Current::Running { .. } | Current::Stopping { .. }) => {
-                None
-            }
-        };
-        let busy = self.busy();
-        let halted = matches!(&self.current, Some(Current::Stopping { why, .. }) if why.halts());
-        let next = self.queue.waiting.first().filter(|_| self.queue.playing);
-        Seen {
-            stage,
-            since,
-            settled,
-            next: next.filter(|_| !busy).map(|job| job.script.as_path()),
-            watched: since.filter(|_| stage == Some(Stage::Running)),
-            busy,
-            running: busy && stage != Some(Stage::Held),
-            free: !busy && next.is_none(),
-            can_stop: (busy && !halted) || next.is_some(),
         }
     }
 }
@@ -1133,6 +1333,14 @@ mod tests {
             entry: script.into(),
             inputs: given(),
         }
+    }
+
+    fn cut_short(script: &str) -> Option<Shown> {
+        Some(Shown {
+            entry: script.into(),
+            phase: ScriptPhase::Stopped,
+            since: None,
+        })
     }
 
     fn load(script: &str, start: bool) -> Event<u32> {
@@ -1243,7 +1451,7 @@ mod tests {
         }
 
         fn watchdog(&mut self, action: Action) {
-            let run = self.jobs.seen(false).watched.unwrap_or(self.tab.now);
+            let run = self.jobs.status.watched.unwrap_or(self.tab.now);
             let fired = Fired {
                 run,
                 trigger: Trigger::Stalled,
@@ -1291,20 +1499,21 @@ mod tests {
             self.answer(self.walk());
         }
 
-        fn shows(&self) -> Option<(&str, Stage<'_>)> {
-            let script = self.jobs.script()?.to_str()?;
-            Some((script, self.jobs.seen(false).stage?))
+        fn shows(&self) -> Option<(&str, ScriptPhase)> {
+            let shown = self.jobs.status.shown.as_ref()?;
+            Some((shown.entry.to_str()?, shown.phase.clone()))
         }
 
         fn can_stop(&self) -> bool {
-            self.jobs.seen(false).can_stop
+            self.jobs.status.can_stop
         }
 
         fn rows(&self) -> Vec<String> {
             let row = |entry: Entry| {
                 let state = match entry.state {
                     State::Waiting => "waiting",
-                    State::Running { .. } => "running",
+                    State::Underway(ScriptPhase::Held) => "held",
+                    State::Underway(_) => "running",
                     State::Ended { .. } => "ended",
                 };
                 format!("{} {state}", entry.script.display())
@@ -1347,7 +1556,7 @@ mod tests {
         tab.send(Event::Start { again: true });
         tab.run("hunt.ts");
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Held)));
         assert_eq!(tab.runs, 1);
     }
 
@@ -1359,7 +1568,7 @@ mod tests {
             tab.watchdog(Action::Restart);
             tab.end(outcome.clone());
 
-            assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Ended(&outcome))));
+            assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::ended(&outcome))));
             assert_eq!(tab.runs, 1);
         }
     }
@@ -1369,13 +1578,13 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.send(load("hunt.ts", true));
         tab.answer_check(None);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
         assert!(tab.can_stop());
 
         tab.send(Event::Stop);
 
         assert!(tab.done.contains(&Effect::Unask));
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Loaded)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Loaded)));
         assert!(!tab.can_stop());
         assert!(tab.log.is_empty());
         assert_eq!(tab.runs, 0);
@@ -1387,7 +1596,7 @@ mod tests {
         tab.send(load("hunt.ts", true));
         tab.answer_check(None);
         tab.send(Event::Unasked("hunt.ts".into()));
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Loaded)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Loaded)));
         assert!(tab.log.is_empty());
         let ended = |effect: &Effect| matches!(effect, Effect::Ended { .. });
         assert!(!tab.done.iter().any(ended));
@@ -1395,7 +1604,7 @@ mod tests {
         tab.send(Event::Start { again: false });
         tab.answer_check(None);
         tab.run("hunt.ts");
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
         assert_eq!(tab.log, ["hunt.ts started"]);
     }
 
@@ -1410,12 +1619,12 @@ mod tests {
             id: earlier,
             inputs: Some(given()),
         });
-        assert_eq!(tab.shows(), Some(("new.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Starting)));
         assert!(tab.can_stop());
         assert_eq!(tab.runs, 0);
 
         tab.answer_check(Some(given()));
-        assert_eq!(tab.shows(), Some(("new.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1445,7 +1654,7 @@ mod tests {
 
         assert_eq!(
             tab.shows(),
-            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+            Some(("hunt.ts", ScriptPhase::ended(&Outcome::Stopped)))
         );
         assert_eq!(tab.runs, 1);
     }
@@ -1457,8 +1666,7 @@ mod tests {
         tab.lose_connection();
         tab.end(Outcome::Stopped);
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
-        assert_eq!(tab.jobs.seen(false).next, None);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Held)));
         assert!(tab.can_stop());
 
         tab.come_online("main");
@@ -1494,7 +1702,7 @@ mod tests {
             action: Action::Restart,
         });
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1507,7 +1715,7 @@ mod tests {
         starting.tab.safe = true;
         starting.run("hunt.ts");
         starting.watchdog(Action::Restart);
-        assert_eq!(starting.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(starting.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
 
         let mut stopping = Scene::online("main");
         stopping.run("hunt.ts");
@@ -1528,18 +1736,18 @@ mod tests {
         tab.go_offline();
         tab.watchdog(Action::Restart);
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
     fn a_run_waiting_for_an_answer_needs_the_person_and_is_not_watched() {
         let mut tab = Scene::online("main");
         tab.run("hunt.ts");
-        assert!(tab.jobs.seen(false).watched.is_some());
+        assert!(tab.jobs.status.watched.is_some());
 
-        let seen = tab.jobs.seen(true);
-        assert_eq!(seen.stage, Some(Stage::NeedsYou));
-        assert_eq!(seen.watched, None);
+        tab.jobs.ask(true);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::NeedsInput)));
+        assert_eq!(tab.jobs.status.watched, None);
     }
 
     #[test]
@@ -1547,16 +1755,32 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.run("hunt.ts");
         tab.watchdog(Action::Restart);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
 
         tab.end(Outcome::Stopped);
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
         assert_eq!(
             tab.log,
             ["hunt.ts started", "hunt.ts watchdog", "hunt.ts started"]
         );
         assert_eq!(tab.launches[1], tab.launches[0]);
+    }
+
+    #[test]
+    fn naming_the_character_of_a_run_the_watchdog_is_restarting_publishes_that_it_stays() {
+        let mut tab = Scene::offline();
+        tab.tab.online = true;
+        tab.run("hunt.ts");
+        tab.watchdog(Action::Restart);
+        assert!(!tab.jobs.status.keeps);
+
+        tab.send(Event::Identified(AccountId::of("main")));
+
+        assert!(tab.jobs.status.keeps);
+        assert_eq!(*tab.jobs.status, tab.jobs.fresh());
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1568,12 +1792,12 @@ mod tests {
         assert!(tab.done.contains(&Effect::Relog));
 
         tab.send(Event::Online);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Held)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Held)));
         assert_eq!(tab.runs, 1);
 
         tab.go_offline();
         tab.come_online("main");
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
         assert_eq!(tab.runs, 2);
     }
 
@@ -1587,7 +1811,7 @@ mod tests {
 
         tab.come_online("main");
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
         assert_eq!(
             tab.log,
             ["hunt.ts started", "hunt.ts Interrupted", "hunt.ts started"]
@@ -1605,11 +1829,11 @@ mod tests {
 
         assert_eq!(
             tab.shows(),
-            Some(("hunt.ts", Stage::Ended(&Outcome::Stopped)))
+            Some(("hunt.ts", ScriptPhase::ended(&Outcome::Stopped)))
         );
         assert_eq!(tab.log.last().unwrap(), "hunt.ts NotRestarted");
         assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
-        assert!(!tab.jobs.queue().playing());
+        assert!(!tab.jobs.status.playing);
         assert_eq!(tab.runs, 1);
     }
 
@@ -1621,7 +1845,7 @@ mod tests {
 
         tab.come_online("alt");
         assert!(tab.done.contains(&Effect::Refuse));
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
         assert!(!tab.can_stop());
 
         tab.end(Outcome::Stopped);
@@ -1638,14 +1862,14 @@ mod tests {
         tab.come_online("alt");
 
         assert_eq!(tab.shows(), None);
-        assert!(!tab.jobs.queue().playing());
+        assert!(!tab.jobs.status.playing);
         assert_eq!(tab.runs, 0);
 
         tab.go_offline();
         tab.edit(Queue::play);
         tab.come_online("alt");
 
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1671,7 +1895,7 @@ mod tests {
         tab.end(Outcome::Completed);
 
         tab.send(Event::Start { again: false });
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
         assert_eq!(tab.runs, 2);
         tab.answer_check(Some(Supplied::StoreUnreadable));
         assert_eq!(tab.launches[2].inputs, Supplied::StoreUnreadable);
@@ -1682,17 +1906,17 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.run("old.ts");
         tab.send(load("new.ts", false));
-        assert_eq!(tab.shows(), Some(("old.ts", Stage::Stopping)));
+        assert_eq!(tab.shows(), Some(("old.ts", ScriptPhase::Stopping)));
         assert_eq!(tab.jobs.upcoming(), Some(&PathBuf::from("new.ts")));
         assert!(!tab.can_stop());
 
         tab.end(Outcome::Stopped);
-        assert_eq!(tab.shows(), Some(("new.ts", Stage::Loaded)));
+        assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Loaded)));
         assert_eq!(tab.runs, 1);
 
         tab.send(Event::Start { again: false });
         tab.answer_check(Some(given()));
-        assert_eq!(tab.shows(), Some(("new.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1700,20 +1924,20 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.tab.safe = true;
         tab.run("hunt.ts");
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
         assert_eq!(tab.runs, 0);
 
         tab.arrive();
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
 
         tab.end(Outcome::Completed);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
-        assert!(tab.jobs.seen(false).free);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
+        assert!(tab.jobs.status.can_run);
 
         tab.arrive();
         assert_eq!(
             tab.shows(),
-            Some(("hunt.ts", Stage::Ended(&Outcome::Completed)))
+            Some(("hunt.ts", ScriptPhase::ended(&Outcome::Completed)))
         );
     }
 
@@ -1725,10 +1949,10 @@ mod tests {
         tab.arrive();
 
         tab.end(Outcome::Completed);
-        assert_eq!(tab.shows(), Some(("b.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("b.ts", ScriptPhase::Running)));
 
         tab.end(Outcome::Completed);
-        assert_eq!(tab.shows(), Some(("b.ts", Stage::Stopping)));
+        assert_eq!(tab.shows(), Some(("b.ts", ScriptPhase::Stopping)));
     }
 
     #[test]
@@ -1742,7 +1966,7 @@ mod tests {
         tab.send(Event::Stop);
 
         assert!(tab.recalled(walk));
-        let stopped = Stage::Ended(&Outcome::Stopped);
+        let stopped = ScriptPhase::ended(&Outcome::Stopped);
         assert_eq!(tab.shows(), Some(("hunt.ts", stopped)));
     }
 
@@ -1755,13 +1979,13 @@ mod tests {
         tab.lose_connection();
         assert!(tab.recalled(earlier));
         tab.come_online("main");
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
 
         tab.answer(earlier);
         assert_eq!(tab.runs, 0, "the restart waits for its own retreat");
 
         tab.arrive();
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1775,12 +1999,12 @@ mod tests {
 
         tab.send(load("farm.ts", true));
         tab.answer_check(None);
-        assert_eq!(tab.shows(), Some(("farm.ts", Stage::NeedsYou)));
+        assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Asking)));
         assert!(!tab.recalled(walk), "a question leaves the player walking");
 
         tab.run("farm.ts");
         assert!(tab.recalled(walk));
-        assert_eq!(tab.shows(), Some(("farm.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Starting)));
     }
 
     fn no_thread() -> Outcome {
@@ -1802,14 +2026,17 @@ mod tests {
 
         assert_eq!(tab.rows(), ["quick.ts ended", "broken.ts ended"]);
         assert_eq!(tab.walks(), 2, "one before quick.ts and one after it");
-        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Stopping)));
+        assert_eq!(tab.shows(), Some(("broken.ts", ScriptPhase::Stopping)));
 
         let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
         tab.send(Event::Retreated { walk, failed });
         let last = tab.log.last().map(String::as_str);
         assert_eq!(last, Some(r#"quick.ts RetreatFailed("no way out")"#));
         let failed = no_thread();
-        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Ended(&failed))));
+        assert_eq!(
+            tab.shows(),
+            Some(("broken.ts", ScriptPhase::ended(&failed)))
+        );
     }
 
     #[test]
@@ -1821,11 +2048,11 @@ mod tests {
         tab.arrive();
 
         tab.end(Outcome::Completed);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Starting)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
         assert_eq!((tab.walks(), tab.runs), (2, 1));
 
         tab.arrive();
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
         assert_eq!((tab.walks(), tab.runs), (2, 2));
     }
 
@@ -1839,7 +2066,10 @@ mod tests {
         tab.arrive();
 
         let failed = no_thread();
-        assert_eq!(tab.shows(), Some(("broken.ts", Stage::Ended(&failed))));
+        assert_eq!(
+            tab.shows(),
+            Some(("broken.ts", ScriptPhase::ended(&failed)))
+        );
         assert_eq!(tab.walks(), 1);
     }
 
@@ -1854,7 +2084,7 @@ mod tests {
 
         let failed = r#"hunt.ts RetreatFailed("no way out")"#;
         assert_eq!(tab.log, ["hunt.ts started", failed]);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Running)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     }
 
     #[test]
@@ -1879,22 +2109,26 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.run("hunt.ts");
         tab.end(KILLED);
-        let killed = (Stage::Ended(&KILLED), tab.jobs.seen(false).since);
+        let killed = tab.jobs.status.shown.clone();
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::ended(&KILLED))));
 
         tab.send(Event::Start { again: false });
         tab.answer_check(None);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
-        assert_eq!(tab.jobs.seen(false).settled, Some(killed));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
+        assert_eq!(tab.jobs.status.left, killed);
 
         tab.send(Event::Stop);
-        let seen = tab.jobs.seen(false);
-        assert_eq!((seen.stage, seen.since), (Some(killed.0), killed.1));
-        assert_eq!(seen.settled, Some(killed));
+        assert_eq!(tab.jobs.status.shown, killed);
+        assert_eq!(tab.jobs.status.left, killed);
 
         tab.send(load("farm.ts", true));
-        assert_eq!(tab.jobs.seen(false).settled, Some((Stage::Loaded, None)));
+        assert_eq!(tab.jobs.status.left, None);
         tab.answer_check(Some(given()));
-        assert_eq!(tab.jobs.seen(false).settled, None, "the run has begun");
+        assert_eq!(
+            tab.jobs.status.left,
+            cut_short("farm.ts"),
+            "the run has begun"
+        );
     }
 
     #[test]
@@ -1903,20 +2137,23 @@ mod tests {
         tab.tab.safe = true;
         tab.run("hunt.ts");
         tab.arrive();
-        assert_eq!(tab.jobs.seen(false).settled, None, "the run is live");
+        assert_eq!(
+            tab.jobs.status.left,
+            cut_short("hunt.ts"),
+            "the run is live"
+        );
 
         tab.end(Outcome::Completed);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::Stopping)));
-        let completed = (
-            Stage::Ended(&Outcome::Completed),
-            tab.jobs.seen(false).since,
-        );
-        assert_eq!(tab.jobs.seen(false).settled, Some(completed));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
+        let completed = tab.jobs.status.shown.clone().map(|walking| Shown {
+            phase: ScriptPhase::Finished,
+            ..walking
+        });
+        assert_eq!(tab.jobs.status.left, completed);
 
         tab.arrive();
-        let seen = tab.jobs.seen(false);
-        assert_eq!((seen.stage, seen.since), (Some(completed.0), completed.1));
-        assert_eq!(seen.settled, Some(completed));
+        assert_eq!(tab.jobs.status.shown, completed);
+        assert_eq!(tab.jobs.status.left, completed);
     }
 
     #[test]
@@ -1925,24 +2162,23 @@ mod tests {
         let mut tab = Scene::online("main");
         tab.run("hunt.ts");
         tab.end(KILLED);
-        let killed = (Some(Stage::Ended(&KILLED)), tab.jobs.seen(false).since);
+        let killed = tab.jobs.status.shown.clone();
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::ended(&KILLED))));
 
         tab.send(load("hunt.ts", true));
         tab.answer_check(None);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
         tab.send(Event::Unasked("hunt.ts".into()));
-        let seen = tab.jobs.seen(false);
-        assert_eq!((seen.stage, seen.since), killed);
+        assert_eq!(tab.jobs.status.shown, killed);
 
         tab.send(load("hunt.ts", true));
         tab.send(load("hunt.ts", true));
         tab.send(Event::Stop);
-        let seen = tab.jobs.seen(false);
-        assert_eq!((seen.stage, seen.since), killed);
+        assert_eq!(tab.jobs.status.shown, killed);
 
         tab.send(load("farm.ts", true));
         tab.send(Event::Stop);
-        assert_eq!(tab.shows(), Some(("farm.ts", Stage::Loaded)));
+        assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Loaded)));
     }
 
     #[test]
@@ -1952,11 +2188,11 @@ mod tests {
         tab.send(load("hunt.ts", true));
         tab.end(Outcome::Completed);
         tab.answer_check(None);
-        assert_eq!(tab.shows(), Some(("hunt.ts", Stage::NeedsYou)));
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
 
         tab.send(Event::Stop);
 
-        let completed = Stage::Ended(&Outcome::Completed);
+        let completed = ScriptPhase::ended(&Outcome::Completed);
         assert_eq!(tab.shows(), Some(("hunt.ts", completed)));
     }
 
@@ -1972,7 +2208,7 @@ mod tests {
             tab.end(Outcome::Exited { logout, close_tab });
 
             assert_eq!(tab.rows(), ["a.ts ended", "b.ts waiting"]);
-            assert!(!tab.jobs.queue().playing());
+            assert!(!tab.jobs.status.playing);
             let retreated = |effect: &Effect| matches!(effect, Effect::Retreat(_));
             assert!(!tab.done[before..].iter().any(retreated));
             assert_eq!(tab.runs, 1);
@@ -1990,7 +2226,7 @@ mod tests {
         tab.end(Outcome::Completed);
 
         assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts ended"]);
-        assert!(!tab.jobs.queue().playing());
+        assert!(!tab.jobs.status.playing);
         assert_eq!(
             tab.log,
             [
@@ -2019,7 +2255,7 @@ mod tests {
             queue.play();
         });
         assert_eq!(tab.runs, 0);
-        assert!(tab.jobs.queue().playing());
+        assert!(tab.jobs.status.playing);
 
         tab.edit(|queue| queue.set_values(first, Some(Values::new())));
         assert_eq!(tab.rows(), ["a.ts running", "b.ts waiting"]);
@@ -2056,7 +2292,7 @@ mod tests {
             second = Some(queue.add("hunt.ts".into(), kills(2)));
             queue.play();
         });
-        assert_eq!(tab.jobs.queue().ahead(), 1, "the running entry isn't ahead");
+        assert_eq!(tab.jobs.status.waiting, 1, "the running entry isn't ahead");
 
         tab.edit(|queue| queue.set_values(second.unwrap(), Some(kills(3))));
         tab.end(Outcome::Completed);
@@ -2066,7 +2302,7 @@ mod tests {
             ran,
             [&Supplied::Values(kills(1)), &Supplied::Values(kills(3))]
         );
-        assert_eq!(tab.jobs.queue().ahead(), 0);
+        assert_eq!(tab.jobs.status.waiting, 0);
     }
 
     #[test]
@@ -2125,7 +2361,7 @@ mod tests {
 
         tab.end(Outcome::Completed);
         assert!(tab.rows().is_empty());
-        assert!(tab.jobs.seen(false).free);
+        assert!(tab.jobs.status.can_run);
     }
 
     const HAPPENINGS: usize = 40;
@@ -2205,6 +2441,7 @@ mod tests {
     struct World {
         jobs: Jobs<u32>,
         tab: Tab,
+        steps: u64,
         dice: Dice,
         expected: Option<AccountId>,
         runs: u32,
@@ -2248,6 +2485,7 @@ mod tests {
                     online: false,
                     safe: seed.is_multiple_of(2),
                 },
+                steps: 0,
                 dice: Dice(seed),
                 expected: None,
                 runs: 0,
@@ -2312,7 +2550,18 @@ mod tests {
             }
             let ran = matches!(event, Event::RunEnded(_)) && self.ran.is_some();
             let effects = self.jobs.handle(event, &self.tab);
+            self.published();
             self.carry_out(effects, ran);
+        }
+
+        fn published(&mut self) {
+            let fresh = self.jobs.fresh();
+            if *self.jobs.status != fresh {
+                let stored = self.jobs.status.clone();
+                self.fail(format!(
+                    "the tab publishes {stored:?} and a status built now is {fresh:?}"
+                ));
+            }
         }
 
         fn edit(&mut self, what: &str, edit: impl FnOnce(&mut Queue)) {
@@ -2325,7 +2574,9 @@ mod tests {
             if let Some(trail) = &mut self.trail {
                 trail.push(format!("{what} as {who}"));
             }
-            self.jobs.edit(edit, &self.tab)
+            let effects = self.jobs.edit(edit, &self.tab);
+            self.published();
+            effects
         }
 
         fn add(&mut self, what: &str, add: impl FnOnce(&mut Queue, Values) -> EntryId) {
@@ -2671,6 +2922,11 @@ mod tests {
         fn step(&mut self) {
             self.tab.now += Duration::from_secs(1);
             (self.ran, self.unlaunched, self.offered) = (None, false, None);
+            self.steps += 1;
+            if self.steps.is_multiple_of(5) {
+                self.jobs.ask(!self.jobs.asked);
+                self.published();
+            }
             if self.dice.chance(1, 3) && self.follow() {
                 return;
             }
@@ -2806,7 +3062,7 @@ mod tests {
             }
             self.ran = (!left).then_some(script);
             self.end_with(outcome.clone(), Event::RunEnded(outcome.clone()));
-            let rests = !self.jobs.seen(false).busy && self.tab.safe && self.tab.online;
+            let rests = self.jobs.status.can_run && self.tab.safe && self.tab.online;
             let walks = self.walks.iter().any(|walk| walk.follows_a_run);
             let expected = rests && !left;
             if expected && self.unlaunched {
@@ -2961,18 +3217,29 @@ mod tests {
                 self.fail("a script waits to restart on an online tab that was not asked to relog");
             }
 
-            let seen = self.jobs.seen(false);
+            let status = self.jobs.status.clone();
             let begun = |id| self.began.contains(&id);
-            let showed = self.showed.as_ref().map(|(script, last)| match last {
-                Some(last) => (script, (Stage::Ended(&last.outcome), Some(last.at))),
-                None => (script, (Stage::Loaded, None)),
+            let stopped = |since| {
+                self.jobs.script().cloned().map(|entry| Shown {
+                    entry,
+                    phase: ScriptPhase::Stopped,
+                    since,
+                })
+            };
+            let showed = self.showed.as_ref().and_then(|(script, last)| {
+                let last = last.as_ref()?;
+                Some(Shown {
+                    entry: script.clone(),
+                    phase: ScriptPhase::ended(&last.outcome),
+                    since: Some(last.at),
+                })
             });
-            let expected = match seen.stage {
-                _ if self.started_job().is_some_and(begun) => None,
-                Some(Stage::Held) => self.jobs.script().zip(Some((Stage::Held, seen.since))),
+            let expected = match &self.jobs.current {
+                _ if self.started_job().is_some_and(begun) => stopped(None),
+                Some(Current::Held { since, .. }) => stopped(Some(*since)),
                 _ => showed,
             };
-            let leaves = self.jobs.script().zip(seen.settled);
+            let leaves = status.left.clone();
             if leaves != expected {
                 let fault = format!("a tab closed now would leave {leaves:?}, not {expected:?}");
                 self.fail(fault);
@@ -3009,8 +3276,8 @@ mod tests {
                 self.fail(format!("a list entry started after {why}"));
             }
 
-            let seen = self.jobs.seen(false);
-            let (can_stop, free, next) = (seen.can_stop, seen.free, seen.next.is_some());
+            let queued = matches!(&status.shown, Some(shown) if shown.phase == ScriptPhase::Queued);
+            let (can_stop, next) = (status.can_stop, queued);
             let mut stopped = self.jobs.clone();
             let effects = stopped.handle(Event::Stop, &self.tab);
             let waits = |jobs: &Jobs<u32>| jobs.queue.playing && !jobs.queue.waiting.is_empty();
@@ -3034,8 +3301,65 @@ mod tests {
             if going && !can_stop {
                 self.fail("a job is going and cannot be stopped");
             }
-            if free && (can_stop || self.jobs.busy()) {
-                self.fail("the tab is free to run a script while it has one to stop");
+            let other = Launch {
+                entry: "other.ts".into(),
+                inputs: Supplied::Values(Values::new()),
+            };
+            let mut run = self.jobs.clone();
+            run.handle(Event::Run(other), &self.tab);
+            let starts = matches!(
+                &run.current,
+                Some(Current::Starting { job, .. }) if job.script == Path::new("other.ts")
+            );
+            if status.can_run != starts {
+                let can_run = status.can_run;
+                self.fail(format!(
+                    "can run is {can_run} and running another script starts it: {starts}"
+                ));
+            }
+            let mut settled = self.jobs.clone();
+            if matches!(settled.current, Some(Current::Stopping { .. })) {
+                settled.handle(Event::RunEnded(Outcome::Stopped), &self.tab);
+            }
+            let busy_with = |jobs: &Jobs<u32>| {
+                let job = jobs.current.as_ref().and_then(Current::job);
+                job.filter(|_| jobs.busy()).map(|job| job.id)
+            };
+            let job = busy_with(&self.jobs);
+            let kept = job.is_some() && busy_with(&settled) == job;
+            if status.keeps != kept {
+                let keeps = status.keeps;
+                self.fail(format!(
+                    "keeps is {keeps} and the tab still holds its job once any stop ends: {kept}"
+                ));
+            }
+            let mut again = self.jobs.clone();
+            again.handle(Event::Start { again: true }, &self.tab);
+            let restarts = again.current != self.jobs.current
+                && matches!(
+                    (&again.current, &status.shown),
+                    (Some(Current::Starting { job, .. }), Some(shown)) if job.script == shown.entry
+                );
+            let failed = matches!(
+                (&self.jobs.current, &self.showed),
+                (Some(Current::Ended(_)), Some((_, Some(last))))
+                    if matches!(last.outcome, Outcome::Failed { .. } | Outcome::Killed(_))
+            );
+            let retries = restarts && failed && !queued;
+            if status.can_retry != retries {
+                let can_retry = status.can_retry;
+                self.fail(format!(
+                    "can retry is {can_retry}, the shown script failed: {}, and starting it \
+                     again starts it: {restarts}",
+                    failed && !queued
+                ));
+            }
+            let waits = matches!(
+                status.shown.as_ref().map(|shown| &shown.phase),
+                Some(ScriptPhase::Asking | ScriptPhase::NeedsInput)
+            );
+            if status.asks != waits {
+                self.fail("the status and the phase differ on whether the script asks");
             }
             if next && self.jobs.busy() {
                 self.fail("the tab shows the next in its list over the job it holds");
