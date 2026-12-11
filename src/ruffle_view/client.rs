@@ -17,8 +17,7 @@ use gpui::{
 };
 
 use super::{
-    Changed, Identified, RuffleView, ScriptPhase, ScriptState, Summary, TabRequest, Target, Tool,
-    Updated,
+    Changed, Identified, RuffleView, ScriptState, Summary, TabRequest, Target, Tool, Updated,
     account_card::{self, Glance},
     clock,
     launches::{self, Launch, Launches, Pace},
@@ -1795,15 +1794,8 @@ impl Client {
             launches_changed(cx);
         }
         if let Some(account) = account
-            && let Some(mut last) = session.view.read(cx).script.state(cx)
+            && let Some(last) = session.view.read(cx).script.closed(cx)
         {
-            if matches!(
-                last.phase,
-                ScriptPhase::Running | ScriptPhase::NeedsInput | ScriptPhase::Stopping
-            ) {
-                last.phase = ScriptPhase::Stopped;
-                last.since = Some(Instant::now());
-            }
             self.ended.insert(account, last);
         }
         if index < self.active || self.active == self.sessions.len() {
@@ -2881,6 +2873,104 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
         cx.run_until_parked();
         (client, cx)
+    }
+
+    fn session(view: Entity<RuffleView>, cx: &App) -> Session {
+        let quiet = || Subscription::new(|| {});
+        Session {
+            number: 1,
+            player: view.read(cx).session.inbox(),
+            view,
+            unseen: false,
+            _changes: quiet(),
+            _moved: quiet(),
+            _identified: quiet(),
+            _finished: quiet(),
+            _tab_requests: quiet(),
+        }
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::ScriptPhase;
+        use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
+
+        let (client, cx) = client_window(cx);
+        let folder = std::env::temp_dir().join(format!("mira-unbegun-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let hunt = folder.join("hunt.ts");
+        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
+        std::fs::write(&hunt, kills).unwrap();
+        cx.update(|_, cx| {
+            characters::init(folder.join("characters"), cx);
+            script_inputs::init(folder.join("inputs.json"), cx);
+        });
+        let main = Account {
+            name: "main".into(),
+            username: "main".into(),
+            password: "hunter2".into(),
+            server: None,
+        };
+        let open = |cx: &mut gpui::VisualTestContext| {
+            let tab = cx.update(|window, cx| cx.new(|cx| RuffleView::detached(window, cx)));
+            let player = Identity {
+                name: "main".into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            };
+            tab.update(cx, |tab, cx| {
+                tab.adopt(&main, cx);
+                let server = None;
+                tab.signed_in(Status::Online { server, player }, cx);
+            });
+            tab
+        };
+        let close = |tab: Entity<RuffleView>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                client.update(cx, |client, cx| {
+                    client.ended.clear();
+                    client.sessions.push(session(tab, cx));
+                    client.close_session(0, window, cx);
+                    client.ended(&main.id())
+                })
+            })
+        };
+
+        let tab = open(cx);
+        tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
+        let checking = close(tab, cx);
+
+        let tab = open(cx);
+        tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |tab, cx| tab.script.asking_inputs(cx)));
+        let asking = close(tab, cx);
+
+        let tab = open(cx);
+        let earlier = tab.update(cx, |tab, cx| {
+            let inputs = scripting::Supplied::Values(scripting::Values::new());
+            let entry = hunt.clone();
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = true);
+            tab.start_script(scripting::Launch { entry, inputs }, cx);
+            tab.stop_script(cx);
+            let earlier = tab.script.state(cx);
+            tab.request_start(cx);
+            earlier
+        });
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |tab, cx| tab.script.asking_inputs(cx)));
+        let asking_again = close(tab, cx);
+
+        assert_eq!(checking, None, "closed while it checked the inputs");
+        assert_eq!(asking, None, "closed while it asked for the inputs");
+        let stopped = earlier.as_ref().map(|script| &script.phase);
+        assert_eq!(stopped, Some(&ScriptPhase::Stopped));
+        assert_eq!(asking_again, earlier, "closed while it asked again");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

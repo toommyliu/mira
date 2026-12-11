@@ -116,7 +116,23 @@ impl Script {
 
     pub(super) fn state(&self, cx: &App) -> Option<ScriptState> {
         let seen = self.seen();
-        let phase = match seen.stage? {
+        self.shows(seen.stage?, seen.since, cx)
+    }
+
+    pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
+        let seen = self.seen();
+        let (stage, since) = match (seen.before, seen.stage?) {
+            (Some(before), _) => before,
+            (None, Stage::Starting | Stage::Running | Stage::NeedsYou | Stage::Stopping) => {
+                (Stage::Ended(&Outcome::Stopped), Some(Instant::now()))
+            }
+            (None, stage) => (stage, seen.since),
+        };
+        self.shows(stage, since, cx)
+    }
+
+    fn shows(&self, stage: Stage<'_>, since: Option<Instant>, cx: &App) -> Option<ScriptState> {
+        let phase = match stage {
             Stage::Loaded => return None,
             Stage::Starting | Stage::Running => ScriptPhase::Running,
             Stage::NeedsYou => ScriptPhase::NeedsInput,
@@ -133,7 +149,7 @@ impl Script {
             entry: entry.clone(),
             name: script_names::name(entry, cx),
             phase,
-            since: seen.since,
+            since,
         })
     }
 
