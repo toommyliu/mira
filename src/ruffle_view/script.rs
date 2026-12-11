@@ -654,9 +654,11 @@ impl RuffleView {
                     dialogs.start(launch.entry.clone(), asked, cx)
                 });
                 cx.spawn(async move |this, cx| {
-                    if let Ok(outcome) = outcome.recv().await {
-                        let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
-                    }
+                    let outcome = outcome.recv().await.unwrap_or_else(|_| Outcome::Failed {
+                        message: "The script stopped without reporting how it ended.".into(),
+                        stack: None,
+                    });
+                    let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
                 })
                 .detach();
                 Phase::Running {
