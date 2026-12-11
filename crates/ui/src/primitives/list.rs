@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, Theme, h_flex,
-    nav::{self, Axis, Step, Typeahead},
+    nav::{self, ActiveDescendant as _, Axis, Step, Typeahead},
     theme::tabular,
     v_flex,
 };
@@ -199,7 +199,7 @@ impl Options {
         let label = item.label.clone();
         let row = match item.kind {
             Kind::Header => self.header(index, item),
-            Kind::Row => self.item(index, item, pose),
+            Kind::Row => self.item(index, item, pose, window),
         };
         let Some((record, items)) = menu else {
             return row.into_any_element();
@@ -244,7 +244,7 @@ impl Options {
             .when_some(item.end, |header, end| header.child(end))
     }
 
-    fn item(&self, index: usize, item: ListItem, pose: Pose) -> Stateful<Div> {
+    fn item(&self, index: usize, item: ListItem, pose: Pose, window: &Window) -> Stateful<Div> {
         let layout = self.theme.layout;
         let typography = self.theme.typography;
         let theme = &self.theme;
@@ -265,7 +265,9 @@ impl Options {
             .aria_selected(current)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.count)
-            .when(current, |row| row.aria_active_descendant())
+            .when(current, |row| {
+                row.aria_active_descendant_of(&self.focus, window)
+            })
             .relative()
             .flex_none()
             .gap(layout.space(2.0))

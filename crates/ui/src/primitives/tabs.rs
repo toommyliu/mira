@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, Theme, h_flex,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     v_flex,
 };
 
@@ -233,7 +233,9 @@ impl Render {
             .aria_selected(current)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.count)
-            .when(current, |tab| tab.aria_active_descendant())
+            .when(current, |tab| {
+                tab.aria_active_descendant_of(&self.focus, window)
+            })
             .relative()
             .pointer_cursor(theme)
             .when_some(

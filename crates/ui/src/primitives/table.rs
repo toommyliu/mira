@@ -9,7 +9,7 @@ use gpui::{
 use super::{Icon, icon};
 use crate::{
     ActiveTheme as _, IndexHandler, PointerCursor as _,
-    nav::{self, Axis, Step},
+    nav::{self, ActiveDescendant as _, Axis, Step},
     theme::tabular,
 };
 
@@ -239,7 +239,7 @@ impl RenderOnce for Table {
                             .aria_label(label)
                             .aria_row_index(index + 2)
                             .aria_selected(current)
-                            .when(current, |row| row.aria_active_descendant())
+                            .when(current, |row| row.aria_active_descendant_of(&focus, window))
                             .flex()
                             .min_h(layout.control)
                             .items_center()

@@ -5146,3 +5146,107 @@ fn a_scrolled_path_keeps_its_end_in_view_when_its_box_narrows(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(gap(cx).abs() < gpui::px(1.0), "{:?}", gap(cx));
 }
+
+struct Composites {
+    root: FocusHandle,
+}
+
+impl Render for Composites {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::{
+            components::Chips,
+            primitives::{
+                Column, Lane, Lanes, List, ListItem, MenuList, Radio, RadioGroup, Table, Tabs,
+                ToggleGroup, Tree, TreeNode,
+            },
+        };
+        let towns = ["Yulgar", "Battleon", "Swordhaven"];
+        div()
+            .id("composites")
+            .role(gpui::Role::Group)
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.root)
+            .size_full()
+            .child(Tabs::new("tabs", "Tabs", 3, move |index| towns[index].into()).selected(1))
+            .child(
+                List::new("list", "List", 3, move |index| ListItem::new(towns[index]))
+                    .selected(Some(2)),
+            )
+            .child(RadioGroup::new(
+                "radios",
+                "Radios",
+                towns.map(Radio::new).into(),
+                Some(0),
+            ))
+            .child(ToggleGroup::new("toggles", "Toggles", towns, 1))
+            .child(Tree::new("tree", "Tree", towns.map(TreeNode::new).into()))
+            .child(
+                Table::new(
+                    "table",
+                    "Table",
+                    vec![Column::new("Town")],
+                    towns.map(|town| vec![town.into()]).to_vec(),
+                )
+                .selected(Some(1)),
+            )
+            .child(Lanes::new(
+                "lanes",
+                "Lanes",
+                [Lane::new("Lane", [2, 0, 1])],
+                move |index| towns[index].into(),
+            ))
+            .child(Chips::new("chips", "Chips", towns.map(SharedString::from)))
+            .child(MenuList::new(
+                "menu",
+                "Menu",
+                towns
+                    .map(|town| mira_ui::primitives::MenuItem::action(town, |_, _| {}))
+                    .into(),
+            ))
+    }
+}
+
+fn announced(cx: &mut VisualTestContext) -> Option<String> {
+    let tree: serde_json::Value = serde_json::from_str(
+        &cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap(),
+    )
+    .unwrap();
+    let node = tree["active_descendant_focus"].as_str()?;
+    let aria = &tree["nodes"][node]["aria"];
+    Some(format!(
+        "{} {}",
+        aria["role"].as_str()?,
+        aria["label"].as_str()?
+    ))
+}
+
+#[gpui::test]
+fn a_composite_announces_its_current_item_only_while_it_holds_focus(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let root = cx.focus_handle();
+        window.activate_window();
+        window.focus(&root, cx);
+        Composites { root }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert_eq!(announced(cx), None);
+    for (keys, current) in [
+        ("tab", "Tab Battleon"),
+        ("tab", "ListBoxOption Swordhaven"),
+        ("tab", "RadioButton Yulgar"),
+        ("tab", "RadioButton Battleon"),
+        ("tab down", "TreeItem Yulgar"),
+        ("tab", "Row Battleon"),
+        ("tab", "ListBoxOption Swordhaven"),
+        ("tab", "ListBoxOption Yulgar"),
+        ("tab down", "MenuItem Yulgar"),
+    ] {
+        for key in keys.split(' ') {
+            press(cx, key);
+        }
+        assert_eq!(announced(cx).as_deref(), Some(current), "after {keys}");
+    }
+}

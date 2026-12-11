@@ -17,6 +17,7 @@ disallowed-methods = [
   { path = "gpui::AnimationExt::with_animation", reason = "skips Reduce Motion; animate with mira_ui::motion" },
   { path = "gpui::StatefulInteractiveElement::active", reason = "controls keep their fill while pressed; Button owns the 1 px press nudge" },
   { path = "gpui::StatefulInteractiveElement::group_active", reason = "controls keep their fill while pressed; Button owns the 1 px press nudge" },
+  { path = "gpui::StatefulInteractiveElement::aria_active_descendant", reason = "GPUI takes the claim under any focused ancestor, so two composites in one focused pane both claim; use mira_ui::nav::ActiveDescendant::aria_active_descendant_of" },
   { path = "gpui::TextSystem::all_font_names", reason = "takes about 140 ms; call it inside cx.background_spawn" },
   { path = "std::time::Instant::now", reason = "recordings and advance_clock can't move the wall clock; read cx.background_executor().now()" },
   { path = "std::thread::sleep", reason = "a sleeping test waits on the wall clock; advance the simulated clock instead" },
