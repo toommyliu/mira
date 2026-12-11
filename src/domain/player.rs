@@ -109,7 +109,7 @@ pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, CallErr
     Ok(identity_of(&bridge::player::get_data(loader)?))
 }
 
-fn identity_of(data: &Value) -> Option<Identity> {
+pub(super) fn identity_of(data: &Value) -> Option<Identity> {
     let Value::Object(data) = data else {
         return None;
     };

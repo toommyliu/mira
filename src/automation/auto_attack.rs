@@ -5,11 +5,11 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::bridge::{Loader, Subscription};
+use crate::bridge::{Event, Loader, Subscription};
 use crate::domain::{
     combat::{self, TICK},
     counter_attack::CounterAttacks,
-    profiles::{Library, Profile},
+    profiles::Library,
     rotation::Fighter,
 };
 
@@ -23,32 +23,41 @@ pub(crate) async fn run(
     loader: impl Loader,
     mut settings: watch::Receiver<Settings>,
     counter_attacks: CounterAttacks,
-    messages: Subscription,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     library: watch::Receiver<Arc<Library>>,
 ) {
-    let mut fighter = Fighter::fixed(Profile::generic()).listening(messages);
-    let mut chosen = None;
     let mut next = Instant::now();
+    let mut paused = None;
     loop {
-        let Settings { enabled, profile } = settings.borrow_and_update().clone();
-        if chosen.as_ref() != Some(&profile) {
-            fighter.switch(Fighter::chosen(profile.as_deref(), &library));
-            chosen = Some(profile);
-        }
-        tokio::select! {
-            changed = settings.changed() => {
-                if changed.is_err() {
-                    return;
+        let profile = match settings.wait_for(|settings| settings.enabled).await {
+            Ok(settings) => settings.profile.clone(),
+            Err(_) => return,
+        };
+        let mut fighter = match paused {
+            Some((previous, fighter)) if previous == profile => fighter,
+            _ => Fighter::chosen(profile.as_deref(), &library),
+        };
+        fighter.prepare(&subscribe);
+        loop {
+            tokio::select! {
+                biased;
+                changed = settings.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                () = fighter.listen(&loader, &subscribe) => {}
+                () = sleep_until(next) => {
+                    if let Err(error) = combat::fight_any(&loader, &counter_attacks, &mut fighter) {
+                        tracing::debug!(%error, "auto attack skipped a tick");
+                    }
+                    next = Instant::now() + TICK;
                 }
             }
-            () = fighter.listen(&loader) => {}
-            () = sleep_until(next), if enabled => {
-                if let Err(error) = combat::fight_any(&loader, &counter_attacks, &mut fighter) {
-                    tracing::debug!(%error, "auto attack skipped a tick");
-                }
-                next = Instant::now() + TICK;
-            }
         }
+        fighter.pause();
+        paused = Some((profile, fighter));
     }
 }
 
@@ -61,8 +70,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Event, Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        bridge::{Events, Value},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     #[derive(Default)]
@@ -73,6 +82,7 @@ mod tests {
         cooling: HashMap<i32, i32>,
         targeted: Vec<f64>,
         cast: Vec<i32>,
+        aura: Option<&'static str>,
     }
 
     struct Started {
@@ -98,7 +108,10 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(fight.in_game, fight.in_game, fight.in_game),
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
-                "player.getAuras" => Value::List(Vec::new()),
+                "player.getAuras" => value(match fight.aura {
+                    Some(name) => json!([{ "name": name }]),
+                    None => json!([]),
+                }),
                 "world.getAvailableMonsterMapIds" => {
                     Value::List(fight.monsters.iter().map(|id| Value::Number(*id)).collect())
                 }
@@ -114,31 +127,22 @@ mod tests {
                     Value::Bool(true)
                 }
                 "combat.getSnapshot" => {
-                    let skill = |slot: i32| {
-                        Value::Object(
-                            [
-                                (
-                                    "cooldown".to_owned(),
-                                    Value::Number(f64::from(
-                                        fight.cooling.get(&slot).copied().unwrap_or(0),
-                                    )),
-                                ),
-                                ("castable".to_owned(), Value::Bool(fight.target.is_some())),
-                            ]
-                            .into(),
-                        )
-                    };
-                    Value::Object(
-                        [
-                            ("hp".to_owned(), Value::Number(100.0)),
-                            ("maxHp".to_owned(), Value::Number(100.0)),
-                            (
-                                "skills".to_owned(),
-                                Value::List((0..6).map(skill).collect()),
-                            ),
-                        ]
-                        .into(),
-                    )
+                    assert_eq!(args[0], Value::Bool(false));
+                    let skills: Vec<_> = (0..6)
+                        .map(|slot| {
+                            json!({
+                                "cooldown": fight.cooling.get(&slot).copied().unwrap_or(0),
+                                "castable": fight.target.is_some(),
+                            })
+                        })
+                        .collect();
+                    value(json!({
+                        "hp": 100,
+                        "maxHp": 100,
+                        "target": (args[1] == Value::Bool(true)).then(|| json!({"auras": [{"name": "Burn"}]})),
+                        "allies": (args[2] == Value::Bool(true)).then(|| json!([{"hp": 20, "maxHp": 100}])),
+                        "skills": skills,
+                    }))
                 }
                 "combat.useSkill" => {
                     let Value::String(skill) = &args[0] else {
@@ -157,7 +161,10 @@ mod tests {
             loader.clone(),
             receiver,
             CounterAttacks::default(),
-            events.subscribe(crate::domain::rotation::wants),
+            {
+                let events = events.clone();
+                move |wants| events.subscribe(wants)
+            },
             profiles,
         ));
         Started {
@@ -371,33 +378,181 @@ mod tests {
             .await;
     }
 
+    fn boss(enabled: bool) -> Settings {
+        Settings {
+            enabled,
+            profile: Some("Boss".into()),
+        }
+    }
+
+    fn boss_library() -> Library {
+        library(&[(
+            "Boss",
+            json!({
+                "onCooldown": "skip",
+                "triggers": [{ "includes": "prepares", "skill": 4 }],
+                "steps": [{ "skill": 1 }]
+            }),
+        )])
+    }
+
+    fn warning() -> Event {
+        Event::ExtensionResponse {
+            packet: r#"{"type":"json","dataObj":{"cmd":"ct","anims":[{"msg":"The boss prepares a slam!","cInf":"m:7","tInf":"p:1"}]}}"#.into(),
+        }
+    }
+
+    fn boss_fight() -> Fight {
+        Fight {
+            in_game: true,
+            monsters: vec![7.0],
+            ..Fight::default()
+        }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_message_fires_its_trigger() {
+    async fn a_skill_hold_stops_auto_attack_before_it_targets_a_monster() {
         LocalSet::new()
             .run_until(async {
                 let started = start(
                     Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
+                        aura: Some("Sun's Heat"),
+                        ..boss_fight()
                     },
-                    Settings {
-                        enabled: true,
-                        profile: Some("Boss".into()),
+                    on(true),
+                    Library::default(),
+                );
+                ticks(0).await;
+                assert_eq!(
+                    started.loader.calls(),
+                    ["player.getReadiness", "player.getAuras"]
+                );
+                started.fight.borrow_mut().aura = None;
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().targeted, [7.0]);
+                assert_eq!(started.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn edited_conditions_reuse_player_auras_and_request_target_and_ally_data() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(
+                    Fight {
+                        aura: Some("Focus"),
+                        ..boss_fight()
                     },
+                    boss(true),
+                    boss_library(),
+                );
+                ticks(0).await;
+                started.library.send_replace(Arc::new(library(&[(
+                    "Boss",
+                    json!({
+                        "onCooldown": "skip",
+                        "priority": [{"skill": 3, "when": [
+                            {"type": "hp", "of": "anyAlly", "atMost": "50%"},
+                            {"type": "aura", "on": "me", "name": "Focus", "atLeast": 1},
+                            {"type": "aura", "on": "target", "name": "Burn", "atLeast": 1}
+                        ]}],
+                        "steps": [{"skill": 2}]
+                    }),
+                )])));
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().cast, [1, 3]);
+                assert_eq!(started.loader.count("player.getAuras"), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enabling_ignores_messages_received_while_off() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), boss(false), boss_library());
+                ticks(0).await;
+                started.events.publish(&warning());
+                ticks(2).await;
+                started.settings.send_replace(boss(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resuming_on_the_same_target_keeps_the_next_skill() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), on(true), Library::default());
+                ticks(0).await;
+                started.settings.send_replace(on(false));
+                ticks(1).await;
+                started.settings.send_replace(on(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1, 2]);
+                assert_eq!(started.fight.borrow().targeted, [7.0]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_drops_the_listener_and_pending_triggers() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), boss(true), boss_library());
+                ticks(0).await;
+                started.fight.borrow_mut().cooling.insert(4, 3000);
+                started.events.publish(&warning());
+                sleep(TICK).await;
+                started.settings.send_replace(boss(false));
+                ticks(1).await;
+                assert_eq!(started.events.subscribers(), 0);
+                started.fight.borrow_mut().cooling.clear();
+                started.settings.send_replace(boss(true));
+                ticks(0).await;
+                assert_eq!(started.fight.borrow().cast, [1, 1, 1]);
+                assert_eq!(started.events.subscribers(), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_edits_listen_only_while_the_profile_has_triggers() {
+        LocalSet::new()
+            .run_until(async {
+                let plain = || {
                     library(&[(
                         "Boss",
-                        json!({
-                            "onCooldown": "skip",
-                            "triggers": [{ "includes": "prepares", "skill": 4 }],
-                            "steps": [{ "skill": 1 }]
-                        }),
-                    )]),
-                );
+                        json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
+                    )])
+                };
+                let started = start(boss_fight(), boss(true), plain());
+                ticks(0).await;
+                assert_eq!(started.events.subscribers(), 0);
+                started.library.send_replace(Arc::new(boss_library()));
+                tokio::task::yield_now().await;
+                assert_eq!(started.events.subscribers(), 1);
+                started.events.publish(&warning());
+                sleep(TICK).await;
+                started.library.send_replace(Arc::new(plain()));
+                tokio::task::yield_now().await;
+                assert_eq!(started.events.subscribers(), 0);
+                sleep(TICK).await;
+                assert_eq!(started.fight.borrow().cast, [2, 4, 2]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_fires_its_trigger() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), boss(true), boss_library());
                 ticks(2).await;
-                started.events.publish(&Event::ExtensionResponse {
-                    packet: r#"{"type":"json","dataObj":{"cmd":"ct","anims":[{"msg":"The boss prepares a slam!","cInf":"m:7","tInf":"p:1"}]}}"#.into(),
-                });
+                started.events.publish(&warning());
                 ticks(2).await;
                 assert_eq!(started.fight.borrow().cast, [1, 1, 1, 4, 1]);
             })

@@ -80,6 +80,59 @@ public class World
       return true;
     }
 
+    private static function location():Object
+    {
+      var readiness:int = Player.getReadiness();
+      if (readiness < 3)
+      {
+        return readiness == 0 ? null : {};
+      }
+
+      var world:Object = Main.Game.world;
+      var map:String = world.strMapName;
+      return {
+        map: map,
+        area: world.strAreaName,
+        house: sameText(map, "house") && world.objHouseData ? world.objHouseData.unm : null,
+        cell: world.strFrame,
+        pad: world.strPad,
+        label: world.mapEntered && !world.map.isPlaying ? world.map.currentLabel : null
+      };
+    }
+
+    [BridgeExport]
+    public static function getLocation():Object
+    {
+      var at:Object = location();
+      if (at && at.map != null)
+      {
+        var data:Object = Main.Game.world.myAvatar.objData;
+        if (data)
+        {
+          at.strUsername = data.strUsername;
+          at.guild = data.guild ? {Name: data.guild.Name} : null;
+          at.intLevel = data.intLevel;
+          at.strClassName = data.strClassName;
+        }
+      }
+      return at;
+    }
+
+    [BridgeExport]
+    public static function getJumpChoices(includeCells:Boolean):Object
+    {
+      var at:Object = location();
+      if (at && sameText(at.label, at.cell))
+      {
+        if (includeCells)
+        {
+          at.cells = getCells();
+        }
+        at.pads = getCellPads();
+      }
+      return at;
+    }
+
     /** Reports whether AQW has finished initializing the requested cell. */
     [BridgeExport]
     public static function isCellReady(cell:String, pad:String = null):Boolean

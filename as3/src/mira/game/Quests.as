@@ -195,10 +195,8 @@ package mira.game {
       return names;
     }
 
-    [BridgeExport]
-    public static function needsRewardChoice(questId:int):Boolean {
-      var quest:Object = find(questId);
-      if (quest && hasPositiveId(quest.QuestID) && quest.oRewards) {
+    private static function needsRewardChoice(quest:Object):Boolean {
+      if (hasPositiveId(quest.QuestID) && quest.oRewards) {
         for each (var item:Object in quest.oRewards.itemsC) {
           if (hasPositiveId(item.ItemID)) {
             return true;
@@ -206,6 +204,27 @@ package mira.game {
         }
       }
       return false;
+    }
+
+    [BridgeExport]
+    public static function getEligibility(questIds:Array):Array {
+      var actions:Array = [];
+      for (var index:int = 0; index < questIds.length; index++) {
+        var id:int = questIds[index];
+        var quest:Object = find(id);
+        if (!quest) {
+          actions.push({id: id, action: "load"});
+        }
+        else if (isInProgress(id)) {
+          if (maxTurnIns(quest) > 0) {
+            actions.push({id: id, action: "complete", needsChoice: needsRewardChoice(quest)});
+          }
+        }
+        else if (canAccept(quest)) {
+          actions.push({id: id, action: "accept"});
+        }
+      }
+      return actions;
     }
 
     [BridgeExport]
@@ -358,12 +377,27 @@ package mira.game {
       return true;
     }
 
-    // Mirrors the quest window's complete button, which requires a reward pick when the quest offers one.
     [BridgeExport]
     public static function complete(questId:int, turnIns:int, rewardItemId:int):Boolean {
+      return submit(questId, rewardItemId, turnIns) == "sent";
+    }
+
+    // A previous registered quest may have consumed some of the same items.
+    [BridgeExport]
+    public static function completeMax(questId:int, rewardItemId:int):String {
+      return submit(questId, rewardItemId);
+    }
+
+    private static function submit(questId:int, rewardItemId:int, requested:* = null):String {
       var quest:Object = find(questId);
-      if (!quest || !isInProgress(questId) || turnIns < 1 || turnIns > maxTurnIns(quest)) {
-        return false;
+      if (!quest || !isInProgress(questId)) {
+        return "ineligible";
+      }
+
+      var maximum:int = maxTurnIns(quest);
+      var turnIns:int = requested === null ? maximum : int(requested);
+      if (turnIns < 1 || turnIns > maximum) {
+        return "ineligible";
       }
 
       var choices:Object = quest.oRewards ? quest.oRewards.itemsC : null;
@@ -376,16 +410,16 @@ package mira.game {
         }
 
         if (choice == -1) {
-          return false;
+          return "blocked";
         }
       }
 
       if (!ready("tryQuestComplete")) {
-        return false;
+        return "blocked";
       }
 
       Main.Game.world.tryQuestComplete(questId, choice, false, turnIns);
-      return true;
+      return "sent";
     }
 
     [BridgeExport]

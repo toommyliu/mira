@@ -1,10 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::pending, sync::Arc, time::Duration};
 
 use tokio::{sync::watch, time::Instant};
 
 use super::{
     auras::{self, Aura},
     combat::Skill,
+    counter_attack::CounterAttacks,
     events::{GameEvent, Kind, Myself},
     inventory::{Row, row},
     profiles::{Amount, Condition, Holder, Library, Measure, OnCooldown, Profile, Who},
@@ -43,10 +44,6 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn read(loader: &impl Loader) -> Result<Option<Self>, CallError> {
-        Ok(Self::from_value(bridge::combat::get_snapshot(loader)?))
-    }
-
     fn from_value(value: Value) -> Option<Self> {
         let mut fields = row(value)?;
         let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
@@ -126,8 +123,37 @@ pub(crate) struct Cast {
     source: Source,
 }
 
+#[derive(Default)]
+struct SnapshotNeeds {
+    player_auras: bool,
+    target_auras: bool,
+    allies: bool,
+}
+
+impl SnapshotNeeds {
+    fn for_profile(profile: &Profile) -> Self {
+        let mut needs = Self::default();
+        let priority = profile.priority.iter().flat_map(|step| &step.when);
+        let steps = profile.steps.iter().flat_map(|step| &step.when);
+        for condition in priority.chain(steps) {
+            match condition {
+                Condition::Aura { on: Holder::Me, .. } => needs.player_auras = true,
+                Condition::Aura {
+                    on: Holder::Target, ..
+                } => needs.target_auras = true,
+                Condition::Hp {
+                    of: Who::AnyAlly, ..
+                } => needs.allies = true,
+                Condition::Hp { of: Who::Me, .. } | Condition::Mp { .. } => {}
+            }
+        }
+        needs
+    }
+}
+
 pub(crate) struct Rotation {
     profile: Profile,
+    needs: SnapshotNeeds,
     cursor: usize,
     paused_until: Option<Instant>,
     pending: Vec<Option<Instant>>,
@@ -136,6 +162,7 @@ pub(crate) struct Rotation {
 impl Rotation {
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
+            needs: SnapshotNeeds::for_profile(&profile),
             pending: vec![None; profile.triggers.len()],
             profile,
             cursor: 0,
@@ -313,65 +340,135 @@ impl Fighter {
         })
     }
 
-    pub(crate) fn listening(mut self, messages: Subscription) -> Self {
-        self.messages = Some(messages);
-        self
+    pub(crate) fn prepare(&mut self, subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription) {
+        if let Some((_, library)) = &self.follows
+            && library.has_changed().unwrap_or(false)
+        {
+            self.follow();
+        }
+        if !self.rotation.profile.triggers.is_empty() {
+            self.messages.get_or_insert_with(|| subscribe(wants));
+        }
     }
 
-    pub(crate) fn switch(&mut self, other: Fighter) {
-        self.rotation.replace(other.rotation.profile);
-        self.follows = other.follows;
-    }
-
-    pub(crate) async fn listen(&mut self, loader: &impl Loader) {
-        let Self {
-            rotation,
-            messages: Some(messages),
-            ..
-        } = self
-        else {
-            return std::future::pending().await;
+    pub(crate) async fn listen(
+        &mut self,
+        loader: &impl Loader,
+        subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    ) {
+        let edits = async {
+            if let Some((_, library)) = &mut self.follows
+                && library.changed().await.is_ok()
+            {
+                return;
+            }
+            pending::<()>().await
         };
-        loop {
-            if let Ok(event) = messages.next().await {
-                let now = Instant::now();
-                for text in heard(&event, loader) {
-                    rotation.hear(&text, now);
+        let messages = async {
+            let Some(messages) = &self.messages else {
+                return pending::<()>().await;
+            };
+            loop {
+                if let Ok(event) = messages.next().await {
+                    let now = Instant::now();
+                    for text in heard(&event, loader) {
+                        self.rotation.hear(&text, now);
+                    }
                 }
             }
+        };
+        tokio::select! {
+            () = edits => {
+                self.follow();
+                self.prepare(subscribe);
+            }
+            () = messages => {}
         }
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.messages = None;
+        self.rotation.pending.fill(None);
     }
 
     pub(crate) fn restart(&mut self) {
         self.rotation.restart();
     }
 
-    pub(crate) fn act(&mut self, loader: &impl Loader) -> Result<bool, CallError> {
-        self.follow();
-        let Some(snapshot) = Snapshot::read(loader)? else {
+    pub(super) fn engage(
+        &mut self,
+        loader: &impl Loader,
+        cell: &str,
+        id: f64,
+        first_attack: bool,
+        counters: &CounterAttacks,
+    ) -> Result<bool, CallError> {
+        let needs = &self.rotation.needs;
+        let value = bridge::combat::engage_monster(
+            loader,
+            cell,
+            id,
+            first_attack,
+            needs.player_auras || counters.enabled(),
+            needs.target_auras,
+            needs.allies,
+        )?;
+        if let Value::Object(fields) = &value
+            && fields.get("interrupted") == Some(&Value::Bool(true))
+        {
             return Ok(false);
-        };
+        }
+        if let Some(snapshot) = Snapshot::from_value(value)
+            && !counters.held_by(&snapshot.auras)
+        {
+            self.cast(loader, &snapshot)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn act(
+        &mut self,
+        loader: &impl Loader,
+        player_auras: Option<Vec<Aura>>,
+    ) -> Result<(), CallError> {
+        let needs = &self.rotation.needs;
+        let value = bridge::combat::get_snapshot(
+            loader,
+            Some(needs.player_auras && player_auras.is_none()),
+            Some(needs.target_auras),
+            Some(needs.allies),
+        )?;
+        if let Some(mut snapshot) = Snapshot::from_value(value) {
+            if let Some(auras) = player_auras {
+                snapshot.auras = auras;
+            }
+            self.cast(loader, &snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), CallError> {
         let now = Instant::now();
-        let Some(cast) = self.rotation.decide(&snapshot, now) else {
-            return Ok(false);
+        let Some(cast) = self.rotation.decide(snapshot, now) else {
+            return Ok(());
         };
         let used =
             bridge::combat::use_skill(loader, &u8::from(cast.skill).to_string(), None, None)?;
         if used {
             self.rotation.cast(cast, now);
         }
-        Ok(used)
+        Ok(())
     }
 
     fn follow(&mut self) {
         let Some((name, library)) = &mut self.follows else {
             return;
         };
-        if !library.has_changed().unwrap_or(false) {
-            return;
-        }
         match library.borrow_and_update().get(name) {
-            Some(profile) if profile != self.rotation.profile => self.rotation.replace(profile),
+            Some(profile) if profile != self.rotation.profile => {
+                self.rotation.replace(profile);
+                self.messages = None;
+            }
             Some(_) => {}
             None => tracing::warn!(
                 profile = %name,

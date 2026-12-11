@@ -204,6 +204,34 @@ fn id_list(quest_ids: &[i32]) -> Value {
     )
 }
 
+pub(crate) enum Action {
+    Load,
+    Accept,
+    Complete { needs_choice: bool },
+}
+
+pub(crate) fn eligibility(
+    loader: &impl Loader,
+    quest_ids: &[i32],
+) -> Result<Vec<(i32, Action)>, CallError> {
+    if !super::ready(loader)? {
+        return Ok(Vec::new());
+    }
+    let actions = bridge::quests::get_eligibility(loader, id_list(quest_ids))?;
+    Ok(rows(actions, |value| {
+        let row = row(value)?;
+        let action = match row.text("action").as_str() {
+            "load" => Action::Load,
+            "accept" => Action::Accept,
+            "complete" => Action::Complete {
+                needs_choice: row.flag("needsChoice"),
+            },
+            _ => return None,
+        };
+        Some((row.positive("id")?, action))
+    }))
+}
+
 fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, CallError> {
     let flags = bridge::quests::get_presence(loader, id_list(quest_ids))?;
     let mut present = rows(flags, |flag| Some(flag == Value::Bool(true)));
@@ -238,6 +266,15 @@ pub(crate) async fn load_batch(
     if missing.is_empty() {
         return Ok(present);
     }
+    load_missing(loader, &missing, silent).await?;
+    presence(loader, quest_ids)
+}
+
+pub(crate) async fn load_missing(
+    loader: &impl Loader,
+    missing: &[i32],
+    silent: bool,
+) -> Result<(), CallError> {
     for batch in missing.chunks(BATCH) {
         let list = batch
             .iter()
@@ -264,7 +301,7 @@ pub(crate) async fn load_batch(
             .await?;
         }
     }
-    presence(loader, quest_ids)
+    Ok(())
 }
 
 pub(crate) async fn load(
@@ -342,26 +379,54 @@ pub(crate) async fn accept_batch(
     Ok(accepted)
 }
 
+pub(crate) enum TurnIns {
+    Exact(i32),
+    Maximum,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Completion {
+    Succeeded,
+    Failed,
+    Ineligible,
+}
+
 pub(crate) async fn complete(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     quest_id: i32,
-    turn_ins: i32,
+    turn_ins: TurnIns,
     reward_item_id: Option<i32>,
-) -> Result<bool, CallError> {
+) -> Result<Completion, CallError> {
     if !wait_until_ready(loader).await?
         || !wait_for_action(loader, GameAction::TryQuestComplete).await?
     {
-        return Ok(false);
+        return Ok(Completion::Failed);
     }
     let replies = Packets::<CompleteQuestPacket>::subscribe(subscribe);
-    if !bridge::quests::complete(loader, quest_id, turn_ins, reward_item_id.unwrap_or(-1))? {
-        return Ok(false);
+    let reward = reward_item_id.unwrap_or(-1);
+    let sent = match turn_ins {
+        TurnIns::Exact(count) => bridge::quests::complete(loader, quest_id, count, reward)?,
+        TurnIns::Maximum => {
+            match bridge::quests::complete_max(loader, quest_id, reward)?.as_deref() {
+                Some("ineligible") => return Ok(Completion::Ineligible),
+                Some("sent") => true,
+                _ => false,
+            }
+        }
+    };
+    if !sent {
+        return Ok(Completion::Failed);
     }
-    Ok(reply(&replies, |packet| {
+    let success = reply(&replies, |packet| {
         (packet.quest_id == Some(quest_id)).then_some(packet.success)
     })
-    .await)
+    .await;
+    Ok(if success {
+        Completion::Succeeded
+    } else {
+        Completion::Failed
+    })
 }
 
 #[cfg(test)]
@@ -693,8 +758,8 @@ mod tests {
             quest_log(vec![6552], vec![6552], vec![done(9, 1), done(6552, 1)]);
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
-            complete(&loader, subscribe, 6552, 1, Some(45230)).await,
-            Ok(true)
+            complete(&loader, subscribe, 6552, TurnIns::Exact(1), Some(45230)).await,
+            Ok(Completion::Succeeded)
         );
         assert_eq!(
             log.borrow().sent,
@@ -710,7 +775,10 @@ mod tests {
 
         let (loader, events, log) = quest_log(vec![6552], vec![6552], vec![done(6552, 0)]);
         let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(complete(&loader, subscribe, 6552, 2, None).await, Ok(false));
+        assert_eq!(
+            complete(&loader, subscribe, 6552, TurnIns::Exact(2), None).await,
+            Ok(Completion::Failed)
+        );
         assert_eq!(
             log.borrow().sent[0].1,
             [
@@ -722,6 +790,9 @@ mod tests {
 
         let (loader, events, _) = quest_log(vec![6552], vec![6552], vec![done(9, 1)]);
         let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(complete(&loader, subscribe, 6552, 1, None).await, Ok(false));
+        assert_eq!(
+            complete(&loader, subscribe, 6552, TurnIns::Exact(1), None).await,
+            Ok(Completion::Failed)
+        );
     }
 }

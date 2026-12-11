@@ -37,7 +37,7 @@ use crate::{
         counter_attack::{self, CounterAttacks},
         grabber, packets, player,
         profiles::Library,
-        retreat, rotation, server_clock,
+        retreat, server_clock,
         world::{self, Location},
     },
     roster::Viewer,
@@ -75,8 +75,7 @@ pub(crate) enum Output {
     FullScreen(bool),
     Loading(u8),
     Loaded,
-    Location(Option<Location>),
-    Identity(Option<player::Identity>),
+    Location(Option<world::Arrival>),
     SignIn(sign_in::Status),
     Stage(Option<view::StageFit>),
     Beep,
@@ -86,6 +85,11 @@ pub(crate) enum Output {
 
 #[derive(Clone)]
 pub(crate) enum Command {
+    JumpChoices {
+        here: Location,
+        include_cells: bool,
+        reply: async_channel::Sender<Option<world::JumpChoices>>,
+    },
     Jump {
         cell: String,
         pad: String,
@@ -423,6 +427,7 @@ fn run(
             auto_zone::random_point,
         ),
     );
+    let subscriber = bridge.clone();
     spawn_local(
         &inbox,
         &tasks,
@@ -430,7 +435,7 @@ fn run(
             bridge.clone(),
             automation.watch_auto_attack(),
             counter_attacks.clone(),
-            bridge.subscribe(rotation::wants),
+            move |wants| subscriber.subscribe(wants),
             profiles.clone(),
         ),
     );
@@ -502,7 +507,6 @@ fn run(
         player::land_moves(bridge.clone(), move |wants| subscriber.subscribe(wants)),
     );
     let located = outputs.clone();
-    let identified = bridge.clone();
     spawn_local(
         &inbox,
         &tasks,
@@ -510,15 +514,7 @@ fn run(
             bridge.clone(),
             bridge.subscribe(world::moves),
             move |location| {
-                let identity = match location {
-                    Some(_) => player::identity(&identified).unwrap_or_else(|error| {
-                        tracing::debug!(%error, "couldn't read the player's name and guild");
-                        None
-                    }),
-                    None => None,
-                };
                 let _ = located.try_send(Output::Location(location));
-                let _ = located.try_send(Output::Identity(identity));
             },
         ),
     );
@@ -886,6 +882,19 @@ async fn run_command(
                 taken.missed
             }));
             Ok(())
+        }
+        Command::JumpChoices {
+            here,
+            include_cells,
+            reply,
+        } => {
+            tokio::select! {
+                biased;
+                () = reply.closed() => Ok(()),
+                choices = world::jump_choices(&bridge, &here, include_cells) => choices.map(|choices| {
+                    let _ = reply.try_send(choices);
+                }),
+            }
         }
         Command::Jump { cell, pad } => player::jump(&bridge, &cell, Some(&pad), true)
             .await
