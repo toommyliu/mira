@@ -88,7 +88,7 @@ pub(crate) struct Run {
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
-    greeting: Option<Arc<skua::Greeting>>,
+    startup: Option<Arc<skua::Startup>>,
 }
 
 impl Run {
@@ -114,12 +114,12 @@ impl Run {
         let replies = commands.clone();
         let clock = Clock::new();
         let shared = clock.clone();
-        let greeting = skua::is_entry(&launch.entry).then(Arc::<skua::Greeting>::default);
-        let (startup, skua_inputs) = greeting
+        let startup = skua::is_entry(&launch.entry).then(Arc::<skua::Startup>::default);
+        let (skua_run, skua_inputs) = startup
             .as_ref()
-            .map(|greeting| {
+            .map(|startup| {
                 let (report, inputs) = oneshot::channel();
-                ((report, greeting.clone()), inputs)
+                ((report, startup.clone()), inputs)
             })
             .unzip();
         let span = tracing::Span::current();
@@ -132,7 +132,7 @@ impl Run {
                 commands: replies,
             };
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                if let Some((report, greeting)) = startup {
+                if let Some((report, startup)) = skua_run {
                     return skua::execute(
                         &launch,
                         &shared,
@@ -140,7 +140,7 @@ impl Run {
                         log,
                         link.clone(),
                         report,
-                        &greeting,
+                        &startup,
                     );
                 }
                 execute(
@@ -161,7 +161,7 @@ impl Run {
             commands,
             clock,
             refusing,
-            greeting,
+            startup,
         };
         Ok((run, skua_inputs, worker))
     }
@@ -172,8 +172,8 @@ impl Run {
     }
 
     fn signal_stop(&self) {
-        if let Some(greeting) = &self.greeting {
-            greeting.interrupt();
+        if let Some(startup) = &self.startup {
+            startup.interrupt();
         }
         let _ = self.commands.send(Command::Stop);
     }

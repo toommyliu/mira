@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 pub(crate) use compile::{Compiled, Described, Halt, compile, describe};
-pub(super) use worker::Greeting;
 pub(crate) use worker::Inbound;
+pub(super) use worker::Startup;
 use worker::{Ended, Worker};
 
 use super::{
@@ -283,7 +283,7 @@ pub(super) fn execute(
     log: Log,
     link: Link,
     has_inputs: tokio::sync::oneshot::Sender<bool>,
-    greeting: &Greeting,
+    startup: &Startup,
 ) -> Outcome {
     let display = launch.entry.file_name().map_or_else(
         || launch.entry.display().to_string(),
@@ -310,7 +310,7 @@ pub(super) fn execute(
         Ok(options) => options,
         Err(message) => return failed(message),
     };
-    let worker = match worker::attach(link.run, &link.commands, clock, greeting) {
+    let worker = match worker::attach(link.run, &link.commands, clock, startup) {
         Ok(worker) => worker,
         Err(Halt::Stopped) => return Outcome::Stopped,
         Err(Halt::Failed(message)) => return failed(message),

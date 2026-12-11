@@ -909,7 +909,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         }),
         link,
         tokio::sync::oneshot::channel().0,
-        &Greeting::default(),
+        &Startup::default(),
     );
     let logs: Vec<String> = logs.try_iter().collect();
     assert_eq!(outcome, Outcome::Completed, "{logs:#?}");
