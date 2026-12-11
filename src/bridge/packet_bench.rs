@@ -6,26 +6,19 @@ use crate::{
     domain::{
         CombatCooldown, counter_attack,
         drops::{DropItemPacket, GetDropPacket},
-        events::{Kind, Me, own_state},
+        events::{Kind, KnownPlayer, own_state},
         inventory::AddItemsPacket,
         rotation,
         world::{self, EventPacket},
     },
 };
 
-struct Player;
+const PLAYER: KnownPlayer = KnownPlayer {
+    username: Some("player1"),
+    user_id: Some(1),
+};
 
-impl Me for Player {
-    fn username(&self) -> Option<String> {
-        Some("player1".into())
-    }
-
-    fn user_id(&self) -> Option<i32> {
-        Some(1)
-    }
-}
-
-const FIGHT: &str = r#"{"type":"json","dataObj":{"cmd":"ct","p":{"player1":{"intState":2,"intHP":4850,"intMP":76},"player2":{"intState":2,"intHP":5910,"intMP":89}},"m":{"2":{"intState":2,"intHP":7775},"3":{"intState":2,"intHP":9130}},"anims":[{"cInf":"p:1","tInf":"m:2","strAnim":"Attack1"},{"cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura+","tInf":"p:1","auras":[{"nam":"Focus","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"p:1","tInf":"m:2","ct":0}}]}}"#;
+pub(crate) const FIGHT: &str = r#"{"type":"json","dataObj":{"cmd":"ct","p":{"player1":{"intState":2,"intHP":4850,"intMP":76},"player2":{"intState":2,"intHP":5910,"intMP":89}},"m":{"2":{"intState":2,"intHP":7775},"3":{"intState":2,"intHP":9130}},"anims":[{"cInf":"p:1","tInf":"m:2","strAnim":"Attack1"},{"cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura+","tInf":"p:1","auras":[{"nam":"Focus","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"p:1","tInf":"m:2","ct":0}}]}}"#;
 const COUNTER: &str = r#"{"type":"json","dataObj":{"cmd":"ct","m":{"2":{"intState":2,"intHP":8000}},"anims":[{"msg":"<mon> prepares a counter attack!","cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura++","tInf":"m:2","auras":[{"nam":"Counter Attack","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"m:2","ct":4500}}]}}"#;
 const FADE: &str = r#"{"type":"json","dataObj":{"cmd":"ct","m":{"2":{"intState":0,"intHP":0}},"a":[{"cmd":"aura--","tInf":"m:2","aura":{"nam":"Counter Attack"}},{"cmd":"aura-","tInf":"p:1","aura":{"nam":"Sun's Heat"}}]}}"#;
 const STREAM: [&str; 10] = [
@@ -73,13 +66,13 @@ async fn packet_pipeline_benchmark() {
             .unwrap();
             events.publish(&event);
             outputs += usize::from(
-                black_box(own_state(&cooldown.next().await.unwrap(), &Player)).is_some(),
+                black_box(own_state(&cooldown.next().await.unwrap(), &PLAYER)).is_some(),
             );
-            Kind::Message.read(&messages.next().await.unwrap(), &Player, &mut read);
+            Kind::Message.read(&messages.next().await.unwrap(), &PLAYER, &mut read);
             outputs += black_box(&read).len();
             read.clear();
             if let Some(counter) = &counter {
-                let signals = counter_attack::signals(&counter.next().await.unwrap(), &Player);
+                let signals = counter_attack::signals(&counter.next().await.unwrap(), &PLAYER);
                 outputs += black_box(&signals).len();
             }
         }

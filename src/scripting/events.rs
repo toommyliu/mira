@@ -93,7 +93,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{CallError, Events, Moves, Value as Flash},
+        bridge::{CallError, Events, Moves, Value as Flash, packet_bench::FIGHT},
+        domain::{CombatCooldown, State, counter_attack, events::own_state, testing::FakeLoader},
         scripting::feeds::{self, Tab},
     };
 
@@ -107,6 +108,92 @@ mod tests {
 
         fn moves(&self) -> &Moves {
             &self.0
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fight_subscribers_share_identity_reads() {
+        for pairs in 0..=2 {
+            let loader = Rc::new(FakeLoader::new(|callback, _| match callback {
+                "flash.getGameObjectS" => Ok(Flash::from(r#""Player1""#.to_owned())),
+                "player.getUserId" => Ok(Flash::Number(1.0)),
+                _ => panic!("{callback}"),
+            }));
+            let events = Events::default();
+            let cooldown = events.subscribe(CombatCooldown::wants);
+            let counter = events.subscribe(counter_attack::wants);
+            let tab = Tab::default();
+            let feeds = tab.feeds();
+            for pair in 0..pairs {
+                for (id, kind, fields) in [
+                    (
+                        2 * pair,
+                        "playerState",
+                        json!([["self", true], ["state", "dead"]]),
+                    ),
+                    (2 * pair + 1, "auraAdded", json!([["self", true]])),
+                ] {
+                    let request = serde_json::from_value(json!({
+                        "op": "subscribe", "id": id, "filter": { "type": kind, "fields": fields }
+                    }))
+                    .unwrap();
+                    serve(
+                        &loader,
+                        |wants| events.subscribe_unbounded(wants),
+                        &feeds,
+                        request,
+                    )
+                    .unwrap();
+                }
+            }
+            tab.turn();
+            events.publish(&Event::ExtensionResponse {
+                packet: FIGHT.into(),
+            });
+            assert_eq!(loader.total_calls(), 0);
+            assert_eq!(
+                own_state(&cooldown.next().await.unwrap(), &Myself(&loader)),
+                Some(State::Combat)
+            );
+            assert!(
+                counter_attack::signals(&counter.next().await.unwrap(), &Myself(&loader))
+                    .is_empty()
+            );
+            tab.turn();
+            assert_eq!(loader.count("flash.getGameObjectS"), 1);
+            assert_eq!(loader.count("player.getUserId"), usize::from(pairs > 0));
+
+            events.publish(&Event::ExtensionResponse {
+                packet: r#"{"type":"json","dataObj":{"cmd":"ct","p":{"player1":{"intState":0}}}}"#
+                    .into(),
+            });
+            tab.turn();
+            let next = |id| {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    feeds::serve(&feeds, feeds::Request::Next { id: FeedId(id) }),
+                )
+            };
+            for pair in 0..pairs {
+                assert_eq!(
+                    next(2 * pair).await.unwrap().unwrap(),
+                    json!({
+                        "lagged": false, "items": [{
+                            "type": "playerState", "username": "player1", "self": true, "state": "dead"
+                        }]
+                    })
+                );
+                assert_eq!(
+                    next(2 * pair + 1).await.unwrap().unwrap(),
+                    json!({
+                        "lagged": false, "items": [{
+                            "type": "auraAdded", "name": "Focus", "targetType": "player",
+                            "targetId": 1, "self": true, "duration": 5.0, "icon": null
+                        }]
+                    })
+                );
+            }
+            assert_eq!(loader.total_calls(), if pairs > 0 { 3 } else { 1 });
         }
     }
 

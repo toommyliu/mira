@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    State, auth,
+    State,
+    auras::AuraEntry,
+    auth,
     combat::{CtPacket, UserMessagePacket},
     drops::DropItemPacket,
     inventory::AddItemsPacket,
@@ -127,24 +129,53 @@ pub(crate) enum GameEvent {
 }
 
 pub(crate) trait Me {
-    fn username(&self) -> Option<String>;
-    fn user_id(&self) -> Option<i32>;
+    fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str>;
+    fn user_id(&self, packet: &Response) -> Option<i32>;
+
+    fn is_me(&self, packet: &Response, username: &str) -> bool {
+        !username.is_empty()
+            && self
+                .username(packet)
+                .is_some_and(|me| me.eq_ignore_ascii_case(username))
+    }
 }
 
 pub(crate) struct Myself<'a, L>(pub(crate) &'a L);
 
 impl<L: Loader> Me for Myself<'_, L> {
-    fn username(&self) -> Option<String> {
-        auth::username(self.0).unwrap_or_else(|error| {
-            tracing::debug!(%error, "couldn't read the username for an event");
-            None
+    fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str> {
+        packet.username(|| {
+            auth::username(self.0).unwrap_or_else(|error| {
+                tracing::debug!(%error, "couldn't read the username for an event");
+                None
+            })
         })
     }
 
-    fn user_id(&self) -> Option<i32> {
-        bridge::player::get_user_id(self.0)
-            .inspect_err(|error| tracing::debug!(%error, "couldn't read the user id for an event"))
-            .ok()
+    fn user_id(&self, packet: &Response) -> Option<i32> {
+        packet.user_id(|| {
+            bridge::player::get_user_id(self.0)
+                .inspect_err(
+                    |error| tracing::debug!(%error, "couldn't read the user id for an event"),
+                )
+                .ok()
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct KnownPlayer<'a> {
+    pub(crate) username: Option<&'a str>,
+    pub(crate) user_id: Option<i32>,
+}
+
+impl Me for KnownPlayer<'_> {
+    fn username<'a>(&'a self, _: &'a Response) -> Option<&'a str> {
+        self.username
+    }
+
+    fn user_id(&self, _: &Response) -> Option<i32> {
+        self.user_id
     }
 }
 
@@ -188,9 +219,42 @@ impl Kind {
             return;
         };
         match self {
-            Kind::MonsterDeath | Kind::AuraAdded | Kind::AuraRemoved => {
+            Kind::MonsterDeath => {
                 if let Some(fight) = packet.read::<CtPacket>() {
-                    self.read_fight(&fight, me, events);
+                    events.extend(
+                        fight
+                            .deaths()
+                            .into_iter()
+                            .map(|mon_map_id| GameEvent::MonsterDeath { mon_map_id }),
+                    );
+                }
+            }
+            Kind::AuraAdded | Kind::AuraRemoved => {
+                let Some(fight) = packet.read::<CtPacket>() else {
+                    return;
+                };
+                let added = self == Kind::AuraAdded;
+                for (target_type, target_id, aura) in fight.auras(added) {
+                    let is_self =
+                        target_type == TargetType::Player && me.user_id(packet) == Some(target_id);
+                    let name = aura.name.clone();
+                    events.push(if added {
+                        GameEvent::AuraAdded {
+                            name,
+                            target_type,
+                            target_id,
+                            is_self,
+                            duration: aura.duration,
+                            icon: aura.icon.clone(),
+                        }
+                    } else {
+                        GameEvent::AuraRemoved {
+                            name,
+                            target_type,
+                            target_id,
+                            is_self,
+                        }
+                    });
                 }
             }
             Kind::ItemDrop => {
@@ -212,7 +276,7 @@ impl Kind {
                 }) = player_update(packet)
                 {
                     events.push(GameEvent::Afk {
-                        is_self: is_me(me, &username),
+                        is_self: me.is_me(packet, &username),
                         username,
                         afk,
                     });
@@ -227,7 +291,7 @@ impl Kind {
                 }) = player_update(packet)
                 {
                     events.push(GameEvent::CellChanged {
-                        is_self: is_me(me, &username),
+                        is_self: me.is_me(packet, &username),
                         username,
                         cell,
                         pad,
@@ -244,7 +308,7 @@ impl Kind {
                     .map(|packet| PlayerUpdate::from(packet.as_ref()))
                 {
                     events.push(GameEvent::PlayerJoined {
-                        is_self: is_me(me, &username),
+                        is_self: me.is_me(packet, &username),
                         username,
                     });
                 }
@@ -253,7 +317,7 @@ impl Kind {
                 if let Some(left) = packet.read::<ExitAreaLine>() {
                     let username = left.username.clone();
                     events.push(GameEvent::PlayerLeft {
-                        is_self: is_me(me, &username),
+                        is_self: me.is_me(packet, &username),
                         username,
                     });
                 }
@@ -270,7 +334,15 @@ impl Kind {
             Kind::Logout => {}
             Kind::PlayerState => {
                 if let Some(fight) = packet.read::<CtPacket>() {
-                    self.read_fight(&fight, me, events);
+                    let mut players: Vec<_> = player_states(&fight).collect();
+                    players.sort_by_key(|(username, _)| *username);
+                    for (username, state) in players {
+                        events.push(GameEvent::PlayerState {
+                            is_self: me.is_me(packet, username),
+                            username: username.clone(),
+                            state,
+                        });
+                    }
                 } else if let Some(PlayerUpdate {
                     username,
                     state: Some(state),
@@ -278,7 +350,7 @@ impl Kind {
                 }) = player_update(packet)
                 {
                     events.push(GameEvent::PlayerState {
-                        is_self: is_me(me, &username),
+                        is_self: me.is_me(packet, &username),
                         username,
                         state,
                     });
@@ -297,7 +369,14 @@ impl Kind {
             }
             Kind::Message => {
                 if let Some(fight) = packet.read::<CtPacket>() {
-                    self.read_fight(&fight, me, events);
+                    events.extend(
+                        fight
+                            .messages()
+                            .map(|(text, mon_map_id)| GameEvent::Message {
+                                text: text.to_owned(),
+                                mon_map_id,
+                            }),
+                    );
                 } else if let Some(message) = packet.read::<UserMessagePacket>()
                     && !message.text.is_empty()
                 {
@@ -339,82 +418,42 @@ impl Kind {
             }
         }
     }
+}
 
-    pub(super) fn read_fight(self, fight: &CtPacket, me: &impl Me, events: &mut Vec<GameEvent>) {
-        match self {
-            Kind::MonsterDeath => events.extend(
-                fight
-                    .deaths()
-                    .into_iter()
-                    .map(|mon_map_id| GameEvent::MonsterDeath { mon_map_id }),
-            ),
-            Kind::AuraAdded | Kind::AuraRemoved => {
-                for change in fight.changes.iter().flatten() {
-                    let added = match change.cmd.as_str() {
-                        "aura+" | "aura++" => true,
-                        "aura-" | "aura--" => false,
-                        _ => continue,
-                    };
-                    if added != (self == Kind::AuraAdded) {
-                        continue;
-                    }
-                    for (target_type, target_id) in targets(&change.targets) {
-                        let is_self =
-                            target_type == TargetType::Player && me.user_id() == Some(target_id);
-                        for aura in change.auras.iter().chain(&change.aura) {
-                            if !added && aura.stack.is_some_and(|stack| stack > 0.0) {
-                                continue;
-                            }
-                            let name = aura.name.clone();
-                            events.push(if added {
-                                GameEvent::AuraAdded {
-                                    name,
-                                    target_type,
-                                    target_id,
-                                    is_self,
-                                    duration: aura.duration,
-                                    icon: aura.icon.clone(),
-                                }
-                            } else {
-                                GameEvent::AuraRemoved {
-                                    name,
-                                    target_type,
-                                    target_id,
-                                    is_self,
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-            Kind::PlayerState => {
-                let mut players: Vec<_> = player_states(fight).collect();
-                players.sort_by_key(|(username, _)| *username);
-                for (username, state) in players {
-                    events.push(GameEvent::PlayerState {
-                        is_self: is_me(me, username),
-                        username: username.clone(),
-                        state,
-                    });
-                }
-            }
-            Kind::Message => {
-                for animation in fight.anims.iter().flatten() {
-                    if animation.msg.is_empty() {
-                        continue;
-                    }
-                    let mon_map_id = targets(&animation.caster)
-                        .chain(targets(&animation.target))
-                        .find(|(target_type, _)| *target_type == TargetType::Monster)
-                        .map(|(_, id)| id);
-                    events.push(GameEvent::Message {
-                        text: animation.msg.clone(),
-                        mon_map_id,
-                    });
-                }
-            }
-            _ => {}
-        }
+impl CtPacket {
+    pub(super) fn auras(&self, added: bool) -> impl Iterator<Item = (TargetType, i32, &AuraEntry)> {
+        self.changes
+            .iter()
+            .flatten()
+            .filter(move |change| match change.cmd.as_str() {
+                "aura+" | "aura++" => added,
+                "aura-" | "aura--" => !added,
+                _ => false,
+            })
+            .flat_map(move |change| {
+                targets(&change.targets).flat_map(move |(kind, id)| {
+                    change
+                        .auras
+                        .iter()
+                        .chain(&change.aura)
+                        .filter(move |aura| added || !aura.stack.is_some_and(|stack| stack > 0.0))
+                        .map(move |aura| (kind, id, aura))
+                })
+            })
+    }
+
+    pub(super) fn messages(&self) -> impl Iterator<Item = (&str, Option<i32>)> {
+        self.anims
+            .iter()
+            .flatten()
+            .filter(|anim| !anim.msg.is_empty())
+            .map(|anim| {
+                let mon_map_id = targets(&anim.caster)
+                    .chain(targets(&anim.target))
+                    .find(|(target_type, _)| *target_type == TargetType::Monster)
+                    .map(|(_, id)| id);
+                (anim.msg.as_str(), mon_map_id)
+            })
     }
 }
 
@@ -427,13 +466,13 @@ pub(crate) fn own_state(event: &Event, me: &impl Me) -> Option<State> {
             .filter(|(username, _)| !username.is_empty())
             .peekable();
         players.peek()?;
-        let me = me.username()?;
+        let me = me.username(packet)?;
         return players
-            .find_map(|(username, state)| username.eq_ignore_ascii_case(&me).then_some(state));
+            .find_map(|(username, state)| username.eq_ignore_ascii_case(me).then_some(state));
     }
     let update = player_update(packet)?;
     let state = update.state?;
-    (!update.username.is_empty() && is_me(me, &update.username)).then_some(state)
+    me.is_me(packet, &update.username).then_some(state)
 }
 
 fn player_states(fight: &CtPacket) -> impl Iterator<Item = (&String, State)> {
@@ -465,28 +504,20 @@ pub(crate) fn targets(references: &str) -> impl Iterator<Item = (TargetType, i32
     })
 }
 
-fn is_me(me: &impl Me, username: &str) -> bool {
-    me.username()
-        .is_some_and(|me| me.eq_ignore_ascii_case(username))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::{
+        bridge::{CallError, Value},
+        domain::testing::FakeLoader,
+    };
 
-    struct Player1;
-
-    impl Me for Player1 {
-        fn username(&self) -> Option<String> {
-            Some("Player1".into())
-        }
-
-        fn user_id(&self) -> Option<i32> {
-            Some(28552)
-        }
-    }
+    const PLAYER: KnownPlayer = KnownPlayer {
+        username: Some("Player1"),
+        user_id: Some(28552),
+    };
 
     fn server(packet: serde_json::Value) -> Event {
         Event::ExtensionResponse {
@@ -496,12 +527,47 @@ mod tests {
 
     fn read(kind: Kind, packet: serde_json::Value) -> Vec<GameEvent> {
         let mut events = Vec::new();
-        kind.read(&server(packet), &Player1, &mut events);
+        kind.read(&server(packet), &PLAYER, &mut events);
         events
     }
 
     fn wanted(kind: Kind, packet: serde_json::Value) -> bool {
         kind.wants(&server(packet))
+    }
+
+    #[test]
+    fn player_updates_share_the_username_and_retry_on_the_next_packet() {
+        let mut replies = [
+            Err(CallError::Stopped),
+            Ok(Value::from(r#""Player1""#.to_owned())),
+            Ok(Value::from(r#""Player2""#.to_owned())),
+        ]
+        .into_iter();
+        let loader = FakeLoader::new(move |callback, _| {
+            assert_eq!(callback, "flash.getGameObjectS");
+            replies.next().unwrap()
+        });
+        for is_self in [false, true, false] {
+            let event = server(json!({ "type": "json", "dataObj": {
+                "cmd": "uotls", "unm": "player1", "o": { "intState": 1, "afk": true }
+            } }));
+            assert_eq!(own_state(&event, &PLAYER), Some(State::Idle));
+            let mut read = Vec::new();
+            Kind::Afk.read(&event, &Myself(&loader), &mut read);
+            assert_eq!(
+                read,
+                [GameEvent::Afk {
+                    username: "player1".into(),
+                    is_self,
+                    afk: true
+                }]
+            );
+            assert_eq!(
+                own_state(&event, &Myself(&loader)),
+                is_self.then_some(State::Idle)
+            );
+        }
+        assert_eq!(loader.total_calls(), 3);
     }
 
     #[test]
@@ -654,7 +720,7 @@ mod tests {
             status: "OnConnectionLost".into(),
         };
         let mut events = Vec::new();
-        Kind::Logout.read(&lost, &Player1, &mut events);
+        Kind::Logout.read(&lost, &PLAYER, &mut events);
         assert_eq!(events, [GameEvent::Logout]);
         assert!(Kind::Logout.wants(&lost) && !Kind::Logout.needs_connection());
         assert!(!wanted(
