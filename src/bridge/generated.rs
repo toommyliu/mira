@@ -121,6 +121,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.get",
     "quests.getAccepted",
     "quests.getDropNames",
+    "quests.getEligibility",
     "quests.getHistory",
     "quests.getLoaded",
     "quests.getMaxTurnIns",
@@ -128,7 +129,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.isAvailable",
     "quests.isInProgress",
     "quests.load",
-    "quests.needsRewardChoice",
     "settings.enemyMagnet",
     "settings.infiniteRange",
     "settings.provokeCell",
@@ -1196,6 +1196,15 @@ pub(crate) mod quests {
         Ok(decode("quests.getDropNames", reply)?)
     }
 
+    pub(crate) fn get_eligibility(
+        loader: &impl Loader,
+        quest_ids: Value,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![quest_ids];
+        let reply = loader.call("quests.getEligibility", call_args)?;
+        Ok(decode("quests.getEligibility", reply)?)
+    }
+
     pub(crate) fn get_history(loader: &impl Loader, quest_id: i32) -> Result<Value, CallError> {
         let call_args = vec![Value::Number(f64::from(quest_id))];
         let reply = loader.call("quests.getHistory", call_args)?;
@@ -1240,15 +1249,6 @@ pub(crate) mod quests {
         let call_args = vec![Value::String(quest_ids.to_owned()), Value::Bool(silent)];
         let reply = loader.call("quests.load", call_args)?;
         Ok(decode("quests.load", reply)?)
-    }
-
-    pub(crate) fn needs_reward_choice(
-        loader: &impl Loader,
-        quest_id: i32,
-    ) -> Result<bool, CallError> {
-        let call_args = vec![Value::Number(f64::from(quest_id))];
-        let reply = loader.call("quests.needsRewardChoice", call_args)?;
-        Ok(decode("quests.needsRewardChoice", reply)?)
     }
 }
 

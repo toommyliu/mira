@@ -195,10 +195,8 @@ package mira.game {
       return names;
     }
 
-    [BridgeExport]
-    public static function needsRewardChoice(questId:int):Boolean {
-      var quest:Object = find(questId);
-      if (quest && hasPositiveId(quest.QuestID) && quest.oRewards) {
+    private static function needsRewardChoice(quest:Object):Boolean {
+      if (hasPositiveId(quest.QuestID) && quest.oRewards) {
         for each (var item:Object in quest.oRewards.itemsC) {
           if (hasPositiveId(item.ItemID)) {
             return true;
@@ -206,6 +204,28 @@ package mira.game {
         }
       }
       return false;
+    }
+
+    [BridgeExport]
+    public static function getEligibility(questIds:Array):Array {
+      var actions:Array = [];
+      for (var index:int = 0; index < questIds.length; index++) {
+        var id:int = questIds[index];
+        var quest:Object = find(id);
+        if (!quest) {
+          actions.push({id: id, action: "load"});
+        }
+        else if (isInProgress(id)) {
+          var count:int = maxTurnIns(quest);
+          if (count > 0) {
+            actions.push({id: id, action: "complete", turnIns: count, needsChoice: needsRewardChoice(quest)});
+          }
+        }
+        else if (canAccept(quest)) {
+          actions.push({id: id, action: "accept"});
+        }
+      }
+      return actions;
     }
 
     [BridgeExport]

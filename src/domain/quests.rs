@@ -204,6 +204,35 @@ fn id_list(quest_ids: &[i32]) -> Value {
     )
 }
 
+pub(crate) enum Action {
+    Load,
+    Accept,
+    Complete { turn_ins: i32, needs_choice: bool },
+}
+
+pub(crate) fn eligibility(
+    loader: &impl Loader,
+    quest_ids: &[i32],
+) -> Result<Vec<(i32, Action)>, CallError> {
+    if !super::ready(loader)? {
+        return Ok(Vec::new());
+    }
+    let actions = bridge::quests::get_eligibility(loader, id_list(quest_ids))?;
+    Ok(rows(actions, |value| {
+        let row = row(value)?;
+        let action = match row.text("action").as_str() {
+            "load" => Action::Load,
+            "accept" => Action::Accept,
+            "complete" => Action::Complete {
+                turn_ins: row.positive("turnIns")?,
+                needs_choice: row.flag("needsChoice"),
+            },
+            _ => return None,
+        };
+        Some((row.positive("id")?, action))
+    }))
+}
+
 fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, CallError> {
     let flags = bridge::quests::get_presence(loader, id_list(quest_ids))?;
     let mut present = rows(flags, |flag| Some(flag == Value::Bool(true)));
@@ -238,6 +267,15 @@ pub(crate) async fn load_batch(
     if missing.is_empty() {
         return Ok(present);
     }
+    load_missing(loader, &missing, silent).await?;
+    presence(loader, quest_ids)
+}
+
+pub(crate) async fn load_missing(
+    loader: &impl Loader,
+    missing: &[i32],
+    silent: bool,
+) -> Result<(), CallError> {
     for batch in missing.chunks(BATCH) {
         let list = batch
             .iter()
@@ -264,7 +302,7 @@ pub(crate) async fn load_batch(
             .await?;
         }
     }
-    presence(loader, quest_ids)
+    Ok(())
 }
 
 pub(crate) async fn load(
