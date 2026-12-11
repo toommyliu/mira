@@ -646,4 +646,42 @@ mod tests {
             json!({"id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3], "revision": 9})
         );
     }
+
+    #[test]
+    fn a_row_sends_only_the_phases_the_web_client_parses() {
+        fn after(phase: Option<Phase>) -> Option<Phase> {
+            match phase {
+                None => Some(Phase::Queued),
+                Some(Phase::Queued) => Some(Phase::Running),
+                Some(Phase::Running) => Some(Phase::NeedsInput),
+                Some(Phase::NeedsInput) => Some(Phase::Stopping),
+                Some(Phase::Stopping) => Some(Phase::Finished),
+                Some(Phase::Finished) => Some(Phase::Stopped),
+                Some(Phase::Stopped) => Some(Phase::Failed),
+                Some(Phase::Failed) => None,
+            }
+        }
+        let mut sent: Vec<String> = std::iter::successors(after(None), |phase| after(Some(*phase)))
+            .map(|phase| {
+                serde_json::to_value(phase)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let api = include_str!("../../packages/web/src/api.ts");
+        let (_, list) = api
+            .split_once("export const Phase = Schema.Literals([")
+            .expect("api.ts lists the phases it parses");
+        let (list, _) = list.split_once("]);").expect("the list of phases ends");
+        let mut parsed: Vec<String> = list
+            .split(',')
+            .map(|phase| phase.trim().trim_matches('"').to_owned())
+            .filter(|phase| !phase.is_empty())
+            .collect();
+        sent.sort();
+        parsed.sort();
+        assert_eq!(sent, parsed);
+    }
 }
