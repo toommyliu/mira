@@ -11,7 +11,7 @@ use super::{
     RuffleView,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
-    jobs::{Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
+    jobs::{Asked, Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
     queue::{Entry, EntryId},
     script_dialog::ScriptDialogs,
     script_log::Event as Logged,
@@ -499,15 +499,12 @@ impl RuffleView {
     ) {
         let tab = self.tab();
         let skips = replace && !self.script.status().can_run;
-        let add = |queue: &mut Queue| {
-            if replace {
-                queue.add_next(script, values);
-            } else if !queue.waits_for(&script) {
-                queue.add(script, values);
-            }
-            queue.play();
+        let asked = Asked {
+            script,
+            values,
+            replace,
         };
-        let mut effects = self.script.jobs.edit(add, &tab);
+        let mut effects = self.script.jobs.edit(|queue| queue.ask(asked), &tab);
         if skips {
             effects.extend(self.script.jobs.handle(Event::Skip, &tab));
         }
@@ -515,20 +512,12 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn signing_in(
-        &mut self,
-        account: AccountId,
-        script: Option<(PathBuf, Values)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn signing_in(&mut self, account: AccountId, asked: Queue, cx: &mut Context<Self>) {
         let tab = self.tab();
         let mut effects = self.script.jobs.handle(Event::SigningIn(account), &tab);
-        if let Some((script, values)) = script {
-            let add = |queue: &mut Queue| {
-                queue.add(script, values);
-                queue.play();
-            };
-            effects.extend(self.script.jobs.edit(add, &tab));
+        if asked.next().is_some() {
+            let take = |queue: &mut Queue| queue.take(asked);
+            effects.extend(self.script.jobs.edit(take, &tab));
         }
         self.carry_out(effects, cx);
     }
@@ -1311,7 +1300,7 @@ export default function* () {
         settle(&tab, cx, |tab, cx| shown(tab, cx) == held);
         tab.update(cx, |tab, cx| {
             tab.signed_in(Status::Offline, cx);
-            tab.sign_in(&account("main"), None, cx);
+            tab.sign_in(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
@@ -1807,8 +1796,18 @@ export default function* () {
         cx.run_until_parked();
         game.update(cx, |client, window, cx| {
             for name in ["main", "alt"] {
-                let background = client::Attention::Background;
-                client.run_script(&account(name), farm.clone(), true, background, window, cx);
+                let asked = Asked {
+                    script: farm.clone(),
+                    values: Values::default(),
+                    replace: true,
+                };
+                client.run_script(
+                    &account(name),
+                    asked,
+                    client::Attention::Background,
+                    window,
+                    cx,
+                );
             }
         })
         .unwrap();

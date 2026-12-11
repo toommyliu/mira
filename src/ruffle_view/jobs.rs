@@ -65,6 +65,13 @@ impl Job {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Asked {
+    pub(super) script: PathBuf,
+    pub(super) values: Values,
+    pub(super) replace: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Queue {
     ended: Vec<Entry>,
@@ -75,6 +82,31 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn waits_for(&self, script: &Path) -> bool {
         self.waiting.iter().any(|job| job.script == script)
+    }
+
+    pub(super) fn next(&self) -> Option<&Path> {
+        self.waiting.first().map(|job| job.script.as_path())
+    }
+
+    pub(super) fn ask(&mut self, asked: Asked) {
+        let Asked {
+            script,
+            values,
+            replace,
+        } = asked;
+        if replace {
+            self.waiting.retain(|job| job.script != script);
+            self.add_next(script, values);
+        } else if !self.waits_for(&script) {
+            self.add(script, values);
+        }
+        self.play();
+    }
+
+    pub(super) fn take(&mut self, mut asked: Queue) {
+        asked.waiting.retain(|job| !self.waits_for(&job.script));
+        self.waiting.append(&mut asked.waiting);
+        self.play();
     }
 
     pub(super) fn add(&mut self, script: PathBuf, values: Values) -> EntryId {
@@ -2312,6 +2344,75 @@ mod tests {
             one.add("hunt.ts".into(), Values::new()),
             other.add("hunt.ts".into(), Values::new())
         );
+    }
+
+    fn kills(count: u32) -> Values {
+        let mut values = Values::new();
+        values.insert("kills".into(), count.into());
+        values
+    }
+
+    fn asked(script: &str, count: u32, replace: bool) -> Asked {
+        Asked {
+            script: script.into(),
+            values: kills(count),
+            replace,
+        }
+    }
+
+    fn waiting(queue: &Queue) -> Vec<(&str, Option<Values>)> {
+        let listed = |job: &Job| match &job.inputs {
+            Inputs::Listed(values) => values.clone(),
+            Inputs::Saved | Inputs::Given(_) => None,
+        };
+        queue
+            .waiting
+            .iter()
+            .map(|job| (job.script.to_str().unwrap(), listed(job)))
+            .collect()
+    }
+
+    #[test]
+    fn a_script_asked_for_again_is_listed_once_and_a_replacing_ask_runs_it_first() {
+        let mut queue = Queue::default();
+        queue.ask(asked("a.ts", 1, false));
+        queue.ask(asked("b.ts", 1, false));
+        queue.ask(asked("a.ts", 2, false));
+        assert_eq!(
+            waiting(&queue),
+            [("a.ts", Some(kills(1))), ("b.ts", Some(kills(1)))]
+        );
+
+        queue.ask(asked("b.ts", 2, true));
+        queue.ask(asked("c.ts", 1, true));
+        queue.ask(asked("c.ts", 3, true));
+        assert_eq!(
+            waiting(&queue),
+            [
+                ("c.ts", Some(kills(3))),
+                ("b.ts", Some(kills(2))),
+                ("a.ts", Some(kills(1)))
+            ]
+        );
+        assert!(queue.playing);
+    }
+
+    #[test]
+    fn a_list_takes_another_lists_scripts_after_its_own_and_plays() {
+        let mut queue = Queue::default();
+        queue.ask(asked("a.ts", 1, false));
+        queue.pause();
+        let mut other = Queue::default();
+        other.ask(asked("b.ts", 1, false));
+        other.ask(asked("a.ts", 2, false));
+
+        queue.take(other);
+
+        assert_eq!(
+            waiting(&queue),
+            [("a.ts", Some(kills(1))), ("b.ts", Some(kills(1)))]
+        );
+        assert!(queue.playing);
     }
 
     #[test]

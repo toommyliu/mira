@@ -1,15 +1,11 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
+use std::{path::Path, sync::Arc, time::Instant};
 
 use gpui::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
-    jobs::{ScriptPhase, ScriptStatus, Shown},
+    jobs::{Queue, ScriptPhase, ScriptStatus, Shown},
     script_names,
 };
 use crate::{
@@ -17,7 +13,6 @@ use crate::{
     automation::{auto_relogin::Phase, sign_in::Status},
     domain::player::Identity,
     roster,
-    scripting::Values,
 };
 
 pub(crate) struct Changed;
@@ -139,15 +134,10 @@ impl Summary {
 }
 
 impl RuffleView {
-    pub(super) fn sign_in(
-        &mut self,
-        account: &Account,
-        script: Option<(PathBuf, Values)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
         self.link(account);
         self.status = None;
-        self.signing_in(account.id(), script, cx);
+        self.signing_in(account.id(), asked, cx);
         self.use_account_settings(account.id(), cx);
         self.session
             .sign_in(account.credentials(), account.server.clone());
@@ -389,7 +379,7 @@ impl RuffleView {
 
     pub(super) fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {
         if self.signed_out() {
-            self.sign_in(account, None, cx);
+            self.sign_in(account, Queue::default(), cx);
         }
     }
 }
@@ -420,7 +410,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::automation::auto_relogin::Countdown;
+    use crate::{automation::auto_relogin::Countdown, scripting::Values};
 
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {

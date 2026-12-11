@@ -20,6 +20,7 @@ use super::{
     Changed, Identified, RuffleView, ScriptState, Summary, TabRequest, Target, Tool, Updated,
     account_card::{self, Glance},
     clock,
+    jobs::{Asked, Queue},
     launches::{self, Launch, Launches, Pace},
     script::Finished,
 };
@@ -42,10 +43,8 @@ use crate::{
     army::Armies,
     characters,
     file_panel::{self, Pick},
-    roster::Roster,
+    roster::{Roster, TabId},
     ruffle::{Inbox, Msg, extras},
-    script_inputs,
-    scripting::Values,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     setups::SetupId,
     shared_objects,
@@ -639,6 +638,12 @@ struct Game {
 
 impl Global for Game {}
 
+#[cfg(test)]
+pub(super) struct DetachedTabs;
+
+#[cfg(test)]
+impl Global for DetachedTabs {}
+
 pub(crate) fn init(
     data: PathBuf,
     accounts: PathBuf,
@@ -744,17 +749,7 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
     };
     handle
         .update(cx, |client, window, cx| {
-            client.wait_to_launch(
-                Launch {
-                    account,
-                    script: None,
-                    replace: false,
-                    tab: Some(tab),
-                    attention: Attention::Front,
-                },
-                window,
-                cx,
-            )
+            client.wait_to_launch(account, Some(tab), Attention::Front, window, cx);
         })
         .is_ok()
 }
@@ -1168,7 +1163,13 @@ impl Client {
             Rc::clone(&self.extras),
             window,
             cx,
-        )?;
+        );
+        #[cfg(test)]
+        let view = match cx.has_global::<DetachedTabs>() {
+            true => Ok(cx.new(|cx| RuffleView::detached(window, cx))),
+            false => view,
+        };
+        let view = view?;
         let player = self.single_area(window, cx);
         let inset = bar_inset(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
@@ -1271,68 +1272,36 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if self.needs_login(&account.id(), cx) {
-            self.wait_to_launch(
-                Launch {
-                    account: account.id(),
-                    script: None,
-                    replace: false,
-                    tab: None,
-                    attention,
-                },
-                window,
-                cx,
-            );
+            self.wait_to_launch(account.id(), None, attention, window, cx);
         }
     }
 
-    pub(crate) fn run_script(
+    pub(super) fn run_script(
         &mut self,
         account: &Account,
-        script: PathBuf,
-        replace: bool,
+        asked: Asked,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = account.id();
         let Some(index) = self.session_of(&id, cx) else {
-            let launch = Launch {
-                account: id,
-                script: Some(script),
-                replace,
-                tab: None,
-                attention,
-            };
-            return self.wait_to_launch(launch, window, cx);
+            self.wait_to_launch(id, None, attention, window, cx)
+                .ask(asked);
+            return;
         };
         let view = self.sessions[index].view.clone();
         let signed_out = view.read(cx).signed_out();
-        if !signed_out && self.launches.remove(&id) {
-            launches_changed(cx);
-        }
-        let values = match script_inputs::values(&script, cx) {
-            Ok(values) => values,
-            Err(error) => {
-                self.unopened.insert(id, format!("{error:#}").into());
-                cx.notify();
-                return;
-            }
-        };
         view.update(cx, |view, cx| {
             if signed_out {
-                view.signing_in(id.clone(), None, cx);
+                view.signing_in(id.clone(), Queue::default(), cx);
             }
-            view.queue_script(script, values, replace, cx);
+            view.queue_script(asked.script, asked.values, asked.replace, cx);
         });
         if signed_out {
-            let launch = Launch {
-                account: id,
-                script: None,
-                replace: false,
-                tab: None,
-                attention,
-            };
-            self.wait_to_launch(launch, window, cx);
+            self.wait_to_launch(id, None, attention, window, cx);
+        } else if self.launches.remove(&id) {
+            launches_changed(cx);
         }
     }
 
@@ -1346,7 +1315,7 @@ impl Client {
     }
 
     pub(crate) fn waiting_script(&self, account: &AccountId) -> Option<PathBuf> {
-        self.launches.script(account).cloned()
+        self.launches.script(account).map(Path::to_path_buf)
     }
 
     pub(crate) fn unopened(&self, account: &AccountId) -> Option<SharedString> {
@@ -1371,22 +1340,28 @@ impl Client {
             .collect()
     }
 
-    fn wait_to_launch(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
-        self.unopened.remove(&launch.account);
-        self.launches.add(launch);
+    fn wait_to_launch(
+        &mut self,
+        account: AccountId,
+        tab: Option<TabId>,
+        attention: Attention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> &mut Queue {
+        self.unopened.remove(&account);
         launches_changed(cx);
-        if self.pacing {
-            return;
+        if !self.pacing {
+            self.pacing = true;
+            cx.spawn_in(window, async move |this, cx| {
+                while let Ok(Ok(Some(wait))) = cx.update(|window, cx| {
+                    this.update(cx, |client, cx| client.launch_due(window, cx))
+                }) {
+                    cx.background_executor().timer(wait).await;
+                }
+            })
+            .detach();
         }
-        self.pacing = true;
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(Ok(Some(wait))) =
-                cx.update(|window, cx| this.update(cx, |client, cx| client.launch_due(window, cx)))
-            {
-                cx.background_executor().timer(wait).await;
-            }
-        })
-        .detach();
+        self.launches.add(account, tab, attention)
     }
 
     fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
@@ -1402,8 +1377,7 @@ impl Client {
     fn open_waiting(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
         let Launch {
             account: id,
-            script,
-            replace,
+            asked,
             tab,
             attention,
         } = launch;
@@ -1428,22 +1402,15 @@ impl Client {
         }
         match session {
             Some(index) => {
-                let queued = match queued_script(script, cx) {
-                    Ok(queued) => queued,
-                    Err(error) => {
-                        self.unopened.insert(id, format!("{error:#}").into());
-                        None
-                    }
-                };
                 self.sessions[index].view.update(cx, |view, cx| {
                     view.sign_in_again(&account, cx);
-                    if let Some((script, values)) = queued {
-                        view.queue_script(script, values, replace, cx);
+                    if asked.next().is_some() {
+                        view.edit_queue(cx, |queue| queue.take(asked));
                     }
                 });
             }
             None => {
-                if let Err(error) = self.open_account(&account, script, attention, window, cx) {
+                if let Err(error) = self.open_account(&account, asked, attention, window, cx) {
                     self.unopened.insert(id, format!("{error:#}").into());
                 }
             }
@@ -1453,19 +1420,14 @@ impl Client {
     fn open_account(
         &mut self,
         account: &Account,
-        script: Option<PathBuf>,
+        asked: Queue,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let queued = queued_script(script, cx);
         let view = self.open_session(Some(account), attention, window, cx)?;
-        let (queued, unqueued) = match queued {
-            Ok(queued) => (queued, None),
-            Err(error) => (None, Some(error)),
-        };
-        view.update(cx, |view, cx| view.sign_in(account, queued, cx));
-        unqueued.map_or(Ok(()), Err)
+        view.update(cx, |view, cx| view.sign_in(account, asked, cx));
+        Ok(())
     }
 
     pub(crate) fn retry_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
@@ -2899,15 +2861,10 @@ impl Focusable for Client {
     }
 }
 
-fn queued_script(script: Option<PathBuf>, cx: &App) -> anyhow::Result<Option<(PathBuf, Values)>> {
-    script
-        .map(|script| script_inputs::values(&script, cx).map(|values| (script, values)))
-        .transpose()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{script_inputs, scripting::Values};
 
     struct Shown(Entity<Client>);
 
@@ -2976,6 +2933,7 @@ mod tests {
         let saved = serde_json::json!({ "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(|_, cx| {
+            cx.set_global(DetachedTabs);
             characters::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
@@ -3022,9 +2980,13 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) {
         cx.update(|window, cx| {
+            let asked = Asked {
+                script: script.to_path_buf(),
+                values: script_inputs::values(script, cx).unwrap(),
+                replace,
+            };
             client.update(cx, |client, cx| {
-                let script = script.to_path_buf();
-                client.run_script(account, script, replace, Attention::Background, window, cx);
+                client.run_script(account, asked, Attention::Background, window, cx);
             })
         });
     }
@@ -3126,6 +3088,50 @@ mod tests {
         assert_eq!(dashboard["script"]["name"], "hunt.ts");
         assert_eq!(dashboard["script"]["phase"], "queued");
         assert_eq!(sidebar.queued, 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn kills(count: u32) -> Values {
+        let mut values = Values::new();
+        values.insert("kills".into(), count.into());
+        values
+    }
+
+    #[gpui::test]
+    fn a_tab_opens_with_every_script_asked_for_while_it_waited(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("launch-entries", cx);
+        let main = account("main");
+        let [hunt, farm, boss] = ["hunt.ts", "farm.ts", "boss.ts"].map(|name| folder.join(name));
+
+        run(&client, &main, &hunt, false, cx);
+        run(&client, &main, &farm, false, cx);
+        run(&client, &main, &hunt, false, cx);
+        run(&client, &main, &boss, true, cx);
+        run(&client, &main, &boss, true, cx);
+        take_turn(&client, cx);
+
+        let scripts: Vec<_> = listed(&client, &main, cx)
+            .into_iter()
+            .map(|(script, _)| script)
+            .collect();
+        assert_eq!(scripts, [boss, hunt, farm]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_script_asked_for_before_its_tab_opens_keeps_the_inputs_it_was_asked_with(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("launch-inputs", cx);
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+
+        cx.update(|_, cx| script_inputs::save(&hunt, kills(1), cx));
+        run(&client, &main, &hunt, false, cx);
+        cx.update(|_, cx| script_inputs::save(&hunt, kills(2), cx));
+        take_turn(&client, cx);
+
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(1)))]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

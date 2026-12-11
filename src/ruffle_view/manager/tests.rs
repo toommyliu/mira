@@ -1200,6 +1200,63 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn listed_in(
+    client: &gpui::Entity<crate::ruffle_view::Client>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<(PathBuf, Option<crate::scripting::Values>)> {
+    client.read_with(cx, |client, cx| {
+        let [tab] = client.views().try_into().expect("one tab opened");
+        let entries = tab.read(cx).script.entries();
+        entries
+            .into_iter()
+            .map(|entry| (entry.script, entry.values))
+            .collect()
+    })
+}
+
+fn kills(count: u32) -> crate::scripting::Values {
+    let mut values = crate::scripting::Values::new();
+    values.insert("kills".into(), count.into());
+    values
+}
+
+#[gpui::test]
+fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
+    cx: &mut gpui::TestAppContext,
+) {
+    for start_setup in [false, true] {
+        let (manager, cx, dir) = open_manager("asked-inputs", None, cx);
+        init_client(&dir, cx);
+        let hunt = script("warlord.ts");
+        cx.update(|_, cx| {
+            cx.set_global(client::DetachedTabs);
+            crate::characters::init(dir.join("characters"), cx);
+            crate::script_inputs::save(&hunt, kills(1), cx);
+        });
+        manager.update(cx, |manager, cx| {
+            manager.fake = None;
+            if start_setup {
+                let farm = manager.id_of("Warlord farm");
+                manager.start_setup(farm, Start::Fresh, None, None, cx);
+            } else {
+                manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
+            }
+        });
+        cx.update(|_, cx| crate::script_inputs::save(&hunt, kills(2), cx));
+        cx.run_until_parked();
+
+        let [client] = cx.update(|_, cx| client::clients(cx)).try_into().unwrap();
+        assert_eq!(listed_in(&client, cx), [(hunt, Some(kills(1)))]);
+        cx.update(|_, cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        cx.run_until_parked();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[gpui::test]
 fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("opening", None, cx);
