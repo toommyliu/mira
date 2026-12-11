@@ -1,4 +1,5 @@
 mod run;
+mod schedule;
 mod view;
 
 use std::{
@@ -17,17 +18,18 @@ use reqwest::header::HeaderValue;
 
 use self::run::{Filter, Stoppable, plan, setup_work, stoppable};
 pub(crate) use self::run::{Runs, Start};
+use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Updated,
     account_card::Presence,
-    client::{self, Home, Layout},
+    client::{self, Attention, Home, Layout},
     clock, script_names,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
     accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
-    characters, file_panel, net, script_inputs,
+    characters, file_panel, net, schedules, script_inputs,
     setups::{Launch, Member, Setup},
     single_window,
 };
@@ -128,6 +130,7 @@ pub(crate) struct Manager {
     columns: usize,
     recent: Vec<PathBuf>,
     form: Option<Form>,
+    schedule: Option<ScheduleForm>,
     confirm: Option<Confirming>,
     notice: Option<SharedString>,
     search: Entity<Input>,
@@ -157,6 +160,12 @@ struct Fake {
     presences: HashMap<AccountId, Presence>,
     finished: HashMap<AccountId, Instant>,
 }
+
+#[cfg(test)]
+struct FakePresences(HashMap<AccountId, Presence>);
+
+#[cfg(test)]
+impl gpui::Global for FakePresences {}
 
 struct Servers {
     list: Vec<net::Server>,
@@ -324,6 +333,7 @@ pub(crate) fn start_saved_setup(
     accounts: &[Account],
     start: Start,
     replace: Option<bool>,
+    attention: Attention,
     cx: &mut App,
 ) -> Result<Task<bool>, Unstartable> {
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
@@ -331,7 +341,7 @@ pub(crate) fn start_saved_setup(
         client::finished_at(account, script, cx)
     });
     let work = prepare_start(setup, accounts, &presences, &done, start, replace, cx)?;
-    Ok(begin_start(work, cx))
+    Ok(begin_start(work, attention, cx))
 }
 
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
@@ -407,7 +417,7 @@ fn prepare_start(
     })
 }
 
-fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
+fn begin_start(work: Work, attention: Attention, cx: &mut App) -> Task<bool> {
     let runs = cx.default_global::<Runs>();
     if work.fresh || runs.started(&work.setup).is_none() {
         runs.start(&work.setup, Instant::now());
@@ -432,14 +442,18 @@ fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
     act_on(
         targets,
         Some(home),
+        attention,
         move |client, account, window, cx| {
             match replacing.get(&account.id()) {
                 Some(&replace) => {
-                    client.run_script(account, script.clone(), replace, None, window, cx)
+                    client.run_script(account, script.clone(), replace, attention, window, cx)
                 }
-                None => client.launch(account, None, window, cx),
+                None => client.launch(account, attention, window, cx),
             }
-            if grid {
+            if grid
+                && (attention == Attention::Front
+                    || !client::was_shown(window.window_handle().window_id(), cx))
+            {
                 client.set_layout(Layout::Grid, window, cx);
             }
         },
@@ -450,23 +464,29 @@ fn begin_start(work: Work, cx: &mut App) -> Task<bool> {
 fn act_on(
     targets: Vec<Account>,
     home: Option<Home>,
+    attention: Attention,
     act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     cx: &mut App,
 ) -> Task<bool> {
+    if attention == Attention::Front
+        && let Some(game) = home.as_ref().and_then(|home| client::home_window(home, cx))
+    {
+        client::reveal(game, cx);
+    }
     let mut reached = true;
     let mut waiting = Vec::new();
     for account in targets {
         let game =
             client::holding(&account.id(), cx).or_else(|| client::home_window(home.as_ref()?, cx));
         match game {
-            Some(game) => reached &= act_in(game, &account, &act, cx),
+            Some(game) => reached &= act_in(game, &account, attention, &act, cx),
             None => waiting.push(account),
         }
     }
     let Some(home) = home.filter(|_| !waiting.is_empty()) else {
         return Task::ready(reached);
     };
-    let opening = client::open(home, false, cx);
+    let opening = client::open(home, false, attention, cx);
     cx.spawn(async move |cx| {
         let Some(opened) = opening.await else {
             return false;
@@ -474,7 +494,7 @@ fn act_on(
         cx.update(|cx| {
             waiting.iter().fold(reached, |reached, account| {
                 let game = client::holding(&account.id(), cx).unwrap_or(opened);
-                act_in(game, account, &act, cx) && reached
+                act_in(game, account, attention, &act, cx) && reached
             })
         })
     })
@@ -483,9 +503,13 @@ fn act_on(
 fn act_in(
     game: WindowHandle<Client>,
     account: &Account,
+    attention: Attention,
     act: &impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>),
     cx: &mut App,
 ) -> bool {
+    if attention == Attention::Front {
+        client::reveal(game, cx);
+    }
     game.update(cx, |client, window, cx| act(client, account, window, cx))
         .inspect_err(|error| tracing::error!(%error, "couldn't open the client"))
         .is_ok()
@@ -509,6 +533,19 @@ fn presences_of(
     accounts: impl IntoIterator<Item = AccountId>,
     cx: &App,
 ) -> HashMap<AccountId, Presence> {
+    #[cfg(test)]
+    if let Some(FakePresences(fake)) = cx.try_global::<FakePresences>() {
+        return accounts
+            .into_iter()
+            .map(|account| {
+                let presence = fake
+                    .get(&account)
+                    .cloned()
+                    .unwrap_or(Presence::Closed(None));
+                (account, presence)
+            })
+            .collect();
+    }
     let clients = games(cx);
     accounts
         .into_iter()
@@ -635,6 +672,8 @@ impl Manager {
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
+            .detach();
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
             Input::new("Filter accounts", cx)
@@ -682,6 +721,7 @@ impl Manager {
             columns: 1,
             recent: Vec::new(),
             form: None,
+            schedule: None,
             confirm: None,
             notice: None,
             search,
@@ -841,10 +881,11 @@ impl Manager {
         &mut self,
         targets: Vec<Account>,
         home: Option<Home>,
+        attention: Attention,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     ) {
-        let acted = act_on(targets, home, act, cx);
+        let acted = act_on(targets, home, attention, act, cx);
         Self::report(acted, cx);
     }
 
@@ -863,8 +904,9 @@ impl Manager {
         self.act(
             targets,
             Some(Home::Shared),
+            Attention::Front,
             cx,
-            |client, account, window, cx| client.launch(account, None, window, cx),
+            |client, account, window, cx| client.launch(account, Attention::Front, window, cx),
         );
     }
 
@@ -912,9 +954,10 @@ impl Manager {
         self.act(
             targets,
             Some(Home::Shared),
+            Attention::Front,
             cx,
             move |client, account, window, cx| {
-                client.run_script(account, script.clone(), true, None, window, cx)
+                client.run_script(account, script.clone(), true, Attention::Front, window, cx)
             },
         );
     }
@@ -1044,15 +1087,23 @@ impl Manager {
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
-        self.act(targets, None, cx, |client, account, window, cx| {
-            client.close_account(&account.id(), window, cx)
-        });
+        self.act(
+            targets,
+            None,
+            Attention::Background,
+            cx,
+            |client, account, window, cx| client.close_account(&account.id(), window, cx),
+        );
     }
 
     fn show_account(&mut self, account: Account, cx: &mut Context<Self>) {
-        self.act(vec![account], None, cx, |client, account, window, cx| {
-            client.show_account(&account.id(), window, cx)
-        });
+        self.act(
+            vec![account],
+            None,
+            Attention::Front,
+            cx,
+            |client, account, window, cx| client.show_account(&account.id(), window, cx),
+        );
     }
 
     fn open_account(&mut self, account: Account, cx: &mut Context<Self>) {
@@ -1260,6 +1311,7 @@ impl Manager {
 
     fn dialog_open(&self) -> bool {
         self.form.as_ref().is_some_and(|form| form.open)
+            || self.schedule.as_ref().is_some_and(|form| form.open)
             || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
     }
 
@@ -1371,7 +1423,7 @@ impl Manager {
                 return;
             }
         }
-        let acted = begin_start(work, cx);
+        let acted = begin_start(work, Attention::Front, cx);
         Self::report(acted, cx);
     }
 
@@ -1601,6 +1653,7 @@ impl Manager {
                 Ok(name) => {
                     cx.global_mut::<Runs>().rename(&editing.setup, &name);
                     client::rename_setup(&editing.setup, &name, cx);
+                    schedules::rename(&editing.setup, &name, cx);
                     if self.view == View::Setup(editing.setup.clone()) {
                         self.view = View::Setup(name);
                     }
@@ -1714,6 +1767,7 @@ impl Manager {
         match accounts.remove_setup(name) {
             Ok(()) => {
                 cx.global_mut::<Runs>().forget(name);
+                schedules::forget(name, cx);
                 if self
                     .editing
                     .as_ref()

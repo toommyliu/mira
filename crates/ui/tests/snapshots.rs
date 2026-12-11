@@ -567,6 +567,36 @@ fn snapshot_controls() {
 }
 
 #[test]
+fn snapshot_toggle_group_multiple() {
+    scene_after_keys(
+        "toggle-group-multiple",
+        420.0,
+        120.0,
+        &["tab", "right", "right"],
+        |_, _| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    ToggleGroup::multiple(
+                        "days",
+                        "Days",
+                        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                        [true, false, true, false, true, false, false],
+                    )
+                    .full_width(),
+                )
+                .child(
+                    ToggleGroup::multiple("small-days", "Days", ["Sat", "Sun"], [false, true])
+                        .small(),
+                )
+                .into_any_element()
+        },
+    );
+}
+
+#[test]
 fn snapshot_button_pointer_states() {
     use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
 
