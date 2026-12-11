@@ -7,30 +7,27 @@ use std::{
 use gpui::Global;
 
 use super::super::account_card::{Presence, Status};
-use crate::{accounts::AccountId, setups::Setup};
+use crate::{
+    accounts::AccountId,
+    setups::{Setup, SetupId},
+};
 
 #[derive(Default)]
-pub(crate) struct Runs(HashMap<String, Instant>);
+pub(crate) struct Runs(HashMap<SetupId, Instant>);
 
 impl Global for Runs {}
 
 impl Runs {
-    pub(super) fn started(&self, setup: &str) -> Option<Instant> {
-        self.0.get(setup).copied()
+    pub(super) fn started(&self, setup: SetupId) -> Option<Instant> {
+        self.0.get(&setup).copied()
     }
 
-    pub(super) fn start(&mut self, setup: &str, now: Instant) {
-        self.0.insert(setup.to_owned(), now);
+    pub(super) fn start(&mut self, setup: SetupId, now: Instant) {
+        self.0.insert(setup, now);
     }
 
-    pub(super) fn rename(&mut self, old: &str, name: &str) {
-        if let Some(started) = self.0.remove(old) {
-            self.0.insert(name.to_owned(), started);
-        }
-    }
-
-    pub(super) fn forget(&mut self, setup: &str) {
-        self.0.remove(setup);
+    pub(super) fn forget(&mut self, setup: SetupId) {
+        self.0.remove(&setup);
     }
 }
 
@@ -200,6 +197,7 @@ mod tests {
 
     fn setup(members: &[&str]) -> Setup {
         Setup::new(
+            SetupId::numbered(1),
             "Daily".into(),
             Some("/s/daily.ts".into()),
             members
