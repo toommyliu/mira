@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
     POLL, Readiness, State, WarningLine, arrive, bank, combat,
@@ -10,7 +10,8 @@ use super::{
 };
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
-    Subscription, Value, packets::wire,
+    Subscription, Value,
+    packets::{disconnected, wire},
 };
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -348,12 +349,96 @@ async fn answer(warnings: &Packets<WarningLine>, notices: &Packets<ServerLine>) 
             Ok(notice) = notices.next() => notice.message.clone(),
             else => std::future::pending().await,
         };
-        if let Some(refusal) = refused(&message) {
-            return Arrival::Refused(refusal);
+        if let Some(answer) = answered(&message) {
+            return answer;
         }
-        if message.to_lowercase().contains("could not be found") {
-            return Arrival::Missed;
+    }
+}
+
+fn answered(message: &str) -> Option<Arrival> {
+    refused(message).map(Arrival::Refused).or_else(|| {
+        message
+            .to_lowercase()
+            .contains("could not be found")
+            .then_some(Arrival::Missed)
+    })
+}
+
+struct LandsOnDrop<'a>(&'a bridge::Moves);
+
+impl Drop for LandsOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.land();
+    }
+}
+
+pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
+    loader: L,
+    subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> Subscription,
+) {
+    let _landed = LandsOnDrop(loader.moves());
+    let gate = loader.clone();
+    let events = subscribe(Box::new(move |event| departs(gate.moves(), event)));
+    loop {
+        let mut flying = events
+            .next()
+            .await
+            .ok()
+            .and_then(|event| world::departure(&event));
+        while let Some(departure) = flying {
+            flying = tokio::select! {
+                biased;
+                later = rerouted(&events, &departure) => later,
+                () = landed(&loader, &departure) => None,
+            };
         }
+        loader.moves().land();
+    }
+}
+
+// Runs inside the game's send, where no task can run. Raising the gate from the task instead
+// would let a fight fire first.
+fn departs(moves: &bridge::Moves, event: &Event) -> bool {
+    match event {
+        Event::SmartFoxDebug { .. } => world::departure(event).is_some() && moves.depart(),
+        Event::ExtensionResponse { packet } => {
+            (packet.is::<WarningLine>() || packet.is::<ServerLine>()) && moves.departed()
+        }
+        event => disconnected(event) && moves.departed(),
+    }
+}
+
+async fn rerouted(events: &Subscription, flying: &world::Departure) -> Option<world::Departure> {
+    loop {
+        let event = events.next().await.ok()?;
+        if let Some(later) = world::departure(&event) {
+            return Some(later);
+        }
+        let Event::ExtensionResponse { packet } = event else {
+            return None;
+        };
+        let message = match (packet.read::<WarningLine>(), packet.read::<ServerLine>()) {
+            (Some(warning), _) => warning.message.clone(),
+            (_, Some(notice)) => notice.message.clone(),
+            (None, None) => continue,
+        };
+        if matches!(flying, world::Departure::Map) && answered(&message).is_some() {
+            return None;
+        }
+    }
+}
+
+async fn landed(loader: &impl Loader, flying: &world::Departure) {
+    match flying {
+        world::Departure::Cell { cell, .. } => {
+            let ready = poll(POLL, JUMP_TIMEOUT, || {
+                Ok(bridge::world::is_cell_ready(loader, cell, None)?.then_some(()))
+            });
+            if let Err(error) = ready.await {
+                tracing::debug!(%error, cell, "couldn't read whether the cell is ready");
+            }
+        }
+        world::Departure::Map => sleep(JOIN_TIMEOUT).await,
     }
 }
 
@@ -1243,6 +1328,145 @@ mod tests {
         assert_eq!(jump(&loader, "r2", None, true).await, Ok(false));
         assert!(loader.count("flash.getGameObject") > 0);
     }
+
+    fn sent(packet: &str) -> Event {
+        Event::SmartFoxDebug {
+            line: format!("[Sending - STR]: {packet}\n"),
+        }
+    }
+
+    struct Watched {
+        loader: Rc<FakeLoader>,
+        events: Rc<Events>,
+        in_r2: Rc<std::cell::Cell<bool>>,
+        landing: tokio::task::JoinHandle<()>,
+    }
+
+    async fn watched() -> Watched {
+        let in_r2 = Rc::new(std::cell::Cell::new(false));
+        let ready = in_r2.clone();
+        let loader = Rc::new(FakeLoader::new(move |callback, args| match callback {
+            "world.isCellReady" => Ok(Value::Bool(ready.get() && args[0] == "r2".into())),
+            other => panic!("unexpected call {other}"),
+        }));
+        let events = Rc::new(Events::default());
+        let landing = tokio::task::spawn_local(land_moves(loader.clone(), {
+            let events = events.clone();
+            move |wants| events.subscribe(wants)
+        }));
+        tokio::task::yield_now().await;
+        Watched {
+            loader,
+            events,
+            in_r2,
+            landing,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_the_game_sends_stops_fights_before_any_task_runs_again() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched { loader, events, .. } = watched().await;
+                let calm = loader.moves().calm().await;
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                assert!(loader.moves().moving());
+                assert!(calm.broken());
+                assert_eq!(loader.total_calls(), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn landing_a_cell_move_makes_one_game_call_per_poll_and_nothing_else_makes_any() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched {
+                    loader,
+                    events,
+                    in_r2,
+                    ..
+                } = watched().await;
+                events.publish(&sent("%xt%zm%afk%1%true%"));
+                events.publish(&Event::SmartFoxDebug {
+                    line: "[ RECEIVED ]: %xt%uotls%-1%player2%strFrame:r2%, (len: 36)".into(),
+                });
+                events.publish(&Event::ExtensionResponse {
+                    packet:
+                        r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#
+                            .into(),
+                });
+                assert!(!loader.moves().moving());
+
+                for transfer in [
+                    "%xt%zm%cmd%1%tfer%player1%yulgar%Enter%Spawn%",
+                    "%xt%zm%cmd%1%goto%player2%",
+                    "%xt%zm%house%1%player1%",
+                ] {
+                    events.publish(&sent(transfer));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    assert!(loader.moves().moving(), "{transfer}");
+                }
+                assert_eq!(loader.total_calls(), 0);
+
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::time::sleep(POLL * 2 + POLL / 2).await;
+                assert!(loader.moves().moving());
+                assert_eq!(loader.calls(), ["world.isCellReady"; 3]);
+                in_r2.set(true);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!loader.moves().moving());
+                assert_eq!(loader.calls(), ["world.isCellReady"; 4]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_sent_while_one_of_miras_own_is_under_way_is_left_to_it() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched { loader, events, .. } = watched().await;
+                let moving = loader.moves().begin();
+                let begun = loader.moves().begun();
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(loader.moves().begun(), begun);
+                assert_eq!(loader.total_calls(), 0);
+                drop(moving);
+                assert!(!loader.moves().moving());
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fights_resume_when_the_tab_disconnects_or_stops_watching_its_moves() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched {
+                    loader,
+                    events,
+                    landing,
+                    ..
+                } = watched().await;
+                events.publish(&sent("%xt%zm%cmd%1%goto%player2%"));
+                assert!(loader.moves().moving());
+                events.publish(&Event::Connection {
+                    status: "OnConnectionLost".into(),
+                });
+                tokio::task::yield_now().await;
+                assert!(!loader.moves().moving());
+
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                assert!(loader.moves().moving());
+                landing.abort();
+                assert!(landing.await.unwrap_err().is_cancelled());
+                assert!(!loader.moves().moving());
+                events.publish(&sent("%xt%zm%moveToCell%1%r2%Left%"));
+                assert!(!loader.moves().moving());
+            })
+            .await;
+    }
+
     #[test]
     fn identity_reads_the_players_own_name_guild_level_and_class() {
         let data = |guild: Value| {

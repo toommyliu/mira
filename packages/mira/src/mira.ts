@@ -1750,7 +1750,10 @@ export const Flash = {
   isNull: (path: string) => flash<boolean>("isNull", { path }),
   /** Objects and arrays reach the game as AS3 objects and arrays. */
   set: (path: string, value: Json) => flash<void>("set", { path, value }),
-  /** Calls the function at `path` with the object before it as `this`. */
+  /**
+   * Calls the function at `path` with the object before it as `this`. A call that sends you to
+   * another cell or map returns before you arrive, and fights wait until you do.
+   */
   call: <A = Json>(path: string, ...args: readonly Json[]) =>
     flash<A | null>("call", { path, args }),
 };

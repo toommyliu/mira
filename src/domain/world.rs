@@ -11,7 +11,7 @@ use super::{
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
-    packets::{Sender, disconnected, raw, wire},
+    packets::{disconnected, raw, wire},
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -192,20 +192,41 @@ impl Settle {
     }
 }
 
-fn sent_move(event: &Event) -> Option<Settle> {
-    let packet = raw(event).filter(|packet| packet.from == Sender::Client)?;
-    let mut fields = packet.text.split('%').skip(3);
+pub(crate) enum Departure {
+    Cell { cell: String, pad: String },
+    Map,
+}
+
+pub(crate) fn departure(event: &Event) -> Option<Departure> {
+    let Event::SmartFoxDebug { line } = event else {
+        return None;
+    };
+    let (cmd, _) = line
+        .strip_prefix("[Sending - STR]: %xt%zm%")?
+        .split_once('%')?;
+    if !matches!(cmd, "moveToCell" | "cmd" | "house") {
+        return None;
+    }
+    let mut fields = raw(event)?.text.split('%').skip(3);
     match (
         fields.next()?,
         fields.next()?,
         fields.next()?,
         fields.next()?,
     ) {
-        ("moveToCell", _room, cell, pad) => Some(Settle::At {
+        ("moveToCell", _room, cell, pad) => Some(Departure::Cell {
             cell: cell.to_owned(),
             pad: pad.to_owned(),
         }),
+        ("cmd", _, "tfer" | "goto", _) | ("house", ..) => Some(Departure::Map),
         _ => None,
+    }
+}
+
+fn sent_move(event: &Event) -> Option<Settle> {
+    match departure(event)? {
+        Departure::Cell { cell, pad } => Some(Settle::At { cell, pad }),
+        Departure::Map => None,
     }
 }
 
@@ -968,6 +989,29 @@ mod tests {
         assert_eq!(area_id(&loader).unwrap(), 42.0);
         let (loader, _) = scene(quiet("Enter"), Rc::default(), Vec::new());
         assert_eq!(area_id(&loader).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_departure_is_a_cell_move_or_a_map_transfer_the_client_sends() {
+        let line = |line: &str| Event::SmartFoxDebug { line: line.into() };
+        let leaves = |packet: &str| match departure(&line(&format!("[Sending - STR]: {packet}\n")))
+        {
+            Some(Departure::Cell { cell, pad }) => format!("{cell} {pad}"),
+            Some(Departure::Map) => "map".into(),
+            None => "stays".into(),
+        };
+        assert_eq!(leaves("%xt%zm%moveToCell%1%r2%Left%"), "r2 Left");
+        assert_eq!(leaves("%xt%zm%moveToCell%1%r2%Left"), "r2 Left");
+        assert_eq!(
+            leaves("%xt%zm%cmd%1%tfer%player1%yulgar%Enter%Spawn%"),
+            "map"
+        );
+        assert_eq!(leaves("%xt%zm%cmd%1%goto%player2%"), "map");
+        assert_eq!(leaves("%xt%zm%house%1%player1%"), "map");
+        assert_eq!(leaves("%xt%zm%cmd%1%uopref%bGoto%true%"), "stays");
+        assert_eq!(leaves("%xt%zm%mv%1%223%446%10%"), "stays");
+        let received = line("[ RECEIVED ]: %xt%moveToCell%-1%r2%Left%, (len: 28)");
+        assert!(departure(&received).is_none());
     }
 
     #[tokio::test(start_paused = true)]

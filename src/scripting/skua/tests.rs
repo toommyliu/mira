@@ -643,6 +643,10 @@ impl Fighting {
             events.subscribe(rotation::wants),
             library,
         ));
+        tokio::task::spawn_local(crate::domain::player::land_moves(loader.clone(), {
+            let events = events.clone();
+            move |wants| events.subscribe(wants)
+        }));
         tokio::time::sleep(TICK * 2).await;
         assert!(room.borrow().fired > 0);
         Self {

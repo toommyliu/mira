@@ -6,7 +6,14 @@ pub(crate) struct Moves(watch::Sender<Count>);
 #[derive(Default)]
 struct Count {
     in_flight: usize,
+    departed: bool,
     begun: u64,
+}
+
+impl Count {
+    fn moving(&self) -> bool {
+        self.in_flight > 0 || self.departed
+    }
 }
 
 #[must_use]
@@ -23,8 +30,29 @@ impl Moves {
         Moving(self)
     }
 
+    pub(crate) fn depart(&self) -> bool {
+        self.0.send_if_modified(|count| {
+            let uncovered = !count.moving();
+            if uncovered {
+                count.departed = true;
+                count.begun += 1;
+            }
+            uncovered
+        });
+        self.departed()
+    }
+
+    pub(crate) fn departed(&self) -> bool {
+        self.0.borrow().departed
+    }
+
+    pub(crate) fn land(&self) {
+        self.0
+            .send_if_modified(|count| std::mem::take(&mut count.departed));
+    }
+
     pub(crate) fn moving(&self) -> bool {
-        self.0.borrow().in_flight > 0
+        self.0.borrow().moving()
     }
 
     pub(crate) fn begun(&self) -> u64 {
@@ -33,13 +61,13 @@ impl Moves {
 
     pub(crate) fn calm_now(&self) -> Option<Calm> {
         let moves = self.0.subscribe();
-        let calm = moves.borrow().in_flight == 0;
+        let calm = !moves.borrow().moving();
         calm.then_some(Calm(moves))
     }
 
     pub(crate) async fn calm(&self) -> Calm {
         let mut moves = self.0.subscribe();
-        let _ = moves.wait_for(|count| count.in_flight == 0).await;
+        let _ = moves.wait_for(|count| !count.moving()).await;
         Calm(moves)
     }
 }
