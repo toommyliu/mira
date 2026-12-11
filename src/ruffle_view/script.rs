@@ -1061,6 +1061,37 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn a_held_script_restarts_for_its_character_after_the_tab_signs_in_with_a_saved_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (tab, folder, cx) = tab(cx);
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(online_as("main"), cx);
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = false);
+            tab.login_captured = true;
+            tab.queue_script(hunt, Values::default(), false, cx);
+            tab.watchdog_fired(fired(tab, Action::Relogin), cx);
+        });
+        let held = Some(("hunt.ts".into(), ScriptPhase::Queued));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == held);
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(Status::Offline, cx);
+            tab.sign_in(&account("main"), None, cx);
+            tab.signed_in(online_as("main"), cx);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Running))
+            );
+            assert_eq!(starts(tab, cx), 2);
+        });
+        end_runs(&tab, cx);
+    }
+
+    #[gpui::test]
     fn starting_a_loaded_file_again_asks_once_its_saved_inputs_no_longer_resolve(
         cx: &mut gpui::TestAppContext,
     ) {
