@@ -351,8 +351,7 @@ fn shoot_with(
             let now = Instant::now();
             let (fake, started) = fake(scene, now);
             cx.new(|cx| {
-                let mut manager =
-                    Manager::new(path.clone(), HeaderValue::from_static("test"), window, cx);
+                let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
                 manager.fake = Some(fake);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
@@ -764,32 +763,27 @@ fn snapshot_every_card_state() {
         .unwrap(),
     )
     .unwrap();
-    for written in mira_ui::snapshot(
-        "manager-states",
-        size(px(1000.0), px(1040.0)),
-        |window, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
-            init_schedules(&dir, fixed_now, cx);
-            let presences = states
-                .iter()
-                .map(|(name, presence)| (id(name), presence.clone()))
-                .collect();
-            cx.new(|cx| {
-                let mut manager =
-                    Manager::new(path.clone(), HeaderValue::from_static("test"), window, cx);
-                manager.fake = Some(Fake {
-                    presences,
-                    finished: HashMap::from([
-                        (id("done"), minutes(5)),
-                        (id("finished-before-run"), minutes(90)),
-                    ]),
-                });
-                cx.global_mut::<Runs>().start("Every state", minutes(30));
-                manager.view = View::Setup("Every state".into());
-                manager
-            })
-        },
-    ) {
+    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1040.0)), |_, cx| {
+        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        init_schedules(&dir, fixed_now, cx);
+        let presences = states
+            .iter()
+            .map(|(name, presence)| (id(name), presence.clone()))
+            .collect();
+        cx.new(|cx| {
+            let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
+            manager.fake = Some(Fake {
+                presences,
+                finished: HashMap::from([
+                    (id("done"), minutes(5)),
+                    (id("finished-before-run"), minutes(90)),
+                ]),
+            });
+            cx.global_mut::<Runs>().start("Every state", minutes(30));
+            manager.view = View::Setup("Every state".into());
+            manager
+        })
+    }) {
         assert!(written.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -815,8 +809,8 @@ fn open_manager<'a>(
         let since = executor.now();
         init_schedules(&dir, move || fixed_now() + (executor.now() - since), cx);
     });
-    let (manager, cx) = cx.add_window_view(|window, cx| {
-        let mut manager = Manager::new(path, HeaderValue::from_static("test"), window, cx);
+    let (manager, cx) = cx.add_window_view(|_, cx| {
+        let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
         manager.fake = Some(fake(Scene::MidRun, Instant::now()).0);
         manager.view = view;
         manager
@@ -1834,10 +1828,10 @@ fn snapshot_accounts_that_fail_to_load() {
     for written in mira_ui::snapshot(
         "manager-accounts-invalid",
         size(px(720.0), px(420.0)),
-        |window, cx| {
+        |_, cx| {
             crate::settings::init(dir.join("settings.json"), |_| {}, cx);
             init_schedules(&dir, fixed_now, cx);
-            cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), window, cx))
+            cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx))
         },
     ) {
         assert!(written.exists());
@@ -1857,7 +1851,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
-        let manager = Manager::new(path, HeaderValue::from_static("test"), window, cx);
+        let manager = Manager::new(path, HeaderValue::from_static("test"), cx);
         window.focus(&manager.focus, cx);
         manager
     });
@@ -2065,8 +2059,7 @@ fn snapshot_stress() {
                 .map(|(_, username, presence)| (id(username), presence.clone()))
                 .collect();
             cx.new(|cx| {
-                let mut manager =
-                    Manager::new(path.clone(), HeaderValue::from_static("test"), window, cx);
+                let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
                 manager.fake = Some(Fake {
                     presences,
                     finished: HashMap::new(),

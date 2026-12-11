@@ -19,7 +19,10 @@ use super::{
     Client, RuffleView,
     client::{bar_separator, bar_title, drag_area, window_bar},
 };
-use crate::{automation::settings::Automation, single_window};
+use crate::{
+    automation::settings::Automation,
+    single_window::{self, Spec},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -50,27 +53,24 @@ impl ShownTab {
     }
 }
 
-pub(super) fn reuse<T: gpui::Render>(
-    handle: Option<WindowHandle<T>>,
-    client: &Entity<Client>,
+pub(super) fn open<T: gpui::Render>(
+    spec: Spec<T>,
+    client: Entity<Client>,
     owner: fn(&T) -> &Entity<Client>,
     reuse: impl FnOnce(&mut T, &mut Window, &mut Context<T>),
+    build: impl FnOnce(Entity<Client>, &mut Window, &mut App) -> Entity<T> + 'static,
     cx: &mut App,
-) -> bool {
-    let Some(handle) = handle else {
-        return false;
-    };
-    handle
-        .update(cx, |tool, window, cx| {
-            if owner(tool) != client {
-                window.remove_window();
-                return false;
-            }
-            window.activate_window();
-            reuse(tool, window, cx);
-            true
-        })
-        .unwrap_or(false)
+) {
+    if let Some(shown) = single_window::shown::<T>(cx) {
+        shown
+            .update(cx, |tool, window, _| {
+                if *owner(tool) != client {
+                    window.remove_window();
+                }
+            })
+            .ok();
+    }
+    single_window::open(spec, reuse, move |window, cx| build(client, window, cx), cx).detach();
 }
 
 pub(super) fn close<T: gpui::Render>(
