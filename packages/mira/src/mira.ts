@@ -505,7 +505,7 @@ export const Combat = {
     item: ItemAmount,
     { skillInterval, profile, ...options }: FarmOptions = {},
   ) => {
-    const { query, quantity } = itemAmount(item);
+    const { query, quantity = 1 } = itemAmount(item);
     return Effect.map(
       combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">("farm", {
         monster,
@@ -530,17 +530,24 @@ export const Combat = {
   },
 };
 
-const itemAmount = (item: ItemAmount): { query: ItemQuery; quantity: number } =>
-  typeof item === "string"
-    ? { query: item, quantity: 1 }
-    : "itemId" in item
-      ? { query: { itemId: item.itemId }, quantity: item.quantity ?? 1 }
-      : { query: item.name, quantity: item.quantity ?? 1 };
+const itemAmount = (item: ItemAmount, quantity?: number) => {
+  if (typeof item === "string") return { query: item, quantity };
+  return {
+    query: "itemId" in item ? { itemId: item.itemId } : item.name,
+    quantity: quantity ?? item.quantity,
+  };
+};
 
 const itemName = (query: ItemQuery) => (typeof query === "string" ? query : `Item ${query.itemId}`);
 
 export type ItemQuery = string | { readonly itemId: number };
-/** A bare name means one. */
+/**
+ * The target quantity defaults to one. You can pass a quest or shop requirement directly.
+ * When both are present, `itemId` takes precedence over `name`.
+ *
+ * `contains` and `Items.ensure` use the object's `quantity` unless you override it with a second
+ * argument. To check for one, use `Items.contains(row, 1)` or `Items.contains({ itemId: row.itemId })`.
+ */
 export type ItemAmount =
   | string
   | { readonly itemId: number; readonly quantity?: number }
@@ -696,8 +703,8 @@ export const Inventory = {
   getItems: () => inventory<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => inventory<Item | null>("item", { query }),
   getQuantity: (query: ItemQuery) => inventory<number>("quantity", { query }),
-  contains: (query: ItemQuery, quantity?: number) =>
-    inventory<boolean>("contains", { query, quantity }),
+  contains: (item: ItemAmount, quantity?: number) =>
+    inventory<boolean>("contains", itemAmount(item, quantity)),
   isEquipped: (query: ItemQuery) => inventory<boolean>("equipped", { query }),
   /** Each pool has this many slots. */
   getSlots: () => inventory<number>("slots"),
@@ -721,8 +728,8 @@ export const TempInventory = {
   getItems: () => tempInventory<readonly TempItem[]>("items"),
   getItem: (query: ItemQuery) => tempInventory<TempItem | null>("item", { query }),
   getQuantity: (query: ItemQuery) => tempInventory<number>("quantity", { query }),
-  contains: (query: ItemQuery, quantity?: number) =>
-    tempInventory<boolean>("contains", { query, quantity }),
+  contains: (item: ItemAmount, quantity?: number) =>
+    tempInventory<boolean>("contains", itemAmount(item, quantity)),
 };
 
 const moveEach = (op: "deposit" | "withdraw", queries: readonly ItemQuery[]) =>
@@ -738,7 +745,8 @@ export const Bank = {
   getItems: () => bank<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => bank<Item | null>("item", { query }),
   getQuantity: (query: ItemQuery) => bank<number>("quantity", { query }),
-  contains: (query: ItemQuery, quantity?: number) => bank<boolean>("contains", { query, quantity }),
+  contains: (item: ItemAmount, quantity?: number) =>
+    bank<boolean>("contains", itemAmount(item, quantity)),
   /** AC items don't take bank slots. */
   getSlots: () => bank<number>("slots"),
   getUsedSlots: () => bank<number>("usedSlots"),
@@ -760,8 +768,8 @@ export const House = {
   getItems: () => house<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => house<Item | null>("item", { query }),
   getQuantity: (query: ItemQuery) => house<number>("quantity", { query }),
-  contains: (query: ItemQuery, quantity?: number) =>
-    house<boolean>("contains", { query, quantity }),
+  contains: (item: ItemAmount, quantity?: number) =>
+    house<boolean>("contains", itemAmount(item, quantity)),
   getSlots: () => house<number>("slots"),
   getUsedSlots: () => house<number>("usedSlots"),
   getAvailableSlots: () => house<number>("availableSlots"),
@@ -769,19 +777,21 @@ export const House = {
 
 /** Items you own anywhere: temporary items, inventory, house inventory and bank. */
 export const Items = {
-  /** Whether you own at least `quantity` anywhere. Moves nothing. */
-  contains: (query: ItemQuery, quantity?: number) =>
-    items<boolean>("contains", { query, quantity }),
-  /** Whether you own at least `quantity`, withdrawing the stack first if it's in the bank. */
-  ensure: (query: ItemQuery, quantity?: number) =>
-    Effect.map(items<"held" | "missing" | "stuck">("ensure", { query, quantity }), (outcome) => {
+  /** Whether you own at least the requested amount anywhere. Moves nothing. */
+  contains: (item: ItemAmount, quantity?: number) =>
+    items<boolean>("contains", itemAmount(item, quantity)),
+  /** Withdraws a banked stack even if it falls short. Returns whether you hold the requested amount. */
+  ensure: (item: ItemAmount, quantity?: number) => {
+    const amount = itemAmount(item, quantity);
+    return Effect.map(items<"held" | "missing" | "stuck">("ensure", amount), (outcome) => {
       if (outcome === "stuck") {
         console.warn(
-          `${itemName(query)} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
+          `${itemName(amount.query)} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
         );
       }
       return outcome === "held";
-    }),
+    });
+  },
 };
 
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";
@@ -896,8 +906,8 @@ export const Drops = {
   /** Each item's `quantity` is the amount waiting in the drop list. */
   getItems: () => drops<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => drops<Item | null>("item", { query }),
-  contains: (query: ItemQuery, quantity?: number) =>
-    drops<boolean>("contains", { query, quantity }),
+  contains: (item: ItemAmount, quantity?: number) =>
+    drops<boolean>("contains", itemAmount(item, quantity)),
   /** Also claims a drop the drop list lost or hides, if the client has seen the item. */
   accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
   reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
