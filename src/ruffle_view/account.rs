@@ -414,8 +414,77 @@ pub(crate) fn file_name(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
-    use crate::automation::auto_relogin::Countdown;
+    use crate::{automation::auto_relogin::Countdown, domain::player::Identity};
+
+    fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::characters::init(std::env::temp_dir().join("mira-no-characters"), cx);
+        });
+        cx.add_window_view(RuffleView::detached)
+    }
+
+    fn account(username: &str) -> Account {
+        Account {
+            name: username.into(),
+            username: username.into(),
+            password: "hunter2".into(),
+            server: None,
+        }
+    }
+
+    fn identity(name: &str) -> Identity {
+        Identity {
+            name: name.into(),
+            guild: None,
+            level: Some(100),
+            class: None,
+        }
+    }
+
+    fn phase(tab: &RuffleView, cx: &App) -> Option<ScriptPhase> {
+        tab.summary(cx).script.map(|script| script.phase)
+    }
+
+    #[gpui::test]
+    fn a_script_interrupted_as_one_character_does_not_restart_when_another_signs_in(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), cx);
+            tab.bar.identified(Some(identity("main")));
+            tab.signed_in(Status::Online(None), cx);
+            tab.automation
+                .update_scripts(|scripts| scripts.restart_after_reconnect = true);
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+            tab.signed_in(Status::Offline, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            let alt_without_identity = Status::Online(None);
+            tab.signed_in(alt_without_identity, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Stopped));
+        });
+    }
+
+    #[gpui::test]
+    fn a_queued_script_does_not_start_for_another_character(cx: &mut TestAppContext) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), cx);
+            tab.bar.identified(Some(identity("main")));
+            tab.signed_in(Status::Online(None), cx);
+            tab.signed_in(Status::Offline, cx);
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
+            let alt_without_identity = Status::Online(None);
+            tab.signed_in(alt_without_identity, cx);
+            assert_eq!(phase(tab, cx), None);
+        });
+    }
 
     #[test]
     fn launch_signs_a_logged_out_tab_back_in() {

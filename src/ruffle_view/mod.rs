@@ -592,6 +592,53 @@ impl RuffleView {
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn detached(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (_, captured) = crate::automation::packets::pending();
+        Self {
+            session: Runtime::detached(),
+            span: tracing::Span::none(),
+            error: None,
+            loading: Loading::Done,
+            tiled: false,
+            selected: false,
+            stats: None,
+            stats_placement: stats::Placement::default(),
+            player_bounds: Bounds::default(),
+            game_size: Size::default(),
+            desired: None,
+            sync_frame: SyncFrame::Idle,
+            was_minimal: false,
+            covering_minimal: false,
+            stage: None,
+            native: NativeView::detached(),
+            focus: cx.focus_handle(),
+            hovered: false,
+            mouse: input::Mouse::default(),
+            cursor: MouseCursor::Arrow,
+            marked: None,
+            modifiers: Default::default(),
+            automation: Automation::default(),
+            packets: cx.new(|cx| packet_log::PacketLog::new(captured, cx)),
+            settings_account: None,
+            extras: Rc::new(extras::Store::new(Default::default())),
+            auto_relogin: auto_relogin::Phase::Off,
+            login_captured: false,
+            servers: Vec::new(),
+            bar: game_bar::BarState::new(window, cx),
+            bar_inset: Pixels::ZERO,
+            script: script::Script::default(),
+            script_log: cx.new(script_log::ScriptLog::new),
+            queue: queue::Queue::default(),
+            account: None,
+            status: None,
+            seat: crate::roster::Roster::default().seat(),
+            full_screen: false,
+            control_revision: 0,
+            _subscriptions: std::array::from_fn(|_| Subscription::new(|| {})),
+        }
+    }
+
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         game_bar::bar(self, cx).into_any_element()
     }

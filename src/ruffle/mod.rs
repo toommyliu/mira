@@ -238,6 +238,22 @@ impl Runtime {
     }
 }
 
+#[cfg(test)]
+impl Runtime {
+    pub(crate) fn detached() -> Self {
+        let (messages, received) = mpsc::channel();
+        std::mem::forget(received);
+        Self {
+            inbox: Inbox {
+                messages,
+                shown_at: Arc::default(),
+            },
+            thread: None,
+            viewport: None,
+        }
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.inbox.post(Msg::Stop);

@@ -308,6 +308,24 @@ impl NativeView {
     }
 }
 
+#[cfg(test)]
+impl NativeView {
+    pub(super) fn detached() -> NativeView {
+        // SAFETY: Tests run off the main thread, and this view never joins a window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        NativeView {
+            input_view: view.clone(),
+            view,
+            layer: PlayerLayer::new(),
+            geometry: None,
+            shown: false,
+            frame_clock: None,
+            occlusion_observer: None,
+        }
+    }
+}
+
 impl Drop for NativeView {
     fn drop(&mut self) {
         if let Some(clock) = &self.frame_clock {
