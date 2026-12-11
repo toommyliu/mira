@@ -7,8 +7,12 @@ use tokio::{
 };
 
 use crate::{
-    bridge::{self, CallError, Event, Loader, Packets, Subscription},
-    domain::{self, drops::GetDropPacket, inventory::AddItemsPacket, quests},
+    bridge::{CallError, Event, Loader, Packets, Subscription},
+    domain::{
+        drops::GetDropPacket,
+        inventory::AddItemsPacket,
+        quests::{self, Action, Completion},
+    },
 };
 
 const CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -140,20 +144,31 @@ pub(crate) async fn run(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     mut state: watch::Receiver<State>,
 ) {
-    let gained = subscribe(gained_items);
     let mut memory = Memory::default();
     loop {
-        let current = state.borrow_and_update().clone();
-        let active = current.config.enabled && !current.quests.is_empty();
-        if active && let Err(error) = settle(&loader, &subscribe, &state, &mut memory).await {
-            tracing::debug!(%error, "registered quests skipped a check");
-        }
-        tokio::select! {
-            _ = gained.next() => gained.clear(),
-            changed = state.changed() => if changed.is_err() {
-                return;
-            },
-            () = sleep(CHECK_EVERY), if active => {}
+        let Ok(quest_ids) = state
+            .wait_for(|current| current.config.enabled && !current.quests.is_empty())
+            .await
+            .map(|current| current.quest_ids())
+        else {
+            return;
+        };
+        let gained = subscribe(gained_items);
+        loop {
+            if let Err(error) = settle(&loader, &subscribe, &state, &quest_ids, &mut memory).await {
+                tracing::debug!(%error, "registered quests skipped a check");
+            }
+            tokio::select! {
+                biased;
+                changed = state.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                },
+                _ = gained.next() => gained.clear(),
+                () = sleep(CHECK_EVERY) => {}
+            }
         }
     }
 }
@@ -162,14 +177,27 @@ async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     state: &watch::Receiver<State>,
+    quest_ids: &[i32],
     memory: &mut Memory,
 ) -> Result<(), CallError> {
-    if !domain::ready(loader)? {
-        return Ok(());
+    let mut actions = quests::eligibility(loader, quest_ids)?;
+    let missing: Vec<_> = actions
+        .iter()
+        .filter_map(|(id, action)| matches!(action, Action::Load).then_some(*id))
+        .collect();
+    if !missing.is_empty() {
+        let load = quests::load_missing(loader, &missing, true);
+        if unless_changed(state, load).await?.is_none() {
+            return Ok(());
+        }
+        actions = quests::eligibility(loader, quest_ids)?;
     }
-    let quest_ids = state.borrow().quest_ids();
-    quests::load_batch(loader, &quest_ids, true).await?;
-    while advance(loader, subscribe, state, memory).await? {}
+    while advance(loader, subscribe, state, memory, actions).await? {
+        if state.has_changed().unwrap_or(true) {
+            break;
+        }
+        actions = quests::eligibility(loader, quest_ids)?;
+    }
     Ok(())
 }
 
@@ -190,55 +218,59 @@ async fn advance(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     state: &watch::Receiver<State>,
     memory: &mut Memory,
+    actions: Vec<(i32, Action)>,
 ) -> Result<bool, CallError> {
     let mut acted = false;
-    let quest_ids = state.borrow().quest_ids();
-    for quest_id in quest_ids {
+    for (quest_id, action) in actions {
         let Some(Registered { reward_item_id, .. }) = still_registered(state, quest_id) else {
             continue;
         };
         if memory.cooling(quest_id) {
             continue;
         }
-        if !bridge::quests::is_in_progress(loader, quest_id)? {
-            if bridge::quests::is_available(loader, quest_id)? {
+        let done = match action {
+            Action::Load => continue,
+            Action::Accept => {
                 let accept = quests::accept(loader, subscribe, quest_id, true);
-                let Some(accepted) = unless_changed(state, accept).await? else {
-                    return Ok(false);
-                };
-                memory.settled(quest_id, accepted);
-                acted |= accepted;
+                unless_changed(state, accept).await?
             }
-            continue;
-        }
-        if !bridge::quests::can_complete(loader, quest_id)? {
-            continue;
-        }
-        if reward_item_id.is_none() && bridge::quests::needs_reward_choice(loader, quest_id)? {
-            if !memory.warned.contains(&quest_id) {
-                memory.warned.push(quest_id);
-                tracing::warn!(
+            Action::Complete { needs_choice } => {
+                if reward_item_id.is_none() && needs_choice {
+                    if !memory.warned.contains(&quest_id) {
+                        memory.warned.push(quest_id);
+                        tracing::warn!(
+                            quest_id,
+                            "a registered quest needs a reward pick to complete"
+                        );
+                    }
+                    continue;
+                }
+                let complete = quests::complete(
+                    loader,
+                    subscribe,
                     quest_id,
-                    "a registered quest needs a reward pick to complete"
+                    quests::TurnIns::Maximum,
+                    reward_item_id,
                 );
+                match unless_changed(state, complete).await? {
+                    Some(Completion::Ineligible) => continue,
+                    result => result.map(|completion| completion == Completion::Succeeded),
+                }
             }
-            continue;
-        }
-        let turn_ins = bridge::quests::get_max_turn_ins(loader, quest_id)?.max(1);
-        let complete = quests::complete(loader, subscribe, quest_id, turn_ins, reward_item_id);
-        let Some(completed) = unless_changed(state, complete).await? else {
+        };
+        let Some(done) = done else {
             return Ok(false);
         };
-        memory.settled(quest_id, completed);
-        acted |= completed;
+        memory.settled(quest_id, done);
+        acted |= done;
     }
     Ok(acted)
 }
 
-async fn unless_changed(
+async fn unless_changed<T>(
     state: &watch::Receiver<State>,
-    action: impl Future<Output = Result<bool, CallError>>,
-) -> Result<Option<bool>, CallError> {
+    action: impl Future<Output = Result<T, CallError>>,
+) -> Result<Option<T>, CallError> {
     let mut changes = state.clone();
     tokio::select! {
         biased;
@@ -257,7 +289,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     #[derive(Default)]
@@ -268,9 +300,15 @@ mod tests {
         unregister_on_complete: bool,
         refuse_complete: bool,
         action_blocked: bool,
+        calls: usize,
         checks: u32,
+        checked_ids: Vec<Value>,
+        loading_avatar: bool,
+        missing: bool,
+        defer_load: bool,
+        loads: u32,
         accepted: u32,
-        completed: Vec<(f64, f64)>,
+        completed: Vec<f64>,
     }
 
     fn packet(data: serde_json::Value) -> Event {
@@ -289,18 +327,37 @@ mod tests {
         let (state, publisher, script) = (log.clone(), events.clone(), settings.clone());
         let loader = FakeLoader::new(move |callback, args| {
             let mut log = state.borrow_mut();
+            log.calls += 1;
             Ok(match callback {
-                "player.getReadiness" => readiness(true, true, true),
+                "player.getReadiness" => readiness(true, true, !log.loading_avatar),
                 "world.isActionAvailable" => Value::Bool(!log.action_blocked),
-                "quests.getPresence" => {
+                "quests.getEligibility" => {
+                    let [Value::List(ids)] = args else {
+                        panic!("eligibility needs quest IDs: {args:?}");
+                    };
+                    log.checked_ids.clone_from(ids);
                     log.checks += 1;
-                    Value::List(vec![Value::Bool(true)])
+                    if log.missing {
+                        value(json!([{ "id": 7, "action": "load" }]))
+                    } else if !log.in_progress {
+                        value(json!([{ "id": 7, "action": "accept" }]))
+                    } else if log.has_items {
+                        value(json!([{ "id": 7, "action": "complete", "needsChoice": log.choice }]))
+                    } else {
+                        Value::List(vec![])
+                    }
                 }
-                "quests.needsRewardChoice" => Value::Bool(log.choice),
+                "quests.getPresence" => Value::List(vec![Value::Bool(!log.missing)]),
+                "quests.load" => {
+                    assert_eq!(args, [Value::String("7".into()), Value::Bool(true)]);
+                    log.loads += 1;
+                    if log.defer_load {
+                        return Ok(Value::String("wait".into()));
+                    }
+                    log.missing = false;
+                    Value::String("sent".into())
+                }
                 "quests.isInProgress" => Value::Bool(log.in_progress),
-                "quests.isAvailable" => Value::Bool(true),
-                "quests.canComplete" => Value::Bool(log.in_progress && log.has_items),
-                "quests.getMaxTurnIns" => Value::Number(3.0),
                 "quests.accept" => {
                     log.in_progress = true;
                     log.accepted += 1;
@@ -309,16 +366,16 @@ mod tests {
                     ));
                     Value::Bool(true)
                 }
-                "quests.complete" => {
-                    let [_, Value::Number(turn_ins), Value::Number(reward)] = args else {
-                        panic!("complete needs turn-ins and a reward: {args:?}");
+                "quests.completeMax" => {
+                    let [_, Value::Number(reward)] = args else {
+                        panic!("completeMax needs a quest and a reward: {args:?}");
                     };
-                    log.completed.push((*turn_ins, *reward));
+                    log.completed.push(*reward);
                     if log.refuse_complete {
                         publisher.publish(&packet(
                             json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }),
                         ));
-                        return Ok(Value::Bool(true));
+                        return Ok(Value::String("sent".into()));
                     }
                     log.in_progress = false;
                     log.has_items = false;
@@ -328,7 +385,7 @@ mod tests {
                     publisher.publish(&packet(
                         json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 1 }),
                     ));
-                    Value::Bool(true)
+                    Value::String("sent".into())
                 }
                 other => panic!("unexpected call {other} {args:?}"),
             })
@@ -360,6 +417,84 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_unrelated_item_gain_checks_all_registered_quests_in_constant_calls() {
+        for count in [1, 10, 30] {
+            LocalSet::new()
+                .run_until(async {
+                    let (log, events, state) = start(Log {
+                        in_progress: true,
+                        ..Log::default()
+                    });
+                    state.send_modify(|state| {
+                        state.register((1..=count).map(|quest_id| Registered {
+                            quest_id,
+                            reward_item_id: None,
+                        }))
+                    });
+                    settle().await;
+                    let before = log.borrow().calls;
+                    gain_items(&events);
+                    settle().await;
+                    let log = log.borrow();
+                    assert_eq!(log.calls - before, 2);
+                    assert_eq!(log.checks, 2);
+                    assert_eq!(
+                        log.checked_ids,
+                        (1..=count)
+                            .map(|id| Value::Number(f64::from(id)))
+                            .collect::<Vec<_>>()
+                    );
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_quests_load_once_the_avatar_is_ready_and_are_checked_again() {
+        LocalSet::new()
+            .run_until(async {
+                let (log, events, state) = start(Log {
+                    loading_avatar: true,
+                    missing: true,
+                    ..Log::default()
+                });
+                register(&state, None);
+                settle().await;
+                assert_eq!(log.borrow().calls, 1);
+                log.borrow_mut().loading_avatar = false;
+                gain_items(&events);
+                settle().await;
+                assert_eq!(log.borrow().loads, 1);
+                assert_eq!(log.borrow().accepted, 1);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_quests_stops_load_retries_and_item_subscriptions() {
+        LocalSet::new()
+            .run_until(async {
+                let (log, events, state) = start(Log {
+                    missing: true,
+                    defer_load: true,
+                    ..Log::default()
+                });
+                register(&state, None);
+                settle().await;
+                assert_eq!(log.borrow().loads, 1);
+                assert_eq!(events.subscribers(), 1);
+                let before = log.borrow().calls;
+                state.send_modify(|state| state.config.enabled = false);
+                settle().await;
+                assert_eq!(events.subscribers(), 0);
+                gain_items(&events);
+                sleep(CHECK_EVERY * 2).await;
+                assert_eq!(log.borrow().calls, before);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_quest_is_accepted_then_completed_with_every_turn_in_once_its_items_arrive() {
         LocalSet::new()
             .run_until(async {
@@ -373,7 +508,7 @@ mod tests {
                 gain_items(&events);
                 settle().await;
                 let log = log.borrow();
-                assert_eq!(log.completed, [(3.0, -1.0)]);
+                assert_eq!(log.completed, [-1.0]);
                 assert_eq!(log.accepted, 2, "the repeatable quest is accepted again");
             })
             .await;
@@ -415,7 +550,7 @@ mod tests {
 
                 register(&state, Some(50));
                 settle().await;
-                assert_eq!(log.borrow().completed, [(3.0, 50.0)]);
+                assert_eq!(log.borrow().completed, [50.0]);
             })
             .await;
     }
@@ -473,6 +608,65 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quests_sharing_the_last_item_can_use_the_very_next_pickup() {
+        let events = Rc::new(Events::default());
+        let mut state = State::default();
+        let ids = [7, 8];
+        state.register(ids.map(|quest_id| Registered {
+            quest_id,
+            reward_item_id: None,
+        }));
+        let (_sender, receiver) = watch::channel(state);
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let item = Rc::new(std::cell::Cell::new(true));
+        let loader = FakeLoader::new({
+            let completed = completed.clone();
+            let item = item.clone();
+            let events = events.clone();
+            move |callback, args| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "world.isActionAvailable" => Value::Bool(true),
+                    "quests.getEligibility" => Value::List(
+                        [7, 8]
+                            .into_iter()
+                            .filter(|id| item.get() && !completed.borrow().contains(id))
+                            .map(|id| value(json!({"id": id, "action": "complete"})))
+                            .collect(),
+                    ),
+                    "quests.completeMax" => {
+                        let [Value::Number(id), _] = args else {
+                            panic!()
+                        };
+                        if !item.replace(false) {
+                            return Ok(Value::String("ineligible".into()));
+                        }
+                        let id = *id as i32;
+                        completed.borrow_mut().push(id);
+                        events.publish(&packet(json!({"cmd":"ccqr","QuestID":id,"bSuccess":1})));
+                        Value::String("sent".into())
+                    }
+                    other => panic!("unexpected call {other}"),
+                })
+            }
+        });
+        let mut memory = Memory::default();
+        for expected in [vec![7], vec![7, 8]] {
+            item.set(true);
+            super::settle(
+                &loader,
+                &|wants| events.subscribe(wants),
+                &receiver,
+                &ids,
+                &mut memory,
+            )
+            .await
+            .unwrap();
+            assert_eq!(*completed.borrow(), expected);
+        }
     }
 
     #[tokio::test(start_paused = true)]

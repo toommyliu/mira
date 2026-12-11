@@ -766,6 +766,14 @@ pub(crate) async fn use_item(
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };
+    use_ready_item(loader, subscribe, &item).await
+}
+
+pub(crate) async fn use_ready_item(
+    loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    item: &Item,
+) -> Result<bool, CallError> {
     let replies = Packets::<TurnInPacket>::subscribe(&subscribe);
     if !bridge::inventory::r#use(loader, by_id(item.item_id))? {
         return Ok(false);

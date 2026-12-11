@@ -263,7 +263,23 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function getSnapshot():Object {
+    public static function engageMonster(cell:String, monsterMapId:Number, firstAttack:Boolean, playerAuras:Boolean, targetAuras:Boolean, allies:Boolean):Object {
+      if (!Player.isInGameAt(cell)) {
+        return { interrupted: true };
+      }
+
+      var target:Object = Main.Game.world.myAvatar.target;
+      if (firstAttack || !target || target.npcType != "monster" || !target.dataLeaf || !target.objData || Number(target.dataLeaf.MonMapID) != monsterMapId) {
+        if (!attackMonster({ monsterMapId: monsterMapId })) {
+          return null;
+        }
+      }
+
+      return getSnapshot(playerAuras, targetAuras, allies);
+    }
+
+    [BridgeExport]
+    public static function getSnapshot(playerAuras:Boolean = true, targetAuras:Boolean = true, includeAllies:Boolean = true):Object {
       var world:Object = Main.Game.world;
       var self:Object = world.myAvatar;
       if (!self || !self.dataLeaf || !world.actions || !world.actions.active) {
@@ -280,14 +296,17 @@ package mira.game {
 
       var target:Object = self.target;
       var targetRow:Object = null;
-      if (target != null && target != self && target.dataLeaf != null) {
+      if (targetAuras && target != null && target != self && target.dataLeaf != null) {
         targetRow = { auras: Auras.rows(target.dataLeaf) };
       }
 
-      var allies:Array = [];
-      for each (var other:Object in world.uoTree) {
-        if (other && other.strUsername != leaf.strUsername && other.strFrame == leaf.strFrame && other.intHP > 0) {
-          allies.push({ hp: other.intHP, maxHp: other.intHPMax });
+      var allies:Array = null;
+      if (includeAllies) {
+        allies = [];
+        for each (var other:Object in world.uoTree) {
+          if (other && other.strUsername != leaf.strUsername && other.strFrame == leaf.strFrame && other.intHP > 0) {
+            allies.push({ hp: other.intHP, maxHp: other.intHPMax });
+          }
         }
       }
 
@@ -296,7 +315,7 @@ package mira.game {
         maxHp: leaf.intHPMax,
         mp: leaf.intMP,
         maxMp: leaf.intMPMax,
-        auras: Auras.rows(leaf),
+        auras: playerAuras ? Auras.rows(leaf) : null,
         target: targetRow,
         allies: allies,
         skills: skills

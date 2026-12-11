@@ -365,27 +365,15 @@ impl RuffleView {
                             }
                             continue;
                         }
-                        Output::Location(location) => {
+                        Output::Location(arrival) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
-                                    this.bar.located(location);
+                                    let identity = this.bar.located(arrival);
                                     cx.emit(Updated);
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        Output::Identity(identity) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
                                     if this.identified(identity, cx) {
                                         this.changed(cx);
                                     } else {
                                         this.publish_status(cx);
-                                        cx.emit(Updated);
                                         cx.notify();
                                     }
                                 })

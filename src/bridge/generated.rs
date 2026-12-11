@@ -26,6 +26,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "combat.cancelTarget",
     "combat.canUseSkill",
     "combat.castConsumableOnMonster",
+    "combat.engageMonster",
     "combat.getConsumableSkillItem",
     "combat.getSkillCooldownRemaining",
     "combat.getSnapshot",
@@ -117,10 +118,12 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.accept",
     "quests.canComplete",
     "quests.complete",
+    "quests.completeMax",
     "quests.fakeComplete",
     "quests.get",
     "quests.getAccepted",
     "quests.getDropNames",
+    "quests.getEligibility",
     "quests.getHistory",
     "quests.getLoaded",
     "quests.getMaxTurnIns",
@@ -128,7 +131,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.isAvailable",
     "quests.isInProgress",
     "quests.load",
-    "quests.needsRewardChoice",
     "settings.enemyMagnet",
     "settings.infiniteRange",
     "settings.provokeCell",
@@ -219,6 +221,8 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getAvailableMonstersHere",
     "world.getCellPads",
     "world.getCells",
+    "world.getJumpChoices",
+    "world.getLocation",
     "world.getMapItem",
     "world.getMonster",
     "world.getMonsters",
@@ -423,6 +427,27 @@ pub(crate) mod combat {
         Ok(decode("combat.castConsumableOnMonster", reply)?)
     }
 
+    pub(crate) fn engage_monster(
+        loader: &impl Loader,
+        cell: &str,
+        monster_map_id: f64,
+        first_attack: bool,
+        player_auras: bool,
+        target_auras: bool,
+        allies: bool,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![
+            Value::String(cell.to_owned()),
+            Value::Number(monster_map_id),
+            Value::Bool(first_attack),
+            Value::Bool(player_auras),
+            Value::Bool(target_auras),
+            Value::Bool(allies),
+        ];
+        let reply = loader.call("combat.engageMonster", call_args)?;
+        Ok(decode("combat.engageMonster", reply)?)
+    }
+
     pub(crate) fn get_consumable_skill_item(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];
         let reply = loader.call("combat.getConsumableSkillItem", call_args)?;
@@ -438,8 +463,17 @@ pub(crate) mod combat {
         Ok(decode("combat.getSkillCooldownRemaining", reply)?)
     }
 
-    pub(crate) fn get_snapshot(loader: &impl Loader) -> Result<Value, CallError> {
-        let call_args = vec![];
+    pub(crate) fn get_snapshot(
+        loader: &impl Loader,
+        player_auras: Option<bool>,
+        target_auras: Option<bool>,
+        include_allies: Option<bool>,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![
+            Value::Bool(player_auras.unwrap_or(true)),
+            Value::Bool(target_auras.unwrap_or(true)),
+            Value::Bool(include_allies.unwrap_or(true)),
+        ];
         let reply = loader.call("combat.getSnapshot", call_args)?;
         Ok(decode("combat.getSnapshot", reply)?)
     }
@@ -1163,6 +1197,19 @@ pub(crate) mod quests {
         Ok(decode("quests.complete", reply)?)
     }
 
+    pub(crate) fn complete_max(
+        loader: &impl Loader,
+        quest_id: i32,
+        reward_item_id: i32,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![
+            Value::Number(f64::from(quest_id)),
+            Value::Number(f64::from(reward_item_id)),
+        ];
+        let reply = loader.call("quests.completeMax", call_args)?;
+        Ok(decode("quests.completeMax", reply)?)
+    }
+
     pub(crate) fn fake_complete(loader: &impl Loader, quest_id: i32) -> Result<bool, CallError> {
         let call_args = vec![Value::Number(f64::from(quest_id))];
         let reply = loader.call("quests.fakeComplete", call_args)?;
@@ -1194,6 +1241,15 @@ pub(crate) mod quests {
         ];
         let reply = loader.call("quests.getDropNames", call_args)?;
         Ok(decode("quests.getDropNames", reply)?)
+    }
+
+    pub(crate) fn get_eligibility(
+        loader: &impl Loader,
+        quest_ids: Value,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![quest_ids];
+        let reply = loader.call("quests.getEligibility", call_args)?;
+        Ok(decode("quests.getEligibility", reply)?)
     }
 
     pub(crate) fn get_history(loader: &impl Loader, quest_id: i32) -> Result<Value, CallError> {
@@ -1240,15 +1296,6 @@ pub(crate) mod quests {
         let call_args = vec![Value::String(quest_ids.to_owned()), Value::Bool(silent)];
         let reply = loader.call("quests.load", call_args)?;
         Ok(decode("quests.load", reply)?)
-    }
-
-    pub(crate) fn needs_reward_choice(
-        loader: &impl Loader,
-        quest_id: i32,
-    ) -> Result<bool, CallError> {
-        let call_args = vec![Value::Number(f64::from(quest_id))];
-        let reply = loader.call("quests.needsRewardChoice", call_args)?;
-        Ok(decode("quests.needsRewardChoice", reply)?)
     }
 }
 
@@ -1997,6 +2044,21 @@ pub(crate) mod world {
         let call_args = vec![];
         let reply = loader.call("world.getCells", call_args)?;
         Ok(decode("world.getCells", reply)?)
+    }
+
+    pub(crate) fn get_jump_choices(
+        loader: &impl Loader,
+        include_cells: bool,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![Value::Bool(include_cells)];
+        let reply = loader.call("world.getJumpChoices", call_args)?;
+        Ok(decode("world.getJumpChoices", reply)?)
+    }
+
+    pub(crate) fn get_location(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getLocation", call_args)?;
+        Ok(decode("world.getLocation", reply)?)
     }
 
     pub(crate) fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<(), CallError> {

@@ -103,10 +103,11 @@ pub(super) async fn serve(
                 loader,
                 subscribe,
                 quest_id,
-                turn_ins.unwrap_or(1),
+                quests::TurnIns::Exact(turn_ins.unwrap_or(1)),
                 reward_item_id
             )
             .await?
+                == quests::Completion::Succeeded
         ),
         Request::History { quest_id, silent } => {
             json!(quests::history(loader, quest_id, silent.unwrap_or(false)).await?)

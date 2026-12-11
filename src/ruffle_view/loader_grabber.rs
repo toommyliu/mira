@@ -1930,8 +1930,6 @@ mod tests {
             house: None,
             cell: "Enter".into(),
             pad: "Spawn".into(),
-            cells: Vec::new(),
-            cell_pads: Vec::new(),
         };
         grabber.update(cx, |grabber, cx| {
             grabber.located = Some(location("forest"));
@@ -1969,8 +1967,6 @@ mod tests {
             house: None,
             cell: "Enter".into(),
             pad: "Spawn".into(),
-            cells: Vec::new(),
-            cell_pads: Vec::new(),
         }
     }
 
