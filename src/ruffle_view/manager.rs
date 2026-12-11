@@ -18,7 +18,7 @@ use gpui::{
 use reqwest::header::HeaderValue;
 
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Reach, Stoppable, plan, reach, setup_work, stoppable};
+use self::run::{Filter, Reach, Starting, Stoppable, plan, reach, setup_work, stoppable};
 use self::schedule::ScheduleForm;
 use super::{
     Client, ScriptState, Unready, Updated,
@@ -391,7 +391,7 @@ fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<Runs>()?.started(setup)
 }
 
-fn setup_starting(setup: SetupId, cx: &App) -> Option<Reached> {
+fn setup_starting(setup: SetupId, cx: &App) -> Option<&Starting> {
     cx.try_global::<Runs>()?.starting(setup)
 }
 
@@ -407,17 +407,16 @@ fn home_of(setup: &Setup) -> Home {
 }
 
 pub(crate) fn join_saved_setup(
-    setup: &Setup,
+    setup: SetupId,
     attention: Attention,
     cx: &mut App,
 ) -> Option<Reached> {
-    let starting = setup_starting(setup.id(), cx)?;
+    let Starting { home, reached } = setup_starting(setup, cx)?.clone();
     if attention == Attention::Background {
-        return Some(starting);
+        return Some(reached);
     }
-    let home = home_of(setup);
     let shown = cx.spawn(async move |cx| {
-        let reached = starting.await;
+        let reached = reached.await;
         cx.update(|cx| {
             if let Some(game) = client::home_window(&home, cx) {
                 client::reveal(game, cx);
@@ -489,7 +488,7 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         .collect();
     let acted = act_on(
         targets,
-        Some(home),
+        Some(home.clone()),
         attention,
         move |cx| setup_started(setup, cx).is_some(),
         move |client, account, window, cx| {
@@ -518,7 +517,11 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
             reached
         })
         .shared();
-    cx.global_mut::<Runs>().open(setup, reached.clone());
+    let starting = Starting {
+        home,
+        reached: reached.clone(),
+    };
+    cx.global_mut::<Runs>().open(setup, starting);
     reached
 }
 

@@ -2320,6 +2320,56 @@ fn a_background_start_that_joins_another_leaves_the_window_hidden(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn a_foreground_start_that_joins_another_shows_the_window_that_start_opens(
+    cx: &mut gpui::TestAppContext,
+) {
+    use futures::FutureExt as _;
+    let (_, cx, dir) = open_manager("foreground-join-moved", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| unfake(cx));
+    let shared = cx.update(|_, cx| client::open(Home::Shared, false, Attention::Background, cx));
+    let shared = cx.foreground_executor().block_test(shared).unwrap();
+    let path = dir.join("accounts.json");
+    let mut saved = Accounts::open(path.clone()).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap().clone();
+    let Ok(first) = cx.update(|_, cx| {
+        super::start_saved_setup(
+            &farm,
+            saved.list(),
+            Start::Fresh,
+            Conflicts::Ask,
+            Attention::Background,
+            cx,
+        )
+    }) else {
+        panic!("the setup should start");
+    };
+    saved
+        .edit_setup(farm.id(), |setup| setup.launch.new_window = false)
+        .unwrap();
+    let request = crate::schedules::Request {
+        setup: crate::schedules::SavedSetup::Id(farm.id()),
+        start: Start::Fresh,
+        conflicts: Conflicts::Replace,
+        attention: Attention::Front,
+        script: None,
+    };
+    let mut app = cx.to_async();
+    let Some(Ok(joined)) =
+        crate::schedules::start_as_saved(&path, request, |_| true, &mut app).now_or_never()
+    else {
+        panic!("a start in flight is joined at once");
+    };
+    assert!(cx.foreground_executor().block_test(joined));
+    assert!(cx.foreground_executor().block_test(first));
+    cx.run_until_parked();
+    let home = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
+    assert!(cx.update(|_, cx| client::was_shown(home.unwrap().window_id(), cx)));
+    assert!(!cx.update(|_, cx| client::was_shown(shared.window_id(), cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::TestAppContext) {
     let Scheduled { dir, .. } = open_with_due_schedules("reopen-hidden", cx);
     while queued("alt2", cx).is_none() {
