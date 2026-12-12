@@ -37,11 +37,12 @@ pub(crate) type Read = Result<Declared, (&'static str, String)>;
 pub(super) type Inspected = (Read, Option<SharedString>);
 
 fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Inspected> {
-    let described = match scripting::describe_skua(script, stopped) {
-        Ok((described, _)) => Ok(described),
-        Err(scripting::SkuaHalt::Failed(message)) => Err(message),
-        Err(scripting::SkuaHalt::Stopped) => return None,
-    };
+    let described =
+        match scripting::describe_skua(script, scripting::SkuaDiscovery::Explicit, stopped) {
+            Ok((described, _)) => Ok(described),
+            Err(scripting::SkuaHalt::Failed(message)) => Err(message),
+            Err(scripting::SkuaHalt::Stopped) => return None,
+        };
     Some(skua_read(described))
 }
 

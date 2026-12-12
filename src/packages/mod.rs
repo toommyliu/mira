@@ -10,7 +10,7 @@ mod state;
 mod store;
 mod token;
 
-use std::{fmt, path::Path};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -57,17 +57,17 @@ pub(crate) struct Origin {
     pub(crate) commit: String,
 }
 
-pub(crate) fn origin(package: &Path) -> Result<Option<Origin>, String> {
-    Ok(store::Receipt::read(package)?.map(|receipt| {
-        let mut url = format!("https://github.com/{}/{}", receipt.owner, receipt.repo);
-        if !receipt.path.is_root() {
-            url = format!("{url}/tree/{}/{}", receipt.branch, receipt.path);
+impl Receipt {
+    pub(crate) fn origin(&self) -> Origin {
+        let mut url = format!("https://github.com/{}/{}", self.owner, self.repo);
+        if !self.path.is_root() {
+            url = format!("{url}/tree/{}/{}", self.branch, self.path);
         }
         Origin {
             url,
-            commit: receipt.commit.short().to_owned(),
+            commit: self.commit.short().to_owned(),
         }
-    }))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
