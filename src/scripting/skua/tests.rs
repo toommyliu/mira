@@ -803,14 +803,12 @@ async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn auto_attack_holds_its_fire_while_a_skua_jumps_corrected_pad_lands() {
+async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let fighting = Fighting::start().await;
             assert_eq!(fighting.skua(jump()), Ok(Json::Null));
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            fighting.room.borrow_mut().loading = false;
-            assert!(fighting.fires_again().await);
+            fighting.holds_fire_until_the_cell_is_ready().await;
 
             {
                 let mut room = fighting.room.borrow_mut();
