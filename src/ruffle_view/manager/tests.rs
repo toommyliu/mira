@@ -5311,7 +5311,10 @@ fn snapshot_setup_assignments_min() {
     fn edit_assignments(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
         let id = manager.id_of("Daily");
         crate::script_inputs::edit(&script("daily.ts"), cx, |inputs| {
-            inputs.create("Daily restock", kills(500))
+            if inputs.presets.is_empty() {
+                inputs.create("Weekly restock for daily quests", kills(500));
+                inputs.create("Weekly restock for daily merges", kills(600));
+            }
         });
         let preset = crate::script_inputs::inputs(&script("daily.ts"), cx)
             .unwrap()
@@ -5331,6 +5334,14 @@ fn snapshot_setup_assignments_min() {
         size(px(720.0), px(420.0)),
         Scene::NotStarted,
         Some("Daily"),
+        edit_assignments,
+    );
+    shoot_with(
+        "manager-preset-menu-min",
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some("Daily"),
+        click_at(310.0, 133.0),
         edit_assignments,
     );
     shoot(
