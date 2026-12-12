@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncReadExt as _,
@@ -23,7 +24,7 @@ use super::{
     store::{Directory, Staged, Trash, move_to_trash, random_name},
 };
 
-const ASSET: &str = "Mira.Skua-osx-arm64.zip";
+pub(crate) const ASSET: &str = "Mira.Skua-osx-arm64.zip";
 const HOST: &str = "Mira.Skua";
 const RECORD: &str = ".mira-runner.json";
 const REQUIRED: [&str; 8] = [
@@ -113,6 +114,30 @@ impl Source {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture(resources: PathBuf, data: PathBuf) -> Self {
+        Self {
+            trash: super::store::tests::Bin::new(&data).1,
+            resources: Some(resources),
+            data,
+        }
+    }
+
+    pub(crate) fn installed(&self) -> Result<Option<Runner>> {
+        let Some(runner) = self.load()? else {
+            return Ok(None);
+        };
+        runner.check_root()?;
+        let dir = runner.directory();
+        if open_runner(&dir)?.is_none() {
+            return Ok(None);
+        }
+        runner
+            .record(&dir)?
+            .context("Unrecognized C# support installation")?;
+        Ok(Some(runner))
+    }
+
     pub(crate) fn developer_dll(&self) -> Option<PathBuf> {
         Some(self.resources.as_ref()?.join("skua/Mira.Skua.dll"))
     }
@@ -121,6 +146,10 @@ impl Source {
         let Some(resources) = &self.resources else {
             return Ok(None);
         };
+        self.load_from(resources)
+    }
+
+    pub(crate) fn load_from(&self, resources: &Path) -> Result<Option<Runner>> {
         let path = resources.join("skua/manifest.json");
         let Some(metadata) = path.symlink_metadata().map(Some).or_else(missing)? else {
             return Ok(None);
@@ -269,6 +298,14 @@ impl Runner {
 
     pub(super) fn directory(&self) -> PathBuf {
         self.root.join(&self.manifest.sha256)
+    }
+
+    pub(crate) fn matches_asset(&self, sha256: &str, bytes: u64) -> bool {
+        self.manifest.sha256 == sha256 && self.manifest.bytes == bytes
+    }
+
+    pub(crate) fn has_record(&self, digest: &str) -> bool {
+        self.root.join(digest).join(RECORD).is_file()
     }
 
     pub(crate) fn managed(&self) -> Result<bool> {
@@ -468,6 +505,16 @@ impl Runner {
     }
 
     pub(crate) async fn ensure(&self, github: &GitHub) -> Result<bool> {
+        self.ensure_for(github, &crate::updates::CURRENT, |_| {})
+            .await
+    }
+
+    pub(crate) async fn ensure_for(
+        &self,
+        github: &GitHub,
+        version: &Version,
+        progress: impl FnMut(f32),
+    ) -> Result<bool> {
         self.check_root()?;
         fs::create_dir_all(&self.root)?;
         let root = Directory::open(&self.root)?;
@@ -511,10 +558,12 @@ impl Runner {
         tokio::task::yield_now().await;
         crate::updates::download_pinned(
             github,
+            version,
             ASSET,
             self.manifest.bytes,
             &self.manifest.sha256,
             &archive,
+            progress,
         )
         .await?;
         let dir = staged.unpacked();

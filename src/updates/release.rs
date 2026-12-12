@@ -6,7 +6,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{Channel, version_label};
-use crate::packages::github::{GitHub, GitHubError};
+use crate::packages::{
+    github::{GitHub, GitHubError},
+    runner,
+};
 
 pub(super) const ZIP: &str = "Mira.zip";
 static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
@@ -35,15 +38,26 @@ struct Asset {
     digest: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Update {
     pub(crate) version: Version,
     pub(crate) notes: Option<String>,
     pub(crate) page: String,
     download: Download,
+    runner: Option<Download>,
+    support: Support,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Support {
+    Absent,
+    Unreadable,
+    Cached,
+    Download,
+    Repair,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Download {
     id: u64,
     size: u64,
@@ -51,6 +65,45 @@ struct Download {
 }
 
 impl Update {
+    pub(super) fn refresh_support(&mut self, source: &runner::Source) -> bool {
+        let Some(asset) = &self.runner else {
+            return false;
+        };
+        let previous = self.support_size();
+        self.support = match source.installed() {
+            Ok(None) => Support::Absent,
+            Ok(Some(_)) if self.support == Support::Repair => Support::Repair,
+            Ok(Some(current)) if current.has_record(&asset.sha256) => Support::Cached,
+            Ok(Some(_)) => Support::Download,
+            Err(error) => {
+                if self.support != Support::Unreadable {
+                    tracing::warn!(error = %format!("{error:#}"), "skipping automatic C# support update");
+                }
+                Support::Unreadable
+            }
+        };
+        previous != self.support_size()
+    }
+
+    pub(super) fn support_size(&self) -> Option<u64> {
+        match self.support {
+            Support::Download | Support::Repair => Some(self.runner.as_ref()?.size),
+            _ => None,
+        }
+    }
+
+    pub(super) fn required_support(&self) -> Option<(&str, u64)> {
+        let asset = self.runner.as_ref()?;
+        match self.support {
+            Support::Absent | Support::Unreadable => None,
+            _ => Some((&asset.sha256, asset.size)),
+        }
+    }
+
+    pub(super) fn offer_repair(&mut self) {
+        self.support = Support::Repair;
+    }
+
     pub(crate) fn size(&self) -> u64 {
         self.download.size
     }
@@ -67,6 +120,12 @@ impl Update {
                 env!("CARGO_PKG_REPOSITORY")
             ),
             version,
+            support: Support::Download,
+            runner: Some(Download {
+                id: 1,
+                size: 45_200_000,
+                sha256: String::new(),
+            }),
             download: Download {
                 id: 0,
                 size: 18_000_000,
@@ -112,16 +171,20 @@ impl Release {
         })
     }
 
-    fn update(self, version: Version) -> Result<Update> {
-        Ok(Update {
+    fn update(self, version: Version, source: &runner::Source) -> Result<Update> {
+        let mut update = Update {
             download: self.asset(ZIP, &version)?,
+            runner: self.asset(runner::ASSET, &version).ok(),
+            support: Support::Absent,
             version,
             notes: self
                 .body
                 .map(|b| b.trim().to_owned())
                 .filter(|b| !b.is_empty()),
             page: self.html_url,
-        })
+        };
+        update.refresh_support(source);
+        Ok(update)
     }
 }
 
@@ -129,6 +192,7 @@ pub(super) async fn latest(
     github: &GitHub,
     current: &Version,
     channel: Channel,
+    source: &runner::Source,
 ) -> Result<Option<Update>> {
     let newest = match channel {
         Channel::Stable => github
@@ -140,7 +204,7 @@ pub(super) async fn latest(
     .context("Couldn’t check GitHub for updates")?;
     newest
         .filter(|(v, _)| v > current)
-        .map(|(v, r)| r.update(v))
+        .map(|(v, r)| r.update(v, source))
         .transpose()
 }
 
@@ -175,26 +239,29 @@ pub(super) async fn download(
 
 pub(crate) async fn download_pinned(
     github: &GitHub,
+    version: &Version,
     name: &str,
     bytes: u64,
     sha256: &str,
     to: &Path,
+    progress: impl FnMut(f32),
 ) -> Result<()> {
-    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    let tag = format!("v{version}");
+    let channel = Channel::of(version).context("Unknown Mira release channel")?;
     let release: Release = github
-        .release_by_tag(REPOSITORY.0, REPOSITORY.1, tag)
+        .release_by_tag(REPOSITORY.0, REPOSITORY.1, &tag)
         .await
         .with_context(|| format!("Couldn’t find Mira {tag} on GitHub"))?;
     ensure!(
-        release.tag_name == tag && release.version(Channel::running()).is_some(),
+        release.tag_name == tag && release.version(channel).is_some(),
         "GitHub didn’t return the published Mira {tag} release"
     );
-    let download = release.asset(name, &super::CURRENT)?;
+    let download = release.asset(name, version)?;
     ensure!(
         download.size == bytes && download.sha256 == sha256,
         "{name} doesn’t match this copy of Mira"
     );
-    download.save(github, to, |_| {}).await
+    download.save(github, to, progress).await
 }
 
 impl Download {
@@ -225,6 +292,10 @@ impl Download {
 mod tests {
     use super::*;
 
+    fn plain() -> runner::Source {
+        runner::Source::new(None, Default::default())
+    }
+
     fn release(tag: &str) -> Release {
         Release {
             draft: false,
@@ -245,7 +316,7 @@ mod tests {
     fn offers_only_a_newer_stable_zip_with_a_github_checksum() {
         let current = Version::new(0, 1, 1);
         let version = release("v0.1.2").version(Channel::Stable).unwrap();
-        let update = release("v0.1.2").update(version.clone()).unwrap();
+        let update = release("v0.1.2").update(version.clone(), &plain()).unwrap();
         assert_eq!(update.version, Version::new(0, 1, 2));
         assert_eq!(update.download.sha256, "ab".repeat(32));
         for tag in ["v0.1.0", "v0.1.1", "v0.1.2-beta.1", "0.1.2", "unversioned"] {
@@ -258,10 +329,10 @@ mod tests {
         }
         let mut unverified = release("v0.1.2");
         unverified.assets[0].digest = None;
-        assert!(unverified.update(version.clone()).is_err());
+        assert!(unverified.update(version.clone(), &plain()).is_err());
         let mut missing = release("v0.1.2");
         missing.assets[0].name = "Mira-osx-arm64-Portable.zip".into();
-        assert!(missing.update(version.clone()).is_err());
+        assert!(missing.update(version.clone(), &plain()).is_err());
     }
 
     #[tokio::test]
@@ -279,7 +350,7 @@ mod tests {
         };
         let version = |text: &str| Version::parse(text).unwrap();
         let offered = async |current: &str, channel: Channel| {
-            latest(&github, &version(current), channel)
+            latest(&github, &version(current), channel, &plain())
                 .await
                 .unwrap()
                 .map(|update| update.version.to_string())
@@ -339,6 +410,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_assets_require_the_exact_published_tag_and_channel() {
+        use crate::packages::fake::{Fake, Reply};
+        use serde_json::json;
+        let api = Fake::start();
+        let github = GitHub::at(&api.url(), None).unwrap();
+        let version = Version::parse("0.6.0-nightly.20261210.92").unwrap();
+        let tag = format!("v{version}");
+        let path = format!("/repos/{}/{}/releases", REPOSITORY.0, REPOSITORY.1);
+        let to = crate::storyboard::scratch("pinned-asset").join("asset.zip");
+        let digest = hex::encode(Sha256::digest(b"zip"));
+        api.route(&format!("{path}/assets/17"), Reply::bytes(b"zip".to_vec()));
+        for (returned, nightly, draft) in [
+            ("v0.6.0-nightly.20261210.93", true, false),
+            (&tag, false, false),
+            (&tag, true, true),
+        ] {
+            api.route(&format!("{path}/tags/{tag}"), Reply::json(json!({
+                "tag_name": returned, "prerelease": nightly, "draft": draft, "html_url": "",
+                "assets": [{"id": 17, "name": "asset.zip", "size": 3, "digest": format!("sha256:{digest}")}]
+            }).to_string()));
+            assert!(
+                download_pinned(&github, &version, "asset.zip", 3, &digest, &to, |_| {})
+                    .await
+                    .is_err()
+            );
+            assert!(!to.exists());
+        }
+        assert_eq!(api.requests().len(), 3);
+    }
+
+    #[tokio::test]
     async fn a_revoked_token_still_finds_updates() {
         use crate::packages::fake::{Fake, Reply};
         let api = Fake::start();
@@ -354,7 +456,7 @@ mod tests {
             ),
         );
         let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
-        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable)
+        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable, &plain())
             .await
             .unwrap();
         assert_eq!(update.map(|u| u.version), Some(Version::new(0, 2, 1)));

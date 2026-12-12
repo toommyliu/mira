@@ -5,17 +5,18 @@ mod view;
 
 use std::{
     fmt,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task, actions};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSView};
 use objc2_foundation::{NSString, ns_string};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 use bundle::Staged;
 use release::Update;
@@ -23,14 +24,18 @@ pub(crate) use release::download_pinned;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::packages::github::{API, GitHub};
+use crate::packages::{
+    github::{API, GitHub},
+    packages,
+    runner::Source,
+};
 
 actions!(mira, [CheckForUpdates]);
 
 pub(crate) const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 const SPIN: Duration = Duration::from_secs(1);
 const COOLDOWN: Duration = Duration::from_secs(30);
-static CURRENT: LazyLock<Version> =
+pub(crate) static CURRENT: LazyLock<Version> =
     LazyLock::new(|| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"));
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +110,29 @@ fn dated_label(version: &Version) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Progress {
+    App(f32),
+    Support(f32),
+}
+
+impl Progress {
+    fn fraction(self) -> f32 {
+        match self {
+            Self::App(fraction) | Self::Support(fraction) => fraction,
+        }
+    }
+}
+
+impl fmt::Display for Progress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(fraction) => write!(f, "Downloading… {:.0}%", fraction * 100.0),
+            Self::Support(fraction) => write!(f, "C# support… {:.0}%", fraction * 100.0),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Updates {
     Unavailable(Option<SharedString>),
@@ -118,11 +146,11 @@ pub(crate) enum Updates {
     },
     Downloading {
         update: Update,
-        progress: f32,
+        progress: Progress,
     },
     Ready {
         update: Update,
-        staged: Staged,
+        staged: Arc<Staged>,
         error: Option<SharedString>,
     },
     Restarting(Version),
@@ -131,9 +159,36 @@ pub(crate) enum Updates {
 impl Global for Updates {}
 
 #[derive(Default)]
-struct ChannelGeneration(u64);
+struct UpdateChannel {
+    generation: u64,
+    cancel: Option<oneshot::Sender<()>>,
+}
 
-impl Global for ChannelGeneration {}
+impl Global for UpdateChannel {}
+
+impl UpdateChannel {
+    fn begin_download(&mut self) -> oneshot::Receiver<()> {
+        let (cancel, cancelled) = oneshot::channel();
+        self.cancel = Some(cancel);
+        cancelled
+    }
+
+    fn reset(&mut self) {
+        self.generation += 1;
+        self.cancel = None;
+    }
+}
+
+async fn until_cancelled<T>(
+    cancelled: oneshot::Receiver<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = cancelled => None,
+        result = work => Some(result),
+    }
+}
 
 struct Offered(Option<Instant>);
 
@@ -171,11 +226,11 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &CheckForUpdates, cx| {
         crate::packages::packages(cx)
             .update(cx, |packages, cx| packages.check_when_idle(false, cx));
-        let generation = cx.default_global::<ChannelGeneration>().0;
+        let generation = cx.default_global::<UpdateChannel>().generation;
         let checking = Updates::check(true, cx);
         cx.spawn(async move |cx| {
             checking.await;
-            if cx.update(|cx| cx.global::<ChannelGeneration>().0 == generation) {
+            if cx.update(|cx| cx.global::<UpdateChannel>().generation == generation) {
                 announce(cx);
             }
         })
@@ -198,15 +253,21 @@ pub(crate) fn init(cx: &mut App) {
         Err(reason) => Updates::Unavailable(reason.map(Into::into)),
     });
     cx.on_app_quit(|cx| {
-        if let Some(Updates::Ready { staged, .. }) = cx.try_global::<Updates>() {
-            staged.discard();
-        }
+        cx.default_global::<UpdateChannel>().reset();
+        cx.set_global(Updates::Idle);
         async {}
     })
     .detach();
 }
 
 pub(crate) fn start(cx: &mut App) {
+    cx.subscribe(
+        &packages(cx),
+        |packages, _: &crate::packages::SkuaChanged, cx| {
+            Updates::support_changed(packages.read(cx).runner(), cx);
+        },
+    )
+    .detach();
     cx.spawn(async move |cx| {
         loop {
             cx.update(|cx| {
@@ -240,16 +301,22 @@ fn announce(cx: &AsyncApp) {
         Updates::Available { update, .. } => (
             NSAlertStyle::Informational,
             format!("Mira {} is available.", version_label(&update.version)),
-            Some(format!("You’re running Mira {installed}.")),
+            Some(match update.support_size() {
+                Some(bytes) => format!(
+                    "You’re running Mira {installed}. Updating C# support adds {:.1} MB to the download.",
+                    bytes as f64 / 1e6
+                ),
+                None => format!("You’re running Mira {installed}."),
+            }),
             &["Download", "Later"],
         ),
-        Updates::Downloading { update, .. } => (
+        Updates::Downloading { update, progress } => (
             NSAlertStyle::Informational,
             format!(
                 "Mira {} is already downloading.",
                 version_label(&update.version)
             ),
-            None,
+            Some(progress.to_string()),
             &["OK"],
         ),
         Updates::Ready { update, .. } => (
@@ -291,7 +358,7 @@ fn announce(cx: &AsyncApp) {
         return;
     }
     cx.update(|cx| match state {
-        Updates::Available { .. } => Updates::download(cx),
+        Updates::Available { update, .. } => Updates::download(update.support_size(), cx),
         Updates::Ready { .. } => Updates::restart(cx),
         _ => {}
     });
@@ -322,10 +389,7 @@ fn alert(
 }
 
 fn github(cx: &App) -> Result<GitHub> {
-    let token = crate::packages::packages(cx)
-        .read(cx)
-        .token()
-        .map(str::to_owned);
+    let token = packages(cx).read(cx).token().map(str::to_owned);
     Ok(GitHub::at(API, token)?)
 }
 
@@ -355,7 +419,7 @@ impl Updates {
     pub(crate) fn ready_preview(version: Version) -> Self {
         Self::Ready {
             update: Update::preview(version.clone()),
-            staged: Staged::preview(version),
+            staged: Arc::new(Staged::preview(version)),
             error: None,
         }
     }
@@ -364,7 +428,7 @@ impl Updates {
     pub(crate) fn downloading_preview(version: Version, progress: f32) -> Self {
         Self::Downloading {
             update: Update::preview(version),
-            progress,
+            progress: Progress::Support(progress),
         }
     }
 
@@ -388,14 +452,17 @@ impl Updates {
     }
 
     pub(crate) fn channel_changed(cx: &mut App) {
-        match cx.try_global::<Self>() {
-            Some(Self::Unavailable(_) | Self::Restarting(_)) | None => return,
-            Some(Self::Ready { staged, .. }) => staged.discard(),
-            _ => {}
+        if matches!(
+            cx.try_global::<Self>(),
+            Some(Self::Unavailable(_) | Self::Restarting(_)) | None
+        ) {
+            return;
         }
-        cx.default_global::<ChannelGeneration>().0 += 1;
+        cx.default_global::<UpdateChannel>().reset();
+        if let Self::Ready { staged, .. } = std::mem::replace(cx.global_mut::<Self>(), Self::Idle) {
+            cx.background_spawn(async move { drop(staged) }).detach();
+        }
         InFlight::finish(cx);
-        cx.set_global(Self::Idle);
         Self::check(false, cx).detach();
     }
 
@@ -404,7 +471,7 @@ impl Updates {
             return running;
         }
         let started = cx.background_executor().now();
-        let generation = cx.default_global::<ChannelGeneration>().0;
+        let generation = cx.default_global::<UpdateChannel>().generation;
         let offered = match cx.try_global::<Self>() {
             Some(&Self::Current(at)) if started.duration_since(at) < COOLDOWN => {
                 cx.set_global(Self::Checking);
@@ -412,7 +479,7 @@ impl Updates {
                 return cx.spawn(async move |cx| {
                     cx.background_executor().timer(SPIN).await;
                     cx.update(|cx| {
-                        if cx.global::<ChannelGeneration>().0 != generation {
+                        if cx.global::<UpdateChannel>().generation != generation {
                             return;
                         }
                         InFlight::finish(cx);
@@ -439,8 +506,10 @@ impl Updates {
         }
         InFlight::begin(manual, cx);
         let channel = crate::settings::update_channel(cx);
-        let task = cx
-            .background_spawn(async move { block_on(release::latest(&github, &CURRENT, channel)) });
+        let source = packages(cx).read(cx).runner();
+        let task = cx.background_spawn(async move {
+            block_on(release::latest(&github, &CURRENT, channel, &source))
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             let executor = cx.background_executor().clone();
@@ -448,7 +517,7 @@ impl Updates {
                 executor.timer(left).await;
             }
             cx.update(|cx| {
-                if cx.global::<ChannelGeneration>().0 != generation {
+                if cx.global::<UpdateChannel>().generation != generation {
                     return;
                 }
                 let manual = InFlight::finish(cx);
@@ -480,60 +549,121 @@ impl Updates {
         })
     }
 
-    pub(crate) fn download(cx: &mut App) {
+    fn support_changed(source: Source, cx: &mut App) {
+        let Self::Available { update, .. } = cx.global::<Self>() else {
+            return;
+        };
+        let offered = update.clone();
+        let mut revised = offered.clone();
+        let task = cx.background_spawn(async move {
+            revised.refresh_support(&source);
+            revised
+        });
+        cx.spawn(async move |cx| {
+            let revised = task.await;
+            if revised == offered {
+                return;
+            }
+            cx.update(|cx| {
+                if let Self::Available { update, error } = cx.global_mut::<Self>()
+                    && *update == offered
+                {
+                    *update = revised;
+                    *error = None;
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn download(accepted_support: Option<u64>, cx: &mut App) {
         let Some(Self::Available { update, .. }) = cx.try_global::<Self>() else {
             return;
         };
+        if update.support_size() != accepted_support {
+            cx.spawn(async move |cx| announce(cx)).detach();
+            return;
+        }
         let update = update.clone();
-        let generation = cx.default_global::<ChannelGeneration>().0;
+        let channel = cx.default_global::<UpdateChannel>();
+        let generation = channel.generation;
+        let cancelled = channel.begin_download();
         let github = github(cx);
         cx.set_global(Self::Downloading {
             update: update.clone(),
-            progress: 0.0,
+            progress: Progress::App(0.0),
         });
         let (report, progress) = async_channel::unbounded();
-        let fetching = update.clone();
+        let mut fetching = update;
+        let source = packages(cx).read(cx).runner();
         let task = cx.background_spawn(async move {
-            let mut shown = 0.0;
-            block_on(fetch(github?, fetching, move |fraction| {
-                if fraction - shown >= 0.01 || fraction >= 1.0 {
-                    shown = fraction;
-                    let _ = report.try_send(fraction);
+            let mut shown = Progress::App(0.0);
+            let report_progress = move |progress| {
+                let changed = match (shown, progress) {
+                    (Progress::App(last), Progress::App(now))
+                    | (Progress::Support(last), Progress::Support(now)) => {
+                        now - last >= 0.01 || now >= 1.0
+                    }
+                    _ => true,
+                };
+                if changed {
+                    shown = progress;
+                    let _ = report.try_send(progress);
                 }
-            }))
+            };
+            let result = block_on(async {
+                let target = bundle::locate().map_err(|reason| {
+                    anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
+                })?;
+                let staged = Staged::new(target, fetching.version.clone())?;
+                until_cancelled(
+                    cancelled,
+                    fetch(&github?, &mut fetching, staged, &source, report_progress),
+                )
+                .await
+                .unwrap_or(Ok(None))
+            });
+            match result {
+                Ok(Some(staged)) => Self::Ready {
+                    update: fetching,
+                    staged: Arc::new(staged),
+                    error: None,
+                },
+                result => Self::Available {
+                    update: fetching,
+                    error: result.err().as_ref().map(message),
+                },
+            }
         });
         cx.spawn(async move |cx| {
             while let Ok(progress) = progress.recv().await {
                 cx.update(|cx| {
-                    if cx.global::<ChannelGeneration>().0 != generation {
+                    if cx.global::<UpdateChannel>().generation != generation {
                         return;
                     }
-                    cx.set_global(Self::Downloading {
-                        update: update.clone(),
-                        progress,
-                    })
+                    if let Self::Downloading {
+                        progress: shown, ..
+                    } = cx.global_mut::<Self>()
+                    {
+                        *shown = progress;
+                    }
                 });
             }
             let result = task.await;
-            cx.update(|cx| {
-                if cx.global::<ChannelGeneration>().0 != generation {
-                    if let Ok(staged) = result {
-                        staged.discard();
-                    }
-                    return;
+            let revised = cx.update(|cx| {
+                let channel = cx.global_mut::<UpdateChannel>();
+                if channel.generation != generation {
+                    cx.background_spawn(async move { drop(result) }).detach();
+                    return false;
                 }
-                cx.set_global(match result {
-                    Ok(staged) => Self::Ready {
-                        update,
-                        staged,
-                        error: None,
-                    },
-                    Err(error) => Self::Available {
-                        update,
-                        error: Some(message(&error)),
-                    },
-                })
+                channel.cancel = None;
+                let revised = matches!(result, Self::Available { error: None, .. });
+                cx.set_global(result);
+                revised
             });
+            if revised {
+                announce(cx);
+            }
         })
         .detach();
     }
@@ -542,46 +672,81 @@ impl Updates {
         let Some(Self::Ready { update, staged, .. }) = cx.try_global::<Self>() else {
             return;
         };
-        let (update, staged) = (update.clone(), staged.clone());
+        let (mut update, staged) = (update.clone(), staged.clone());
         cx.set_global(Self::Restarting(staged.version.clone()));
-        let installing = staged.clone();
+        let source = packages(cx).read(cx).runner();
         let task = cx.background_spawn(async move {
-            installing.install()?;
-            if let Err(error) = bundle::reopen(&installing.target) {
+            if let Err(error) = staged.check_support(&source, &mut update) {
+                return Some(Self::Available {
+                    update,
+                    error: Some(message(&error)),
+                });
+            }
+            if let Err(error) = staged.install() {
+                return Some(Self::Ready {
+                    update,
+                    staged,
+                    error: Some(message(&error)),
+                });
+            }
+            if let Err(error) = bundle::reopen(&staged.target) {
                 tracing::warn!(%error, "couldn't reopen Mira after installing the update");
             }
-            anyhow::Ok(())
+            None
         });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| match result {
-                Ok(()) => cx.quit(),
-                Err(error) => cx.set_global(Self::Ready {
-                    update,
-                    staged,
-                    error: Some(message(&error)),
-                }),
+                Some(retry) => cx.set_global(retry),
+                None => cx.quit(),
             });
         })
         .detach();
     }
 }
 
-async fn fetch(github: GitHub, update: Update, progress: impl FnMut(f32)) -> Result<Staged> {
-    let target = bundle::locate().map_err(|reason| {
-        anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
-    })?;
-    let dir = Staged::workspace(&target)?;
-    let zip = dir.join(release::ZIP);
-    let staged = async {
-        release::download(&github, &update, &zip, progress).await?;
-        Staged::unpack(target, dir.clone(), &zip, update.version)
+async fn fetch(
+    github: &GitHub,
+    update: &mut Update,
+    staged: Staged,
+    source: &Source,
+    mut progress: impl FnMut(Progress),
+) -> Result<Option<Staged>> {
+    if update.refresh_support(source) {
+        return Ok(None);
     }
-    .await;
-    if staged.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
+    let zip = staged.dir.join(release::ZIP);
+    let app = update.size() as f32;
+    let share = app / (app + update.support_size().unwrap_or_default() as f32);
+    release::download(github, update, &zip, |fraction| {
+        progress(Progress::App(share * fraction))
+    })
+    .await?;
+    staged.unpack(&zip)?;
+    if update.refresh_support(source) {
+        return Ok(None);
     }
-    staged
+    let Some(runner) = staged.support(source, update)? else {
+        return Ok(Some(staged));
+    };
+    if update.support_size().is_none() {
+        if runner.verified()?.is_none() {
+            update.offer_repair();
+            return Ok(None);
+        }
+    } else {
+        progress(Progress::Support(share));
+        let downloaded = runner
+            .ensure_for(github, &staged.version, |fraction| {
+                progress(Progress::Support(share + (1.0 - share) * fraction));
+            })
+            .await
+            .context("Couldn’t update C# support")?;
+        if !downloaded {
+            progress(Progress::Support(1.0));
+        }
+    }
+    Ok(Some(staged))
 }
 
 #[cfg(test)]

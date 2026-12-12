@@ -46,7 +46,7 @@ pub(crate) fn footer(cx: &App) -> impl IntoElement {
         Updates::Failed(_) => "Couldn’t check".to_owned(),
         Updates::Available { error: Some(_), .. } => "Download failed".to_owned(),
         Updates::Available { .. } => "Update available".to_owned(),
-        Updates::Downloading { progress, .. } => format!("Downloading… {:.0}%", progress * 100.0),
+        Updates::Downloading { progress, .. } => progress.to_string(),
         Updates::Ready { error: Some(_), .. } => "Install failed".to_owned(),
         Updates::Ready { .. } => "Ready to restart".to_owned(),
         Updates::Restarting(_) => "Restarting…".to_owned(),
@@ -243,8 +243,10 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
     };
     let (button, card) = match state {
         Updates::Available { update, error } => (
-            Button::icon("bar-update", Icon::Download, "Download update")
-                .on_click(|_, _, cx| Updates::download(cx)),
+            Button::icon("bar-update", Icon::Download, "Download update").on_click({
+                let support = update.support_size();
+                move |_, _, cx| Updates::download(support, cx)
+            }),
             with_error(
                 card(if error.is_some() {
                     "Download failed. Click to try again.".into()
@@ -255,16 +257,26 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
             )
             .row(
                 "Size",
-                format!("{:.1} MB", update.size() as f64 / 1e6),
+                match update.support_size() {
+                    Some(bytes) => format!(
+                        "{:.1} MB + {:.1} MB for C#",
+                        update.size() as f64 / 1e6,
+                        bytes as f64 / 1e6
+                    ),
+                    None => format!("{:.1} MB", update.size() as f64 / 1e6),
+                },
                 Tone::Neutral,
             ),
         ),
-        Updates::Downloading { progress, .. } => (
-            Button::icon("bar-update", Icon::Download, "Downloading update")
-                .progress(*progress)
-                .cursor_not_allowed(),
-            card(format!("Downloading… {:.0}%", progress * 100.0)),
-        ),
+        Updates::Downloading { progress, .. } => {
+            let status = progress.to_string();
+            (
+                Button::icon("bar-update", Icon::Download, status.clone())
+                    .progress(progress.fraction())
+                    .cursor_not_allowed(),
+                card(status),
+            )
+        }
         Updates::Ready { error, .. } => (
             Button::icon("bar-update", Icon::RotateCw, "Restart to update"),
             with_error(
