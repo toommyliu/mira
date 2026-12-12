@@ -70,7 +70,7 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
         let reserve = if directory {
             fs::create_dir(&backup).and_then(|_| fs::File::open(&backup))
         } else {
-            OpenOptions::new()
+            fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .mode(0o600)
