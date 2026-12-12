@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,9 +10,14 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
 
-static class Compiler
+sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
 {
-    private const string Version = "mira-skua-compile-4";
+    private readonly JsonObject? outputs = snapshot is null ? new() : null;
+    private readonly Files files = new(scripts, snapshot);
+    private readonly Lazy<List<MetadataReference>> references = new(References);
+    private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
+
+    private const string Version = "mira-skua-compile-6";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);
@@ -49,43 +55,104 @@ static class Compiler
 
     internal static JsonObject Compile(string scripts, string cache, string entry)
     {
-        var files = new Files(scripts);
-        var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
-        var references = new Lazy<List<MetadataReference>>(References);
-        Built? core = null;
-        if (closure.Any(file => CoreFiles.Contains(file.Path)))
-        {
-            var coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
-            core = Build(cache, RunContext.Core, coreSources, references, "the Skua core scripts");
-            closure = closure.Where(file => !coreSources.Any(shared => shared.Path == file.Path)).ToList();
-        }
-        var entryReferences = core is null
-            ? references
-            : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
-        var built = Build(cache, "Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
+        var compiler = new Compiler(scripts, cache);
+        var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
         {
             ["assembly"] = built.Assembly,
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
-            ["options"] = Describe(built, core),
+            ["sources"] = compiler.files.Sources,
+            ["sourceHashes"] = compiler.files.SourceHashes,
+            ["options"] = compiler.Describe(built, core),
+            ["outputs"] = compiler.outputs,
         };
     }
 
-    private static Built Build(
-        string cache, string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
+    internal (Built Entry, Built? Core, string[] Sources) CompileOnly(string entry)
+    {
+        var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
+        Built? core = null;
+        IEnumerable<string> corePaths = [];
+        if (closure.Any(file => CoreFiles.Contains(file.Path)))
+        {
+            (core, corePaths) = snapshot is null ? BuildCore() : (snapshotCore ??= new(BuildCore)).Value;
+            closure.RemoveAll(file => corePaths.Contains(file.Path));
+            if (closure.Count == 0)
+                throw new Failure($"{entry} is a shared helper.");
+        }
+        var entryReferences = core is null
+            ? references
+            : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
+        var built = Build("Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
+        return (built, core, [.. closure.Select(file => file.Path), .. corePaths]);
+    }
+
+    private (Built Build, HashSet<string> Paths) BuildCore()
+    {
+        var sources = files.Closure(CoreFiles.Select(files.Find).OfType<Source>());
+        var build = Build(RunContext.Core, sources, references, "the Skua core scripts");
+        return (build, sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal));
+    }
+
+    private byte[] Output(string path, byte[] digest)
+    {
+        if (outputs is not null)
+            outputs[path] = Convert.ToHexStringLower(digest);
+        return digest;
+    }
+
+    private Built Build(
+        string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
         string? depends = null, Source? entry = null)
     {
-        var key = Key(sources, depends);
+        var key = Key(sources, depends, entry);
         var folder = Path.Combine(cache, key);
         var assembly = Path.Combine(folder, name + ".dll");
-        var className = Path.Combine(folder, "class.txt");
-        if (File.Exists(assembly) && (entry is null || File.Exists(className)))
+        string? found = null;
+        string Checksum(string directory)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(Encoding.UTF8.GetBytes(key));
+            void Add(string file)
+            {
+                using var stream = File.OpenRead(Path.Combine(directory, file));
+                hash.AppendData(Output(Path.Combine(folder, file), SHA256.HashData(stream)));
+            }
+            Add(name + ".dll");
+            Add(name + ".pdb");
+            if (entry is not null)
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(directory, "class.txt"));
+                found = Encoding.UTF8.GetString(bytes);
+                hash.AppendData(Output(Path.Combine(folder, "class.txt"), SHA256.HashData(bytes)));
+            }
+            var checksum = Convert.ToHexString(hash.GetHashAndReset());
+            Output(Path.Combine(folder, "build.sha256"), SHA256.HashData(Encoding.UTF8.GetBytes(checksum)));
+            return checksum;
+        }
+
+        bool Intact()
+        {
+            try
+            {
+                return File.ReadAllText(Path.Combine(folder, "build.sha256")) == Checksum(folder);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        if (Directory.Exists(folder) && Intact())
         {
             Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow);
-            return new Built(key, assembly, entry is null ? null : File.ReadAllText(className), folder);
+            return new Built(key, assembly, found, folder);
         }
+
+        if (Directory.Exists(folder))
+            Directory.Move(folder, $"{folder}{Pruned}{Guid.NewGuid():N}");
 
         var trees = sources.Select(source => CSharpSyntaxTree.ParseText(source.Text, Parsing, source.Path, Encoding.UTF8)).ToList();
         trees = Rewrite.Stubs(trees);
@@ -97,7 +164,7 @@ static class Compiler
             concurrentBuild: true,
             nullableContextOptions: NullableContextOptions.Disable));
         compilation = Rewrite.Semantic(compilation);
-        string? found = null;
+        inspect?.Invoke(compilation);
         if (entry is not null)
             found = EntryClass(compilation, compilation.SyntaxTrees.First(tree => tree.FilePath == entry.Path))
                 ?? throw new Failure($"{entry.Path} has no class with ScriptMain(IScriptInterface).");
@@ -115,11 +182,12 @@ static class Compiler
             }
             if (found is not null)
                 File.WriteAllText(Path.Combine(staging, "class.txt"), found);
+            File.WriteAllText(Path.Combine(staging, "build.sha256"), Checksum(staging));
             try
             {
                 Directory.Move(staging, folder);
             }
-            catch (IOException) when (Directory.Exists(folder))
+            catch (IOException) when (Intact())
             {
             }
         }
@@ -176,15 +244,34 @@ static class Compiler
         return type.ContainingNamespace is { IsGlobalNamespace: false } space ? space.ToDisplayString() + "." + name : name;
     }
 
-    private static JsonNode Describe(Built entry, Built? core)
+    private JsonNode Describe(Built entry, Built? core)
     {
         var described = Path.Combine(entry.Folder, "options.json");
+        string Checksum(byte[] digest) =>
+            Convert.ToHexString(SHA256.HashData([.. Encoding.UTF8.GetBytes(entry.Key), .. digest]));
+
+        void Record(byte[] digest, string checksum)
+        {
+            Output(described, digest);
+            Output(described + ".sha256", SHA256.HashData(Encoding.UTF8.GetBytes(checksum)));
+        }
+
         try
         {
-            if (File.Exists(described) && JsonNode.Parse(File.ReadAllText(described)) is JsonObject cached)
-                return cached;
+            if (File.Exists(described))
+            {
+                var bytes = File.ReadAllBytes(described);
+                var digest = SHA256.HashData(bytes);
+                var checksum = Checksum(digest);
+                if (File.ReadAllText(described + ".sha256") == checksum
+                    && JsonNode.Parse(bytes) is JsonObject cached && cached["unread"] is null)
+                {
+                    Record(digest, checksum);
+                    return cached;
+                }
+            }
         }
-        catch (System.Text.Json.JsonException)
+        catch (Exception error) when (error is IOException or JsonException)
         {
         }
         byte[] options;
@@ -208,66 +295,113 @@ static class Compiler
         {
             context.Unload();
         }
-        var staging = described + ".tmp-" + Environment.ProcessId;
-        File.WriteAllBytes(staging, options);
-        File.Move(staging, described, overwrite: true);
-        return JsonNode.Parse(options)!;
+        var result = JsonNode.Parse(options)!;
+        if (result["unread"] is null)
+        {
+            var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllBytes(staging, options);
+            File.Move(staging, described, overwrite: true);
+            var digest = SHA256.HashData(options);
+            var checksum = Checksum(digest);
+            File.WriteAllText(staging, checksum);
+            File.Move(staging, described + ".sha256", overwrite: true);
+            Record(digest, checksum);
+        }
+        return result;
     }
 
     private static List<MetadataReference> References()
     {
         var framework = RuntimeEnvironment.GetRuntimeDirectory();
-        var shared = Directory.EnumerateFiles(framework, "*.dll").Where(IsManaged);
-        var ours = RunContext.Private.Select(name => Path.Combine(AppContext.BaseDirectory, name + ".dll"));
-        return shared.Concat(ours).Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
+        var standalone = framework == AppContext.BaseDirectory;
+        var manifest = standalone ? "Mira.Skua.deps.json" : "Microsoft.NETCore.App.deps.json";
+        var package = standalone ? "runtimepack.Microsoft.NETCore.App.Runtime." : "Microsoft.NETCore.App.Runtime.";
+        using var deps = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(framework, manifest)));
+        var root = deps.RootElement;
+        var target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
+        var runtime = root.GetProperty("targets").GetProperty(target).EnumerateObject()
+            .Single(library => library.Name.StartsWith(package, StringComparison.Ordinal))
+            .Value.GetProperty("runtime").EnumerateObject()
+            .Select(file => Path.Combine(framework, file.Name));
+        var api = RunContext.Private.Select(name => Path.Combine(AppContext.BaseDirectory, name + ".dll"));
+        return runtime.Concat(api).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
     }
 
-    private static bool IsManaged(string path)
-    {
-        try
-        {
-            System.Reflection.AssemblyName.GetAssemblyName(path);
-            return true;
-        }
-        catch (BadImageFormatException)
-        {
-            return false;
-        }
-    }
-
-    private static string Key(List<Source> sources, string? depends)
+    private string Key(List<Source> sources, string? depends, Source? entry)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
         Add(Version);
+        Add(typeof(Compiler).Module.ModuleVersionId.ToString());
+        Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());
+        Add(Environment.GetEnvironmentVariable("MIRA_SKUA_COMPILER_ID") ?? string.Empty);
+        Add(scripts);
         Add(RuntimeInformation.FrameworkDescription);
         Add(depends ?? string.Empty);
+        if (entry is not null)
+            Add(entry.Path);
         foreach (var path in RunContext.Private)
             Add(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, path + ".dll")))));
         foreach (var source in sources.OrderBy(source => source.Path, StringComparer.Ordinal))
         {
             Add(source.Path);
             Add(source.Text);
+            if (source.Target is { } target)
+                Add(target);
         }
         return Convert.ToHexString(hash.GetHashAndReset())[..32].ToLowerInvariant();
     }
 
-    private sealed record Built(string Key, string Assembly, string? Class, string Folder);
+    internal sealed record Built(string Key, string Assembly, string? Class, string Folder);
 
-    public sealed record Source(string Path, string Text);
+    [LibraryImport("libc", EntryPoint = "realpath", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial string? RealPath(string path, nint buffer);
+
+    private sealed record Source(string Path, string Text, string? Target = null);
 
     private sealed class Files
     {
         private readonly string root;
+        private readonly IReadOnlyDictionary<string, string>? snapshot;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
 
-        public Files(string root)
+        private readonly HashSet<string> indexed = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Source> read = new();
+        public JsonObject Sources { get; } = new();
+        public JsonObject SourceHashes { get; } = new();
+
+        public Files(string root, IReadOnlyDictionary<string, string>? snapshot)
         {
             this.root = root;
-            if (!Directory.Exists(root))
-                return;
-            foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-                paths.TryAdd(Path.GetRelativePath(root, file).Replace('\\', '/'), Path.GetRelativePath(root, file).Replace('\\', '/'));
+            this.snapshot = snapshot;
+            if (snapshot is not null)
+                foreach (var path in snapshot.Keys)
+                    paths.TryAdd(path, path);
+        }
+
+        private string? Resolve(string relative)
+        {
+            if (snapshot is not null)
+                return paths.GetValueOrDefault(relative);
+            var directory = string.Empty;
+            foreach (var part in relative.Split('/'))
+            {
+                var parent = Path.Combine(root, directory);
+                if (indexed.Add(directory) && Directory.Exists(parent))
+                {
+                    foreach (var child in Directory.EnumerateFileSystemEntries(parent))
+                    {
+                        var path = Path.Combine(directory, Path.GetFileName(child));
+                        paths.TryAdd(path, path);
+                    }
+                }
+                if (!paths.TryGetValue(Path.Combine(directory, part), out var actual))
+                    return null;
+                directory = actual;
+            }
+            return directory.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(Path.Combine(root, directory)) ? directory : null;
         }
 
         public Source? Find(string relative)
@@ -275,17 +409,38 @@ static class Compiler
             var normalized = relative.Trim().Replace('\\', '/');
             if (normalized.StartsWith("Scripts/", StringComparison.OrdinalIgnoreCase))
                 normalized = normalized["Scripts/".Length..];
-            if (paths.TryGetValue(normalized, out var actual))
-                return new Source(actual, File.ReadAllText(Path.Combine(root, actual)));
+            if (!Path.IsPathRooted(normalized) && Resolve(normalized) is { } actual)
+                return Read(actual);
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))
+            {
+                if (snapshot is null)
+                    Sources[Path.Combine(root, normalized)] = null;
                 return null;
-            if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
-                return new Source(inside, File.ReadAllText(Path.Combine(root, inside)));
-            return File.Exists(outside) ? new Source(outside, File.ReadAllText(outside)) : null;
+            }
+            if (Resolve(Path.GetRelativePath(root, outside).Replace('\\', '/')) is { } inside)
+                return Read(inside);
+            if (snapshot is not null)
+                throw new Failure($"The compatibility check doesn't support absolute includes outside the snapshot ({outside}).");
+            return File.Exists(outside) ? Read(outside) : null;
         }
 
-        public List<Source> Closure(IEnumerable<Source> starts)
+        private Source Read(string name)
+        {
+            if (snapshot is not null)
+                return new Source(name, snapshot[name]);
+            if (read.TryGetValue(name, out var source))
+                return source;
+            var path = Path.Combine(root, name);
+            var target = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
+            var bytes = File.ReadAllBytes(target);
+            Sources[path] = target;
+            SourceHashes[path] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            using var reader = new StreamReader(new MemoryStream(bytes));
+            return read[name] = new Source(name, reader.ReadToEnd(), target);
+        }
+
+        public List<Source> Closure(IEnumerable<Source> starts, bool stopAtCore = false)
         {
             var seen = new Dictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
             var order = new List<Source>();
@@ -293,6 +448,11 @@ static class Compiler
             {
                 if (!seen.TryAdd(source.Path, source))
                     return;
+                if (stopAtCore && CoreFiles.Contains(source.Path))
+                {
+                    order.Add(source);
+                    return;
+                }
                 foreach (var line in source.Text.Split('\n'))
                 {
                     var trimmed = line.Trim();
@@ -308,15 +468,17 @@ static class Compiler
             return order;
         }
 
-        public List<Source> Closure(Source entry) => Closure([entry]);
+        public List<Source> Closure(Source entry) => Closure([entry], stopAtCore: snapshot is not null);
     }
 
     public sealed class Failure(string message, IEnumerable<Diagnostic>? diagnostics = null) : Exception(message)
     {
+        public IEnumerable<Diagnostic> Diagnostics { get; } = diagnostics ?? [];
+
         public JsonObject Json() => new()
         {
             ["message"] = Message,
-            ["diagnostics"] = new JsonArray((diagnostics ?? []).Select(diagnostic =>
+            ["diagnostics"] = new JsonArray(Diagnostics.Select(diagnostic =>
             {
                 var span = diagnostic.Location.GetLineSpan();
                 return (JsonNode)new JsonObject

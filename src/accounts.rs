@@ -299,7 +299,9 @@ impl Accounts {
     ) -> io::Result<()> {
         let mut updated = saved.clone();
         updated.setups.keep_ahead_of(&self.setups);
-        updated.setups.edit(id, |setup| setup.script = Some(script));
+        updated
+            .setups
+            .edit(id, |setup| setup.set_script(Some(script)));
         write(&updated.path, &updated.list, &updated.setups)?;
         updated.unsaved_ids = false;
         *self = updated;
@@ -343,6 +345,15 @@ impl Accounts {
         let saved = Self::open(self.path.clone()).map_err(io::Error::other)?;
         setups.keep_ahead_of(&saved.setups);
         let changed = change(&mut setups)?;
+        if setups.list().iter().any(Setup::customized)
+            && !saved.setups().iter().any(Setup::customized)
+            && self.path.try_exists()?
+        {
+            let backup = self.path.with_extension("before-presets.json");
+            if !backup.try_exists()? {
+                data_file::write_secret(&backup, &std::fs::read(&self.path)?)?;
+            }
+        }
         write(&self.path, list.as_deref().unwrap_or(&self.list), &setups)?;
         if let Some(list) = list {
             self.by_id = index(&list);
@@ -631,6 +642,7 @@ mod tests {
             members
                 .iter()
                 .map(|username| Member {
+                    assignment: None,
                     username: (*username).into(),
                 })
                 .collect(),
@@ -698,6 +710,7 @@ mod tests {
         assert_eq!(
             copy.members,
             [Member {
+                assignment: None,
                 username: "main".into(),
             }]
         );

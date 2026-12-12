@@ -72,8 +72,15 @@ impl Job {
         }
     }
 
+    fn values(&self) -> Option<&Values> {
+        match &self.inputs {
+            Inputs::Listed(Some(values)) | Inputs::Given(Supplied::Values(values)) => Some(values),
+            _ => None,
+        }
+    }
+
     fn merge(&mut self, other: &mut Job) -> bool {
-        if self.script != other.script {
+        if self.script != other.script || self.values() != other.values() {
             return false;
         }
         if self.origin == Origin::Setup || other.origin == Origin::Account {
@@ -109,6 +116,7 @@ impl Job {
         };
         Entry {
             id: self.id,
+            frozen: self.claims.iter().any(|c| c.wanted()),
             script: self.script.clone(),
             values,
             state,
@@ -226,7 +234,9 @@ impl Queue {
     }
 
     pub(super) fn set_values(&mut self, id: EntryId, values: Option<Values>) {
-        if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id) {
+        if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id)
+            && !job.claims.iter().any(|c| c.wanted())
+        {
             job.inputs = Inputs::Listed(values);
         }
     }
@@ -527,6 +537,7 @@ pub(crate) struct Shown {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScriptStatus {
+    pub(crate) input_hash: Option<u64>,
     pub(crate) shown: Option<Shown>,
     pub(crate) left: Option<Shown>,
     pub(crate) watched: Option<Instant>,
@@ -544,9 +555,17 @@ pub(crate) struct ScriptStatus {
     pub(crate) can_stop_queue: bool,
 }
 
+pub(super) fn input_hash(values: &Values) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    values.hash(&mut hash);
+    hash.finish()
+}
+
 impl Default for ScriptStatus {
     fn default() -> Self {
         Self {
+            input_hash: None,
             shown: None,
             left: None,
             watched: None,
@@ -714,8 +733,8 @@ impl<R> Jobs<R> {
             effects.push(Effect::Retreat(walk));
         }
         self.recall(walking, &mut effects);
-        // The game names the character on every move packet. Naming it changes the status only
-        // through an effect, by pausing the list, or by naming a run that had no character.
+        // The game names the character on every move packet. Skip publication when the
+        // run, its ownership and the queue are unchanged.
         if !effects.is_empty() || named != Some(self.queue.playing) || named_a_run {
             self.publish();
         }
@@ -933,6 +952,13 @@ impl<R> Jobs<R> {
         };
         let can_stop = (busy && !halted) || next.is_some();
         ScriptStatus {
+            input_hash: match &self.current {
+                Some(Current::Held { character, .. }) if Some(character) != self.owner.as_ref() => {
+                    None
+                }
+                Some(current) if keeps => current.job().and_then(Job::values).map(input_hash),
+                _ => None,
+            },
             shown: queued.or(current),
             left,
             watched,
@@ -1046,13 +1072,12 @@ impl<R> Jobs<R> {
     fn run_with(&mut self, launch: Launch, tab: &Tab, effects: &mut Vec<Effect>) {
         match self.current.take() {
             Some(Current::Starting {
-                mut job,
+                job,
                 character,
                 step: Step::Asking { .. },
                 ..
             }) if job.script == launch.entry => {
-                job.inputs = Inputs::Given(launch.inputs);
-                self.start(job, character, None, tab, effects);
+                self.start_checked(job, character, launch.inputs, tab, effects);
             }
             None | Some(Current::Loaded { .. } | Current::Ended(_)) => {
                 let job = Job::new(launch.entry, Inputs::Given(launch.inputs));
@@ -1112,14 +1137,13 @@ impl<R> Jobs<R> {
     ) {
         match self.current.take() {
             Some(Current::Starting {
-                mut job,
+                job,
                 character,
                 step: Step::Checking { after },
                 since,
             }) if job.id == id => match inputs {
                 Some(inputs) => {
-                    job.inputs = Inputs::Given(inputs);
-                    self.start(job, character, None, tab, effects);
+                    self.start_checked(job, character, inputs, tab, effects);
                 }
                 None => {
                     self.current = Some(Current::Starting {
@@ -1132,6 +1156,24 @@ impl<R> Jobs<R> {
             },
             current => self.current = current,
         }
+    }
+
+    fn start_checked(
+        &mut self,
+        mut job: Job,
+        character: Option<AccountId>,
+        inputs: Supplied,
+        tab: &Tab,
+        effects: &mut Vec<Effect>,
+    ) {
+        job.inputs = Inputs::Given(inputs);
+        if self.queue.playing && (character.is_none() || character == self.owner) {
+            self.queue
+                .waiting
+                .retain_mut(|waiting| waiting.origin != Origin::Setup || !job.merge(waiting));
+            self.queue.playing = !self.queue.waiting.is_empty();
+        }
+        self.start(job, character, None, tab, effects);
     }
 
     fn unasked(&mut self, script: &Path) {
@@ -1452,7 +1494,8 @@ impl<R> Jobs<R> {
     }
 
     fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) -> bool {
-        if self.change_hands(&who, effects) {
+        let changed = self.change_hands(&who, effects);
+        if changed {
             self.queue.pause();
         }
         let Some(
@@ -1461,7 +1504,7 @@ impl<R> Jobs<R> {
             | Current::Stopping { job, character, .. },
         ) = &mut self.current
         else {
-            return false;
+            return changed && matches!(self.current, Some(Current::Held { .. }));
         };
         let unnamed = character.is_none();
         if *character.get_or_insert_with(|| who.clone()) == who {
@@ -1584,6 +1627,15 @@ impl<R> Jobs<R> {
             Current::Loaded { script } => Some(script),
             current => current.job().map(|job| &job.script),
         }
+    }
+
+    pub(super) fn preset(&self) -> Option<uuid::Uuid> {
+        self.current
+            .as_ref()?
+            .job()?
+            .claims
+            .iter()
+            .find_map(|claim| claim.1)
     }
 
     pub(super) fn upcoming(&self) -> Option<&PathBuf> {
@@ -2665,6 +2717,31 @@ mod tests {
     }
 
     #[test]
+    fn setup_job_during_manual_preflight_joins_only_matching_inputs() {
+        use crate::ruffle_view::requests::Receipt;
+        for supplied in [5, 6] {
+            let mut tab = Scene::online("main");
+            tab.send(load("hunt.ts", true));
+            let (receipt, claim) = Receipt::new();
+            let effects = tab.jobs.enqueue(
+                Asked {
+                    claim: Some(claim),
+                    ..asked("hunt.ts", 5, false)
+                },
+                &tab.tab,
+            );
+            tab.carry_out(effects);
+            tab.answer_check(Some(Supplied::Values(kills(supplied))));
+            tab.end(Outcome::Completed);
+            assert_eq!(tab.runs, if supplied == 5 { 1 } else { 2 });
+            assert_eq!(
+                matches!(receipt.progress(), Progress::Finished(_)),
+                supplied == 5
+            );
+        }
+    }
+
+    #[test]
     fn setup_job_promoted_to_the_front_keeps_existing_requests() {
         use crate::ruffle_view::requests::Receipt;
         for carried in [false, true] {
@@ -2675,7 +2752,7 @@ mod tests {
                 queue.ask(asked("other.ts", 1, false));
                 queue.ask(Asked {
                     claim: (!manual).then_some(earlier),
-                    ..asked("hunt.ts", 2, false)
+                    ..asked("hunt.ts", 3, false)
                 });
                 let replace = Asked {
                     claim: Some(later),
@@ -2710,6 +2787,7 @@ mod tests {
             tab.run("hunt.ts");
             let request = Asked {
                 claim: Some(claim),
+                values: Values::new(),
                 ..asked("hunt.ts", 1, false)
             };
             assert!(tab.jobs.enqueue(request, &tab.tab).is_empty());
@@ -2785,6 +2863,7 @@ mod tests {
         first.edit(|queue| {
             queue.ask(Asked {
                 claim: Some(claim),
+                values: Values::new(),
                 ..asked("hunt.ts", 1, true)
             })
         });
@@ -2958,14 +3037,19 @@ mod tests {
     }
 
     #[test]
-    fn a_script_asked_for_again_is_listed_once_and_a_replacing_ask_runs_it_first() {
+    fn only_equal_inputs_merge_and_a_replacing_ask_runs_first() {
         let mut queue = Queue::default();
         queue.ask(asked("a.ts", 1, false));
         queue.ask(asked("b.ts", 1, false));
         queue.ask(asked("a.ts", 2, false));
+        queue.ask(asked("a.ts", 2, false));
         assert_eq!(
             waiting(&queue),
-            [("a.ts", Some(kills(1))), ("b.ts", Some(kills(1)))]
+            [
+                ("a.ts", Some(kills(1))),
+                ("b.ts", Some(kills(1))),
+                ("a.ts", Some(kills(2)))
+            ]
         );
 
         queue.ask(asked("b.ts", 2, true));
@@ -2975,8 +3059,11 @@ mod tests {
             waiting(&queue),
             [
                 ("c.ts", Some(kills(3))),
+                ("c.ts", Some(kills(1))),
                 ("b.ts", Some(kills(2))),
-                ("a.ts", Some(kills(1)))
+                ("a.ts", Some(kills(1))),
+                ("b.ts", Some(kills(1))),
+                ("a.ts", Some(kills(2)))
             ]
         );
         assert!(queue.playing);
@@ -2995,7 +3082,11 @@ mod tests {
 
         assert_eq!(
             waiting(&queue),
-            [("a.ts", Some(kills(1))), ("b.ts", Some(kills(1)))]
+            [
+                ("a.ts", Some(kills(1))),
+                ("b.ts", Some(kills(1))),
+                ("a.ts", Some(kills(2)))
+            ]
         );
         assert!(queue.playing);
     }
@@ -3016,6 +3107,7 @@ mod tests {
             [
                 ("farm.ts", Some(kills(3))),
                 ("own.ts", Some(kills(1))),
+                ("farm.ts", Some(kills(1))),
                 ("hunt.ts", Some(kills(2)))
             ]
         );
@@ -3062,9 +3154,9 @@ mod tests {
             queue.add("hunt.ts".into(), kills(1));
             queue.add("own.ts".into(), kills(1));
         });
-        tab.edit(|queue| queue.ask(asked("farm.ts", 2, false)));
+        tab.edit(|queue| queue.ask(asked("farm.ts", 1, false)));
         let mut carried = Queue::default();
-        carried.ask(asked("hunt.ts", 3, false));
+        carried.ask(asked("hunt.ts", 1, false));
         tab.edit(|queue| queue.take(carried));
 
         tab.come_online("alt");
@@ -3619,22 +3711,39 @@ mod tests {
             }
         }
 
-        fn listed(&self, script: &Path) -> Vec<EntryId> {
+        fn listed(&self, script: &Path, values: Option<&Values>) -> Vec<EntryId> {
             let waiting = self.jobs.queue.waiting.iter();
-            let listed = waiting.filter(|job| job.script == script);
+            let listed = waiting.filter(|job| job.script == script && job.values() == values);
             listed.map(|job| job.id).collect()
         }
 
-        fn ask(&mut self) {
-            let asked = Asked {
-                claim: None,
-                script: self.dice.script(),
-                values: self.values(),
-                replace: self.dice.chance(1, 2),
+        fn request(&mut self, replace: bool) -> Asked {
+            let script = self.dice.script();
+            let values = if self.dice.chance(1, 2) {
+                self.jobs
+                    .queue
+                    .waiting
+                    .iter()
+                    .find(|job| job.script == script)
+                    .and_then(Job::values)
+                    .cloned()
+            } else {
+                None
             };
+            Asked {
+                claim: None,
+                script,
+                values: values.unwrap_or_else(|| self.values()),
+                replace,
+            }
+        }
+
+        fn ask(&mut self) {
+            let replace = self.dice.chance(1, 2);
+            let asked = self.request(replace);
             let (script, values, replace) =
                 (asked.script.clone(), asked.values.clone(), asked.replace);
-            let before = self.listed(&script);
+            let before = self.listed(&script, Some(&values));
             if !before.is_empty() {
                 self.reach(if replace {
                     "asked to replace a script that waits"
@@ -3646,7 +3755,10 @@ mod tests {
             self.played();
             let effects = self.edited(if replace { "ask to replace" } else { "ask" }, |queue| {
                 queue.ask(asked);
-                let listed = queue.waiting.iter().filter(|job| job.script == script);
+                let listed = queue
+                    .waiting
+                    .iter()
+                    .filter(|job| job.script == script && job.values() == Some(&values));
                 after = listed.map(|job| job.id).collect();
             });
             let expected = if replace { 1 } else { before.len().max(1) };
@@ -3672,17 +3784,13 @@ mod tests {
         fn take(&mut self) {
             let mut carried = Queue::default();
             for _ in 0..=self.dice.roll(2) {
-                carried.ask(Asked {
-                    claim: None,
-                    script: self.dice.script(),
-                    values: self.values(),
-                    replace: self.dice.chance(1, 3),
-                });
+                let replace = self.dice.chance(1, 3);
+                carried.ask(self.request(replace));
             }
             let arriving = carried.waiting.clone();
             let before: Vec<Vec<EntryId>> = arriving
                 .iter()
-                .map(|job| self.listed(&job.script))
+                .map(|job| self.listed(&job.script, job.values()))
                 .collect();
             let mut after = Vec::new();
             self.played();
@@ -3694,7 +3802,9 @@ mod tests {
                 if !before.is_empty() {
                     self.reach("a launch carried a script that waits");
                 }
-                let listed = after.iter().filter(|listed| listed.script == job.script);
+                let listed = after.iter().filter(|listed| {
+                    listed.script == job.script && listed.values() == job.values()
+                });
                 let expected = if job.ahead { 1 } else { before.len().max(1) };
                 let listed = listed.count();
                 if listed != expected {

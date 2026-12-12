@@ -39,7 +39,7 @@ public sealed class Flash(Game game) : IFlashUtil
         _ => Json.Convert(Loader(function, args), type),
     };
 
-    public IFlashObject<T> CreateFlashObject<T>(string path) => new FlashObject<T>(Call<int>("lnkCreate", path), this);
+    public IFlashObject<T> CreateFlashObject<T>(string path) => new FlashObject<T>(Open(path), this);
 
     private object? Link(string function, object[] args)
     {
@@ -51,7 +51,6 @@ public sealed class Flash(Game game) : IFlashUtil
             case "lnkCreate":
                 return Open((string)args[0]);
             case "lnkGetChild":
-                return Open($"{Path(0)}.{args[1]}");
             case "lnkGetArray":
                 return Open($"{Path(0)}.{args[1]}");
             case "lnkGetValue":

@@ -1,24 +1,24 @@
 package mira.module {
-	public class HidePlayers extends Module {
-		public function HidePlayers() {
-			super("HidePlayers");
-		}
-
-		override public function onToggle(game:*):void {
+	public class HidePlayers extends FrameEffect {
+		override protected function onToggle(game:*):void {
 			reconcilePlayers(game);
 		}
 
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			reconcilePlayers(game);
 		}
 
 		private function reconcilePlayers(game:*):void {
+			var world:* = game.world;
+			if (!world) {
+				return;
+			}
+
 			// The game's Hide Players option can change while Mira is hiding everyone.
 			var data:Object = enabled ? null : game.litePreference.data;
 			var visible:Boolean = !enabled && !data.bHidePlayers;
 			var options:Object = data && data.bHidePlayers ? data.dOptions : null;
-			for (var id:* in game.world.avatars) {
-				var player:* = game.world.avatars[id];
+			for each (var player:* in world.avatars) {
 				reconcilePlayer(player, visible, options);
 			}
 		}

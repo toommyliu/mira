@@ -91,7 +91,7 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::read as read_inputs;
+pub(crate) use inputs_form::{Read as InputRead, read_for_start as read_inputs_for_start};
 #[cfg(test)]
 pub(crate) use jobs::ScriptStatus;
 pub(crate) use jobs::{ScriptPhase, Shown};
@@ -100,10 +100,10 @@ use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
+    ConflictingJobs, Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
     Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_saved_setup, saved_setups, setup_activity, setup_done,
-    stop_accounts, stop_saved_setup,
+    open_manager_entity, prepare_with_inputs, saved_setups, setup_activity, setup_done,
+    setup_script_label, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,

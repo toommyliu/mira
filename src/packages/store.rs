@@ -1,8 +1,13 @@
 use std::{
+    collections::HashSet,
     ffi::CString,
-    fs, io,
-    os::unix::ffi::OsStrExt as _,
-    path::{Path, PathBuf},
+    fs::{self, File},
+    io::{self, Write as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+    },
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -14,6 +19,7 @@ use super::{
 };
 
 const STAGING: &str = ".staging";
+const MARKER: &str = ".mira-stage";
 const UNPACKED: &str = "unpacked";
 const IGNORED: [&str; 1] = [".DS_Store"];
 
@@ -41,8 +47,13 @@ impl Receipt {
         }
     }
 
-    fn write(&self, package: &Path) -> io::Result<()> {
-        fs::write(package.join(RECEIPT), serde_json::to_vec_pretty(self)?)
+    fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
+        if kind == Kind::Skua && !super::skua::recognizes(self) {
+            return Err(io::Error::other(
+                "The download doesn't match the Skua install record",
+            ));
+        }
+        File::create_new(package.join(RECEIPT))?.write_all(&serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -60,26 +71,44 @@ impl Edits {
 
     pub(crate) fn find(package: &Path, baseline: &Files, kind: Kind) -> io::Result<Self> {
         let mut edits = Self::default();
-        let mut seen = Vec::new();
+        let mut seen = HashSet::with_capacity(baseline.len());
+        let mut unreadable = Vec::new();
         let tracked = |path: &PackagePath| {
             path.as_str() != RECEIPT && !kind.rewritten().contains(&path.as_str())
         };
-        visit(package, package, &mut |path, file| {
+        visit(package, package, &mut unreadable, &mut |path, file| {
             if !tracked(&path) {
                 return Ok(());
             }
             match baseline.get(&path) {
                 Some(hash) => {
-                    if archive::hash(file)? != *hash {
-                        edits.changed.push(path.clone());
+                    match archive::hash(file) {
+                        Ok(actual) if actual == *hash => {}
+                        Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                            return Err(error);
+                        }
+                        _ => edits.changed.push(path.clone()),
                     }
-                    seen.push(path);
+                    seen.insert(path);
                 }
                 None if kind.generated().contains(&path.as_str()) => {}
                 None => edits.added.push(path),
             }
             Ok(())
         })?;
+        for folder in unreadable {
+            let mut known = false;
+            for path in baseline.keys() {
+                if tracked(path) && Path::new(path.as_str()).starts_with(folder.as_str()) {
+                    edits.changed.push(path.clone());
+                    seen.insert(path.clone());
+                    known = true;
+                }
+            }
+            if !known {
+                edits.added.push(folder);
+            }
+        }
         edits.removed = baseline
             .keys()
             .filter(|path| tracked(path) && !seen.contains(path))
@@ -94,9 +123,21 @@ impl Edits {
 fn visit(
     root: &Path,
     dir: &Path,
+    unreadable: &mut Vec<PackagePath>,
     found: &mut impl FnMut(PackagePath, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    for item in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && dir != root => {
+            let relative = dir.strip_prefix(root).unwrap_or(dir);
+            let Some(folder) = relative.to_str().and_then(PackagePath::parse) else {
+                return Err(error);
+            };
+            unreadable.push(folder);
+            return Ok(());
+        }
+        entries => entries?,
+    };
+    for item in entries {
         let item = item?;
         let name = item.file_name();
         if IGNORED.iter().any(|ignored| name == *ignored) {
@@ -104,7 +145,7 @@ fn visit(
         }
         let path = item.path();
         if item.file_type()?.is_dir() {
-            visit(root, &path, found)?;
+            visit(root, &path, unreadable, found)?;
             continue;
         }
         let relative = path.strip_prefix(root).unwrap_or(&path);
@@ -126,10 +167,126 @@ pub(crate) enum StoreError {
     Io(#[from] io::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReplaceError {
+    #[error("This package has local edits.")]
+    Edited(Edits),
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug)]
+pub(crate) struct SkuaScripts {
+    _home: ScriptLock,
+    packages: Vec<ScriptLock>,
+}
+
+impl SkuaScripts {
+    pub(crate) fn acquire(home: &Path, packages: &Path, entry: &Path) -> io::Result<Self> {
+        let mut files = Self {
+            _home: ScriptLock::home(home)?,
+            packages: Vec::new(),
+        };
+        let root = match packages.metadata() {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(files),
+            Err(error) => return Err(error),
+        };
+
+        // Canonicalizing the entry would skip packages containing intermediate links.
+        let mut path = PathBuf::new();
+        let mut pending = std::path::absolute(entry)?;
+        let mut in_root = false;
+        const MAX_LINKS: usize = 32;
+        'links: for _ in 0..=MAX_LINKS {
+            let mut parts = pending.components();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if in_root && matches!(part, Component::Normal(_)) && parts.clone().next().is_some()
+                {
+                    files.packages.push(ScriptLock::package(&path)?);
+                }
+                let metadata = path.symlink_metadata()?;
+                if metadata.is_symlink() {
+                    let target = fs::read_link(&path)?;
+                    path.pop();
+                    pending = target.join(parts.as_path());
+                    continue 'links;
+                }
+                in_root = (metadata.dev(), metadata.ino()) == (root.dev(), root.ino());
+            }
+            return Ok(files);
+        }
+        Err(io::Error::from_raw_os_error(libc::ELOOP))
+    }
+}
+
+#[derive(Debug)]
+struct ScriptLock(File);
+
+impl Drop for ScriptLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+impl ScriptLock {
+    fn open(path: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(path)
+    }
+
+    fn home(home: &Path) -> io::Result<Self> {
+        let dir = match Self::open(home) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(home)?;
+                Self::open(home)?
+            }
+            result => result?,
+        };
+        Self::shared(dir)
+    }
+
+    fn package(path: &Path) -> io::Result<Self> {
+        let lock = Self::shared(Self::open(path)?)?;
+        lock.check(path)?;
+        Ok(lock)
+    }
+
+    fn shared(dir: File) -> io::Result<Self> {
+        dir.try_lock_shared().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Mira is changing the script files. Try again when it finishes.",
+            ),
+            fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(Self(dir))
+    }
+
+    fn exclusive(dir: File) -> io::Result<Self> {
+        dir.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This package is in use. Stop running C# scripts or wait for compilation to finish, then try again",
+            ),
+            fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(Self(dir))
+    }
+
+    fn check(&self, path: &Path) -> io::Result<()> {
+        check_directory(&self.0, path, path.metadata()?)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
-    trash: Trash,
+    pub(super) trash: Trash,
     kind: Kind,
 }
 
@@ -146,11 +303,29 @@ impl Store {
         &self.root
     }
 
+    pub(super) fn check_root(&self) -> io::Result<()> {
+        if self.kind == Kind::Skua && self.root.is_symlink() {
+            return Err(io::Error::other(format!(
+                "The Skua folder at {} is a symbolic link. Restore the original folder there and try again.",
+                self.root.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn package(&self, dir: &str) -> PathBuf {
         self.root.join(dir)
     }
 
     pub(crate) fn receipts(&self) -> Vec<(String, Receipt)> {
+        if self.kind == Kind::Skua {
+            return super::skua::receipt(self)
+                .ok()
+                .flatten()
+                .map(|receipt| (super::skua::FOLDER.to_owned(), receipt))
+                .into_iter()
+                .collect();
+        }
         let Ok(items) = fs::read_dir(&self.root) else {
             return Vec::new();
         };
@@ -165,26 +340,31 @@ impl Store {
     }
 
     pub(crate) fn sweep(&self) -> io::Result<()> {
-        let items = match fs::read_dir(self.root.join(STAGING)) {
-            Ok(items) => items,
+        self.check_root()?;
+        let path = self.root.join(STAGING);
+        let staging = match Directory::open(&path) {
+            Ok(staging) => staging,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        for item in items {
-            (self.trash)(&item?.path())?;
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            let metadata = item.metadata()?;
+            let dir = item.path();
+            if metadata.is_dir() && Staged::marked(&dir, &metadata) {
+                staging.check(&path)?;
+                (self.trash)(&dir)?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn stage(&self) -> io::Result<Staged> {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-        let dir = self
-            .root
-            .join(STAGING)
-            .join(format!("{:016x}", u64::from_ne_bytes(random)));
-        fs::create_dir_all(dir.join(UNPACKED))?;
-        Ok(Staged { dir, kept: false })
+        self.check_root()?;
+        let staging = self.root.join(STAGING);
+        fs::create_dir_all(&staging)?;
+        Directory::open(&staging)?;
+        Staged::new(staging.join(random_name()?))
     }
 
     pub(crate) fn publish(
@@ -193,9 +373,10 @@ impl Store {
         dir: &str,
         receipt: &Receipt,
     ) -> Result<PathBuf, StoreError> {
-        receipt.write(&staged.unpacked())?;
+        self.check_root()?;
+        receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
-        match rename(&staged.unpacked(), &target, libc::RENAME_EXCL) {
+        match staged.publish(&target) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Err(StoreError::Exists(dir.to_owned()))
             }
@@ -203,22 +384,51 @@ impl Store {
         }
     }
 
-    pub(crate) fn replace(
+    pub(super) fn replace(
         &self,
         mut staged: Staged,
         dir: &str,
+        original: Directory,
+        previous: &Receipt,
         receipt: &Receipt,
-    ) -> io::Result<()> {
-        receipt.write(&staged.unpacked())?;
-        rename(&staged.unpacked(), &self.package(dir), libc::RENAME_SWAP)?;
-        if let Err(error) = (self.trash)(&staged.unpacked()) {
-            tracing::warn!(%error, path = %staged.dir.display(), "couldn't move the previous copy to the Trash");
-            staged.kept = true;
+        overwrite_edits: bool,
+    ) -> Result<(), ReplaceError> {
+        let verify = |path: &Path| -> Result<(), ReplaceError> {
+            if Receipt::read(path).map_err(io::Error::other)?.as_ref() != Some(previous) {
+                return Err(
+                    io::Error::other("The installed package changed during the update.").into(),
+                );
+            }
+            if !overwrite_edits {
+                let edits = Edits::find(path, &previous.files, self.kind)?;
+                if !edits.is_empty() {
+                    return Err(ReplaceError::Edited(edits));
+                }
+            }
+            Ok(())
+        };
+        self.check_root()?;
+        receipt.write(&staged.unpacked(), self.kind)?;
+        let target = self.package(dir);
+        original.check(&target)?;
+        verify(&target)?;
+        {
+            let _change = match self.kind {
+                Kind::Skua => (ScriptLock::exclusive(Directory::open(&self.root)?.0)?, None),
+                Kind::Mira => (
+                    ScriptLock::exclusive(original.0.try_clone()?)?,
+                    // The incoming folder is visible before swap can rule out a rollback.
+                    Some(ScriptLock::exclusive(staged.unpacked.0.try_clone()?)?),
+                ),
+            };
+            staged.swap(&target, original, verify)?;
         }
+        staged.trash_previous(&self.trash);
         Ok(())
     }
 
     pub(crate) fn uninstall(&self, dir: &str) -> io::Result<()> {
+        self.check_root()?;
         if matches!(dir, "" | "." | "..") || dir.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -226,24 +436,144 @@ impl Store {
             ));
         }
         let package = self.package(dir);
-        if !fs::metadata(&package)?.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "The package path is not a folder",
-            ));
-        }
+        let _change = match self.kind {
+            Kind::Skua => {
+                if !fs::metadata(&package)?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "The package path is not a folder",
+                    ));
+                }
+                ScriptLock::exclusive(Directory::open(&self.root)?.0)?
+            }
+            Kind::Mira => {
+                let lock = ScriptLock::exclusive(ScriptLock::open(&package)?)?;
+                lock.check(&package)?;
+                lock
+            }
+        };
         (self.trash)(&package)
     }
 }
 
+pub(super) fn random_name() -> io::Result<String> {
+    let mut random = [0; 8];
+    getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!("{:016x}", u64::from_ne_bytes(random)))
+}
+
+pub(super) struct Directory(File);
+
+impl Directory {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(super) fn ino(&self) -> io::Result<u64> {
+        Ok(self.0.metadata()?.ino())
+    }
+
+    pub(super) fn check(&self, path: &Path) -> io::Result<()> {
+        check_directory(&self.0, path, path.symlink_metadata()?)
+    }
+}
+
+fn check_directory(file: &File, path: &Path, actual: fs::Metadata) -> io::Result<()> {
+    let expected = file.metadata()?;
+    if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+        return Err(io::Error::other(format!(
+            "The folder at {} changed.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) struct Staged {
     dir: PathBuf,
+    container: Directory,
+    unpacked: Directory,
     kept: bool,
 }
 
 impl Staged {
+    pub(super) fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
+        let marker = dir.join(MARKER);
+        marker
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 20)
+            && fs::read_to_string(marker).is_ok_and(|s| s == metadata.ino().to_string())
+    }
+
+    pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
+        fs::create_dir(&dir)?;
+        let container = Directory::open(&dir)?;
+        let mut marker = File::create_new(dir.join(MARKER))?;
+        write!(marker, "{}", container.0.metadata()?.ino())?;
+        fs::create_dir(dir.join(UNPACKED))?;
+        let unpacked = Directory::open(&dir.join(UNPACKED))?;
+        Ok(Self {
+            dir,
+            container,
+            unpacked,
+            kept: false,
+        })
+    }
+
+    pub(super) fn publish(&self, target: &Path) -> io::Result<()> {
+        let dir = self.unpacked();
+        self.unpacked.check(&dir)?;
+        rename(&dir, target, libc::RENAME_EXCL)?;
+        self.unpacked.check(target)
+    }
+
+    pub(super) fn swap<E: From<io::Error>>(
+        &mut self,
+        target: &Path,
+        original: Directory,
+        verify: impl FnOnce(&Path) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let displaced = self.unpacked();
+        let new = &self.unpacked;
+        new.check(&displaced)?;
+        original.check(target)?;
+        rename(&displaced, target, libc::RENAME_SWAP)?;
+        self.kept = true;
+        let verified = original
+            .check(&displaced)
+            .map_err(E::from)
+            .and_then(|()| verify(&displaced))
+            .and_then(|()| new.check(target).map_err(E::from));
+        if let Err(error) = verified {
+            new.check(target)?;
+            rename(&displaced, target, libc::RENAME_SWAP)?;
+            new.check(&displaced)?;
+            self.kept = false;
+            return Err(error);
+        }
+        original.check(&displaced)?;
+        self.unpacked = original;
+        self.kept = false;
+        Ok(())
+    }
+
     pub(crate) fn unpacked(&self) -> PathBuf {
         self.dir.join(UNPACKED)
+    }
+
+    pub(super) fn trash_previous(&mut self, trash: &Trash) {
+        if let Err(error) = self
+            .unpacked
+            .check(&self.unpacked())
+            .and_then(|()| trash(&self.unpacked()))
+        {
+            tracing::warn!(%error, path = %self.dir.display(), "couldn't move the previous copy to the Trash");
+            self.kept = true;
+        }
     }
 
     pub(crate) fn file(&self, name: &str) -> PathBuf {
@@ -253,8 +583,15 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if !self.kept
-            && let Err(error) = fs::remove_dir_all(&self.dir)
+        if self.kept || self.container.check(&self.dir).is_err() {
+            return;
+        }
+        if let Err(error) = self.unpacked.check(&self.unpacked())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.dir)
             && error.kind() != io::ErrorKind::NotFound
         {
             tracing::warn!(%error, path = %self.dir.display(), "couldn't clean up a package download");
@@ -262,7 +599,7 @@ impl Drop for Staged {
     }
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -316,8 +653,8 @@ pub(crate) mod tests {
             let mut found = Vec::new();
             for item in fs::read_dir(&self.dir).unwrap() {
                 let root = item.unwrap().path();
-                visit(&root, &root, &mut |path, file| {
-                    if !path.as_str().ends_with(RECEIPT) {
+                visit(&root, &root, &mut Vec::new(), &mut |path, file| {
+                    if !path.as_str().ends_with(RECEIPT) && path.as_str() != MARKER {
                         found.push(fs::read(file)?);
                     }
                     Ok(())
@@ -365,6 +702,198 @@ pub(crate) mod tests {
         fs::read_dir(store.root().join(STAGING))
             .map(|mut items| items.next().is_none())
             .unwrap_or(true)
+    }
+
+    #[test]
+    fn inherited_descriptors_do_not_prolong_script_reservations() {
+        let root = scratch("skua-descriptors");
+        let run = ScriptLock::home(&root).unwrap();
+        let _inherited_run = run.0.try_clone().unwrap();
+        drop(run);
+        let change = ScriptLock::exclusive(Directory::open(&root).unwrap().0).unwrap();
+        let _inherited_change = change.0.try_clone().unwrap();
+        drop(change);
+        let _retry = ScriptLock::home(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_cannot_start_during_removal_and_can_retry_after_a_failure() {
+        let root = scratch("skua-removal");
+        let path = root.join("Scripts");
+        fs::create_dir(&path).unwrap();
+        let trash = Arc::new(|path: &Path| {
+            let busy = ScriptLock::home(path.parent().unwrap()).unwrap_err();
+            assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+            Err(io::Error::other("Trash is full"))
+        });
+        let store = Store::new(root.clone(), trash, Kind::Skua);
+        assert_eq!(
+            store.uninstall("Scripts").unwrap_err().to_string(),
+            "Trash is full"
+        );
+        let _run = ScriptLock::home(&root).unwrap();
+
+        let (_, trash) = Bin::new(&root);
+        let other = Store::new(root.clone(), trash, Kind::Mira);
+        fs::create_dir(root.join("other")).unwrap();
+        other.uninstall("other").unwrap();
+        assert!(path.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_mixed_package_stays_readable_until_the_last_csharp_run_ends() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("mixed");
+        let (bin, trash) = Bin::new(&root);
+        let packages = root.join("packages");
+        fs::create_dir(root.join("library")).unwrap();
+        symlink(root.join("library"), &packages).unwrap();
+        let store = Store::new(packages.clone(), trash, Kind::Mira);
+        let files = [
+            ("scripts/a.ts", ""),
+            ("scripts/a.cs", ""),
+            ("data.txt", "original"),
+        ];
+        let (staged, hashes) = stage_files(&store, &files);
+        let previous = receipt(hashes);
+        let installed = store.publish(staged, "mixed", &previous).unwrap();
+        let (staged, _) = stage_files(&store, &files);
+        store.publish(staged, "other", &previous).unwrap();
+        let alias = root.join("alias.cs");
+        let entry = installed.join("scripts/a.cs");
+        symlink(&entry, &alias).unwrap();
+        let home = root.join("skua");
+        let first = SkuaScripts::acquire(&home, &packages, &entry).unwrap();
+        let last = SkuaScripts::acquire(&home, &packages, &alias).unwrap();
+        store.uninstall("other").unwrap();
+        let replace = || {
+            let (staged, next) = stage_files(&store, &[("data.txt", "updated")]);
+            store.replace(
+                staged,
+                "mixed",
+                Directory::open(&installed).unwrap(),
+                &previous,
+                &receipt(next),
+                false,
+            )
+        };
+        assert!(
+            matches!(replace(), Err(ReplaceError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(first);
+        assert_eq!(
+            store.uninstall("mixed").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(installed.join("data.txt")).unwrap(), b"original");
+        assert!(staging_is_empty(&store));
+        drop(last);
+        replace().unwrap();
+        assert_eq!(fs::read(installed.join("data.txt")).unwrap(), b"updated");
+        store.uninstall("mixed").unwrap();
+        assert!(!installed.exists());
+        assert!(bin.contents().contains(&b"updated".to_vec()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_external_alias_keeps_each_package_on_the_way_to_the_entry_in_place() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("entry-chain");
+        let home = root.join("skua");
+        let packages = root.join("packages");
+        let store = Store::new(packages.clone(), Bin::new(&root).1, Kind::Mira);
+        let (staged, hashes) = stage_files(&store, &[("real.cs", "original")]);
+        let previous = receipt(hashes);
+        store.publish(staged, "target", &previous).unwrap();
+        for name in ["first", "second", "other"] {
+            let (staged, _) = stage_files(&store, &[("real.cs", "original")]);
+            store.publish(staged, name, &previous).unwrap();
+        }
+        let alias = root.join("alias.cs");
+        symlink("packages/first/entry.cs", &alias).unwrap();
+        symlink("../second/scripts/real.cs", packages.join("first/entry.cs")).unwrap();
+        symlink("../target", packages.join("second/scripts")).unwrap();
+
+        let run = SkuaScripts::acquire(&home, &packages, &alias).unwrap();
+        store.uninstall("other").unwrap();
+        let update = |name| {
+            let (staged, files) = stage_files(&store, &[("new.cs", "updated")]);
+            store.replace(
+                staged,
+                name,
+                Directory::open(&store.package(name)).unwrap(),
+                &previous,
+                &receipt(files),
+                true,
+            )
+        };
+        for name in ["first", "second", "target"] {
+            assert!(
+                matches!(update(name), Err(ReplaceError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock),
+                "{name}"
+            );
+            assert_eq!(
+                store.uninstall(name).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(fs::read(&alias).unwrap(), b"original");
+        }
+        drop(run);
+        update("first").unwrap();
+        store.uninstall("second").unwrap();
+        store.uninstall("target").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_linked_entry_needs_both_packages_and_releases_them_on_failure() {
+        let root = scratch("linked-entry");
+        let packages = root.join("packages");
+        let home = root.join("skua");
+        let entry = packages.join("one/alias.cs");
+        let target = packages.join("two/test.cs");
+        fs::create_dir_all(packages.join("one")).unwrap();
+        fs::create_dir_all(packages.join("two")).unwrap();
+        fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+        let run = Arc::new(move || SkuaScripts::acquire(&home, &packages, &entry));
+        let during_removal = run.clone();
+        let trash = Arc::new(move |_: &Path| {
+            assert_eq!(
+                during_removal().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            Err(io::Error::other("Trash is full"))
+        });
+        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let files = run().unwrap();
+        for name in ["one", "two"] {
+            assert_eq!(
+                store.uninstall(name).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        drop(files);
+        assert_eq!(
+            store.uninstall("two").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        fs::File::open(root.join("skua"))
+            .unwrap()
+            .try_lock()
+            .unwrap();
+        fs::File::open(store.package("one"))
+            .unwrap()
+            .try_lock()
+            .unwrap();
+        drop(run().unwrap());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -442,7 +971,14 @@ pub(crate) mod tests {
 
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new"), ("scripts/b.ts", "b")]);
         store
-            .replace(staged, "o-r", &receipt(next.clone()))
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &receipt(files),
+                &receipt(next.clone()),
+                true,
+            )
             .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
@@ -481,11 +1017,21 @@ pub(crate) mod tests {
         let store = Store::new(root.join("packages"), trash, Kind::Mira);
         store.sweep().unwrap();
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "old")]);
-        let installed = store.publish(staged, "o-r", &receipt(files)).unwrap();
+        let previous = receipt(files);
+        let installed = store.publish(staged, "o-r", &previous).unwrap();
 
         *bin.broken.lock().unwrap() = true;
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new")]);
-        store.replace(staged, "o-r", &receipt(next)).unwrap();
+        store
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &previous,
+                &receipt(next),
+                false,
+            )
+            .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
             "new"

@@ -9,10 +9,13 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../vendor/Skua/Skua.Core.Models/**/*.cs" Exclude="../vendor/Skua/Skua.Core.Models/bin/**;../vendor/Skua/Skua.Core.Models/obj/**;../vendor/Skua/Skua.Core.Models/ClientFileSources.cs" />
-    <Compile Include="ClientFileSources.cs" />
+    <Compile Include="ScriptInfo.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <ProjectReference Include="../Utils/Skua.Core.Utils.csproj" />
+    <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="ScriptModels.cs" />
+    <Compile Include="Game/*.cs" />
   </ItemGroup>
 </Project>

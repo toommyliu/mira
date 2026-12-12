@@ -7,7 +7,6 @@ package mira.ui {
   import flash.utils.getTimer;
 
   import mira.Main;
-  import mira.util.SFSEvent;
 
   public class CombatText {
     private static const AVOIDS:Object = {miss: true, dodge: true, parry: true, block: true};
@@ -99,11 +98,11 @@ package mira.ui {
       var nextSfc:* = game == null ? null : game.sfc;
       if (nextSfc !== sfc) {
         if (sfc != null) {
-          sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+          sfc.removeEventListener("onExtensionResponse", onPacket);
         }
         sfc = nextSfc;
         if (sfc != null) {
-          sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
+          sfc.addEventListener("onExtensionResponse", onPacket);
         }
       }
 

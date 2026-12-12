@@ -2,7 +2,6 @@ using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Models;
 using Skua.Core.Scripts;
-using Skua.Core.Skills;
 
 namespace Mira.Skua.Bot;
 
@@ -28,15 +27,15 @@ public sealed class MiraBot : IScriptInterface
         Combat = new Members.Combat(game, flash, paths, () => Monsters!);
         Player = new Members.Player(game, paths, flash, () => Inventory!);
         Map = new Members.Map(game, paths, flash, () => this);
-        Monsters = new ScriptMonster(new(() => Flash), new(() => Map), new(() => Player));
+        Monsters = new Members.Monsters(flash, Map, Player);
         Inventory = new Members.Inventory(game, flash, paths, () => this);
-        Bank = new Members.Bank(game, flash, paths, () => this);
-        TempInv = new ScriptTempInv(new(() => Flash));
-        House = new ScriptHouseInv(new(() => Flash), new(() => Send!), new(() => Options), new(() => Wait!), new(() => Map),
-            new(() => status), new(() => Player), new(() => Inventory));
-        InvHelper = new ScriptInventoryHelper(new(() => Inventory), new(() => House), new(() => TempInv), new(() => Bank));
-        Reputation = new ScriptFaction(new(() => Flash));
-        Lite = new ScriptLite(new(() => Flash));
+        var bank = new Members.Bank(game, flash, paths, () => this);
+        Bank = bank;
+        TempInv = new Members.TempInventory(flash);
+        House = new Members.House(flash, paths, this);
+        InvHelper = new Members.InventoryHelper(Inventory, bank, TempInv, House);
+        Reputation = new Members.Reputation(paths);
+        Lite = new Members.Lite(paths);
         Quests = new Members.Quests(game, paths, () => this);
         Send = new Members.Send(game, paths, game.Stopping);
         Shops = new Members.Shops(game, paths, () => this, EventSource);
@@ -54,8 +53,7 @@ public sealed class MiraBot : IScriptInterface
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), Services.Logs, new(() => Monsters));
         Hunt = new Members.Hunt(game, () => this, new(() => Options), new(() => Combat), new(() => Player), new(() => Monsters), new(() => Drops),
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), new(() => Kill), Services.Logs);
-        Skills = new ScriptSkill(AdvancedSkills.FromScripts(), new(() => Flash), new(() => Player), new(() => Self), new(() => Target),
-            new(() => Combat), new(() => Options), new(() => Inventory), new(() => Wait));
+        Skills = new Members.Skills(this, AdvancedSkills.FromScripts(), game);
         Auto = new UnsupportedAuto();
         Stats = new UnsupportedStats();
         AuraMonitor = new UnsupportedAuraMonitor();

@@ -27,7 +27,7 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied},
+    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, is_skua},
 };
 
 pub(super) struct Finished;
@@ -40,6 +40,7 @@ pub(super) struct Script {
     dialogs: Option<Dialogs>,
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
+    pub(super) loading_options: bool,
     reads: u64,
     walk: Option<Walk>,
 }
@@ -99,6 +100,10 @@ impl Script {
         self.jobs.ids()
     }
 
+    pub(super) fn skua_selected(&self) -> bool {
+        self.jobs.upcoming().is_some_and(|path| is_skua(path))
+    }
+
     pub(super) fn has_inputs(&self) -> bool {
         let Some(entry) = self.jobs.upcoming() else {
             return false;
@@ -110,12 +115,13 @@ impl Script {
     }
 
     fn next_read(&mut self) -> u64 {
+        self.loading_options = false;
         self.reads += 1;
         self.reads
     }
 
     fn forget_reads(&mut self) {
-        self.reads += 1;
+        self.next_read();
     }
 
     fn latest(&self, issued: u64) -> bool {
@@ -166,12 +172,23 @@ pub(crate) enum Unready {
     Inputs,
 }
 
-pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<(), Unready> {
-    match read {
-        Err(_) | Ok(Declared { inputs: Err(_), .. }) => Err(Unready::Broken),
-        Ok(_) if preflight(read, saved) == Preflight::Ask => Err(Unready::Inputs),
-        Ok(_) => Ok(()),
-    }
+pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<Supplied, Unready> {
+    let definition = read
+        .as_ref()
+        .map_err(|_| Unready::Broken)?
+        .inputs
+        .as_ref()
+        .map_err(|_| Unready::Broken)?;
+    let Some(definition) = definition else {
+        return Ok(saved.clone());
+    };
+    let Supplied::Values(values) = saved else {
+        return Err(Unready::Inputs);
+    };
+    definition
+        .resolve(values)
+        .map(Supplied::Values)
+        .map_err(|_| Unready::Inputs)
 }
 
 impl RuffleView {
@@ -249,6 +266,11 @@ impl RuffleView {
         if !self.ensure_player(cx) {
             return;
         }
+        let skua = is_skua(&entry);
+        if skua {
+            self.script.forget_reads();
+            self.script.declares = None;
+        }
         let load = Event::Load {
             script: entry.clone(),
             start,
@@ -258,14 +280,14 @@ impl RuffleView {
             .iter()
             .any(|effect| matches!(effect, Effect::Check { .. }));
         self.carry_out(effects, cx);
-        if !checks {
+        if !checks && !skua {
             self.check_inputs(entry, Purpose::Fill, cx);
         }
         self.changed(cx);
     }
 
     pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) {
+        if self.script.asking_inputs(cx) || self.script.loading_options {
             return;
         }
         if let Some(entry) = self.script.jobs.upcoming().cloned() {
@@ -294,8 +316,11 @@ impl RuffleView {
     fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
         self.read_inputs(entry, cx, move |this, entry, read, _, cx| {
             let saved = script_inputs::saved(&entry, cx);
-            let ask = preflight(&read, &saved) == Preflight::Ask;
-            let inputs = (!ask).then_some(saved);
+            let inputs = match ready_to_run(&read.0, &saved) {
+                Ok(inputs) => Some(inputs),
+                Err(Unready::Inputs) => None,
+                Err(Unready::Broken) => Some(saved),
+            };
             this.script_event(Event::Checked { id, inputs }, cx);
             if this.script.jobs.asking(id) {
                 this.ask_inputs(entry, read, Purpose::Start, cx);
@@ -305,17 +330,22 @@ impl RuffleView {
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
+        let options = purpose == Purpose::Edit && is_skua(&entry);
         self.read_inputs(entry, cx, move |this, entry, read, latest, cx| {
             if !latest || this.script.jobs.upcoming() != Some(&entry) {
                 return;
             }
-            let saved = script_inputs::saved(&entry, cx);
-            if (purpose == Purpose::Edit && declares_inputs(&read))
-                || preflight(&read, &saved) == Preflight::Ask
+            if options
+                || (purpose == Purpose::Edit && declares_inputs(&read.0))
+                || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
             {
                 this.ask_inputs(entry, read, purpose, cx);
             }
         });
+        if options && self.player_running() {
+            self.script.loading_options = true;
+            self.changed(cx);
+        }
     }
 
     pub(crate) fn check_script_inputs(
@@ -323,20 +353,22 @@ impl RuffleView {
         entry: PathBuf,
         cx: &mut App,
     ) -> impl Future<Output = Option<Read>> + use<> {
-        inputs_form::read_for_tab(entry, self.session.exit.clone(), cx)
+        let read = inputs_form::read_for_tab(entry, self.session.exit.clone(), cx);
+        async move { read.await.map(|(read, _)| read) }
     }
 
     fn read_inputs(
         &mut self,
         entry: PathBuf,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, PathBuf, inputs_form::Inspected, bool, &mut Context<Self>)
+        + 'static,
     ) {
         if !self.player_running() {
             return;
         }
         let issued = self.script.next_read();
-        let read = self.check_script_inputs(entry.clone(), cx);
+        let read = inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), cx);
         cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
@@ -346,7 +378,9 @@ impl RuffleView {
                     return;
                 }
                 let latest = this.script.latest(issued);
-                if this.script.read(&entry, declares_inputs(&read), issued) {
+                let finished = latest && std::mem::take(&mut this.script.loading_options);
+                let declares = read.1.is_some() || declares_inputs(&read.0);
+                if this.script.read(&entry, declares, issued) || finished {
                     this.changed(cx);
                 }
                 then(this, entry, read, latest, cx)
@@ -355,7 +389,13 @@ impl RuffleView {
         .detach();
     }
 
-    fn ask_inputs(&mut self, entry: PathBuf, read: Read, purpose: Purpose, cx: &mut Context<Self>) {
+    fn ask_inputs(
+        &mut self,
+        entry: PathBuf,
+        read: inputs_form::Inspected,
+        purpose: Purpose,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(inputs) = &self.script.inputs {
             let view = inputs.view.clone();
             let shown = view.read_with(cx, |view, _| view.open() && *view.script() == entry);
@@ -367,7 +407,16 @@ impl RuffleView {
             }
         }
         let running = self.script.status().running;
-        let view = cx.new(|cx| InputsDialog::new(entry, read, purpose, running, cx));
+        let view = cx.new(|cx| {
+            let preset = self.script.jobs.preset();
+            let mut dialog = InputsDialog::new(entry, read, purpose, running, cx);
+            if running && let Some(id) = preset {
+                dialog.running_preset = script_inputs::inputs(dialog.script(), cx)
+                    .and_then(|i| i.preset(id))
+                    .map(|p| p.name.clone());
+            }
+            dialog
+        });
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
             let entry = view.read(cx).script().clone();
             match event {
@@ -721,10 +770,13 @@ mod tests {
             ready_to_run(&read(kills), &Supplied::StoreUnreadable),
             Err(Unready::Inputs)
         );
-        assert_eq!(ready_to_run(&read(kills), &saved(Some(5))), Ok(()));
+        assert_eq!(
+            ready_to_run(&read(kills), &saved(Some(5))),
+            Ok(saved(Some(5)))
+        );
         assert_eq!(
             ready_to_run(&read("export default function* () {}"), &saved(None)),
-            Ok(())
+            Ok(saved(None))
         );
     }
 
@@ -775,8 +827,34 @@ mod tests {
         assert!(script.has_inputs(), "stopping invalidates the pending read");
     }
 
+    #[gpui::test]
+    fn reloading_a_skua_script_reopens_options_without_reading_them(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = tab(cx);
+        let path = folder.join("daily.cs");
+        std::fs::write(&path, "").unwrap();
+        let pending = tab.update(cx, |tab, cx| {
+            tab.load_script(path.clone(), false, cx);
+            let issued = tab.script.next_read();
+            tab.script.read(&path, false, issued);
+            assert!(!tab.script.has_inputs());
+            tab.script.next_read()
+        });
+        std::fs::write(&path, "// options added").unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.load_script(path.clone(), false, cx);
+            assert!(tab.script.has_inputs());
+            tab.script.read(&path, false, pending);
+            assert!(tab.script.has_inputs());
+        });
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| assert!(!tab.script.asking_inputs(cx)));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";
 
+    const DEFAULT_KILLS: &str =
+        r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#;
     const KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
     const FOREVER: &str = r#"import { Effect } from "effect";
@@ -1012,13 +1090,13 @@ export default function* () {
         let (tab, folder, cx) = running_tab(cx);
         let scripts = folder.join("Scripts");
         fs::create_dir_all(&scripts).unwrap();
-        scripting::init_skua(scripting::SkuaSetup {
-            runner: std::env::current_dir()
-                .unwrap()
-                .join("target/Resources/skua/Mira.Skua.dll"),
-            home: folder.clone(),
-            cache: folder.join("cache"),
-        });
+        let resources = env::current_dir().unwrap().join("target/Resources");
+        scripting::init_skua_runner(
+            crate::packages::runner::Source::new(Some(resources), folder.clone()),
+            folder.clone(),
+            folder.join("packages"),
+            folder.join("cache"),
+        );
         let entry = scripts.join("Hunt.cs");
         let helper = scripts.join("Settings.cs");
         let reads = folder.join("reads");
@@ -2219,6 +2297,7 @@ export default function* () { yield* Player.getMap(); }"#,
             format!("Setup {n}"),
             Some(script.to_owned()),
             vec![Member {
+                assignment: None,
                 username: "main".into(),
             }],
         )
@@ -2409,6 +2488,171 @@ export default function* () { yield* Player.getMap(); }"#,
             ruffle_view::stop_saved_setup(&setup, cx);
             assert!(tab.read(cx).script.entries().is_empty());
             assert!(game.read(cx).unwrap().waiting(&main).is_none());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    async fn continue_saved_setup(
+        saved: &crate::accounts::Accounts,
+        id: crate::setups::SetupId,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{SetupConflicts, SetupStart},
+            schedules::{Request, SavedSetup, start_as_saved},
+        };
+        let request = Request {
+            setup: SavedSetup::Id(id),
+            start: SetupStart::Continue,
+            conflicts: SetupConflicts::Ask,
+            attention: client::Attention::Background,
+            script: None,
+        };
+        let reached = start_as_saved(saved.path(), request, |_| true, &mut cx.to_async()).await;
+        assert!(reached.ok().unwrap().await);
+    }
+
+    #[gpui::test]
+    async fn setup_job_continue_keeps_completed_overrides_until_their_effective_inputs_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{ruffle_view, setups::Assignment};
+
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        saved
+            .save(None, crate::accounts::Draft::of(&account("alt")))
+            .unwrap();
+        let hunt = folder.join("hunt.ts");
+        let other = folder.join("failed.ts");
+        let next = folder.join("next.ts");
+        std::fs::write(&hunt, format!("{DEFAULT_KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&other, BROKEN).unwrap();
+        std::fs::write(&next, QUICK).unwrap();
+        let preset = cx.update(|cx| {
+            script_inputs::edit(&hunt, cx, |inputs| inputs.create("Daily", Values::new()));
+            script_inputs::inputs(&hunt, cx).unwrap().selected_preset_id
+        });
+        let mut setup = setup_for_main(1, &other);
+        setup.members[0].assignment = Some(Assignment {
+            script: hunt.clone(),
+            preset,
+        });
+        setup.add(["alt".to_owned()]);
+        let id = saved.create_setup(setup.script, setup.members).unwrap();
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        let done = |saved: &crate::accounts::Accounts, cx: &App| {
+            ruffle_view::setup_done(saved.setup(id).unwrap(), cx)
+        };
+        for step in 0..2 {
+            if step == 1 {
+                saved
+                    .edit_setup(id, |setup| setup.set_script(Some(next.clone())))
+                    .unwrap();
+            }
+            continue_saved_setup(&saved, id, cx).await;
+            until(cx, |cx| {
+                cx.read(|cx| {
+                    [main.read(cx), alt.read(cx)]
+                        .iter()
+                        .all(|tab| tab.script.jobs.run().is_none())
+                })
+            });
+            cx.read(|cx| {
+                assert_eq!(starts(main.read(cx), cx), 1);
+                assert_eq!(done(&saved, cx).len(), step + 1);
+            });
+        }
+        for (count, expected) in [(5, 2), (6, 1), (5, 2)] {
+            cx.update(|cx| {
+                script_inputs::edit(&hunt, cx, |inputs| inputs.presets[0].values = kills(count))
+            });
+            cx.read(|cx| assert_eq!(done(&saved, cx).len(), expected));
+        }
+        saved
+            .edit_setup(id, |setup| {
+                setup.members[0].assignment.as_mut().unwrap().preset = None
+            })
+            .unwrap();
+        cx.read(|cx| assert_eq!(done(&saved, cx), [AccountId::of("alt")].into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_changing_a_paused_preset_starts_only_the_new_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
+        let tab = held_tab(game, "main", Status::LoggedOut, cx);
+        let setup = setup_for_main(1, &script);
+        let id = saved.create_setup(setup.script, setup.members).unwrap();
+        let [first, second] = cx.update(|cx| {
+            script_inputs::edit(&script, cx, |inputs| {
+                inputs.create("First", kills(1));
+                inputs.create("Second", kills(2));
+            });
+            let presets = &script_inputs::inputs(&script, cx).unwrap().presets;
+            [presets[0].id, presets[1].id]
+        });
+        saved
+            .edit_setup(id, |setup| setup.preset = Some(first))
+            .unwrap();
+        continue_saved_setup(&saved, id, cx).await;
+        tab.update(cx, |tab, cx| {
+            tab.stop_script(cx);
+            tab.signed_in(online_as("main"), cx);
+            assert!(!tab.script.status().playing);
+            assert_eq!(tab.script.entries()[0].values, Some(kills(1)));
+        });
+        saved
+            .edit_setup(id, |setup| setup.preset = Some(second))
+            .unwrap();
+        continue_saved_setup(&saved, id, cx).await;
+        cx.update(|cx| {
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries[0].values, Some(kills(2)));
+            assert!(entries[0].underway());
+            assert_eq!(entries.len(), 1);
+            tab.update(cx, |tab, cx| tab.stop_script(cx));
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_joins_a_manual_retry_with_untouched_defaults(cx: &mut gpui::TestAppContext) {
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{BROKEN}")).unwrap();
+        let id = saved
+            .create_setup(Some(script.clone()), setup_for_main(1, &script).members)
+            .unwrap();
+        let setup = saved.setup(id).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        tab.update(cx, |tab, cx| tab.load_script(script.clone(), true, cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.status().can_retry)
+        });
+        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{FOREVER}")).unwrap();
+        tab.update(cx, |tab, cx| tab.retry_script(cx));
+        let running = tab.read_with(cx, |tab, _| tab.watched_run().unwrap());
+        let mut start = cx.update(|cx| crate::remote::start_fresh(id, &setup.name, cx));
+        cx.run_until_parked();
+        assert_eq!(start.reply(), Some(Ok(())));
+        cx.read(|cx| {
+            assert_eq!(tab.read(cx).watched_run(), Some(running));
+            assert!(tab.read(cx).script.entries().is_empty());
+        });
+        tab.update(cx, |tab, cx| tab.stop_script(cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
         });
         std::fs::remove_dir_all(folder).unwrap();
     }

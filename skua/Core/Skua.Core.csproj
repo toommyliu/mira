@@ -10,28 +10,19 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../vendor/Skua/Skua.Core/Options/Option.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Messaging/ScriptableEventMessages.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Messaging/MessageChannels.cs" />
+    <InternalsVisibleTo Include="Mira.Skua.Bot" />
+    <Compile Include="Flash.cs" />
+    <Compile Include="Option.cs" />
+    <Compile Include="InputDialogViewModel.cs" />
+    <Compile Include="ScriptMessages.cs" />
+    <Compile Include="ItemMessages.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptWait.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptSkill.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptInventoryHelper.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptLite.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptFaction.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptMonster.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptTempInv.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptHouseInv.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Flash/FlashArray.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Flash/FlashObject.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillCommand.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillProvider.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/ViewModels/Dialogs/DialogViewModelBase.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/ViewModels/Dialogs/InputDialogViewModel.cs" />
+    <Compile Include="RotationStep.cs" />
+    <Compile Include="AdvancedSkillProvider.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <ProjectReference Include="../Interfaces/Skua.Core.Interfaces.csproj" />
-    <ProjectReference Include="../Generators/Skua.Core.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

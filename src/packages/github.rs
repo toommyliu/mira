@@ -11,6 +11,7 @@ use reqwest::{
     header::{self, HeaderMap},
 };
 use serde::Deserialize;
+use tokio::sync::watch;
 use url::Url;
 
 use super::{PackagePath, Sha};
@@ -177,7 +178,27 @@ struct Token {
     rejected: AtomicBool,
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Transfer {
+    pub(crate) scripts: bool,
+    pub(crate) support_bytes: u64,
+    pub(crate) received: u64,
+    pub(crate) total: Option<u64>,
+    pub(crate) verifying: bool,
+}
+
+impl Transfer {
+    pub(super) fn start_scripts(&mut self) {
+        *self = Self {
+            scripts: true,
+            support_bytes: self.received,
+            ..Self::default()
+        };
+    }
+}
+
 pub(crate) struct GitHub {
+    progress: Option<watch::Sender<Transfer>>,
     client: reqwest::Client,
     api: Url,
     token: Option<Token>,
@@ -195,7 +216,17 @@ impl GitHub {
             secret,
             rejected: AtomicBool::new(false),
         });
-        Ok(Self { client, api, token })
+        Ok(Self {
+            client,
+            api,
+            token,
+            progress: None,
+        })
+    }
+
+    pub(super) fn with_progress(mut self, progress: watch::Sender<Transfer>) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     pub(crate) fn auth(&self) -> Auth {
@@ -343,7 +374,7 @@ impl GitHub {
                 JSON,
             )
             .await?;
-        Self::save_response(response, to, max, |_| {}).await
+        self.save_response(response, to, max, None, |_| {}).await
     }
 
     pub(crate) async fn releases<T: serde::de::DeserializeOwned>(
@@ -378,6 +409,16 @@ impl GitHub {
         }
     }
 
+    pub(crate) async fn release_by_tag<T: serde::de::DeserializeOwned>(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> Result<T, GitHubError> {
+        self.json(&["repos", owner, repo, "releases", "tags", tag], None)
+            .await
+    }
+
     pub(crate) async fn download_asset(
         &self,
         owner: &str,
@@ -394,19 +435,27 @@ impl GitHub {
                 "application/octet-stream",
             )
             .await?;
-        Self::save_response(response, to, max, progress).await
+        self.save_response(response, to, max, Some(max), progress)
+            .await
     }
 
     async fn save_response(
+        &self,
         mut response: Response,
         to: &Path,
         max: u64,
+        expected: Option<u64>,
         mut progress: impl FnMut(u64),
     ) -> Result<(), GitHubError> {
         if response.content_length().is_some_and(|length| length > max) {
             return Err(GitHubError::TooLarge(max));
         }
         let mut file = File::create(to)?;
+        let total = expected
+            .or_else(|| response.content_length())
+            .filter(|&n| n > 0);
+        let step = total.map_or(256 * 1024, |n| n.div_ceil(100));
+        let mut next = 0;
         let mut written = 0;
         while let Some(chunk) = response.chunk().await? {
             written += chunk.len() as u64;
@@ -415,8 +464,24 @@ impl GitHub {
             }
             file.write_all(&chunk)?;
             progress(written);
+            if let Some(tx) = &self.progress
+                && written >= next
+            {
+                tx.send_modify(|transfer| {
+                    transfer.received = written;
+                    transfer.total = total;
+                });
+                next = written + step;
+            }
         }
         file.sync_all()?;
+        if let Some(tx) = &self.progress {
+            tx.send_modify(|transfer| {
+                transfer.received = written;
+                transfer.total = (written != 0).then_some(written);
+                transfer.verifying = true;
+            });
+        }
         Ok(())
     }
 

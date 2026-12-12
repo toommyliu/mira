@@ -1,13 +1,9 @@
 package mira.module {
   import flash.events.Event;
   import mira.Main;
-  import mira.util.SFSEvent;
 
-  public class CustomName extends Module {
-
-    public function CustomName() {
-      super("CustomName");
-    }
+  public class CustomName {
+    private var enabled:Boolean;
 
     public static var instance:CustomName = new CustomName();
 
@@ -51,7 +47,8 @@ package mira.module {
         : "< " + String(avatar.objData.guild.Name) + " >";
     }
 
-    override public function onToggle(game:*):void {
+    private function onRender(event:Event):void {
+      var game:* = Main.Game;
       var avatar:* = shownAvatar(game);
       if (avatar == null) {
         return;
@@ -82,23 +79,17 @@ package mira.module {
       var game:* = Main.Game;
       if (active) {
         game.stage.addEventListener(Event.RENDER, onRender);
-        game.sfc.addEventListener(SFSEvent.onExtensionResponse, invalidate);
+        game.stage.addEventListener(Event.ENTER_FRAME, invalidate);
+        game.sfc.addEventListener("onExtensionResponse", invalidate);
       } else {
         game.stage.removeEventListener(Event.RENDER, onRender);
-        game.sfc.removeEventListener(SFSEvent.onExtensionResponse, invalidate);
+        game.stage.removeEventListener(Event.ENTER_FRAME, invalidate);
+        game.sfc.removeEventListener("onExtensionResponse", invalidate);
       }
-    }
-
-    override public function onFrame(game:*):void {
-      game.stage.invalidate();
     }
 
     private function invalidate(event:*):void {
       Main.Game.stage.invalidate();
-    }
-
-    private function onRender(event:Event):void {
-      onToggle(Main.Game);
     }
 
     private static function shownAvatar(game:*):* {

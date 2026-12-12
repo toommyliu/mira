@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+SCRIPT = """
+public class Smoke
+{
+    public List<IOption> Options = [new Option<bool>("Wait", "Wait", "", false)];
+    private static int runs;
+
+    public void ScriptMain(IScriptInterface bot)
+    {
+        var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location);
+        if (runtime != Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))
+            throw new Exception("The worker loaded a shared runtime.");
+        if (++runs != 1 || !bot.Player.IsMember)
+            throw new Exception("Unexpected script state or game reply.");
+        if (bot.Config.Get<bool>("Wait"))
+        {
+            bot.Log("Waiting");
+            bot.Sleep(60_000);
+        }
+        bot.Log("Done");
+    }
+}
+"""
+
+PRIVATE = """using Compilation = Microsoft.CodeAnalysis.Compilation;
+using CSharp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation;
+using Runner = Mira.Skua.Protocol.IRunner;
+public class Private { public void ScriptMain(IScriptInterface bot) { } }
+"""
+
+
+def exercise(channel, compiled):
+    deadline = time.monotonic() + 20
+    reader = channel.makefile("rb")
+
+    def receive():
+        channel.settimeout(deadline - time.monotonic())
+        length = int.from_bytes(reader.read(4), "big")
+        assert 0 < length <= 16 << 20, length
+        return json.loads(reader.read(length))
+
+    def send(frame):
+        data = json.dumps(frame).encode()
+        channel.sendall(len(data).to_bytes(4, "big") + data)
+
+    assert receive() == {"type": "ready", "protocol": 1}
+    for run, expected in [(1, "completed"), (2, "stopped")]:
+        send({
+            "type": "start", "run": run, "script": "Smoke.cs",
+            "assembly": compiled["assembly"], "class": compiled["class"],
+            "options": {"Wait": run == 2},
+        })
+        logs = []
+        member_calls = 0
+        while True:
+            frame = receive()
+            assert frame["run"] == run, frame
+            if frame["type"] == "call":
+                request = frame["request"]
+                if request.get("domain") == "feeds" and request.get("op") == "next":
+                    continue
+                member = request == {"domain": "player", "op": "member"}
+                member_calls += member
+                send({"type": "reply", "run": run, "id": frame["id"], "ok": True if member else None})
+            elif frame["type"] == "log":
+                logs.append(frame["text"])
+                if frame["text"] == "Waiting":
+                    send({"type": "stop", "run": run})
+            elif frame["type"] == "ended":
+                assert frame["outcome"]["kind"] == expected, frame
+                break
+            else:
+                assert frame["type"] == "cancel", frame
+        assert member_calls == 1, member_calls
+        assert logs == (["Done"] if run == 1 else ["Waiting"]), logs
+    reader.close()
+
+
+def smoke(root):
+    runner = root / "runner/Mira.Skua"
+    env = {
+        "HOME": str(root), "TMPDIR": str(root), "PATH": "",
+        "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
+    }
+
+    def invoke(*args, timeout=20):
+        output = subprocess.check_output([runner, *args], cwd=root, env=env, timeout=timeout)
+        return json.loads(output)
+
+    identity = invoke("identity", timeout=5)
+    assert identity["name"] == "Mira.Skua" and identity["build"], identity
+    assert identity["rid"] == "osx-arm64" and identity["protocol"] == 1, identity
+    config = json.loads((runner.parent / "Mira.Skua.runtimeconfig.json").read_text())
+    assert config["runtimeOptions"]["includedFrameworks"] == [
+        {"name": "Microsoft.NETCore.App", "version": identity["runtime"]}
+    ], config
+
+    scripts = root / "scripts"
+    scripts.mkdir()
+    args = ["compile", "--scripts", scripts, "--cache", root / "cache", "--entry"]
+    (scripts / "Private.cs").write_text(PRIVATE)
+    rejected = invoke(*args, "Private.cs")
+    assert "error" in rejected, rejected
+    assert {d["line"] for d in rejected["error"]["diagnostics"]} == {1, 2, 3}, rejected
+    (scripts / "Smoke.cs").write_text(SCRIPT)
+    result = invoke(*args, "Smoke.cs")
+    assert "ok" in result, result
+    compiled = result["ok"]
+    field, = compiled["options"]["fields"]
+    assert (field["key"], field["kind"], field["default"]) == ("Wait", "boolean", False), field
+
+    parent, child = socket.socketpair()
+    with parent, child, subprocess.Popen(
+        ["/bin/sh", "-c", 'exec "$1" worker 3<&0 </dev/null', "worker", runner],
+        stdin=child, stdout=subprocess.DEVNULL, cwd=root, env=env,
+    ) as worker:
+        child.close()
+        try:
+            exercise(parent, compiled)
+            parent.close()
+            assert worker.wait(timeout=5) == 0, worker.returncode
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    return identity
+
+
+if not __debug__ or len(sys.argv) != 2:
+    sys.exit("Usage: scripts/smoke-skua <local-runner.zip> (Python assertions required)")
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    subprocess.run(["/usr/bin/unzip", "-q", sys.argv[1], "-d", root / "runner"], check=True)
+    print(json.dumps(smoke(root)))

@@ -36,15 +36,16 @@ pub(crate) use calls::{CallId, Calls, RunId, ToPlayer, answer};
 pub(crate) use dialog::{Dialog, Request as DialogRequest, ToDialogs};
 pub(crate) use fs::init as init_files;
 pub(crate) use inputs::{
-    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number, extract,
-    number, read_meta,
+    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number,
+    describe as describe_inputs, extract, number, read_meta,
 };
 pub(crate) use limits::Limits;
 pub(crate) use modules::runnable;
 pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run};
 pub(crate) use skua::{
-    Described as SkuaDescribed, Halt as SkuaHalt, Setup as SkuaSetup, describe as describe_skua,
-    init as init_skua, is_entry as is_skua,
+    Described as SkuaDescribed, Halt as SkuaHalt, SourceScan as SkuaSourceScan,
+    Sources as SkuaSources, describe as describe_skua, init as init_skua_runner,
+    is_entry as is_skua, locate as locate_skua,
 };
 pub(crate) use typings::{install_types, link_packages, link_types};
 #[cfg(test)]

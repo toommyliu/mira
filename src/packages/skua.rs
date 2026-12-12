@@ -1,6 +1,10 @@
 use std::{fs, io, path::Path};
 
-use super::{PackagePath, bundled::Recommended, github::Locator};
+use super::{
+    PackagePath, RECEIPT,
+    github::Locator,
+    store::{Receipt, Store},
+};
 
 pub(crate) const FOLDER: &str = "Scripts";
 pub(crate) const NAME: &str = "Skua";
@@ -61,9 +65,8 @@ fn known(text: Option<String>) -> Option<String> {
     (!text.is_empty() && !text.eq_ignore_ascii_case("null")).then_some(text)
 }
 
-pub(super) fn is(locator: &Locator) -> bool {
-    locator.owner.eq_ignore_ascii_case(OWNER)
-        && locator.repo.eq_ignore_ascii_case(REPO)
+pub(crate) fn is(locator: &Locator) -> bool {
+    repository(&locator.owner, &locator.repo)
         && locator.path.is_root()
         && locator
             .branch
@@ -71,17 +74,54 @@ pub(super) fn is(locator: &Locator) -> bool {
             .is_none_or(|branch| branch == BRANCH)
 }
 
-pub(super) fn recommended() -> Recommended {
-    Recommended {
-        name: NAME.into(),
-        description: Some(
-            "Run Skua scripts in Mira. Experimental, and needs .NET 10 or later.".into(),
-        ),
-        locator: Locator {
-            owner: OWNER.into(),
-            repo: REPO.into(),
-            branch: Some(BRANCH.into()),
-            path: PackagePath::default(),
-        },
+pub(super) fn repository(owner: &str, repo: &str) -> bool {
+    owner.eq_ignore_ascii_case(OWNER) && repo.eq_ignore_ascii_case(REPO)
+}
+
+pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
+    let root = store.package(FOLDER);
+    let invalid = || {
+        format!(
+            "Mira can’t verify the Skua installation at {}.",
+            root.display()
+        )
+    };
+    store.check_root().map_err(|error| error.to_string())?;
+    match root.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(invalid()),
+    }
+    if !root
+        .join(RECEIPT)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Err(invalid());
+    }
+    let receipt = Receipt::read(&root)?
+        .filter(recognizes)
+        .ok_or_else(invalid)?;
+    Ok(Some(receipt))
+}
+
+pub(super) fn recognizes(receipt: &Receipt) -> bool {
+    receipt.repository != 0
+        && repository(&receipt.owner, &receipt.repo)
+        && receipt.branch == BRANCH
+        && receipt.path.is_root()
+        && ["CoreBots.cs", "scripts.json"].iter().all(|name| {
+            receipt
+                .files
+                .contains_key(&PackagePath::parse(name).unwrap())
+        })
+}
+
+pub(super) fn locator() -> Locator {
+    Locator {
+        owner: OWNER.into(),
+        repo: REPO.into(),
+        branch: Some(BRANCH.into()),
+        path: PackagePath::default(),
     }
 }

@@ -1,0 +1,149 @@
+package mira.game {
+  import mira.Main;
+
+  [BridgeNamespace("skua")]
+  public class SkuaItems {
+    private static function get categorized():Boolean {
+      return Main.getInstance().getGameDomain().hasDefinition("InvCat");
+    }
+
+    [BridgeExport]
+    public static function hasInventoryCategories():String {
+      return String(categorized);
+    }
+
+    [BridgeExport]
+    public static function inventoryBagUsedSlots():int {
+      return categorized ? Inventory.getUsedSlots("bag") : Main.Game.world.myAvatar.items.length;
+    }
+
+    [BridgeExport]
+    public static function inventoryMiscSlots():int {
+      if (!categorized) {
+        return 0;
+      }
+      var pools:Object = Inventory.categories();
+      return "MISC_SLOTS" in pools ? pools.MISC_SLOTS : Inventory.getSlots();
+    }
+
+    [BridgeExport]
+    public static function inventoryMiscUsedSlots():int {
+      return categorized ? Inventory.getUsedSlots("misc") : 0;
+    }
+
+    [BridgeExport]
+    public static function isFavoriteItem(itemID:int):String {
+      return String(Main.getInstance().getGameDomain().hasDefinition("liteAssets.draw.FavStore") && Shops.favorite(itemID));
+    }
+
+    [BridgeExport]
+    public static function inventoryPool(itemJson:String):String {
+      return categorized ? Inventory.categories().poolOf(JSON.parse(itemJson)) : "bag";
+    }
+
+    [BridgeExport]
+    public static function inventoryHasSpaceFor(itemJson:String, quantity:int = 1, purchase:Boolean = false, outgoingJson:String = null):String {
+      var item:Object = JSON.parse(itemJson);
+      var me:Object = Main.Game.world.myAvatar;
+      if (!categorized) {
+        if (outgoingJson != null || me.items.length < Inventory.getSlots()) {
+          return "true";
+        }
+        var owned:Object = ItemLookup.find(me.items, {itemId: int(item.ItemID)});
+        return String(owned != null && int(owned.iQty) < int(owned.iStk));
+      }
+      var pools:Object = Inventory.categories();
+      if (pools.isHouse(item)) {
+        return String(me.houseitems.length < me.objData.iHouseSlots);
+      }
+      var freed:int = purchase ? pools.freedBy(me.items, item, quantity) : 0;
+      if (outgoingJson != null && pools.poolOf(JSON.parse(outgoingJson)) == pools.poolOf(item)) {
+        ++freed;
+      }
+      return String(!pools.isFullFor(me.items, item, Inventory.getSlots(), freed));
+    }
+
+    private static function getShopItemByID(itemID:int, shopItemID:int):* {
+      for each (var item:Object in Main.Game.world.shopinfo.items) {
+        if (item && item.ItemID == itemID && (shopItemID == -1 || item.ShopItemID == shopItemID)) {
+          return item;
+        }
+      }
+      return null;
+    }
+
+    [BridgeExport]
+    public static function getUnmetPurchaseRequirements(itemID:int, shopItemID:int, quantity:int = -1):String {
+      var item:Object = getShopItemByID(itemID, shopItemID);
+      if (!item) {
+        return JSON.stringify(["Item is not in the loaded shop."]);
+      }
+      if (quantity != -1 && quantity <= 0) {
+        return JSON.stringify(["Purchase quantity must be positive."]);
+      }
+
+      var world:Object = Main.Game.world;
+      var missing:Array = [];
+      if (item.iQSindex != null && item.iQSindex >= 0 && world.getQuestValue(item.iQSindex) < item.iQSvalue) {
+        missing.push("Quest requirement not met.");
+      }
+
+      var costs:Object = {};
+      for each (var part:Object in item.turnin) {
+        addCost(costs, part.ItemID, part.iQty, part.sName);
+      }
+      addCost(costs, item.TokID, item.TokQty, item.TokName);
+
+      var batches:int = Math.max(1, Math.floor(quantity / Math.max(1, int(item.iQty))));
+      for (var id:String in costs) {
+        var owned:Object = world.invTree[id];
+        var cost:Object = costs[id];
+        var shortage:int = cost.count * batches - (owned ? int(owned.iQty) : 0);
+        if (shortage > 0) {
+          var name:String = cost.name || (owned && owned.sName) || ("Item #" + id);
+          missing.push("Missing " + shortage + " x " + name + " in inventory.");
+        }
+      }
+      return JSON.stringify(missing);
+    }
+
+    private static function addCost(costs:Object, id:int, count:int, name:String):void {
+      if (id <= 0 || count <= 0) {
+        return;
+      }
+      var cost:Object = costs[id];
+      if (!cost) {
+        costs[id] = {name: name, count: count};
+      } else {
+        cost.count += count;
+        if (name) {
+          cost.name = name;
+        }
+      }
+    }
+
+    [BridgeExport]
+    public static function findItemsByName(path:String, name:String):String {
+      return findItems(path, function(item:Object):Boolean {
+        return String(item.sName).indexOf(name) >= 0;
+      });
+    }
+
+    [BridgeExport]
+    public static function findItemsById(path:String, itemId:int):String {
+      return findItems(path, function(item:Object):Boolean {
+        return int(item.ItemID) == itemId;
+      });
+    }
+
+    private static function findItems(path:String, matches:Function):String {
+      var found:Array = [];
+      for each (var item:Object in Main.resolvePath(Main.Game, path.split("."), true) as Array) {
+        if (matches(item)) {
+          found.push(item);
+        }
+      }
+      return JSON.stringify(found);
+    }
+  }
+}

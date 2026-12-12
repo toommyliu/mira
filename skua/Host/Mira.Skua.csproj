@@ -3,10 +3,19 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>Mira.Skua</AssemblyName>
     <RootNamespace>Mira.Skua</RootNamespace>
-    <UseAppHost>false</UseAppHost>
-    <RollForward>Major</RollForward>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SelfContained)' == 'true'">
+    <Version Condition="'$(MiraVersion)' != ''">$(MiraVersion)</Version>
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
+    <UseAppHost>true</UseAppHost>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SelfContained)' != 'true'">
+    <UseAppHost>false</UseAppHost>
+    <RollForward>Major</RollForward>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Protocol/Mira.Skua.Protocol.csproj" />
@@ -14,4 +23,19 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <InternalsVisibleTo Include="Mira.Skua.Tests" />
   </ItemGroup>
+  <Target Name="PublishRuntimeNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <DotNetRuntime Include="@(ResolvedRuntimePack->WithMetadataValue('FrameworkName', 'Microsoft.NETCore.App'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <!-- SDK-provided apphosts have a versioned pack directory but no NuGet metadata. -->
+      <MiraAppHostVersion>@(AppHostPack->'%(NuGetPackageVersion)')</MiraAppHostVersion>
+      <MiraAppHostVersion Condition="'$(MiraAppHostVersion)' == ''">$([System.IO.Path]::GetFileName('%(AppHostPack.PackageDirectory)'))</MiraAppHostVersion>
+    </PropertyGroup>
+    <Error Condition="'@(DotNetRuntime->'%(NuGetPackageVersion)')' != '$(RuntimeFrameworkVersion)'
+                   or '$(MiraAppHostVersion)' != '$(RuntimeFrameworkVersion)'"
+           Text="The runtime and apphost must both be $(RuntimeFrameworkVersion)." />
+    <Copy SourceFiles="%(DotNetRuntime.PackageDirectory)/LICENSE.TXT;%(DotNetRuntime.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
+          DestinationFolder="$(PublishDir)notices/dotnet" />
+  </Target>
 </Project>

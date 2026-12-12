@@ -5,9 +5,8 @@ package mira.module {
 	import flash.utils.getQualifiedClassName;
 
 	import mira.Main;
-	import mira.util.SFSEvent;
 
-	public class AnimationLimiter extends Module {
+	public class AnimationLimiter extends FrameEffect {
 		private static const CATEGORY_COSMETIC:String = "cosmetic";
 		private static const CATEGORY_MONSTER:String = "monster";
 		private static const CATEGORY_WEAPON:String = "weapon";
@@ -16,26 +15,22 @@ package mira.module {
 		private var combatPending:Boolean;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
-		public function AnimationLimiter() {
-			super("AnimationLimiter");
-		}
-
-		override public function onToggle(game:*):void {
+		override protected function onToggle(game:*):void {
 			if (enabled) {
 				game.stage.addEventListener(Event.RENDER, onRender);
-				game.sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
+				game.sfc.addEventListener("onExtensionResponse", onPacket);
 				reconcileAnimations(game);
 			}
 			else {
 				game.stage.removeEventListener(Event.RENDER, onRender);
-				game.sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+				game.sfc.removeEventListener("onExtensionResponse", onPacket);
 				combatPending = false;
 				restoreStoppedClips(game.litePreference.data);
 				stoppedClips = new Dictionary(true);
 			}
 		}
 
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			reconcileAnimations(game);
 		}
 

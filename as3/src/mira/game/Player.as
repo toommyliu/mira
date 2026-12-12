@@ -155,9 +155,15 @@ package mira.game {
       if (isNaN(walkSpeed) || walkSpeed <= 0)
         walkSpeed = game.world.WALKSPEED;
 
-      game.world.myAvatar.pMC.walkTo(x, y, walkSpeed);
-      game.world.moveRequest({mc: game.world.myAvatar.pMC, tx: x, ty: y, sp: walkSpeed});
+      walk(x, y, walkSpeed);
       return true;
+    }
+
+    internal static function walk(x:int, y:int, speed:Number):void {
+      var world:Object = Main.Game.world;
+      var movie:Object = world.myAvatar.pMC;
+      movie.walkTo(x, y, speed);
+      world.moveRequest({mc: movie, tx: x, ty: y, sp: speed});
     }
 
     [BridgeExport]

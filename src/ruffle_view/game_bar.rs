@@ -936,6 +936,7 @@ struct Bar {
     attack: bool,
     script: ScriptControl,
     has_inputs: bool,
+    loading_options: bool,
     toggle_panel: Option<&'static str>,
 }
 
@@ -952,13 +953,14 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
         attack: available && view.automation.auto_attack().enabled,
         script,
         has_inputs: view.script.has_inputs(),
+        loading_options: view.script.loading_options,
         toggle_panel: view.bar.toggle_panel.take(),
     };
     menubar(bar, cx.weak_entity(), cx)
 }
 
 fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
-    let has_inputs = bar.has_inputs;
+    let can_edit = bar.has_inputs && !bar.loading_options;
     let theme = cx.theme();
     let layout = theme.layout;
     let menubar = Menubar::new(("game-bar", this.entity_id()), "Game")
@@ -1019,8 +1021,23 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                 .size(Size::Small)
                 .joined(Joined::Previous)
                 .hide_tooltip(),
-            move |_, cx| script_menu(has_inputs, cx),
+            {
+                let this = this.clone();
+                move |_, cx| {
+                    let skua = this
+                        .read_with(cx, |view, _| view.script.skua_selected())
+                        .unwrap_or(false);
+                    script_menu(can_edit, skua, cx)
+                }
+            },
         )
+        .when(bar.loading_options, |bar| {
+            bar.child(
+                Spinner::new("loading-options")
+                    .size(px(14.0))
+                    .label("Loading options"),
+            )
+        })
         .child(super::client::drag_area().flex_1())
         .popover(
             trigger("jump", "Jump", None, None, cx).disabled(!bar.live),
@@ -1070,6 +1087,7 @@ pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
         attack: false,
         script: ScriptControl::Start(Some("hunt.ts".into())),
         has_inputs: true,
+        loading_options: false,
         toggle_panel: None,
     };
     menubar(bar, WeakEntity::new_invalid(), cx)
@@ -1092,7 +1110,7 @@ fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button 
     }
 }
 
-fn script_menu(has_inputs: bool, cx: &App) -> Vec<MenuItem> {
+fn script_menu(can_edit: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
@@ -1100,13 +1118,14 @@ fn script_menu(has_inputs: bool, cx: &App) -> Vec<MenuItem> {
         Some(keys) => load.shortcut(keys),
         None => load,
     };
-    vec![
-        load,
-        MenuItem::action("Edit inputs…", |window, cx| {
-            window.dispatch_action(Box::new(EditScriptInputs), cx)
-        })
-        .disabled(!has_inputs),
-    ]
+    let edit =
+        |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
+    let inputs = if skua {
+        MenuItem::action("Load options…", edit).description("Runs C# with your permissions.")
+    } else {
+        MenuItem::action("Edit inputs…", edit)
+    };
+    vec![load, inputs.disabled(!can_edit)]
 }
 
 fn windows_menu(cx: &App) -> Vec<MenuItem> {
@@ -1857,6 +1876,66 @@ mod tests {
     use crate::{automation::game_settings::RenderingMode, ruffle_view::ScriptPhase};
 
     #[gpui::test]
+    fn loading_skua_options_keeps_load_script_on_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            RuffleView::detached(window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        tab.update(cx, |view, cx| {
+            view.load_script("Daily.cs".into(), false, cx);
+            view.script.loading_options = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selected = |focus: &str, cx: &mut gpui::VisualTestContext| {
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap(),
+            )
+            .unwrap();
+            tree[focus]
+                .as_str()
+                .and_then(|node| tree["nodes"][node]["aria"]["label"].as_str())
+                .map(str::to_owned)
+        };
+        for _ in 0..16 {
+            if selected("gpui_focus", cx).as_deref() == Some("Script options") {
+                break;
+            }
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            selected("gpui_focus", cx).as_deref(),
+            Some("Script options")
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            selected("active_descendant_focus", cx).as_deref(),
+            Some("Load script…")
+        );
+        tab.update(cx, |view, cx| {
+            view.script.loading_options = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            selected("active_descendant_focus", cx).as_deref(),
+            Some("Load options…")
+        );
+    }
+
+    #[gpui::test]
     fn stop_closes_the_question_a_start_is_asking(cx: &mut gpui::TestAppContext) {
         let folder = std::env::temp_dir().join(format!("mira-bar-stop-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -2540,9 +2619,12 @@ mod tests {
         );
     }
 
-    struct WindowsMenu;
+    enum TestMenu {
+        Windows,
+        Skua,
+    }
 
-    impl gpui::Render for WindowsMenu {
+    impl gpui::Render for TestMenu {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let layout = theme.layout;
@@ -2557,12 +2639,36 @@ mod tests {
                     Menubar::new("bar", "Game")
                         .h(cx.theme().layout.chrome)
                         .px(layout.space(1.5))
-                        .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
-                            windows_menu(cx)
+                        .map(|menu| match self {
+                            Self::Skua => menu
+                                .menu(Button::new("script", "Script options"), |_, cx| {
+                                    script_menu(true, true, cx)
+                                }),
+                            Self::Windows => menu
+                                .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
+                                    windows_menu(cx)
+                                }),
                         })
                         .default_open(0),
                 )
         }
+    }
+
+    #[test]
+    fn snapshot_skua_menu() {
+        mira_ui::snapshot(
+            "game-skua-menu",
+            gpui::size(px(320.0), px(160.0)),
+            |_, cx| {
+                crate::settings::init(
+                    std::env::temp_dir().join("mira-skua-menu-settings.json"),
+                    |_| {},
+                    cx,
+                );
+                shortcuts::apply(cx);
+                cx.new(|_| TestMenu::Skua)
+            },
+        );
     }
 
     #[test]
@@ -2574,7 +2680,7 @@ mod tests {
             move |_, cx| {
                 crate::settings::init(settings.clone(), |_| {}, cx);
                 shortcuts::apply(cx);
-                cx.new(|_| WindowsMenu)
+                cx.new(|_| TestMenu::Windows)
             },
         ) {
             assert!(path.exists(), "{} was not written", path.display());
@@ -2851,6 +2957,7 @@ mod tests {
                             attack,
                             script,
                             has_inputs: true,
+                            loading_options: false,
                             toggle_panel: None,
                         };
                         let now = Instant::now();
@@ -2860,12 +2967,15 @@ mod tests {
                         };
                         vec![
                             bar(false, None, false, ScriptControl::Start(None)),
-                            bar(
-                                true,
-                                None,
-                                true,
-                                ScriptControl::Start(Some("hunt.ts".into())),
-                            ),
+                            Bar {
+                                loading_options: true,
+                                ..bar(
+                                    true,
+                                    None,
+                                    true,
+                                    ScriptControl::Start(Some("Daily.cs".into())),
+                                )
+                            },
                             bar(
                                 true,
                                 Some(Detail::Counting("Waiting".into(), countdown)),

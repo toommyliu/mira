@@ -195,6 +195,25 @@ public class BotTests
         Assert.False(new Offline((_, _) => throw new MiraException("The game isn't loaded.")).Bot().Player.Loaded);
     }
 
+    [Theory]
+    [InlineData(true, "true")]
+    [InlineData(false, "false")]
+    public void Login_state_takes_one_request_and_the_flash_callback_still_returns_text(bool connected, string text)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.loggedIn"] = connected,
+            ["skua.isLoggedIn:"] = text,
+        });
+        var bot = game.Bot();
+
+        Assert.Equal(connected, bot.Player.LoggedIn);
+        var request = Assert.Single(game.Calls);
+        Assert.Equal("auth", (string?)request["domain"]);
+        Assert.Equal("loggedIn", (string?)request["op"]);
+        Assert.Equal(text, bot.Flash.Call("isLoggedIn"));
+    }
+
     [Fact]
     public void Drop_options_decide_what_mira_accepts_and_rejects()
     {
@@ -244,7 +263,7 @@ public class BotTests
             Item(4, "Class Boost! (60 min)", "cpboost::60"));
         var bot = new Offline((key, _) => key switch
         {
-            "skua.isLoggedIn:" => true,
+            "auth.loggedIn" => true,
             "flash.getGameObject:world.myAvatar.items" => items.ToJsonString(),
             _ => null,
         }).Bot();
@@ -286,6 +305,25 @@ public class BotTests
         var result = game.Bot().ShowMessageBox("Use tickets?", "Mode Selector", "Select Amount", "GO FOR BROKE!", "Just crunch the numbers");
 
         Assert.Equal(new global::Skua.Core.Models.DialogResult("Just crunch the numbers", 2), result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Relogin_uses_auth_to_select_the_server_by_name(bool accepted)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.login"] = true,
+            ["auth.connect"] = new JsonObject { ["ok"] = accepted },
+        });
+        var servers = game.Bot().Servers;
+
+        Assert.Equal(accepted, servers.Relogin("Twilly"));
+        Assert.Equal(["auth.logout", "auth.login", "auth.connect"],
+            game.Calls.Select(call => $"{call["domain"]}.{call["op"]}"));
+        Assert.Equal("Twilly", (string?)game.Calls.Last()["server"]);
+        Assert.Equal(accepted ? "Twilly" : "", servers.LastName);
     }
 
     [Fact]

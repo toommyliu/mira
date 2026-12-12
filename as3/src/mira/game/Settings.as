@@ -1,25 +1,23 @@
 package mira.game {
   import mira.Main;
   import mira.module.CustomName;
-  import mira.module.Modules;
+  import mira.module.AnimationLimiter;
+  import mira.module.DisableCollisions;
+  import mira.module.HideAds;
+  import mira.module.HidePlayers;
 
   [BridgeNamespace("settings")]
   public class Settings {
+    private static const ads:HideAds = new HideAds();
+    private static const collisions:DisableCollisions = new DisableCollisions();
+    private static const animations:AnimationLimiter = new AnimationLimiter();
+    private static const players:HidePlayers = new HidePlayers();
     private static const INFINITE_RANGE:int = 20000;
     private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
 
     private static function sanitizeText(value:String):String {
       return value ? value : "";
-    }
-
-    private static function setModuleEnabled(moduleName:String, enabled:Boolean):void {
-      if (enabled) {
-        Modules.enable(moduleName);
-      }
-      else {
-        Modules.disable(moduleName);
-      }
     }
 
     private static function applyWorldVisibility():void {
@@ -78,12 +76,17 @@ package mira.game {
 
     [BridgeExport]
     public static function skipCutscenes():void {
-      var game:* = Main.Game;
-      if (game.mcExtSWF == null || game.mcExtSWF.numChildren == 0) {
+      var game:Object = Main.Game;
+      var world:Object = game.world;
+      if (!game.mcExtSWF || !world) {
         return;
       }
-      game.clearExternamSWF();
-      applyWorldVisibility();
+      // Failed external loads can hide both layers without attaching a child.
+      if (game.mcExtSWF.numChildren || (worldVisible && world.visible === false &&
+          game.ui && game.ui.visible === false && !world.mapLoadInProgress)) {
+        game.clearExternamSWF();
+        applyWorldVisibility();
+      }
     }
 
     [BridgeExport]
@@ -135,22 +138,22 @@ package mira.game {
 
     [BridgeExport]
     public static function setAdsVisible(visible:Boolean):void {
-      setModuleEnabled("HideAds", !visible);
+      ads.enabled = !visible;
     }
 
     [BridgeExport]
     public static function setCollisionsEnabled(enabled:Boolean):void {
-      setModuleEnabled("DisableCollisions", !enabled);
+      collisions.enabled = !enabled;
     }
 
     [BridgeExport]
     public static function setAnimationsEnabled(enabled:Boolean):void {
-      setModuleEnabled("AnimationLimiter", !enabled);
+      animations.enabled = !enabled;
     }
 
     [BridgeExport]
     public static function setOtherPlayersVisible(visible:Boolean):void {
-      setModuleEnabled("HidePlayers", !visible);
+      players.enabled = !visible;
     }
 
     [BridgeExport]

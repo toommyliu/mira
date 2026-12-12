@@ -73,6 +73,9 @@ fn main() -> anyhow::Result<()> {
                     cx.update(|cx| cx.quit());
                     return;
                 }
+                let legacy = data.join("script-inputs.json");
+                let inputs = files.join("inputs");
+                let store = cx.background_spawn(async move { script_inputs::Store::open(legacy, inputs) }).await;
                 cx.update(move |cx| {
                     ruffle_view::bind_keys(cx);
                     ruffle_view::bind_profile_keys(cx);
@@ -81,7 +84,7 @@ fn main() -> anyhow::Result<()> {
                     cx.on_keyboard_layout_change(settings_changed).detach();
                     characters::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
-                    script_inputs::init(data.join("script-inputs.json"), cx);
+                    script_inputs::install(store, cx);
                     packages::init(
                         installed_packages.clone(),
                         files.join("skua"),
@@ -89,15 +92,12 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     scripting::init_files(files.join("data"));
-                    scripting::init_skua(scripting::SkuaSetup {
-                        runner: packages::resources()
-                            .unwrap_or_default()
-                            .join("skua/Mira.Skua.dll"),
-                        home: files.join("skua"),
-                        cache: dirs::cache_dir()
-                            .unwrap_or_else(|| data.clone())
-                            .join("Mira/skua"),
-                    });
+                    scripting::init_skua_runner(
+                        packages::runner::Source::new(packages::resources(), data.clone()),
+                        files.join("skua"),
+                        installed_packages.clone(),
+                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                    );
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
                         if state.read(cx).activity().is_none() {

@@ -13,30 +13,30 @@ package mira.game {
       return monster.dataLeaf.intState > 0 && monster.dataLeaf.intHP > 0;
     }
 
-    private static function getSkillCooldownRemainingValue(skill:*):int {
-      var game:* = Main.Game;
+    internal static function globalCooldown(world:Object, now:Number):Number {
+      var remaining:Number = world.GCD - (now - world.GCDTS);
+      return remaining > 0 ? remaining : 0;
+    }
 
-      var actionCooldown:* = NaN;
-      var now:* = new Date().getTime();
-      var haste:* = 1 - Math.min(Math.max(game.world.myAvatar.dataLeaf.sta.$tha, -1), 0.5);
-      if (skill.OldCD != null) {
-        actionCooldown = Math.round(skill.OldCD * haste);
-      }
-      else {
-        actionCooldown = Math.round(skill.cd * haste);
-      }
-
-      var globalCooldown:* = game.world.GCD - (now - game.world.GCDTS);
-      if (globalCooldown < 0) {
-        globalCooldown = 0;
+    private static function cooldown(skill:Object):int {
+      var world:Object = Main.Game.world;
+      var now:Number = new Date().time;
+      var global:Number = globalCooldown(world, now);
+      if (!skill.ts) {
+        return global;
       }
 
-      var remaining:* = actionCooldown - (now - skill.ts);
-      if (remaining < 0) {
-        remaining = 0;
-      }
+      var me:Object = world.myAvatar;
+      var leaf:Object = me ? me.dataLeaf : null;
+      var stats:Object = leaf ? leaf.sta : null;
+      var haste:Number = (stats && Number(stats.$tha)) || 0;
+      var duration:Number = skill.OldCD != null ? skill.OldCD : skill.cd;
+      var remaining:Number = Math.round(duration * (1 - Math.min(Math.max(haste, -1), 0.5))) - (now - skill.ts);
+      return remaining > global ? remaining : global;
+    }
 
-      return Math.max(globalCooldown, remaining);
+    private static function potionUnavailable(world:Object, skill:Object):Boolean {
+      return skill.ref == "i1" && (!skill.sArg1 || (world.lockdownPots && new Date().time - world.lockdownPotsTS <= 5000));
     }
 
     // Mirrors the hostility rule in the client's World.testAction.
@@ -102,7 +102,7 @@ package mira.game {
     // actionTimeCheck clears skill.OldCD once a skill is ready, so it is called only for the auto attack, whose
     // branch returns before that.
     private static function isCoolingDown(world:Object, skill:Object):Boolean {
-      return skill.auto ? !world.actionTimeCheck(skill) : getSkillCooldownRemainingValue(skill) > 0;
+      return skill.auto ? !world.actionTimeCheck(skill) : cooldown(skill) > 0;
     }
 
     // testAction posts a chat warning when it refuses a skill that is cooling down.
@@ -142,7 +142,7 @@ package mira.game {
           skill.isOK &&
           !skill.skillLock &&
           !skill.lock &&
-          getSkillCooldownRemainingValue(skill) <= 0
+          cooldown(skill) <= 0
       };
     }
 
@@ -192,7 +192,7 @@ package mira.game {
         return 0;
       }
 
-      return getSkillCooldownRemainingValue(skill);
+      return cooldown(skill);
     }
 
     private static function hasSpiritPower(leaf:Object, needed:int):Boolean {
@@ -219,23 +219,27 @@ package mira.game {
     // Mirrors the refusals in the client's World.testAction, except range.
     [BridgeExport]
     public static function canUseSkill(index:int):Boolean {
-      var world:Object = Main.Game.world;
-      var skill:Object = world.actions && world.actions.active ? world.actions.active[index] : null;
-      return skill != null && isCastable(world, skill) && !isCoolingDown(world, skill);
+      return skillReady(index, false);
     }
 
-    private static function isCastable(world:Object, skill:Object, disabled:* = null):Boolean {
+    internal static function skillReady(index:int, ignoreTarget:Boolean):Boolean {
+      var world:Object = Main.Game.world;
+      var skill:Object = world.actions && world.actions.active ? world.actions.active[index] : null;
+      return skill != null && isCastable(world, skill, null, ignoreTarget) && !isCoolingDown(world, skill);
+    }
+
+    private static function isCastable(world:Object, skill:Object, disabled:* = null, ignoreTarget:Boolean = false):Boolean {
       var self:Object = world.myAvatar;
-      var leaf:Object = self.dataLeaf;
-      if (!skill.isOK || skill.skillLock || skill.lock || leaf.intState == 0) {
+      var leaf:Object = self ? self.dataLeaf : null;
+      if (!leaf || !skill.isOK || skill.skillLock || skill.lock || leaf.intState == 0) {
         return false;
       }
 
-      if (skill.ref == "i1" && (skill.sArg1 == "" || (world.lockdownPots && new Date().getTime() - world.lockdownPotsTS <= 5000))) {
+      if (potionUnavailable(world, skill)) {
         return false;
       }
 
-      if (skill.mp != null && Math.round(skill.mp * leaf.sta["$cmc"]) > leaf.intMP) {
+      if (skill.mp != null && (!leaf.sta || Math.round(skill.mp * leaf.sta["$cmc"]) > leaf.intMP)) {
         return false;
       }
 
@@ -250,7 +254,7 @@ package mira.game {
         }
       }
 
-      if (skill.tgt == "s" || skill.tgt == "f") {
+      if (ignoreTarget || skill.tgt == "s" || skill.tgt == "f") {
         return true;
       }
 
@@ -291,7 +295,7 @@ package mira.game {
       var skills:Array = [];
       for (var index:int = 0; index <= CONSUMABLE_SKILL_INDEX; index++) {
         var skill:Object = world.actions.active[index];
-        skills.push(skill ? { cooldown: getSkillCooldownRemainingValue(skill), castable: isCastable(world, skill, disabled) } : null);
+        skills.push(skill ? { cooldown: cooldown(skill), castable: isCastable(world, skill, disabled) } : null);
       }
 
       var target:Object = self.target;
@@ -374,7 +378,7 @@ package mira.game {
         isNaN(itemId) ||
         itemId <= 0 ||
         itemId != expectedItemId ||
-        getSkillCooldownRemainingValue(skill) > 0
+        cooldown(skill) > 0
       ) {
         return null;
       }
