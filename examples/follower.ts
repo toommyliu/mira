@@ -5,7 +5,6 @@ import {
   Script,
   Session,
   Settings,
-  type GameSettings,
   type Inputs,
   type KillOptions,
   type Meta,
@@ -39,44 +38,27 @@ export const inputs = {
     type: "boolean",
     label: "Follower settings",
     description:
-      "Turn on infinite range, skip cutscenes, anti-counter, anti-AFK, auto zone and minimal rendering while following, and put them back when the script stops.",
+      "Turn on infinite range, skip cutscenes, anti-counter, anti-AFK, auto zone and minimal rendering for this run.",
     default: true,
   },
 } as const satisfies Inputs;
 
-const touched = ({
-  infiniteRange,
-  skipCutscenes,
-  antiCounter,
-  antiAfk,
-  autoZone,
-  rendering,
-}: GameSettings) => ({ infiniteRange, skipCutscenes, antiCounter, antiAfk, autoZone, rendering });
-
 export default function* () {
-  const { settings } = Script.inputs<typeof inputs>();
-  if (!settings) {
-    yield* followLeader();
-    return;
+  const { leader, fight, profile, settings } = Script.inputs(inputs);
+  if (settings) {
+    yield* Settings.update(
+      {
+        infiniteRange: true,
+        skipCutscenes: true,
+        antiCounter: true,
+        antiAfk: true,
+        autoZone: true,
+        rendering: "minimal",
+      },
+      { temporary: true },
+    );
   }
-  const before = touched(yield* Settings.get());
-  try {
-    yield* Settings.update({
-      infiniteRange: true,
-      skipCutscenes: true,
-      antiCounter: true,
-      antiAfk: true,
-      autoZone: true,
-      rendering: "minimal",
-    });
-    yield* followLeader();
-  } finally {
-    yield* Settings.update(before);
-  }
-}
 
-function* followLeader() {
-  const { leader, fight, profile } = Script.inputs<typeof inputs>();
   yield* Player.follow(leader);
   if (!fight) {
     yield* Script.sleep(Infinity);

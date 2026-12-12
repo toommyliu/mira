@@ -5,6 +5,8 @@ package mira.game {
 
   [BridgeNamespace("settings")]
   public class Settings {
+    private static const INFINITE_RANGE:int = 20000;
+    private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
 
     private static function sanitizeText(value:String):String {
@@ -25,10 +27,38 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function infiniteRange():void {
-      var world:Object = Main.Game.world;
-      for (var i:int = 0; i <= 5; i++) {
-        world.actions.active[i].range = 20000;
+    public static function setInfiniteRange(enabled:Boolean):void {
+      var world:* = Main.Game.world;
+      var active:* = world && world.actions ? world.actions.active : null;
+      var i:int;
+      // Release displaced actions before applying the new bar, even when two slots swap.
+      for (i = 0; i < rangedActions.length; i++) {
+        var current:Object = active ? active[i] : null;
+        if (rangedActions[i] !== current) {
+          restoreRange(rangedActions[i]);
+          rangedActions[i] = current;
+        }
+      }
+      for (i = 0; i < rangedActions.length; i++) {
+        var action:Object = rangedActions[i];
+        if (!enabled) {
+          restoreRange(action);
+          rangedActions[i] = null;
+        }
+        else if (action && action.range !== INFINITE_RANGE && action.hasOwnProperty("range")) {
+          // The game deep-copies the potion action on class changes, including its range.
+          action.__miraOriginalRange = action.range;
+          action.range = INFINITE_RANGE;
+        }
+      }
+    }
+
+    private static function restoreRange(action:Object):void {
+      if (action && action.hasOwnProperty("__miraOriginalRange")) {
+        if (action.range === INFINITE_RANGE) {
+          action.range = action.__miraOriginalRange;
+        }
+        delete action.__miraOriginalRange;
       }
     }
 
@@ -95,6 +125,11 @@ package mira.game {
           game.litePreference.flush();
         }
       }
+      setStageFrameRate(fps);
+    }
+
+    [BridgeExport]
+    public static function setStageFrameRate(fps:int):void {
       Main.getInstance().getStage().frameRate = fps;
     }
 
