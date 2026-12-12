@@ -10,7 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="ScriptInfo.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core.Models/**/*.cs" Exclude="../vendor/Skua/Skua.Core.Models/bin/**;../vendor/Skua/Skua.Core.Models/obj/**" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
