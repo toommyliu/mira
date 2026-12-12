@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -17,16 +18,18 @@ use gpui::{
 };
 use reqwest::header::HeaderValue;
 
+pub(super) use self::run::Reach;
+#[cfg(test)]
+pub(super) use self::run::reach;
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Run, Starting, Stoppable, plan, stoppable};
-pub(super) use self::run::{Reach, reach};
+use self::run::{Filter, Run, Starting, Stoppable, plan, reach_with_inputs, stoppable};
 use self::schedule::ScheduleForm;
 use super::{
-    Client, Unready, Updated,
+    Client, Updated,
     account_card::Presence,
     client::{self, Attention, Home, Layout},
     clock,
-    jobs::Asked,
+    jobs::{Asked, ScriptStatus, input_hash},
     queue::EntryId,
     requests::Target,
     script_names,
@@ -38,8 +41,8 @@ use crate::{
     characters, file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
-    scripting::Values,
-    setups::{Launch, Member, Setup, SetupId},
+    scripting::{Declared, Values},
+    setups::{Assignment, Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
 
@@ -101,6 +104,13 @@ pub(crate) fn open(
             crate::settings::follow_system(window);
             cx.new(|cx| {
                 let mut manager = Manager::new(path, device, cx);
+                Runs::refresh_finished(cx);
+                cx.observe_window_activation(window, |_, window, cx| {
+                    if window.is_window_active() {
+                        Runs::refresh_finished(cx);
+                    }
+                })
+                .detach();
                 manager.check_servers(cx);
                 manager
             })
@@ -126,6 +136,7 @@ pub(crate) struct Manager {
     cursor: Option<AccountId>,
     columns: usize,
     recent: Vec<PathBuf>,
+    checking: HashMap<AccountId, Rc<()>>,
     form: Option<Form>,
     schedule: Option<ScheduleForm>,
     confirm: Option<Confirming>,
@@ -265,17 +276,23 @@ enum Stop {
 
 #[derive(Clone)]
 enum Ask {
+    ChangeScript {
+        setup: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+    },
     Start {
         setup: SetupId,
         name: String,
         start: Start,
         with: Option<PathBuf>,
-        conflicts: Vec<String>,
+        conflicts: ConflictingJobs,
     },
     Run {
-        targets: Vec<Account>,
-        logins: Vec<Account>,
+        targets: Vec<AccountId>,
         script: PathBuf,
+        values: Values,
+        replacing: Jobs,
         conflicts: Vec<(String, String)>,
     },
     Stop {
@@ -335,10 +352,25 @@ fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2
     ]
 }
 
+type Jobs = HashMap<AccountId, Arc<ScriptStatus>>;
+
+fn confirmed_all(confirmed: &Jobs, replacing: &Jobs) -> bool {
+    replacing
+        .iter()
+        .all(|(id, job)| confirmed.get(id).is_some_and(|old| Arc::ptr_eq(old, job)))
+}
+
+#[derive(Clone)]
+pub(crate) struct ConflictingJobs {
+    pub(crate) names: Vec<String>,
+    jobs: Jobs,
+}
+
 pub(crate) enum Unstartable {
+    DuplicateMember,
     NoScript,
     PlayersFailed,
-    Conflicts(Vec<Account>),
+    Conflicts(ConflictingJobs),
     InputsUnreadable,
 }
 
@@ -346,10 +378,18 @@ pub(crate) struct Work {
     setup: SetupId,
     fresh: bool,
     script: PathBuf,
-    values: Values,
+    current: HashMap<Assignment, run::Inputs>,
     home: Home,
     grid: bool,
-    runs: Vec<(Account, bool)>,
+    runs: Vec<MemberStart>,
+}
+
+struct MemberStart {
+    account: Account,
+    replace: bool,
+    assignment: Assignment,
+    hash: u64,
+    values: Values,
 }
 
 #[cfg(test)]
@@ -398,6 +438,25 @@ pub(crate) fn setup_activity<'a>(
     })
 }
 
+pub(crate) fn setup_script_label(
+    setup: &Setup,
+    label: impl FnOnce(&Path) -> SharedString,
+) -> Option<SharedString> {
+    let default = setup.script.as_deref()?;
+    let mut scripts = setup.members.iter().map(|member| {
+        member
+            .assignment
+            .as_ref()
+            .map_or(default, |a| a.script.as_path())
+    });
+    let first = scripts.next().unwrap_or(default);
+    Some(if scripts.all(|script| script == first) {
+        label(first)
+    } else {
+        "Multiple scripts".into()
+    })
+}
+
 #[cfg(test)]
 pub(super) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
     let (_, running, waiting) = setup_activity(std::slice::from_ref(setup), cx)
@@ -413,23 +472,9 @@ fn work_of(setup: &Setup, cx: &App) -> Stoppable {
 }
 
 pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
-    let Some(run) = setup_run(setup.id(), cx) else {
-        return HashSet::new();
-    };
-    setup
-        .members
-        .iter()
-        .map(Member::id)
-        .filter(|id| run.finished(id).is_some())
-        .collect()
-}
-
-fn done_with_saved_script(setup: &Setup, cx: &App) -> HashSet<AccountId> {
-    let saved = setup.script.as_deref();
-    match setup_run(setup.id(), cx) {
-        Some(run) if saved == Some(run.script.as_path()) => setup_done(setup, cx),
-        _ => HashSet::new(),
-    }
+    setup_run(setup.id(), cx)
+        .map(|run| run.done(setup, &run.inputs))
+        .unwrap_or_default()
 }
 
 pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
@@ -452,7 +497,7 @@ fn setup_run(setup: SetupId, cx: &App) -> Option<&Run> {
 }
 
 pub(crate) fn join_saved_setup(setup: SetupId, cx: &App) -> Option<Starting> {
-    cx.try_global::<Runs>()?.openings().get(&setup).cloned()
+    cx.try_global::<Runs>()?.opening(setup)
 }
 
 fn home_of(setup: &Setup) -> Home {
@@ -467,6 +512,20 @@ fn home_of(setup: &Setup) -> Home {
 }
 
 impl Starting {
+    pub(crate) fn matches(&self, work: &Work, cx: &App) -> bool {
+        // Input reads can outlive the window opening and a subsequent launch.
+        setup_run(work.setup, cx)
+            .is_some_and(|run| run.latest_opening.ptr_eq(&Rc::downgrade(&self.attempt)))
+            && self.attempt.len() == work.runs.len()
+            && work.runs.iter().all(|member| {
+                self.attempt
+                    .get(&member.account.id())
+                    .is_some_and(|(assignment, hash)| {
+                        assignment == &member.assignment && *hash == member.hash
+                    })
+            })
+    }
+
     pub(crate) fn join(self, attention: Attention, cx: &mut App) -> Reached {
         let Self { home, reached, .. } = self;
         if attention == Attention::Background {
@@ -485,11 +544,35 @@ impl Starting {
     }
 }
 
-pub(crate) fn prepare_saved_setup(
+#[cfg(test)]
+fn prepare_saved_setup(
     setup: &Setup,
     accounts: &Accounts,
     start: Start,
     conflicts: Conflicts,
+    cx: &App,
+) -> Result<Work, Unstartable> {
+    let mut inputs = schedules::Resolved::new();
+    for (_, assignment) in setup.assignments() {
+        let values = script_inputs::values(&assignment.script, cx)
+            .map_err(|_| Unstartable::InputsUnreadable)?;
+        inputs.insert(
+            assignment,
+            schedules::ResolvedInputs {
+                values,
+                definition: None,
+            },
+        );
+    }
+    prepare_with_inputs(setup, accounts, start, &conflicts, inputs, cx)
+}
+
+pub(crate) fn prepare_with_inputs(
+    setup: &Setup,
+    accounts: &Accounts,
+    start: Start,
+    conflicts: &Conflicts,
+    inputs: schedules::Resolved,
     cx: &App,
 ) -> Result<Work, Unstartable> {
     let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
@@ -497,77 +580,129 @@ pub(crate) fn prepare_saved_setup(
     if !presences.is_empty() && presences.values().all(Presence::broken) {
         return Err(Unstartable::PlayersFailed);
     }
-    let plan = plan(setup, &presences, &done_with_saved_script(setup, cx), start);
-    let replaced = match conflicts {
-        Conflicts::Ask if !plan.conflicts.is_empty() => {
-            return Err(Unstartable::Conflicts(accounts.named(&plan.conflicts)));
+    let mut targets = HashMap::new();
+    for member in &setup.members {
+        let assignment = setup.assignment(member).ok_or(Unstartable::NoScript)?;
+        if targets.insert(member.id(), assignment).is_some() {
+            return Err(Unstartable::DuplicateMember);
         }
-        Conflicts::Ask | Conflicts::Leave => Vec::new(),
+    }
+    let current = inputs
+        .iter()
+        .map(|(assignment, values)| (assignment.clone(), run::Inputs::new(values)))
+        .collect();
+    let done = setup_run(setup.id(), cx)
+        .map(|run| run.done(setup, &current))
+        .unwrap_or_default();
+    let plan = plan(setup, &presences, &done, start, |id| {
+        current[&targets[id]].hash
+    });
+    let replaced = match conflicts {
+        Conflicts::Leave => Vec::new(),
         Conflicts::Replace => accounts.named(&plan.conflicts),
+        Conflicts::Ask | Conflicts::Confirmed(_) => {
+            let replaced = accounts.named(&plan.conflicts);
+            let jobs: Jobs = plan
+                .conflicts
+                .iter()
+                .map(|id| (id.clone(), presences[id].live().unwrap().script.clone()))
+                .collect();
+            if !jobs.is_empty()
+                && !matches!(conflicts, Conflicts::Confirmed(old) if confirmed_all(old, &jobs))
+            {
+                let names = replaced.into_iter().map(|account| account.name).collect();
+                return Err(Unstartable::Conflicts(ConflictingJobs { names, jobs }));
+            }
+            replaced
+        }
     };
-    let mut runs: Vec<(Account, bool)> = accounts
+    let runs = accounts
         .named(&plan.start)
         .into_iter()
         .map(|account| (account, false))
         .chain(replaced.into_iter().map(|account| (account, true)))
-        .collect();
-    runs.extend(
-        accounts
-            .named(&plan.join)
-            .into_iter()
-            .map(|account| (account, false)),
-    );
-    let values = asked_values(&script, !runs.is_empty(), cx)?;
+        .chain(
+            accounts
+                .named(&plan.join)
+                .into_iter()
+                .map(|account| (account, false)),
+        )
+        .map(|(account, replace)| {
+            let assignment = targets
+                .remove(&account.id())
+                .ok_or(Unstartable::DuplicateMember)?;
+            let hash = current[&assignment]
+                .hash
+                .ok_or(Unstartable::InputsUnreadable)?;
+            let values = inputs[&assignment].values.clone();
+            Ok(MemberStart {
+                account,
+                replace,
+                assignment,
+                hash,
+                values,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+
     Ok(Work {
         setup: setup.id(),
         fresh: start == Start::Fresh,
         script,
-        values,
+        current,
         home: home_of(setup),
         grid: setup.launch.grid,
         runs,
     })
 }
 
-fn asked_values(script: &Path, runs: bool, cx: &App) -> Result<Values, Unstartable> {
-    if !runs {
-        return Ok(Values::new());
-    }
-    script_inputs::values(script, cx).map_err(|_| Unstartable::InputsUnreadable)
-}
-
 pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Reached {
-    let (run, previous) =
-        cx.default_global::<Runs>()
-            .begin(work.setup, &work.script, work.fresh, Instant::now());
+    let (run, previous) = Runs::watching(cx, &work.current).begin(
+        work.setup,
+        &work.script,
+        work.fresh,
+        Instant::now(),
+    );
     let Work {
         setup,
-        script,
-        values,
+        current,
         home,
         grid,
         runs,
         ..
     } = work;
     let mut requests = HashMap::new();
-    let changed = previous.as_ref().is_some_and(|run| run.script != script);
-    let mut queued = previous.map(Run::into_queued).unwrap_or_default();
-    let targets = runs
-        .into_iter()
-        .map(|(account, replace)| {
-            let (claim, previous) = run.request(account.id());
-            if let Some(id) = previous {
-                queued.push((account.id(), id));
-            }
-            requests.insert(account.id(), (claim, replace));
-            account
-        })
-        .collect();
-    if changed {
-        for (account, id) in queued.drain(..) {
-            withdraw(&account, id, requests.contains_key(&account), cx);
+    let mut queued = Vec::new();
+    let mut reused = HashSet::new();
+    let mut attempt = HashMap::with_capacity(runs.len());
+    let mut targets = Vec::with_capacity(runs.len());
+    for member in runs {
+        let id = member.account.id();
+        let script = member.assignment.script.clone();
+        let prior = previous.as_ref().unwrap_or(run);
+        if let Some(entry) = prior.reusable(&id, &script, member.hash) {
+            reused.insert(entry);
         }
+        attempt.insert(id.clone(), (member.assignment.clone(), member.hash));
+        let (claim, old) = run.request(id.clone(), member.assignment, member.hash);
+        if let Some(entry) = old {
+            queued.push((id.clone(), entry));
+        }
+        requests.insert(id, (claim, member.replace, script, member.values));
+        targets.push(member.account);
     }
+    run.inputs.extend(current);
+    run.retain_inputs();
+    if let Some(previous) = previous {
+        queued.extend(previous.into_queued());
+    }
+    queued.retain(|(account, id)| {
+        if reused.contains(id) {
+            return true;
+        }
+        withdraw(account, *id, requests.contains_key(account), cx);
+        false
+    });
     let acted = act_on(
         targets,
         Some(home.clone()),
@@ -575,7 +710,7 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         move |cx| setup_started(setup, cx).is_some(),
         move |client, account, window, cx| {
             let id = account.id();
-            let Some((claim, replace)) = requests.remove(&id) else {
+            let Some((claim, replace, script, values)) = requests.remove(&id) else {
                 return;
             };
             if !claim.wanted() {
@@ -583,8 +718,8 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
             }
             let asked = Asked {
                 claim: Some(claim),
-                script: script.clone(),
-                values: values.clone(),
+                script,
+                values,
                 replace,
             };
             client.run_script(account, asked, attention, window, cx);
@@ -605,7 +740,7 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
     if acted.is_ready() {
         return acted.shared();
     }
-    let attempt = Rc::new(());
+    let attempt = Rc::new(attempt);
     let opening = attempt.clone();
     let reached = cx
         .spawn(async move |cx| {
@@ -783,6 +918,8 @@ impl Manager {
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<script_inputs::Store>(|_, cx| cx.notify())
+            .detach();
         cx.observe_global::<Runs>(|_, cx| cx.notify()).detach();
         cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
             .detach();
@@ -831,6 +968,7 @@ impl Manager {
             cursor: None,
             columns: 1,
             recent: Vec::new(),
+            checking: HashMap::new(),
             form: None,
             schedule: None,
             confirm: None,
@@ -1018,71 +1156,121 @@ impl Manager {
     }
 
     fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
-        let presences = self.presences(cx);
-        let mut plan = Vec::new();
+        let mut targets: Vec<_> = targets.iter().map(Account::id).collect();
+        let Ok(saved) = script_inputs::values(&script, cx) else {
+            for id in &targets {
+                self.checking.remove(id);
+            }
+            return self.run_now(targets, script, None, HashMap::new(), cx);
+        };
+        let check = Rc::new(());
+        for id in &targets {
+            self.checking.insert(id.clone(), check.clone());
+        }
+        let read = super::read_inputs(script.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let values = match read.await {
+                Ok(Declared {
+                    inputs: Ok(Some(definition)),
+                    ..
+                }) => definition.resolve(&saved).unwrap_or(saved),
+                _ => saved,
+            };
+            let _ = this.update(cx, |this, cx| {
+                targets.retain(|id| {
+                    this.checking
+                        .get(id)
+                        .is_some_and(|pending| Rc::ptr_eq(pending, &check))
+                });
+                for id in &targets {
+                    this.checking.remove(id);
+                }
+                if !targets.is_empty() {
+                    this.run_now(targets, script, Some(values), HashMap::new(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_now(
+        &mut self,
+        targets: Vec<AccountId>,
+        script: PathBuf,
+        values: Option<Values>,
+        confirmed: Jobs,
+        cx: &mut Context<Self>,
+    ) {
+        let hash = values.as_ref().map(input_hash);
+        let presences = presences_of(targets.iter().cloned(), cx);
+        let mut runs = Vec::new();
         let mut logins = Vec::new();
+        let mut replacing = HashMap::new();
         let mut conflicts = Vec::new();
-        for account in targets {
-            let presence = presences.get(&account.id());
-            if presence.is_some_and(Presence::broken) {
+        for account in self.named(&targets) {
+            let id = account.id();
+            let presence = &presences[&id];
+            if presence.broken() {
                 continue;
             }
-            let reach = presence.map_or(Reach::Start, |presence| reach(presence, &script));
-            match reach {
-                Reach::Start => plan.push(account),
-                Reach::Replace(kept) => {
-                    conflicts.push((account.name.clone(), script_names::name(kept, cx).into()));
-                    plan.push(account);
+            match reach_with_inputs(presence, &script, hash) {
+                Reach::Start => runs.push(account),
+                Reach::Replace(kept, job) => {
+                    let running = script_names::name(kept, cx);
+                    let label = if kept == script {
+                        format!("{running} with different inputs")
+                    } else {
+                        running.into()
+                    };
+                    conflicts.push((account.name.clone(), label));
+                    replacing.insert(id, job.clone());
+                    runs.push(account);
                 }
                 Reach::LogIn => logins.push(account),
                 Reach::Leave => {}
             }
         }
-        if conflicts.is_empty() {
-            self.run_now(plan, logins, script, cx);
-        } else {
-            self.ask(
+        if runs.is_empty() {
+            self.remember(&script, cx);
+            return self.launch(logins, cx);
+        }
+        let Some(values) = values else {
+            return self.refuse(INPUTS_UNREADABLE, cx);
+        };
+        if !confirmed_all(&confirmed, &replacing) {
+            let targets = runs.iter().chain(&logins).map(Account::id).collect();
+            return self.ask(
                 Ask::Run {
-                    targets: plan,
-                    logins,
+                    targets,
                     script,
+                    values,
+                    replacing,
                     conflicts,
                 },
                 cx,
             );
         }
-    }
-
-    fn run_now(
-        &mut self,
-        targets: Vec<Account>,
-        logins: Vec<Account>,
-        script: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
         self.remember(&script, cx);
-        let Ok(values) = asked_values(&script, !targets.is_empty(), cx) else {
-            self.warn(Topic::Actions, INPUTS_UNREADABLE);
-            cx.notify();
-            return;
-        };
-        let runs: HashSet<AccountId> = targets.iter().map(Account::id).collect();
+        let logins_only: HashSet<_> = logins.iter().map(Account::id).collect();
         self.act(
-            targets.into_iter().chain(logins).collect(),
+            runs.into_iter().chain(logins).collect(),
             Some(Home::Shared),
             Attention::Front,
             cx,
             move |client, account, window, cx| {
-                if runs.contains(&account.id()) {
+                let id = account.id();
+                if logins_only.contains(&id) {
+                    client.launch(account, Attention::Front, window, cx);
+                } else {
                     let asked = Asked {
                         claim: None,
                         script: script.clone(),
                         values: values.clone(),
-                        replace: true,
+                        // Run ahead of an idle tab's queue. A tab that only opened
+                        // since the conflict check may already be doing newer work.
+                        replace: presences[&id].opened(),
                     };
                     client.run_script(account, asked, Attention::Front, window, cx);
-                } else {
-                    client.launch(account, Attention::Front, window, cx);
                 }
             },
         );
@@ -1221,6 +1409,9 @@ impl Manager {
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
+        for account in &targets {
+            self.checking.remove(&account.id());
+        }
         self.act(
             targets,
             None,
@@ -1261,7 +1452,14 @@ impl Manager {
     }
 
     fn recent_scripts(&self, cx: &App) -> Vec<PathBuf> {
-        let from_setups = self.setups().into_iter().filter_map(|setup| setup.script);
+        let from_setups = self.setups().into_iter().flat_map(|setup| {
+            setup.script.into_iter().chain(
+                setup
+                    .members
+                    .into_iter()
+                    .filter_map(|m| Some(m.assignment?.script)),
+            )
+        });
         let hidden = crate::settings::hidden_recent_scripts(cx);
         let mut scripts: Vec<PathBuf> = Vec::new();
         for script in self
@@ -1470,11 +1668,20 @@ impl Manager {
         };
         confirm.open = false;
         match confirm.ask.clone() {
+            Ask::ChangeScript {
+                setup,
+                member,
+                script,
+            } => self.apply_script(setup, member, script, cx),
             Ask::Start {
-                setup, start, with, ..
+                setup,
+                start,
+                with,
+                conflicts,
+                ..
             } => {
                 let conflicts = if choice {
-                    Conflicts::Replace
+                    Conflicts::Confirmed(conflicts.jobs)
                 } else {
                     Conflicts::Leave
                 };
@@ -1482,10 +1689,11 @@ impl Manager {
             }
             Ask::Run {
                 targets,
-                logins,
                 script,
+                values,
+                replacing,
                 ..
-            } => self.run_now(targets, logins, script, cx),
+            } => self.run_now(targets, script, Some(values), replacing, cx),
             Ask::Stop { targets, .. } => self.stop_now(targets, cx),
             Ask::Close { targets, .. } => self.close_now(targets, cx),
             Ask::Delete { setup, .. } => self.delete_setup(setup, window, cx),
@@ -1494,14 +1702,9 @@ impl Manager {
         cx.notify();
     }
 
-    fn primary_start(&self, setup: &Setup, cx: &App) -> Option<Start> {
+    fn primary_start(setup: &Setup, done: usize) -> Option<Start> {
         setup.script.as_ref()?;
-        let done = done_with_saved_script(setup, cx);
-        let complete = !setup.members.is_empty()
-            && setup
-                .members
-                .iter()
-                .all(|member| done.contains(&member.id()));
+        let complete = done > 0 && done == setup.members.len();
         Some(if complete {
             Start::Fresh
         } else {
@@ -1516,7 +1719,7 @@ impl Manager {
         if self.editing.is_some() {
             return;
         }
-        if let Some(start) = self.primary_start(&setup, cx) {
+        if let Some(start) = Self::primary_start(&setup, setup_done(&setup, cx).len()) {
             self.start_setup(setup.id(), start, Conflicts::Ask, None, cx);
         }
     }
@@ -1568,7 +1771,6 @@ impl Manager {
                     let Some(name) = this.setup_by(id).map(|setup| setup.name.clone()) else {
                         return;
                     };
-                    let conflicts = conflicts.into_iter().map(|account| account.name).collect();
                     this.ask(
                         Ask::Start {
                             setup: id,
@@ -1580,11 +1782,17 @@ impl Manager {
                         cx,
                     );
                 }
-                Err(Unstarted::InputsUnreadable) => this.refuse(INPUTS_UNREADABLE, cx),
+                Err(Unstarted::InputsUnreadable(message)) => {
+                    this.refuse(message.unwrap_or_else(|| INPUTS_UNREADABLE.into()), cx)
+                }
                 Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
-                Err(Unstarted::Unready(Unready::Broken)) => this.refuse(SCRIPT_BROKEN, cx),
-                Err(Unstarted::Unready(Unready::Inputs)) => this.refuse(INPUTS_UNREADY, cx),
+                Err(Unstarted::ScriptBroken(message)) => {
+                    this.refuse(message.unwrap_or_else(|| SCRIPT_BROKEN.into()), cx)
+                }
+                Err(Unstarted::NeedsInputs(message)) => {
+                    this.refuse(message.unwrap_or_else(|| INPUTS_UNREADY.into()), cx)
+                }
                 Err(Unstarted::NoScript) => this.refuse(NO_SCRIPT, cx),
                 Err(Unstarted::PlayersFailed) => this.refuse(
                     "Every player in this setup stopped. Reopen the affected tabs and try again.",
@@ -1596,7 +1804,7 @@ impl Manager {
         .detach();
     }
 
-    fn refuse(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    fn refuse(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.warn(Topic::Actions, text);
         cx.notify();
     }
@@ -1764,6 +1972,7 @@ impl Manager {
         let members = targets
             .into_iter()
             .map(|account| Member {
+                assignment: None,
                 username: account.username,
             })
             .collect();
@@ -1875,19 +2084,81 @@ impl Manager {
     }
 
     fn set_setup_script(&mut self, id: SetupId, script: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(script) = &script {
-            self.remember(script, cx);
-        }
-        self.change_setup(id, cx, |setup| setup.script = script);
+        self.change_script(id, None, script, cx)
     }
 
-    fn choose_setup_script(&mut self, id: SetupId, window: &Window, cx: &mut Context<Self>) {
+    fn change_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(setup) = self.setup_by(id) else {
+            return;
+        };
+        let (previous, preset) = match member.as_ref() {
+            Some(account) => match setup.member(account).and_then(|m| m.assignment.as_ref()) {
+                Some(a) => (Some(&a.script), a.preset),
+                None => (None, setup.preset),
+            },
+            None => (setup.script.as_ref(), setup.preset),
+        };
+        if previous == script.as_ref() {
+            return;
+        }
+        if preset.is_some() {
+            self.ask(
+                Ask::ChangeScript {
+                    setup: id,
+                    member,
+                    script,
+                },
+                cx,
+            );
+        } else {
+            self.apply_script(id, member, script, cx)
+        }
+    }
+
+    fn apply_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(script) = &script {
+            self.remember(script, cx)
+        }
+        self.change_setup(id, cx, |setup| match member {
+            None => setup.set_script(script),
+            Some(account) => {
+                if let Some(m) = setup.members.iter_mut().find(|m| m.id() == account) {
+                    m.assignment = script.map(|script| Assignment {
+                        script,
+                        preset: None,
+                    });
+                }
+            }
+        });
+    }
+
+    fn choose_setup_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let chosen = file_panel::open(file_panel::Pick::File, "Choose", window, cx);
         cx.spawn(async move |this, cx| {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.set_setup_script(id, Some(script), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.change_script(id, member, Some(script), cx)
+            });
         })
         .detach();
     }

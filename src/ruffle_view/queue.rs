@@ -23,6 +23,7 @@ pub(super) struct Entry {
     pub(super) script: PathBuf,
     pub(super) values: Option<Values>,
     pub(super) state: State,
+    pub(super) frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

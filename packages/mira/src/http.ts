@@ -1,8 +1,4 @@
-/**
- * Send HTTP requests from your scripts.
- *
- * @module mira/http
- */
+/** @module mira/http */
 import * as Data from "effect/Data";
 import * as Durations from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -17,14 +13,14 @@ export type Options = {
   readonly method?: Method;
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * Total time through redirects and the response download.
+   * Includes redirects and the response download.
    * @defaultValue 20 seconds
    */
   readonly timeout?: Duration;
 } & (
   | { readonly body?: string; readonly json?: never }
   | {
-      /** Sent as JSON, with `content-type: application/json` unless `headers` sets one. */
+      /** Defaults `Content-Type` to `application/json`. */
       readonly json: unknown;
       readonly body?: never;
     }
@@ -32,24 +28,22 @@ export type Options = {
 
 export type Response = {
   readonly status: number;
-  /** True for status codes 200 through 299. */
+  /** `true` for 2xx responses. */
   readonly ok: boolean;
-  /** The URL after redirects. */
+  /** Final URL after redirects. */
   readonly url: string;
-  /** Names are lowercase. Repeated headers are joined with ", ". */
+  /** Lowercase names. Repeated values are joined with `", "`. */
   readonly headers: Readonly<Record<string, string>>;
-  /** The body decoded as UTF-8. Bodies over 8 MiB fail with `tooLarge`. */
+  /** UTF-8 text. Bodies over 8 MiB fail with `tooLarge`. */
   readonly text: string;
 };
 
-/** The request got no response. */
 export class RequestError extends Data.TaggedError("RequestError")<{
   readonly reason: "invalidRequest" | "network" | "timeout" | "tooLarge";
   readonly url: string;
   readonly message: string;
 }> {}
 
-/** The response wasn't what `json` expected. */
 export class ResponseError extends Data.TaggedError("ResponseError")<{
   readonly reason: "status" | "invalidJson";
   readonly response: Response;
@@ -87,19 +81,18 @@ const send = (url: string, options: Options): object => {
 };
 
 /**
- * Sends an HTTP or HTTPS request and downloads the whole response. Any status counts as a response;
- * check `ok`, or use `json` to require a 2xx. Stopping the script or interrupting the effect cancels
- * the request.
+ * Returns a response even for 4xx and 5xx status codes.
  *
  * @example
  * ```ts
  * import * as Http from "mira/http";
  *
  * export default function* () {
- *   yield* Http.request("https://discord.com/api/webhooks/...", {
+ *   const response = yield* Http.request("https://jsonplaceholder.typicode.com/todos", {
  *     method: "POST",
- *     json: { content: "Finished farming." },
+ *     json: { title: "Farm Bone Dust", completed: false },
  *   });
+ *   if (!response.ok) console.warn("Could not create todo", response.status);
  * }
  * ```
  */
@@ -125,18 +118,20 @@ export const request = (
   );
 
 /**
- * Parses a 2xx response as JSON. Check its shape yourself, for example with `mira/schema`.
+ * Requires a 2xx response with a valid JSON body.
  *
  * @example
  * ```ts
  * import * as Http from "mira/http";
- * import * as S from "mira/schema";
+ * import * as Schema from "mira/schema";
  *
- * const Release = S.object({ tag_name: S.string() });
+ * const Todo = Schema.object({ title: Schema.string(), completed: Schema.boolean() });
  *
  * export default function* () {
- *   const response = yield* Http.request("https://api.github.com/repos/o/r/releases/latest");
- *   const release = yield* Release.parse(yield* Http.json(response));
+ *   const response = yield* Http.request("https://jsonplaceholder.typicode.com/todos/1");
+ *   const data = yield* Http.json(response);
+ *   const todo = yield* Todo.parse(data);
+ *   console.log(todo.title, todo.completed);
  * }
  * ```
  */

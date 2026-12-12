@@ -73,6 +73,9 @@ fn main() -> anyhow::Result<()> {
                     cx.update(|cx| cx.quit());
                     return;
                 }
+                let legacy = data.join("script-inputs.json");
+                let inputs = files.join("inputs");
+                let store = cx.background_spawn(async move { script_inputs::Store::open(legacy, inputs) }).await;
                 cx.update(move |cx| {
                     ruffle_view::bind_keys(cx);
                     ruffle_view::bind_profile_keys(cx);
@@ -81,7 +84,7 @@ fn main() -> anyhow::Result<()> {
                     cx.on_keyboard_layout_change(settings_changed).detach();
                     characters::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
-                    script_inputs::init(data.join("script-inputs.json"), cx);
+                    script_inputs::install(store, cx);
                     packages::init(
                         installed_packages.clone(),
                         files.join("skua"),

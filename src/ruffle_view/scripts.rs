@@ -2267,12 +2267,21 @@ impl ScriptsWindow {
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        if let FormKey::Script(path) = &key
+            && generation == self.generation
+        {
+            super::SetupRuns::refresh_script(path, &read, cx);
+        }
         if let Some(form) = self.forms.get_mut(&key)
             && let Ok(Declared {
                 meta,
                 inputs: Ok(Some(definition)),
             }) = &read
             && form.inputs.read(cx).definition() == Some(definition)
+            && match &key {
+                FormKey::Script(path) => form.inputs.read(cx).still_shows(path),
+                FormKey::Entry(_) => true,
+            }
         {
             form.generation = generation;
             let meta = meta.clone();
@@ -2546,7 +2555,14 @@ impl ScriptsWindow {
         let key = FormKey::Script(entry.path.clone());
         let about = self.about(&entry.path, &key, cx);
         Some(Detail {
-            heading: heading(theme, &about, home_relative(&entry.path), None).into_any_element(),
+            heading: heading(
+                theme,
+                &about,
+                home_relative(&entry.path),
+                self.inputs_form(&key)
+                    .and_then(|form| inputs_form::presets::control(form, true, cx)),
+            )
+            .into_any_element(),
             body: self.inputs(theme, &key, cx),
             bar,
         })
@@ -2570,7 +2586,7 @@ impl ScriptsWindow {
         let form = self.inputs_form(&key).map(|form| form.read(cx));
         let available = self.available();
         let body = match form.map(|form| &form.state) {
-            _ if queued.waiting() && available => self.inputs(theme, &key, cx),
+            _ if queued.waiting() && !queued.frozen && available => self.inputs(theme, &key, cx),
             None if !available => {
                 vec![muted(theme, "Inputs unavailable").into_any_element()]
             }
@@ -3454,15 +3470,25 @@ fn heading(
         .min_w_0()
         .child(
             h_flex()
-                .h(typography.body_line)
+                .min_h(typography.body_line)
+                .flex_wrap()
                 .gap(layout.space(2.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
+                        .min_w(px(106.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(about.name.clone()),
+                        .child(
+                            HoverCard::new("full-script-name", about.name.clone())
+                                .fit()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(about.name.clone()),
+                                ),
+                        ),
                 )
                 .children(action),
         )
@@ -5051,6 +5077,75 @@ export default function* () {}"#,
     }
 
     #[test]
+    fn snapshot_preset_menu() {
+        snapshot_window_with(
+            "scripts-save-preset",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[("scripts/hunt.ts", include_str!("../../examples/hunt.ts"))],
+            |_| {},
+            pointer(
+                gpui::point(px(703.0), px(62.0)),
+                Some(gpui::MouseButton::Left),
+            ),
+        );
+        for (name, long) in [("scripts-presets", false), ("scripts-presets-long", true)] {
+            let mut source = include_str!("../../examples/farm.ts").to_owned();
+            if long {
+                source = source.replace(
+                    "name: \"Farm\"",
+                    "name: \"Farm every reagent for the ArchMage quest and replenish all daily crafting materials\"",
+                );
+            }
+            snapshot_window_with(
+                name,
+                (MIN_WIDTH, MIN_HEIGHT),
+                "Alt 1",
+                &[("scripts/farm.ts", &source)],
+                |_| {},
+                move |cx, window| {
+                    update_scripts(cx, window, |scripts, cx| {
+                        let path = scripts.folder.join("farm.ts");
+                        crate::script_inputs::edit(&path, cx, |i| {
+                            if !i.presets.is_empty() {
+                                return;
+                            }
+                            let values = |quantity: u32| {
+                                serde_json::json!({
+                                    "monster": "Skeleton Warrior",
+                                    "item": "Bone Dust",
+                                    "quantity": quantity
+                                })
+                                .as_object()
+                                .unwrap()
+                                .clone()
+                            };
+                            i.create("Full stack", values(1000));
+                            i.create(
+                                if long {
+                                    "Weekly restock for all crafting materials and quests"
+                                } else {
+                                    "Daily restock"
+                                },
+                                values(500),
+                            );
+                            i.current = values(750);
+                        });
+                        cx.notify();
+                    });
+                    if !long {
+                        pointer(
+                            gpui::point(px(663.0), px(62.0)),
+                            Some(gpui::MouseButton::Left),
+                        )(cx, window);
+                        pointer(gpui::point(px(644.0), px(99.0)), None)(cx, window);
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
     fn snapshot_inputs_in_the_inspector() {
         for (name, size) in [
             ("scripts-inputs", (WIDTH, 760.0)),
@@ -5641,6 +5736,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     #[test]
     fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
         let waiting = |script: &str| queue::Entry {
+            frozen: false,
             id: EntryId::next(),
             script: script.into(),
             values: Some(Values::new()),
@@ -5698,6 +5794,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, contents).unwrap();
             entries.push(queue::Entry {
+                frozen: false,
                 id: EntryId::next(),
                 script: path,
                 values: Some(Values::new()),
@@ -5892,6 +5989,8 @@ Cells visited: Enter, r1, r2, r3, r4.";
 
     #[gpui::test]
     fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -5901,7 +6000,15 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         };
-        write("scripts/hunt.ts", "export const meta = { name: \"Hunt\" };");
+        let hunt = temp.join("scripts/hunt.ts");
+        let source = include_str!("../../examples/hunt.ts");
+        write("first.ts", source);
+        write(
+            "second.ts",
+            &source.replace("name: \"Hunt\"", "name: \"Hunt Ultra\""),
+        );
+        fs::create_dir(temp.join("scripts")).unwrap();
+        symlink(temp.join("first.ts"), &hunt).unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
             crate::settings::init(temp.join("settings.json"), |_| {}, cx);
@@ -5912,6 +6019,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
+            crate::script_inputs::save(
+                &hunt,
+                [("kills".into(), 10.into())].into_iter().collect(),
+                cx,
+            );
             window.activate_window();
             let client = Client::empty_for_tests(&temp, cx);
             ScriptsWindow::new(
@@ -5937,12 +6049,20 @@ Cells visited: Enter, r1, r2, r3, r4.";
             })
         };
         assert_eq!(names(cx), ["Hunt"]);
+        let kills = |cx: &mut gpui::VisualTestContext| {
+            scripts.read_with(cx, |scripts, cx| {
+                scripts.launch_values(&hunt, cx).unwrap()["kills"].clone()
+            })
+        };
+        assert_eq!(kills(cx), 10);
 
         cx.deactivate_window();
-        write(
-            "scripts/hunt.ts",
-            "export const meta = { name: \"Hunt Ultra\" };",
-        );
+        fs::remove_file(&hunt).unwrap();
+        symlink(temp.join("second.ts"), &hunt).unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(kills(cx), 5);
+        cx.deactivate_window();
         write("scripts/daily.ts", "");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -6412,7 +6532,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::start_fresh(cx));
+        cx.update(|_, cx| script_inputs::start_fresh(&hunt, cx));
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };

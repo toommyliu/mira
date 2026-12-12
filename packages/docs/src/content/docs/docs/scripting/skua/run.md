@@ -3,18 +3,18 @@ title: Running scripts
 order: 11
 ---
 
-Run Skua scripts from the Skua package or from your own folders. Both need [.NET 10 or later](/docs/scripting/skua/setup/#install-net-10-or-later).
+Run Skua scripts from the package or your own folders. Both require [.NET 10 or later](/docs/scripting/skua/setup/#install-net-10-or-later).
 
 ## Run a Skua script
 
-Select the script in **Scripts**, then click **Run** or **Add to queue**.
+In **Scripts**, select a script, review its [inputs](/docs/scripting/inputs/), then click **Run** or **Add to queue**.
 
-Mira compiles the Skua scripts in view to read their options. A script's options appear in the inspector as [script inputs](/docs/scripting/inputs/). If Mira can't read them, the script runs with its defaults. A compile that runs longer than two minutes stops.
+If Mira can't read the options, the script uses its defaults. Compilation times out after 2 minutes.
 
-Mira shows a script's message boxes as dialogs. When a run ends, Mira undoes the changes the run made to drops, quests, boosts, and game settings.
+When the run ends, Mira restores your drop, quest, boost, and game settings.
 
 ## Run Skua scripts from your own folders
 
-Mira lists `.cs` files that contain `ScriptMain(` in `~/Mira/scripts` and in each folder you add in **Scripts**. They appear under their file names.
+Save `.cs` files in `~/Mira/scripts` or add their folder in **Scripts**. Each file must contain `ScriptMain(`.
 
-To compile a script, Mira looks for the nearest folder above it that has a `CoreBots.cs`. A script in your own clone of auqw/Scripts uses that clone. A script outside any such folder compiles against the Skua package, so `//cs_include Scripts/CoreBots.cs` resolves to the installed copy. Install the [Skua package](/docs/scripting/skua/setup/#install-the-skua-package) before you run that kind of script.
+Mira uses the nearest `CoreBots.cs` in the script's folder or a parent folder. If none exists, [install the Skua package](/docs/scripting/skua/setup/#install-the-skua-package) to supply it.

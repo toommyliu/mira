@@ -28,7 +28,7 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, done_with_saved_script, join_names, plural,
+    Problem, StartSetup, View, join_names, plural,
     run::{
         Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, stoppable,
     },
@@ -45,8 +45,8 @@ use crate::{
         script_names,
         scripts::{fit_path_to, home_relative},
     },
-    schedules,
-    setups::{Setup, SetupId},
+    schedules, script_inputs,
+    setups::{Assignment, Setup, SetupId},
 };
 
 const CARD_GROUP: &str = "account-card";
@@ -355,6 +355,171 @@ fn script_items(
     items
 }
 
+fn script_picker(
+    this: WeakEntity<Manager>,
+    setup: &Setup,
+    member: Option<&Account>,
+    scripts: &[PathBuf],
+    cx: &App,
+) -> DropdownMenu {
+    let id = setup.id();
+    let member = member.map(Account::id);
+    let current = match &member {
+        Some(account) => setup
+            .member(account)
+            .and_then(|m| m.assignment.as_ref())
+            .map(|a| a.script.clone()),
+        None => setup.script.clone(),
+    };
+    let initial = if member.is_some() {
+        "Use default"
+    } else {
+        "None"
+    };
+    let title = match current.as_deref() {
+        Some(script) => script_names::name(script, cx),
+        None if member.is_some()
+            && let Some(default) = &setup.script =>
+        {
+            format!("Default · {}", script_names::name(default, cx)).into()
+        }
+        None => initial.into(),
+    };
+    let scripts = scripts.to_vec();
+    DropdownMenu::new("setup-script")
+        .width(SCRIPT_PICKER_WIDTH)
+        .max_height(px(360.0))
+        .trigger(
+            Button::new("setup-script-trigger", title.clone())
+                .variant(Variant::Outline)
+                .size(Size::Small)
+                .min_w_0()
+                .max_w_full()
+                .tooltip(current.as_deref().map_or(title, home_relative))
+                .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
+        )
+        .items(move |window, cx| {
+            let manager = this.clone();
+            let target = member.clone();
+            let mut items = vec![
+                MenuItem::action(initial, move |_, cx| {
+                    let _ = manager.update(cx, |manager, cx| match &target {
+                        None => manager.set_setup_script(id, None, cx),
+                        Some(account) => manager.change_script(id, Some(account.clone()), None, cx),
+                    });
+                })
+                .checked(current.is_none()),
+                MenuItem::separator(),
+            ];
+            let target = member.clone();
+            let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
+                Some(script) => manager.change_script(id, target.clone(), Some(script), cx),
+                None => manager.choose_setup_script(id, target.clone(), window, cx),
+            });
+            items.extend(script_items(
+                &this,
+                &scripts,
+                "Recent",
+                Recents::Checked(current.as_deref()),
+                window,
+                cx,
+                pick,
+            ));
+            items
+        })
+}
+
+fn preset_picker(
+    this: WeakEntity<Manager>,
+    setup: &Setup,
+    member: Option<&Account>,
+    cx: &App,
+) -> Option<DropdownMenu> {
+    let account = member.map(Account::id);
+    let inherited = account
+        .as_ref()
+        .is_some_and(|id| setup.member(id).is_some_and(|m| m.assignment.is_none()));
+    let Assignment { script, preset } = match &account {
+        Some(id) => setup.assignment(setup.member(id)?)?,
+        None => Assignment {
+            script: setup.script.clone()?,
+            preset: setup.preset,
+        },
+    };
+    let inputs = script_inputs::inputs(&script, cx);
+    if preset.is_none() && inputs.is_none_or(|i| i.presets.is_empty()) {
+        return None;
+    }
+    let id = setup.id();
+    let name = match preset {
+        None => "Current inputs",
+        Some(id) => inputs
+            .and_then(|i| i.preset(id))
+            .map_or("Missing preset", |p| &p.name),
+    };
+    let label = if inherited {
+        format!("Default · {name}")
+    } else {
+        name.to_owned()
+    };
+    let theme = cx.theme();
+    Some(
+        DropdownMenu::new("setup-preset")
+            .width(px(220.0))
+            .trigger(
+                Button::new("setup-preset-trigger", label.clone())
+                    .tooltip(label)
+                    .min_w_0()
+                    .max_w_full()
+                    .size(Size::Small)
+                    .variant(Variant::Ghost)
+                    .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0))
+                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+            )
+            .items(move |_, cx| {
+                let item = |label: String, selected| {
+                    let this = this.clone();
+                    let account = account.clone();
+                    let script = script.clone();
+                    MenuItem::action(label, move |_, cx| {
+                        if selected == preset {
+                            return;
+                        }
+                        let _ = this.update(cx, |m, cx| {
+                            m.change_setup(id, cx, |setup| match &account {
+                                Some(account) => {
+                                    if let Some(member) =
+                                        setup.members.iter_mut().find(|m| &m.id() == account)
+                                    {
+                                        member.assignment = Some(Assignment {
+                                            script: script.clone(),
+                                            preset: selected,
+                                        });
+                                    }
+                                }
+                                None if setup.script.as_ref() == Some(&script) => {
+                                    setup.preset = selected
+                                }
+                                _ => {}
+                            });
+                        });
+                    })
+                    .checked(preset == selected)
+                };
+                let mut items = vec![item("Current inputs".into(), None)];
+                if let Some(inputs) = script_inputs::inputs(&script, cx) {
+                    items.extend(
+                        inputs
+                            .presets
+                            .iter()
+                            .map(|p| item(p.name.clone(), Some(p.id))),
+                    );
+                }
+                items
+            }),
+    )
+}
+
 fn targets_item(
     this: &WeakEntity<Manager>,
     targets: &[Account],
@@ -483,6 +648,7 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
 }
 
 struct Frame {
+    done: usize,
     now: Instant,
     presences: Rc<HashMap<AccountId, Presence>>,
     cards: Rc<[(Account, Card)]>,
@@ -516,6 +682,7 @@ impl Manager {
             })
             .collect();
         Frame {
+            done: done.len(),
             now,
             presences: Rc::new(presences),
             cards,
@@ -597,7 +764,7 @@ impl Manager {
                     id: setup.id(),
                     name: setup.name.clone().into(),
                     statuses: base(&mut setup.members.iter().map(|member| member.id())),
-                    script: setup.script.as_deref().map(home_relative),
+                    script: super::setup_script_label(setup, home_relative),
                     card: planned
                         .as_ref()
                         .map(|planned| card_rows(planned, now, **hours))
@@ -707,7 +874,7 @@ impl Manager {
                         .px(layout.space(4.0))
                         .text_caption(typography)
                         .text_color(theme.muted_foreground)
-                        .child("Setups run one script on a group of accounts."),
+                        .child("Setups run scripts on a group of accounts."),
                 )
             })
             .child(drag_area().flex_1())
@@ -891,7 +1058,7 @@ impl Manager {
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
         let gap = layout.space(2.0);
-        let start = self.start_label(setup, cx);
+        let start = self.start_label(setup, frame.done, cx);
         let short = start
             .as_ref()
             .map_or_else(|| "Start".to_owned(), StartLabel::short);
@@ -956,16 +1123,27 @@ impl Manager {
             )
     }
 
-    fn start_label(&self, setup: &Setup, cx: &App) -> Option<StartLabel> {
+    fn start_label(&self, setup: &Setup, done: usize, cx: &App) -> Option<StartLabel> {
         let script = setup.script.as_deref()?;
-        let name = script_names::name(script, cx);
-        let done = done_with_saved_script(setup, cx).len();
-        Some(match self.primary_start(setup, cx) {
+        let name = if setup.members.iter().any(|m| m.assignment.is_some()) {
+            "Setup".into()
+        } else if let Some(id) = setup.preset {
+            script_inputs::inputs(script, cx)
+                .and_then(|i| i.preset(id))
+                .map_or_else(|| "Missing preset".into(), |p| p.name.clone().into())
+        } else {
+            script_names::name(script, cx)
+        };
+        Some(match Self::primary_start(setup, done) {
             Some(Start::Fresh) => StartLabel {
                 verb: "Start",
                 again: true,
                 start: Start::Fresh,
-                tooltip: Some(format!("Runs {name} on every account again")),
+                tooltip: Some(if setup.customized() {
+                    "Runs each account’s assignment again".into()
+                } else {
+                    format!("Runs {name} on every account again")
+                }),
                 name,
             },
             _ if done > 0 => StartLabel {
@@ -1152,56 +1330,8 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let this = cx.weak_entity();
-        let id = setup.id();
-        let current = setup.script.clone();
-        let scripts = scripts.to_vec();
-        let script_menu = DropdownMenu::new("setup-script")
-            .width(SCRIPT_PICKER_WIDTH)
-            .max_height(px(360.0))
-            .trigger(
-                Button::new(
-                    "setup-script-trigger",
-                    setup
-                        .script
-                        .as_deref()
-                        .map_or_else(|| "None".into(), |script| script_names::name(script, cx)),
-                )
-                .variant(Variant::Outline)
-                .size(Size::Small)
-                .flex_shrink(1.0)
-                .min_w_0()
-                .when_some(setup.script.as_deref(), |button, script| {
-                    button.tooltip(home_relative(script))
-                })
-                .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
-            )
-            .items(move |window, cx| {
-                let this_none = this.clone();
-                let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                    Some(script) => manager.set_setup_script(id, Some(script), cx),
-                    None => manager.choose_setup_script(id, window, cx),
-                });
-                let mut items = vec![
-                    MenuItem::action("None", move |_, cx| {
-                        this_none
-                            .update(cx, |manager, cx| manager.set_setup_script(id, None, cx))
-                            .ok();
-                    })
-                    .checked(current.is_none()),
-                    MenuItem::separator(),
-                ];
-                items.extend(script_items(
-                    &this,
-                    &scripts,
-                    "Recent",
-                    Recents::Checked(current.as_deref()),
-                    window,
-                    cx,
-                    pick,
-                ));
-                items
-            });
+        let script_menu = script_picker(cx.weak_entity(), setup, None, scripts, cx);
+        let preset_menu = preset_picker(cx.weak_entity(), setup, None, cx);
         let members_menu = {
             let this = cx.weak_entity();
             let all = self.account_list().to_vec();
@@ -1259,9 +1389,18 @@ impl Manager {
                                     .min_w_0()
                                     .max_w_full()
                                     .gap(layout.space(1.0))
-                                    .child(label("Script"))
+                                    .child(label("Default script"))
                                     .child(script_menu),
-                            ),
+                            )
+                            .when_some(preset_menu, |row, menu| {
+                                row.child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap(layout.space(1.0))
+                                        .child(label("Preset"))
+                                        .child(menu),
+                                )
+                            }),
                     )
                     .child(members_menu)
                     .child(
@@ -1615,6 +1754,9 @@ impl Manager {
         let count = cards.len();
         let this = cx.weak_entity();
         let id = setup.id();
+        let setup = setup.clone();
+        let picker = this.clone();
+        let scripts = frame.scripts.clone();
         let sortable = Sortable::new(
             div()
                 .id("edit-grid")
@@ -1629,7 +1771,7 @@ impl Manager {
                 .pb(layout.space(3.0)),
             Flow::Wrap,
             keys,
-            move |(index, pose), _, _| {
+            move |(index, pose), _, cx| {
                 let theme = &theme_for;
                 let typography = theme.typography;
                 let (account, card) = &cards[index];
@@ -1665,6 +1807,7 @@ impl Manager {
                     .id(index)
                     .relative()
                     .w(card_width)
+                    .self_stretch()
                     .min_h(
                         theme.space(3.0) * 2.0
                             + theme.space(1.0)
@@ -1710,6 +1853,21 @@ impl Manager {
                                     .map(|who| line(Icon::User, "Character", who, false)),
                             ),
                     )
+                    .when(setup.script.is_some(), |card| {
+                        card.child(script_picker(
+                            picker.clone(),
+                            &setup,
+                            Some(account),
+                            &scripts,
+                            cx,
+                        ))
+                        .children(preset_picker(
+                            picker.clone(),
+                            &setup,
+                            Some(account),
+                            cx,
+                        ))
+                    })
                     .when(current, |card| {
                         card.child(theme.ring_around(theme.ring, theme.radius.control, px(1.0)))
                     })
@@ -2111,12 +2269,18 @@ impl Manager {
             Ask::Start {
                 name, conflicts, ..
             } => {
+                let conflicts = &conflicts.names;
                 let one = conflicts.len() == 1;
                 (
                     format!("Start {name}?"),
                     match conflicts.as_slice() {
-                        [one] => format!("{one} is already running another script."),
-                        many => format!("{} are already running other scripts.", join_names(many)),
+                        [one] => format!(
+                            "{one} is running a different script or using different inputs."
+                        ),
+                        many => format!(
+                            "{} are running different scripts or using different inputs.",
+                            join_names(many)
+                        ),
                     },
                     vec![
                         choose(
@@ -2153,7 +2317,7 @@ impl Manager {
                     match conflicts.as_slice() {
                         [(name, running)] => format!("{name} is already running {running}."),
                         many => format!(
-                            "{} are already running other scripts.",
+                            "{} are running different scripts or using different inputs.",
                             join_names(
                                 &many
                                     .iter()
@@ -2219,6 +2383,20 @@ impl Manager {
                         })
                         .into(),
                         Variant::Danger,
+                        true,
+                    ),
+                ],
+            ),
+            Ask::ChangeScript { .. } => (
+                "Change script?".to_owned(),
+                "This clears the preset for this assignment. You can still use it in Scripts."
+                    .to_owned(),
+                vec![
+                    cancel(),
+                    choose(
+                        "confirm-change-script",
+                        "Change script".into(),
+                        Variant::Primary,
                         true,
                     ),
                 ],

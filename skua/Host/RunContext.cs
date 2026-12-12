@@ -10,7 +10,7 @@ namespace Mira.Skua;
 sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, isCollectible: true)
 {
     public static readonly string[] Private =
-        ["Mira.Skua.Bot", "Skua.Core", "Skua.Core.Interfaces", "Skua.Core.Models", "Skua.Core.Utils", "Newtonsoft.Json", "CommunityToolkit.Mvvm"];
+        ["Mira.Skua.Bot", "Mira.Skua.Api", "Skua.Core", "Skua.Core.Interfaces", "Skua.Core.Models", "Newtonsoft.Json", "CommunityToolkit.Mvvm"];
 
     public const string Core = "SkuaCore";
 
