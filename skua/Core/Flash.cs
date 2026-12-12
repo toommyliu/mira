@@ -26,7 +26,9 @@ public class FlashObject<T>(int id, IFlashUtil flashUtil) : IFlashObject<T>
         set => FlashUtil.Call("lnkSetValue", ID, value!);
     }
 
-    public IFlashObject<T> Create(string path) => FlashUtil.CreateFlashObject<T>(path);
+    public IFlashObject<T> Create(string path) =>
+        new FlashObject<T>(FlashUtil.Call<int>("lnkCreate", path), FlashUtil);
+
     public IFlashArray<T> ToArray() => new FlashArray<T>(ID, FlashUtil);
     public void ClearChild(string path) => FlashUtil.Call("lnkDeleteChild", ID, path);
     public void Dispose() => FlashUtil.Call("lnkDestroy", ID);

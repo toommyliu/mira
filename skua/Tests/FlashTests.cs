@@ -12,6 +12,53 @@ public class FlashTests
 {
     private record Tag([property: JsonProperty("sLabel")] string Name);
 
+    private sealed class ForwardingFlash(IFlashUtil inner) : IFlashUtil
+    {
+        public List<string> Calls { get; } = [];
+
+        public T? Call<T>(string function, params object[] args)
+        {
+            Calls.Add(function);
+            return inner.Call<T>(function, args);
+        }
+
+        public string? Call(string function, params object[] args)
+        {
+            Calls.Add(function);
+            return inner.Call(function, args);
+        }
+
+        public event FlashCallHandler? FlashCall
+        {
+            add => inner.FlashCall += value;
+            remove => inner.FlashCall -= value;
+        }
+
+        public IFlashObject<T> CreateFlashObject<T>(string path) => inner.CreateFlashObject<T>(path);
+        public object? Call(string function, Type type, params object[] args) => inner.Call(function, type, args);
+        public object FromFlashXml(System.Xml.Linq.XElement el) => inner.FromFlashXml(el);
+        public void InitializeFlash() => inner.InitializeFlash();
+        public void Dispose() => inner.Dispose();
+    }
+
+    [Fact]
+    public void Creating_a_handle_keeps_callbacks_on_the_scripts_flash_wrapper()
+    {
+        var game = new Offline((_, _) => 42);
+        var flash = game.Bot().Flash;
+        using var wrapper = new ForwardingFlash(flash);
+        using var root = new FlashObject<int>(flash.Call<int>("lnkCreate", "world"), wrapper);
+
+        using (var score = root.Create("score"))
+        {
+            Assert.Same(wrapper, score.FlashUtil);
+            Assert.Equal(42, score.Value);
+        }
+
+        Assert.Equal(["lnkCreate", "lnkGetValue", "lnkDestroy"], wrapper.Calls);
+        Check(Assert.Single(game.Calls), "getGameObject", ["score"]);
+    }
+
     [Fact]
     public void A_child_keeps_its_own_path_after_the_parent_closes()
     {
