@@ -140,6 +140,23 @@ enum SyncFrame {
     Ready(PreparedDrawable),
 }
 
+// A reply can already be buffered when its player fails. Treat it as a
+// closed channel even if the exit notification hasn't reached GPUI yet.
+struct PlayerReply<T> {
+    receiver: async_channel::Receiver<T>,
+    failure: crate::ruffle::PlayerFailure,
+}
+
+impl<T> PlayerReply<T> {
+    async fn recv(self) -> Result<T, async_channel::RecvError> {
+        let reply = self.receiver.recv().await?;
+        if self.failure.get().is_some() {
+            return Err(async_channel::RecvError);
+        }
+        Ok(reply)
+    }
+}
+
 pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
@@ -602,7 +619,11 @@ impl RuffleView {
         .detach();
     }
 
-    fn player_available(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn player_running(&self) -> bool {
+        self.session.failure.get().is_none()
+    }
+
+    fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
         if self.status.is_err() {
             return false;
         }
@@ -641,8 +662,20 @@ impl RuffleView {
     }
 
     fn command(&self, command: crate::ruffle::Command) {
-        if self.status.is_ok() && self.session.failure.get().is_none() {
+        if self.player_running() {
             self.session.command(command);
+        }
+    }
+
+    fn request<T>(
+        &self,
+        build: impl FnOnce(async_channel::Sender<T>) -> crate::ruffle::Command,
+    ) -> PlayerReply<T> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.command(build(reply));
+        PlayerReply {
+            receiver,
+            failure: self.session.failure.clone(),
         }
     }
 

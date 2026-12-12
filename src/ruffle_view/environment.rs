@@ -44,7 +44,7 @@ const MIN_HEIGHT: f32 = 280.0;
 
 const MAX_LIST: usize = 1024;
 
-type Answer<T> = async_channel::Receiver<Result<T, CallError>>;
+type Answer<T> = super::PlayerReply<Result<T, CallError>>;
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
     shown_tab::close(client, |environment: &Environment| &environment.client, cx);
@@ -371,9 +371,7 @@ impl Environment {
         cx: &mut App,
     ) -> Option<Answer<T>> {
         let view = self.shown.as_ref()?.player()?;
-        let (reply, answer) = async_channel::bounded(1);
-        view.update(cx, |view, _| view.command(command(reply)));
-        Some(answer)
+        Some(view.read(cx).request(command))
     }
 
     fn fetch_boosts(&mut self, cx: &mut Context<Self>) {
@@ -552,7 +550,10 @@ impl Environment {
     }
 
     fn confirmed(&mut self, cx: &mut Context<Self>) {
-        let (Some(confirm), Some(shown)) = (self.confirm.take(), &self.shown) else {
+        let (Some(confirm), Some(shown)) = (
+            self.confirm.take(),
+            self.shown.as_ref().filter(|tab| tab.available()),
+        ) else {
             return;
         };
         match confirm {
@@ -564,7 +565,7 @@ impl Environment {
             }
             Confirm::CopyToAll => {
                 for view in self.client.read(cx).views() {
-                    if view.entity_id() != shown.id {
+                    if view.entity_id() != shown.id && view.read(cx).player_running() {
                         view.read(cx)
                             .automation
                             .copy_environment_from(&shown.automation);
@@ -1623,9 +1624,9 @@ mod tests {
                 _ => None,
             })
             .expect("the player was asked about quest pickups");
-        tab.update(cx, |tab, cx| {
+        tab.update(cx, |tab, _| {
             reply.try_send(Ok(Vec::new())).unwrap();
-            tab.player_failed("Player stopped".into(), cx);
+            tab.session.failure.record("Player stopped");
         });
         cx.run_until_parked();
         assert!(environment.read_with(cx, |env, _| matches!(env.pickup, Pickup::Idle)));

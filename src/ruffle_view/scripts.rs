@@ -1060,7 +1060,7 @@ impl ScriptsWindow {
     }
 
     fn available(&self) -> bool {
-        self.shown.as_ref().is_some_and(|shown| shown.available)
+        self.shown.as_ref().is_some_and(ShownTab::available)
     }
 
     fn can_run(&self, cx: &App) -> bool {

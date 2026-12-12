@@ -184,7 +184,7 @@ impl RuffleView {
     }
 
     fn script_event(&mut self, event: Event<Run>, cx: &mut Context<Self>) {
-        if !self.player_available(cx) && !matches!(event, Event::RunEnded(_)) {
+        if !self.ensure_player(cx) && !matches!(event, Event::RunEnded(_)) {
             return;
         }
         let effects = self.script.jobs.handle(event, &self.tab());
@@ -204,7 +204,7 @@ impl RuffleView {
                 Effect::Retreat(walk) => self.retreat(walk, cx),
                 Effect::Recall(walk) => drop(self.script.walk.take_if(|sent| sent.id == walk)),
                 Effect::Launch(launch) => {
-                    if !self.player_available(cx) {
+                    if !self.ensure_player(cx) {
                         return;
                     }
                     let run = self.launch(launch, cx);
@@ -248,7 +248,7 @@ impl RuffleView {
     }
 
     pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
-        if !self.player_available(cx) {
+        if !self.ensure_player(cx) {
             return;
         }
         let load = Event::Load {
@@ -331,7 +331,7 @@ impl RuffleView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                if !this.player_available(cx) {
+                if !this.ensure_player(cx) {
                     return;
                 }
                 let latest = this.script.latest(issued);
@@ -529,7 +529,7 @@ impl RuffleView {
     }
 
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
-        if !self.player_available(cx) {
+        if !self.ensure_player(cx) {
             return;
         }
         let effects = self.script.jobs.edit(edit, &self.tab());
@@ -544,7 +544,7 @@ impl RuffleView {
         replace: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.player_available(cx) {
+        if !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
@@ -1949,6 +1949,39 @@ export default function* () { yield* Player.getMap(); }"#,
                 queue.play();
             });
         });
+    }
+
+    #[gpui::test]
+    async fn player_failure_during_dashboard_preflight_refuses_the_run(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let sent = cx.update(|cx| {
+            let sent = crate::remote::send(&tab, "run", Some(&hunt), cx);
+            tab.read(cx).session.failure.record("Renderer failed");
+            sent
+        });
+        assert_eq!(answered(sent, cx), Err("NotNow".into()));
+        tab.read_with(cx, |tab, cx| {
+            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+            assert!(matches!(
+                tab.summary(cx).login,
+                super::super::Login::Broken(_)
+            ));
+            assert!(tab.script.jobs.run().is_none());
+            assert!(logged(tab, cx).is_empty());
+        });
+        let waiting = held_tab(game, "alt", Status::Offline, cx);
+        waiting.update(cx, |tab, cx| {
+            tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
+            assert!(tab.signed_out() && tab.can_stop());
+            tab.session.failure.record("Player stopped");
+            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

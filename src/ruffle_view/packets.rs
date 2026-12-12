@@ -315,13 +315,10 @@ impl Packets {
         let Some(view) = self.shown.as_ref().and_then(ShownTab::player) else {
             return;
         };
-        let (sent, reply) = async_channel::bounded(1);
-        view.update(cx, |view, _| {
-            view.command(Command::SendPacket {
-                target,
-                packet: text,
-                sent,
-            })
+        let reply = view.read(cx).request(|sent| Command::SendPacket {
+            target,
+            packet: text,
+            sent,
         });
         self.notice = None;
         self.sending = Some(cx.spawn(async move |this, cx| {

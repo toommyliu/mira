@@ -36,19 +36,23 @@ pub(super) struct ShownTab {
     pub(super) id: EntityId,
     pub(super) view: WeakEntity<RuffleView>,
     pub(super) automation: Automation,
-    pub(super) available: bool,
+    failure: crate::ruffle::PlayerFailure,
     title: SharedString,
-    _watching: Vec<Task<()>>,
+    watching: Option<Vec<Task<()>>>,
     _renamed: Subscription,
 }
 
 impl ShownTab {
+    pub(super) fn available(&self) -> bool {
+        self.failure.get().is_none()
+    }
+
     pub(super) fn player(&self) -> Option<Entity<RuffleView>> {
-        self.view.upgrade().filter(|_| self.available)
+        self.view.upgrade().filter(|_| self.available())
     }
 
     pub(super) fn active_automation(&self) -> Option<&Automation> {
-        self.available.then_some(&self.automation)
+        self.available().then_some(&self.automation)
     }
 
     #[cfg(test)]
@@ -56,10 +60,10 @@ impl ShownTab {
         Self {
             id: EntityId::from(1),
             view: WeakEntity::new_invalid(),
-            available: true,
+            failure: Default::default(),
             automation,
             title: title.into(),
-            _watching: Vec::new(),
+            watching: Some(Vec::new()),
             _renamed: Subscription::new(|| {}),
         }
     }
@@ -135,10 +139,10 @@ pub(super) fn show<W: 'static>(
         return true;
     };
     // Losing the player invalidates outstanding requests just like switching tabs.
-    let available = view.read(cx).status.is_ok();
+    let available = view.read(cx).player_running();
     if let Some(current) = shown
         && current.id == view.entity_id()
-        && current.available == available
+        && current.watching.is_some() == available
     {
         if current.title != title {
             current.title = title;
@@ -151,12 +155,8 @@ pub(super) fn show<W: 'static>(
         id: view.entity_id(),
         view: view.downgrade(),
         title,
-        available,
-        _watching: if available {
-            watch(&automation, cx)
-        } else {
-            Vec::new()
-        },
+        failure: view.read(cx).session.failure.clone(),
+        watching: available.then(|| watch(&automation, cx)),
         automation,
         _renamed: cx.observe(&view, move |this, _, cx| reshow(this, cx)),
     });

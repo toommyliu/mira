@@ -1586,7 +1586,7 @@ impl Client {
         let Some((view, _)) = self.active_view(cx).filter(|_| !self.asking(cx)) else {
             return;
         };
-        if view.read(cx).status.is_err() {
+        if !view.read(cx).player_running() {
             return;
         }
         window.activate_window();
@@ -3572,6 +3572,44 @@ mod tests {
         assert!(exit.send(Err(anyhow::anyhow!("Renderer failed"))).is_ok());
         cx.run_until_parked();
         tab.read_with(cx, |tab, _| assert!(tab.bar.identity().is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_before_initial_sign_in_keeps_the_account_and_its_queue(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("failed-initial-sign-in", cx);
+        let tab = opened_by_hand(&client, cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+        let mut queue = Queue::default();
+        queue.ask(Asked {
+            script: hunt.clone(),
+            values: kills(3),
+            replace: false,
+        });
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.session.failure.record("Renderer failed");
+            tab.sign_in(&main, queue, cx);
+        });
+        tab.read_with(cx, |tab, cx| {
+            assert_eq!(tab.account_id(), Some(main.id()));
+            assert!(matches!(
+                tab.summary(cx).login,
+                super::super::Login::Broken(_)
+            ));
+            assert!(!tab.script.status().playing);
+            assert_eq!(tab.script.status().waiting, 1);
+        });
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(3)))]);
+        assert!(
+            !player
+                .try_iter()
+                .any(|msg| matches!(msg, crate::ruffle::Msg::SignIn { .. }))
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
