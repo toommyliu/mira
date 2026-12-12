@@ -357,15 +357,14 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
             &format!(r#"{{"grant":"{grant}"}}"#),
         )
     };
-    let blocked = harness.saved.with_extension("json.tmp");
-    std::fs::create_dir(&blocked).unwrap();
+    let blocked = crate::data_file::block_replacement(&harness.saved);
     assert_eq!(repair().status, 500);
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
     assert_eq!(
         tabs.status, 200,
         "a pairing that can't be saved keeps the old token"
     );
-    std::fs::remove_dir(&blocked).unwrap();
+    drop(blocked);
 
     assert_eq!(repair().status, 200);
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);

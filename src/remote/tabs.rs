@@ -566,11 +566,12 @@ mod tests {
             r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,
         )
         .unwrap();
-        std::fs::create_dir(folder.join("accounts.json.tmp")).unwrap();
+        let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
         cx.update(|cx| crate::remote::watch(&folder, cx));
         cx.run_until_parked();
         let snapshot = cx.read(crate::remote::published);
         assert!(snapshot.get("setups").is_none());
+        drop(blocked);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

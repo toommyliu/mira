@@ -64,6 +64,9 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             // AppKit termination does not unwind main's stack.
             worker::on_quit(cx, move || drop(logging));
+            let folder = data.clone();
+            cx.background_spawn(async move { data_file::sweep(&folder) })
+                .detach();
             mira_ui::init(cx);
             app_menu::init(cx);
             quit::init(cx);
