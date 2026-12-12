@@ -2,13 +2,10 @@ mod compile;
 mod worker;
 
 use std::{
-    env,
-    ffi::{OsStr, OsString},
-    fs, io,
+    io,
     path::{Path, PathBuf},
-    process::{Child, Command as Process, ExitStatus, Stdio},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, mpsc},
-    thread,
+    process::{Command as Process, ExitStatus, Stdio},
+    sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -32,44 +29,38 @@ use super::{
 use crate::bridge::{
     self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
 };
-use crate::packages::{
-    SkuaScripts,
-    runner::{Source, Verified},
-};
+use crate::packages::SkuaScripts;
 
-const POLL: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(10);
-const NO_DOTNET: &str = "Skua scripts need .NET 10 or later. Install it from dot.net.";
-const RUNTIME: &str = "Microsoft.NETCore.App ";
-const RUNTIME_MAJOR: u32 = 10;
-const SHELL_WAIT: Duration = Duration::from_secs(5);
-const PROBE_WAIT: Duration = Duration::from_secs(5);
-const NO_RUNTIME: &str = "Skua scripts need the .NET 10 runtime or later. Install it from dot.net.";
-const NO_RUNNER: &str =
-    "This copy of Mira can't run Skua scripts because its Skua runner is missing.";
-const INSTALL: &str = "Skua scripts need C# support. Install C# support in Packages.";
-const REPAIR: &str = "Repair C# support in Packages.";
+const REPAIR: &str = "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
+const HOST: &str = "Mira.Skua";
+const REQUIRED: &[&str] = &[
+    HOST,
+    "Mira.Skua.dll",
+    "Mira.Skua.Api.dll",
+    "Microsoft.CodeAnalysis.CSharp.dll",
+    "Mira.Skua.deps.json",
+    "Mira.Skua.runtimeconfig.json",
+    "libcoreclr.dylib",
+    "libhostfxr.dylib",
+    "libhostpolicy.dylib",
+    "System.Private.CoreLib.dll",
+];
 const CALLABLE: [&str; 2] = ["skua.", "flash."];
 
 struct Setup {
-    source: Source,
+    bundle: PathBuf,
     home: PathBuf,
     packages: PathBuf,
     cache: PathBuf,
 }
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
-static DOTNET: Mutex<Option<Arc<Dotnet>>> = Mutex::new(None);
 
-struct Dotnet {
-    path: PathBuf,
-    direct_host: Option<compile::Stamp>,
-    frameworks: Option<Vec<PathBuf>>,
-}
-
-pub(crate) fn init(source: Source, home: PathBuf, packages: PathBuf, cache: PathBuf) {
+pub(crate) fn init(resources: Option<PathBuf>, home: PathBuf, packages: PathBuf, cache: PathBuf) {
+    let Some(resources) = resources else { return };
     let _ = SETUP.set(Setup {
-        source,
+        bundle: resources.join("skua"),
         home,
         packages,
         cache,
@@ -80,281 +71,47 @@ pub(crate) fn is_entry(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "cs")
 }
 
-fn setup() -> Result<&'static Setup, String> {
-    SETUP.get().ok_or_else(|| NO_RUNNER.to_owned())
-}
-
-fn lock_while_running<'a, T>(
-    mutex: &'a Mutex<T>,
-    stopped: &dyn Fn() -> bool,
-) -> Option<MutexGuard<'a, T>> {
-    while !stopped() {
-        match mutex.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => thread::sleep(POLL),
-        }
-    }
-    None
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum Program {
-    Standalone(Arc<Verified>),
-    Developer {
-        dotnet: PathBuf,
-        dll: PathBuf,
-        identity: Option<String>,
-    },
+fn setup() -> Result<&'static Setup, Halt> {
+    SETUP.get().ok_or_else(Halt::unavailable)
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct Runner {
-    program: Program,
-    home: PathBuf,
-}
-
-impl Setup {
-    fn select(&self, stopped: &dyn Fn() -> bool) -> Result<Runner, Halt> {
-        let failed = |error: anyhow::Error| Halt::Failed(format!("{error:#}"));
-        let program = if let Some(runner) = self.source.load().map_err(failed)? {
-            let verified = runner.verified().map_err(failed)?;
-            if stopped() {
-                return Err(Halt::Stopped);
-            }
-            match verified {
-                Some(verified) => Program::Standalone(verified),
-                None if runner.managed().map_err(failed)? => {
-                    return Err(Halt::Failed(format!(
-                        "C# support is damaged or incompatible. {REPAIR}"
-                    )));
-                }
-                None => return Err(Halt::Failed(INSTALL.into())),
-            }
-        } else {
-            let dll = self
-                .source
-                .developer_dll()
-                .filter(|dll| dll.is_file())
-                .ok_or_else(|| Halt::Failed(NO_RUNNER.into()))?;
-            let found = dotnet(stopped);
-            if stopped() {
-                return Err(Halt::Stopped);
-            }
-            let dotnet = found.ok_or_else(|| Halt::Failed(NO_DOTNET.into()))?;
-            let identity = compile::developer_id(&dotnet, &dll).map_err(|error| {
-                Halt::Failed(format!("Couldn't check the Skua runtime: {error}."))
-            })?;
-            Program::Developer {
-                dotnet: dotnet.path.clone(),
-                dll,
-                identity,
-            }
-        };
-        Ok(Runner {
-            program,
-            home: self.home.clone(),
-        })
-    }
+    bundle: &'static Path,
+    home: &'static Path,
+    identity: String,
 }
 
 impl Runner {
-    fn compiler_id(&self) -> Option<&str> {
-        match &self.program {
-            Program::Standalone(verified) => Some(verified.digest()),
-            Program::Developer { identity, .. } => identity.as_deref(),
-        }
-    }
-
-    fn cache(&self, root: &Path) -> PathBuf {
-        match &self.program {
-            Program::Standalone(verified) => root.join(verified.digest()),
-            Program::Developer { .. } => root.join("developer"),
-        }
-    }
-
     fn command(&self) -> Process {
-        let mut process = match &self.program {
-            Program::Standalone(verified) => Process::new(verified.host()),
-            Program::Developer { dotnet, dll, .. } => {
-                let mut process = Process::new(dotnet);
-                process.arg(dll);
-                process
-            }
-        };
-        process
-            .env("MIRA_SKUA_DIR", &self.home)
-            .stdin(Stdio::null());
+        let mut process = Process::new(self.bundle.join(HOST));
+        process.env("MIRA_SKUA_DIR", self.home).stdin(Stdio::null());
         process
     }
-
-    fn not_started(&self, error: &io::Error) -> String {
-        match self.program {
-            Program::Standalone(_) => format!("Couldn't start the C# runner: {error}. {REPAIR}"),
-            Program::Developer { .. } if error.kind() == io::ErrorKind::NotFound => {
-                NO_DOTNET.into()
-            }
-            Program::Developer { .. } => format!("Couldn't start dotnet: {error}."),
-        }
-    }
-
-    fn quit(&self, status: ExitStatus, stderr: &str) -> String {
-        if status.code() == Some(150) || stderr.contains("You must install or update .NET") {
-            return match self.program {
-                Program::Standalone(_) => {
-                    format!("The bundled C# runtime couldn't start. {REPAIR}")
-                }
-                Program::Developer { .. } => NO_RUNTIME.into(),
-            };
-        }
-        let lines: Vec<&str> = stderr
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .collect();
-        let tail = lines[lines.len().saturating_sub(6)..].join("\n");
-        if tail.is_empty() {
-            format!("The Skua runner quit ({status}).")
-        } else {
-            format!("The Skua runner quit ({status}):\n{tail}")
-        }
-    }
 }
 
-fn dotnet(stopped: &dyn Fn() -> bool) -> Option<Arc<Dotnet>> {
-    let mut found = lock_while_running(&DOTNET, stopped)?;
-    if let Some(dotnet) = found.as_ref()
-        && let Some(stamp) = &dotnet.direct_host
-        && fs::metadata(&dotnet.path).is_ok_and(|file| compile::Stamp::from(file) == *stamp)
-    {
-        return Some(dotnet.clone());
-    }
-    let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-    *found = usable(
-        on_path(env::var_os("PATH"))
-            .into_iter()
-            .chain(std::iter::once_with(|| from_login_shell(&shell, stopped)).flatten()),
-        stopped,
-    )
-    .map(Arc::new);
-    found.clone()
+fn not_started(error: io::Error) -> String {
+    format!("Couldn't start the C# runner: {error}. {REPAIR}")
 }
 
-fn usable(
-    candidates: impl IntoIterator<Item = PathBuf>,
-    stopped: &dyn Fn() -> bool,
-) -> Option<Dotnet> {
-    candidates
-        .into_iter()
-        .take_while(|_| !stopped())
-        .find_map(|path| probe(path, PROBE_WAIT, stopped))
+fn startup_failure(status: ExitStatus, stderr: &str) -> String {
+    if status.code() == Some(150) || stderr.contains("You must install or update .NET") {
+        return format!("The bundled C# runtime couldn't start. {REPAIR}");
+    }
+    format!("{}\n{REPAIR}", quit(status, stderr))
 }
 
-fn probe(path: PathBuf, wait: Duration, stopped: &dyn Fn() -> bool) -> Option<Dotnet> {
-    let file = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
-    let listed = env::temp_dir().join(format!("mira-dotnet-runtimes-{}", std::process::id()));
-    let spawned = fs::File::create(&listed).and_then(|output| {
-        Process::new(&path)
-            .arg("--list-runtimes")
-            .stdin(Stdio::null())
-            .stdout(output)
-            .stderr(Stdio::null())
-            .spawn()
-    });
-    let finished = spawned.is_ok_and(|mut child| {
-        exited(&mut child, Instant::now() + wait, stopped).is_some_and(|status| status.success())
-    });
-    let text = fs::read_to_string(&listed);
-    let _ = fs::remove_file(&listed);
-    if !finished {
-        return None;
-    }
-    let text = text.ok()?;
-    let mut runtimes = text
+fn quit(status: ExitStatus, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
         .lines()
-        .filter_map(|line| line.strip_prefix(RUNTIME))
-        .filter(|runtime| {
-            runtime
-                .split_once('.')
-                .and_then(|(major, _)| major.parse::<u32>().ok())
-                .is_some_and(|major| major >= RUNTIME_MAJOR)
-        })
-        .peekable();
-    runtimes.peek()?;
-    let frameworks: Option<Vec<_>> = runtimes
-        .map(|runtime| {
-            let (_, location) = runtime.split_once(" [")?;
-            let root = PathBuf::from(location.strip_suffix(']')?);
-            root.is_absolute().then_some(root)
-        })
+        .filter(|line| !line.trim().is_empty())
         .collect();
-    let direct_host = frameworks.as_ref().and_then(|roots| {
-        let host = fs::canonicalize(&path).ok()?;
-        let shared = host.parent()?.join("shared/Microsoft.NETCore.App");
-        roots
-            .iter()
-            .all(|root| root == &shared)
-            .then(|| file.into())
-    });
-    Some(Dotnet {
-        path,
-        direct_host,
-        frameworks,
-    })
-}
-
-fn exited(child: &mut Child, deadline: Instant, stopped: &dyn Fn() -> bool) -> Option<ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if !stopped() && Instant::now() < deadline => thread::sleep(POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+    let tail = lines[lines.len().saturating_sub(6)..].join("\n");
+    if tail.is_empty() {
+        format!("The Skua runner quit ({status}).")
+    } else {
+        format!("The Skua runner quit ({status}):\n{tail}")
     }
-}
-
-fn on_path(path: Option<OsString>) -> Vec<PathBuf> {
-    path.iter()
-        .flat_map(env::split_paths)
-        .map(|dir| dir.join("dotnet"))
-        .collect()
-}
-
-fn from_login_shell(shell: &OsStr, stopped: &dyn Fn() -> bool) -> Vec<PathBuf> {
-    if stopped() {
-        return Vec::new();
-    }
-    which_all(shell, stopped)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| PathBuf::from(line.trim()))
-        .filter(|dotnet| dotnet.is_absolute() && dotnet.is_file())
-        .collect()
-}
-
-fn which_all(shell: &OsStr, stopped: &dyn Fn() -> bool) -> Option<String> {
-    let answer = env::temp_dir().join(format!("mira-dotnet-{}", std::process::id()));
-    let mut child = Process::new(shell)
-        .args([
-            "-l",
-            "-i",
-            "-c",
-            r#"/usr/bin/which -a dotnet > "$MIRA_DOTNET""#,
-        ])
-        .env("MIRA_DOTNET", &answer)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let status = exited(&mut child, Instant::now() + SHELL_WAIT, stopped);
-    let text = fs::read_to_string(&answer);
-    let _ = fs::remove_file(&answer);
-    status?.success().then_some(())?;
-    text.ok()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -512,7 +269,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if thread::panicking() {
+        if std::thread::panicking() {
             self.abandon(Instant::now());
         }
     }
@@ -682,3 +439,5 @@ fn failed(message: String) -> Outcome {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::fake_runner;

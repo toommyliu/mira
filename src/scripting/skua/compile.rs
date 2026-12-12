@@ -1,5 +1,5 @@
 mod cache;
-pub(super) use cache::{Stamp, developer_id};
+pub(super) use cache::compiler_id;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -9,7 +9,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
-    sync::{Arc, Mutex, Weak, mpsc},
+    sync::{Arc, Mutex, TryLockError, Weak, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
@@ -19,10 +19,11 @@ use serde_json::Value as Json;
 
 use super::{
     super::inputs::{Definition, Field, Kind},
-    POLL, Runner,
+    REPAIR, Runner,
 };
 use crate::packages::{SKUA_FOLDER, SkuaScripts};
 
+const POLL: Duration = Duration::from_millis(25);
 const TIMEOUT: Duration = Duration::from_secs(120);
 const LISTED_DIAGNOSTICS: usize = 8;
 
@@ -59,6 +60,10 @@ pub(crate) enum Halt {
 }
 
 impl Halt {
+    pub(super) fn unavailable() -> Self {
+        Self::Failed(format!("C# support is missing or damaged. {REPAIR}"))
+    }
+
     pub(crate) fn changed() -> Self {
         Self::Failed("The script changed. Load its options again.".into())
     }
@@ -79,7 +84,7 @@ pub(super) fn compile(
     if stopped() {
         return Err(Halt::Stopped);
     }
-    let setup = super::setup().map_err(Halt::Failed)?;
+    let setup = super::setup()?;
     // Even an external entry can read managed data through ClientFileSources at run time.
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
@@ -96,11 +101,20 @@ pub(super) fn compile(
 }
 
 fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, Halt> {
-    let setup = super::setup().map_err(Halt::Failed)?;
+    let setup = super::setup()?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, _) = locate(entry, &scripts);
-    let runner = setup.select(stopped)?;
-    cache::Request::new(entry, root, runner.cache(&setup.cache), runner)
+    let identity = compiler_id(&setup.bundle)?;
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
+    let cache = setup.cache.join(&identity);
+    let runner = Runner {
+        bundle: &setup.bundle,
+        home: &setup.home,
+        identity,
+    };
+    cache::Request::new(entry, root, cache, runner)
 }
 
 fn shared(
@@ -170,7 +184,16 @@ fn shared(
 }
 
 fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
-    let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
+    let _turn = loop {
+        if stopped() {
+            return Err(Halt::Stopped);
+        }
+        match COMPILING.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => thread::sleep(POLL),
+        }
+    };
     if let Some(compiled) = job.load() {
         return Ok(compiled);
     }
@@ -179,12 +202,7 @@ fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, H
     let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
     process
-        .env(
-            "MIRA_SKUA_COMPILER_ID",
-            runner
-                .compiler_id()
-                .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
-        )
+        .env("MIRA_SKUA_COMPILER_ID", &runner.identity)
         .arg("compile")
         .arg("--scripts")
         .arg(&job.root)
@@ -199,14 +217,14 @@ fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, H
     }
     let mut child = process
         .spawn()
-        .map_err(|error| Halt::Failed(runner.not_started(&error)))?;
+        .map_err(|error| Halt::Failed(super::not_started(error)))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let status = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
-        return Err(Halt::Failed(runner.quit(status, &stderr)));
+        return Err(Halt::Failed(super::startup_failure(status, &stderr)));
     }
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
@@ -454,9 +472,10 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
         .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
-        .ok_or("The Skua compiler didn't say what happened.")?;
-    let printed: Printed = serde_json::from_str(line)
-        .map_err(|error| format!("The Skua compiler said something Mira can't read: {error}."))?;
+        .ok_or_else(|| format!("The Skua compiler didn't say what happened. {REPAIR}"))?;
+    let printed: Printed = serde_json::from_str(line).map_err(|error| {
+        format!("The Skua compiler said something Mira can't read: {error}. {REPAIR}")
+    })?;
     let raw = match printed {
         Printed::Ok(raw) => raw,
         Printed::Error(failure) => return Err(explain(failure)),
@@ -639,17 +658,10 @@ mod tests {
 
     #[test]
     fn warm_launch_checks_sources_outputs_and_each_callers_cancellation() {
-        use crate::{
-            packages::runner::Source,
-            scripting::{
-                calls::RunId,
-                limits::Clock,
-                skua::{Startup, worker},
-            },
-        };
+        use crate::scripting::fake_skua_runner;
         use std::{
             env,
-            os::unix::fs::{PermissionsExt as _, symlink},
+            os::unix::fs::symlink,
             process::Command as Process,
             sync::atomic::{AtomicBool, Ordering},
         };
@@ -658,7 +670,7 @@ mod tests {
             let root = fs::canonicalize(env::temp_dir())
                 .unwrap()
                 .join(format!("mira-compile-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(root.join("Resources/skua")).unwrap();
+            fs::create_dir(&root).unwrap();
             let status = Process::new(env::current_exe().unwrap())
                 .args(["--exact", thread::current().name().unwrap()])
                 .env(CHILD, &root)
@@ -670,59 +682,48 @@ mod tests {
             return;
         };
         let root = PathBuf::from(root);
-        let dotnet = root.join("dotnet");
-        fs::write(&dotnet, r#"#!/bin/sh
+        let resources = root.join("Resources");
+        let bundle = resources.join("skua");
+        fake_skua_runner(
+            &resources,
+            r#"#!/bin/sh
 set -eu
-if [ "$1" = --list-runtimes ]; then
-    echo probe >> "$MIRA_TEST_COMPILE_CACHE/probes"
-    echo "Microsoft.NETCore.App 10.0.16 [${0%/*}/shared/Microsoft.NETCore.App]"
-    exit
-fi
-if [ "$2" = worker ]; then
-    echo "$0" >> "$MIRA_SKUA_DIR/workers"
-    printf '\000\000\000\035{"type":"ready","protocol":1}' >&3
-    exec /bin/cat <&3 >&3
-fi
+[ "$1" = compile ]
 echo "$MIRA_SKUA_COMPILER_ID" >> "$MIRA_SKUA_DIR/starts"
 while [ ! -f "$MIRA_SKUA_DIR/release" ]; do /bin/sleep .01; done
-/bin/mkdir -p "$6/entry" "$6/core"
+/bin/mkdir -p "$5/entry" "$5/core"
 outputs=
 digest=dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22
 for file in entry/Entry.dll entry/Entry.pdb entry/class.txt entry/options.json entry/options.json.sha256 core/SkuaCore.dll core/SkuaCore.pdb entry/build.sha256 core/build.sha256; do
-    echo ok > "$6/$file"
-    outputs="${outputs:+$outputs,}\"$6/$file\":\"$digest\""
+    echo ok > "$5/$file"
+    outputs="${outputs:+$outputs,}\"$5/$file\":\"$digest\""
 done
 if [ -f "$MIRA_SKUA_DIR/replace" ]; then
-    echo replaced > "$6/entry/Entry.dll"
+    echo replaced > "$5/entry/Entry.dll"
 fi
 hash() {
     digest=$(/usr/bin/openssl dgst -sha256 < "$1")
     echo "${digest##* }"
 }
-helper=$(/bin/realpath "$4/Sub/Helper.cs")
+helper=$(/bin/realpath "$3/Sub/Helper.cs")
 farms=null
-hashes="\"$4/$8\":\"$(hash "$4/$8")\",\"$4/Sub/Helper.cs\":\"$(hash "$helper")\""
-if [ -f "$4/CoreFarms.cs" ]; then
-    farms=\"$(/bin/realpath "$4/CoreFarms.cs")\"
-    hashes="$hashes,\"$4/CoreFarms.cs\":\"$(hash "$4/CoreFarms.cs")\""
+hashes="\"$3/$7\":\"$(hash "$3/$7")\",\"$3/Sub/Helper.cs\":\"$(hash "$helper")\""
+if [ -f "$3/CoreFarms.cs" ]; then
+    farms=\"$(/bin/realpath "$3/CoreFarms.cs")\"
+    hashes="$hashes,\"$3/CoreFarms.cs\":\"$(hash "$3/CoreFarms.cs")\""
 fi
 read -r count < "$helper"
-if [ -f "${0%/*}/count" ]; then read -r count < "${0%/*}/count"; fi
-if [ -d "$4/Next" ]; then
-    /bin/mv "$4/Sub" "$4/Old"
-    /bin/mv "$4/Next" "$4/Sub"
+if [ -d "$3/Next" ]; then
+    /bin/mv "$3/Sub" "$3/Old"
+    /bin/mv "$3/Next" "$3/Sub"
 fi
 /bin/cat <<JSON
-{"ok":{"assembly":"$6/entry/Entry.dll","core":"$6/core/SkuaCore.dll","class":"Probe","outputs":{$outputs},"sources":{"$4/$8":"$(/bin/realpath "$4/$8")","$4/Sub/Helper.cs":"$helper","$4/CoreFarms.cs":$farms},"sourceHashes":{$hashes},"options":{"fields":[{"key":"N","kind":"integer","label":"Count","default":$count}]}}}
+{"ok":{"assembly":"$5/entry/Entry.dll","core":"$5/core/SkuaCore.dll","class":"Probe","outputs":{$outputs},"sources":{"$3/$7":"$(/bin/realpath "$3/$7")","$3/Sub/Helper.cs":"$helper","$3/CoreFarms.cs":$farms},"sourceHashes":{$hashes},"options":{"fields":[{"key":"N","kind":"integer","label":"Count","default":$count}]}}}
 JSON
-"#).unwrap();
-        fs::set_permissions(&dotnet, fs::Permissions::from_mode(0o755)).unwrap();
-        let runtime = root.join("shared/Microsoft.NETCore.App/10.0.16");
-        fs::create_dir_all(&runtime).unwrap();
-        let dll = root.join("Resources/skua/Mira.Skua.dll");
-        fs::write(&dll, "runner").unwrap();
+"#,
+        );
         super::super::init(
-            Source::new(Some(root.join("Resources")), root.clone()),
+            Some(resources),
             root.clone(),
             root.join("packages"),
             root.join("cache"),
@@ -812,28 +813,26 @@ JSON
         check(6, 3);
         fs::write(compiled.assembly, "damaged").unwrap();
         check(7, 3);
-        for finder in [dll.with_file_name(".DS_Store"), runtime.join(".DS_Store")] {
-            fs::write(&finder, "created").unwrap();
-            check(7, 3);
-            fs::remove_file(finder).unwrap();
-            check(7, 3);
+        let finder = bundle.join(".DS_Store");
+        fs::write(&finder, "created").unwrap();
+        check(7, 3);
+        fs::remove_file(finder).unwrap();
+        check(7, 3);
+        for (index, file) in [
+            "Mira.Skua.dll",
+            "Mira.Skua.Api.dll",
+            "Microsoft.CodeAnalysis.CSharp.dll",
+            "System.Private.CoreLib.dll",
+            "libcoreclr.dylib",
+            "System.IO.Compression.Brotli.dll",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(bundle.join(file), "updated").unwrap();
+            check(8 + index, 3);
+            check(8 + index, 3);
         }
-        fs::write(&dll, "new runner").unwrap();
-        check(8, 3);
-        check(8, 3);
-        fs::write(dll.with_file_name("Mira.Skua.Api.dll"), "api").unwrap();
-        check(9, 3);
-        fs::write(runtime.join("System.Private.CoreLib.dll"), "runtime").unwrap();
-        check(10, 3);
-        fs::write(runtime.join("System.Private.CoreLib.dll"), "changed").unwrap();
-        check(11, 3);
-        check(11, 3);
-        let library = runtime.join("System.IO.Compression.Brotli.dll");
-        fs::write(&library, "one").unwrap();
-        check(12, 3);
-        fs::write(&library, "two").unwrap();
-        check(13, 3);
-        check(13, 3);
 
         let replace = root.join("replace");
         fs::write(&replace, "").unwrap();
@@ -871,58 +870,18 @@ JSON
         assert!(matches!(compile(&entry, &|| false), Err(error) if error == Halt::changed()));
         check(20, 8);
         check(20, 8);
-        assert_eq!(fs::read_to_string(root.join("probes")).unwrap(), "probe\n");
-
-        let (inbox, _events) = mpsc::channel();
-        let launch = |id, expected, count| {
-            let (runner, _) = check(expected, count);
-            let run = RunId(id);
-            let worker =
-                worker::attach(runner, run, &inbox, &Clock::new(), &Startup::default()).unwrap();
-            worker.leave(run);
-        };
-        let host = fs::read_to_string(&dotnet).unwrap();
-        let unknown = host.replace(" [${0%/*}/shared/Microsoft.NETCore.App]", "");
-        fs::write(&dotnet, unknown).unwrap();
-        launch(1, 21, 8);
-        launch(2, 22, 8);
+        let host = bundle.join("Mira.Skua");
+        let script = fs::read_to_string(&host).unwrap();
+        fs::write(
+            host,
+            script.replace(r#"read -r count < "$helper""#, "count=9"),
+        )
+        .unwrap();
+        check(21, 9);
+        check(21, 9);
         let starts = fs::read_to_string(root.join("starts")).unwrap();
         let mut compilers = starts.lines().rev();
         assert_ne!(compilers.next(), compilers.next());
-
-        for count in [7, 11] {
-            let install = root.join(format!("dotnet {count}"));
-            let framework = install.join("shared/Microsoft.NETCore.App/10.0.16");
-            fs::create_dir_all(&framework).unwrap();
-            fs::write(framework.join("System.Private.CoreLib.dll"), "runtime").unwrap();
-            fs::write(install.join("count"), format!("{count}\n")).unwrap();
-            let exe = install.join("dotnet");
-            fs::write(&exe, &host).unwrap();
-            fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        fs::write(
-            &dotnet,
-            r#"#!/bin/sh
-read -r selected < "$MIRA_TEST_COMPILE_CACHE/selected"
-exec "$MIRA_TEST_COMPILE_CACHE/dotnet $selected/dotnet" "$@"
-"#,
-        )
-        .unwrap();
-        fs::write(root.join("selected"), "7\n").unwrap();
-        launch(3, 23, 7);
-        launch(4, 23, 7);
-        fs::write(root.join("selected"), "11\n").unwrap();
-        launch(5, 24, 11);
-        let workers = fs::read_to_string(root.join("workers")).unwrap();
-        assert_eq!(
-            workers.lines().map(PathBuf::from).collect::<Vec<_>>(),
-            [
-                dotnet.clone(),
-                dotnet,
-                root.join("dotnet 7/dotnet"),
-                root.join("dotnet 11/dotnet")
-            ]
-        );
     }
 
     #[test]
