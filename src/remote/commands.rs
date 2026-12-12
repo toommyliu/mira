@@ -90,6 +90,11 @@ impl From<Unready> for Refusal {
 
 type Reply = oneshot::Sender<Result<(), Refusal>>;
 
+// The player thread can publish a failure between eligibility and dispatch.
+fn dispatched(view: &RuffleView) -> Result<(), Refusal> {
+    view.player_running().then_some(()).ok_or(Refusal::NotNow)
+}
+
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     if reply.is_closed() {
         return;
@@ -107,15 +112,19 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
                 Some(account) => ruffle_view::stop_accounts(&[account], cx),
                 None => view.update(cx, |view, cx| view.stop_script(cx)),
             }
-            let _ = reply.send(Ok(()));
+            let _ = reply.send(dispatched(view.read(cx)));
         }
         Order::Login => {
             let queued = ruffle_view::log_in(&view, cx);
-            let _ = reply.send(if queued { Ok(()) } else { Err(Refusal::Gone) });
+            let _ = reply.send(if queued {
+                dispatched(view.read(cx))
+            } else {
+                Err(Refusal::Gone)
+            });
         }
         Order::Run(script) | Order::Replace(script) => {
             let script = script.clone();
-            start(command, script, reply, cx);
+            start(&view, command, script, reply, cx);
         }
     }
 }
@@ -135,14 +144,17 @@ fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
     Ok(view)
 }
 
-fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
+fn start(view: &Entity<RuffleView>, command: Command, script: String, reply: Reply, cx: &mut App) {
     let Some((entry, identity)) = catalog::find(&script, cx) else {
         let _ = reply.send(Err(Refusal::Script));
         return;
     };
-    let read = ruffle_view::read_inputs(entry.clone(), cx);
+    let read = view.update(cx, |view, cx| view.check_script_inputs(entry.clone(), cx));
     cx.spawn(async move |cx| {
-        let read = read.await;
+        let Some(read) = read.await else {
+            let _ = reply.send(Err(Refusal::NotNow));
+            return;
+        };
         let unchanged = cx
             .background_spawn({
                 let entry = entry.clone();
@@ -166,8 +178,8 @@ fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
                     } else {
                         view.start_script(Launch { entry, inputs }, cx);
                     }
-                });
-                Ok(())
+                    dispatched(view)
+                })
             });
             let _ = reply.send(started);
         });

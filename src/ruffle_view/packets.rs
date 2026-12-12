@@ -25,7 +25,7 @@ use mira_ui::{
 };
 
 use super::{
-    Client, RuffleView,
+    Client,
     client::CloseSession,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
@@ -266,6 +266,7 @@ impl Packets {
         if !switched {
             return;
         }
+        self.sending = None;
         self.log = self
             .shown
             .as_ref()
@@ -286,11 +287,21 @@ impl Packets {
     }
 
     fn automation(&self) -> Option<&Automation> {
-        self.shown.as_ref().map(|shown| &shown.automation)
+        self.shown.as_ref().and_then(ShownTab::active_automation)
     }
 
-    fn view(&self) -> Option<Entity<RuffleView>> {
-        self.shown.as_ref().and_then(|shown| shown.view.upgrade())
+    fn toggle_capture(&self) {
+        if let Some(automation) = self.automation() {
+            automation.set_capture(!automation.capturing());
+        }
+    }
+
+    fn toggle_queue(&self) {
+        if let Some(automation) = self.automation() {
+            automation.update_spammer(|settings| {
+                settings.enabled = !settings.enabled && !settings.packets.is_empty();
+            });
+        }
     }
 
     fn packet(&self, id: u64, cx: &App) -> Option<Packet> {
@@ -301,16 +312,13 @@ impl Packets {
     }
 
     fn send(&mut self, target: Target, text: String, cx: &mut Context<Self>) {
-        let Some(view) = self.view() else {
+        let Some(view) = self.shown.as_ref().and_then(ShownTab::player) else {
             return;
         };
-        let (sent, reply) = async_channel::bounded(1);
-        view.update(cx, |view, _| {
-            view.session.command(Command::SendPacket {
-                target,
-                packet: text,
-                sent,
-            })
+        let reply = view.read(cx).request(|sent| Command::SendPacket {
+            target,
+            packet: text,
+            sent,
         });
         self.notice = None;
         self.sending = Some(cx.spawn(async move |this, cx| {
@@ -366,6 +374,9 @@ impl Packets {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.automation().is_none() {
+            return;
+        }
         self.target = target;
         self.page = Page::Log;
         self.composer
@@ -587,6 +598,9 @@ impl Packets {
     }
 
     fn packet_actions(&self, this: &WeakEntity<Self>, packet: &Packet) -> Vec<MenuItem> {
+        if self.automation().is_none() {
+            return Vec::new();
+        }
         let (target, replay) = replay(packet);
         let mut items = vec![
             MenuItem::action(
@@ -724,7 +738,6 @@ impl Packets {
         let capturing = automation.capturing();
         let empty = log.read(cx).len() == 0;
         let capture = {
-            let automation = automation.clone();
             let label = if capturing {
                 "Stop capture"
             } else {
@@ -737,7 +750,8 @@ impl Packets {
                     Variant::Secondary
                 })
                 .child(steady(label, &["Start capture", "Stop capture"]))
-                .on_click(move |_, _, _| automation.set_capture(!capturing))
+                .disabled(self.automation().is_none())
+                .on_click(cx.listener(|this, _, _, _| this.toggle_capture()))
         };
         let toolbar = theme
             .toolbar()
@@ -802,7 +816,9 @@ impl Packets {
                     .child(trace)
                     .children(panel),
             )
-            .child(self.composer_bar(theme, cx))
+            .when(self.automation().is_some(), |body| {
+                body.child(self.composer_bar(theme, cx))
+            })
     }
 
     fn lines(
@@ -815,6 +831,9 @@ impl Packets {
         if self.visible.len() == 0 {
             drag.end();
             let (title, body) = match (empty, capturing) {
+                (true, _) if self.automation().is_none() => {
+                    ("Player stopped", "No packets were captured.")
+                }
                 (true, false) => (
                     "Capture is off",
                     "Start capture to record this tab's packets.",
@@ -977,6 +996,7 @@ impl Packets {
                             .variant(Variant::Ghost)
                             .hide_tooltip(),
                     )
+                    .disabled(self.automation().is_none())
                     .align(Align::End)
                     .items(move |_, cx| {
                         this.upgrade()
@@ -1115,7 +1135,6 @@ impl Packets {
             }));
         let enabled = settings.enabled;
         let run_label = if enabled { "Stop queue" } else { "Start queue" };
-        let switching = automation.clone();
         theme
             .toolbar()
             .child(
@@ -1151,9 +1170,7 @@ impl Packets {
                     })
                     .child(steady(run_label, &["Start queue", "Stop queue"]))
                     .disabled(settings.packets.is_empty() && !enabled)
-                    .on_click(move |_, _, _| {
-                        switching.update_spammer(|settings| settings.enabled = !enabled);
-                    }),
+                    .on_click(cx.listener(|this, _, _, _| this.toggle_queue())),
             )
             .child(
                 Button::new("queue-clear", "Clear")
@@ -1481,7 +1498,7 @@ fn row(line: &Line, times: bool) -> Row {
 impl Render for Packets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let automation = self.automation().cloned();
+        let automation = self.shown.as_ref().map(|shown| shown.automation.clone());
         let pages = automation.as_ref().map(|automation| {
             let labels = [("Log", 0), ("Send", automation.spammer().packets.len())];
             let this = cx.weak_entity();
@@ -1514,16 +1531,14 @@ impl Render for Packets {
         )
         .children(pages);
         let body = match (&automation, self.page) {
-            (None, _) => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(Empty::new(
-                    "No tabs open",
-                    "Open a tab to log and send its packets.",
-                )),
             (Some(automation), Page::Log) => self.log_page(&theme, automation, window, cx),
-            (Some(automation), Page::Send) => self.send_page(&theme, automation, cx),
+            (Some(automation), Page::Send) if self.automation().is_some() => {
+                self.send_page(&theme, automation, cx)
+            }
+            _ => shown_tab::unavailable(
+                self.shown.as_ref(),
+                "Open a tab to log and send its packets.",
+            ),
         };
         let this = cx.weak_entity();
         div()
@@ -1561,6 +1576,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::ruffle_view::RuffleView;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Packets>, Automation, &mut VisualTestContext) {
         let folder = std::env::temp_dir().join(format!("mira-packets-{}", std::process::id()));
@@ -1582,6 +1598,85 @@ mod tests {
         });
         cx.run_until_parked();
         (packets, automation, cx)
+    }
+
+    #[gpui::test]
+    fn player_failure_preserves_the_log_and_prevents_restarting_capture_or_the_queue(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::bridge::{Drained, Event};
+        let (packets, _, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let has_composer = |cx: &mut VisualTestContext| {
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap(),
+            )
+            .unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["label"] == "Add to queue")
+        };
+        let (outbox, inbox) = crate::automation::packets::pending();
+        let capture = |text: &str| {
+            outbox.send(
+                &Drained {
+                    events: vec![Event::SmartFoxDebug {
+                        line: format!("[ RECEIVED ]: {text}"),
+                    }],
+                    lagged: false,
+                },
+                SystemTime::UNIX_EPOCH,
+            );
+        };
+        let tab = cx.update(|window, cx| {
+            let tab = cx.new(|cx| RuffleView::detached(window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.packets = cx.new(|cx| PacketLog::new(inbox, tab.session.exit.clone(), cx))
+            });
+            tab.read(cx)
+                .automation
+                .update_spammer(|settings| settings.packets.push("test".into()));
+            packets.update(cx, |packets, cx| {
+                packets
+                    .client
+                    .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+                packets.show(cx);
+                packets.compose(Target::Server, "%xt%zm%a%{room}%".into(), window, cx);
+                packets.toggle_capture();
+                packets.toggle_queue();
+            });
+            tab
+        });
+        capture("shown");
+        cx.run_until_parked();
+        assert!(has_composer(cx));
+        tab.update(cx, |tab, _| {
+            assert!(tab.automation.capturing());
+            assert!(tab.automation.spammer().enabled);
+            capture("buffered");
+            tab.session.exit.fail("Player stopped");
+        });
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        packets.read_with(cx, |packets, cx| {
+            assert_eq!(packets.log.as_ref().unwrap().read(cx).len(), 1);
+            assert_eq!(packets.packet(0, cx).unwrap().text, "shown");
+        });
+        tab.update(cx, |tab, cx| tab.player_failed("Player stopped".into(), cx));
+        cx.run_until_parked();
+        assert!(!has_composer(cx));
+        packets.update(cx, |packets, cx| {
+            assert_eq!(packets.log.as_ref().unwrap().read(cx).len(), 1);
+            assert_eq!(packets.packet(0, cx).unwrap().text, "shown");
+            packets.toggle_capture();
+            packets.toggle_queue();
+            let automation = &tab.read(cx).automation;
+            assert!(!automation.capturing());
+            assert!(!automation.spammer().enabled);
+        });
     }
 
     #[test]

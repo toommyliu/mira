@@ -1224,6 +1224,14 @@ impl Client {
                         TabRequest::Select => this.select(index, window, cx),
                         TabRequest::Close => this.close_session(index, window, cx),
                         TabRequest::CancelLogin => {
+                            if view.read(cx).status.is_err()
+                                && this
+                                    .replacing
+                                    .as_ref()
+                                    .is_some_and(|request| request.view == view.entity_id())
+                            {
+                                this.dismiss_replace(cx);
+                            }
                             if let Some(account) = view.read(cx).account_id() {
                                 this.cancel_launch(&account, cx);
                             }
@@ -1592,6 +1600,9 @@ impl Client {
         let Some((view, _)) = self.active_view(cx).filter(|_| !self.asking(cx)) else {
             return;
         };
+        if !view.read(cx).player_running() {
+            return;
+        }
         window.activate_window();
         let status = view.read(cx).script.status();
         let running = status
@@ -3609,6 +3620,212 @@ mod tests {
 
         assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(1)))]);
         assert_eq!(alts(cx), own_paused);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn player_channels(
+        tab: &Entity<RuffleView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        tokio::sync::oneshot::Sender<anyhow::Result<crate::ruffle::Shutdown>>,
+        async_channel::Sender<crate::ruffle::Output>,
+        tokio::sync::watch::Sender<Option<crate::ruffle::stats::Report>>,
+    ) {
+        let (exit, exited) = tokio::sync::oneshot::channel();
+        let (send, outputs) = async_channel::unbounded();
+        let (sample, stats) = tokio::sync::watch::channel(None);
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.outputs = Some(RuffleView::watch_player(
+                    tab.session.exit.clone(),
+                    exited,
+                    outputs,
+                    stats,
+                    window,
+                    cx,
+                ));
+            })
+        });
+        (exit, send, sample)
+    }
+
+    #[gpui::test]
+    fn review_player_failure(cx: &mut gpui::TestAppContext) {
+        use crate::ruffle::Output;
+        use crate::ruffle_view::Login;
+
+        let (client, cx, folder) = launching("player-failure", cx);
+        let tab = opened_by_hand(&client, cx);
+        let (exit, send, _) = player_channels(&tab, cx);
+        send.try_send(Output::SignIn(online_as("main"))).unwrap();
+        cx.run_until_parked();
+        let revision = tab.read_with(cx, |tab, cx| {
+            assert!(tab.online() && tab.can_run());
+            assert!(tab.seat.viewer().get("main").is_some());
+            assert_eq!(
+                crate::remote::sent(tab, cx)["actions"],
+                serde_json::json!(["run"])
+            );
+            tab.control_revision()
+        });
+        send.try_send(Output::SignIn(online_as("alt"))).unwrap();
+        assert!(exit.send(Err(anyhow::anyhow!("Renderer failed"))).is_ok());
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| {
+            let summary = tab.summary(cx);
+            assert_eq!(summary.login, Login::Broken("Renderer failed".into()));
+            assert!(summary.place.is_none() && summary.character.is_none());
+            assert!(!tab.online() && !tab.can_run() && !tab.signed_out());
+            assert!(!summary.script.can_run && !summary.script.can_stop);
+            assert_eq!(
+                tab.glance(Instant::now(), cx).status,
+                account_card::Status::Failed
+            );
+            assert_eq!(tab.account_id(), Some(account("main").id()));
+            assert!(tab.seat.viewer().get("main").is_none());
+            assert!(tab.seat.viewer().get("alt").is_none());
+            let row = crate::remote::sent(tab, cx);
+            assert_eq!(row["login"], "broken");
+            assert!(row.get("actions").is_none());
+            assert!(tab.control_revision() > revision);
+        });
+        assert!(send.is_closed());
+        run(&client, &account("main"), Path::new("hunt.ts"), true, cx);
+        assert!(listed(&client, &account("main"), cx).is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_rejects_buffered_presence_and_stats_before_exit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::domain::world::{Arrival, Location};
+        use crate::ruffle::{Output, stats::Report};
+
+        let (client, cx, folder) = launching("player-failure-outputs", cx);
+        let tab = opened_by_hand(&client, cx);
+        let (exit, send, sample) = player_channels(&tab, cx);
+        send.try_send(Output::SignIn(online_as("main"))).unwrap();
+        cx.run_until_parked();
+        let crate::automation::sign_in::Status::Online { player, .. } = online_as("alt") else {
+            unreachable!()
+        };
+        send.try_send(Output::Location(Some(Arrival {
+            location: Location {
+                map: "battleon".into(),
+                room: None,
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            },
+            identity: Some(player),
+            joined: true,
+        })))
+        .unwrap();
+        sample.send(Some(Report::sample())).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx)
+        });
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| {
+            assert!(tab.seat.viewer().get("alt").is_none());
+            assert!(tab.seat.viewer().get("main").is_none());
+            assert!(tab.bar.location().is_none());
+            assert!(tab.stats.is_none());
+        });
+        assert!(exit.send(Err(anyhow::anyhow!("Renderer failed"))).is_ok());
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| assert!(tab.bar.identity().is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_before_initial_sign_in_keeps_the_account_and_its_queue(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("failed-initial-sign-in", cx);
+        let tab = opened_by_hand(&client, cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+        let mut queue = Queue::default();
+        queue.ask(Asked {
+            script: hunt.clone(),
+            values: kills(3),
+            replace: false,
+        });
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.session.exit.fail("Renderer failed");
+            tab.sign_in(&main, queue, cx);
+        });
+        tab.read_with(cx, |tab, cx| {
+            assert_eq!(tab.account_id(), Some(main.id()));
+            assert!(matches!(
+                tab.summary(cx).login,
+                super::super::Login::Broken(_)
+            ));
+            assert!(!tab.script.status().playing);
+            assert_eq!(tab.script.status().waiting, 1);
+        });
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(kills(3)))]);
+        assert!(
+            !player
+                .try_iter()
+                .any(|msg| matches!(msg, crate::ruffle::Msg::SignIn { .. }))
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_during_a_paced_login_cancels_the_retry(cx: &mut gpui::TestAppContext) {
+        use crate::automation::sign_in::Status;
+        let (client, cx, folder) = launching("player-failure-login", cx);
+        let tab = opened_by_hand(&client, cx);
+        let main = account("main");
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&main, Queue::default(), cx);
+            tab.signed_in(Status::Offline, cx);
+        });
+        run(&client, &main, Path::new("hunt.ts"), false, cx);
+        assert!(client.read_with(cx, |client, _| client.waiting(&main.id()).is_some()));
+        let (exit, _, _) = player_channels(&tab, cx);
+        drop(exit);
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.waiting(&main.id()).is_none()));
+        tab.read_with(cx, |tab, cx| {
+            assert!(matches!(
+                tab.summary(cx).login,
+                crate::ruffle_view::Login::Broken(_)
+            ));
+            assert!(!tab.script.status().playing);
+            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppContext) {
+        use crate::ruffle_view::Login;
+        let (client, cx, folder) = launching("player-failure-panic", cx);
+        let stopped = opened_by_hand(&client, cx);
+        let (exit, _, _) = player_channels(&stopped, cx);
+        let before = stopped.read_with(cx, |tab, cx| tab.summary(cx));
+        assert!(exit.send(Ok(crate::ruffle::Shutdown)).is_ok());
+
+        let crashed = opened_by_hand(&client, cx);
+        let (exit, _, _) = player_channels(&crashed, cx);
+        let worker = std::thread::spawn(move || {
+            let _exit = exit;
+            panic!("player panic");
+        });
+        assert!(worker.join().is_err());
+        cx.run_until_parked();
+        assert_eq!(stopped.read_with(cx, |tab, cx| tab.summary(cx)), before);
+        assert!(matches!(
+            crashed.read_with(cx, |tab, cx| tab.summary(cx).login),
+            Login::Broken(_)
+        ));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

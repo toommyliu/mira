@@ -108,7 +108,11 @@ impl Replier {
 
 impl Drop for Replier {
     fn drop(&mut self) {
-        self.deliver(Err(CallError::Stopped));
+        // A panic inside the call unwinds this reply before the player can
+        // report its failure. Let that failure stop the script.
+        if self.commands.is_some() && !std::thread::panicking() {
+            self.deliver(Err(CallError::Stopped));
+        }
     }
 }
 
@@ -437,6 +441,20 @@ mod tests {
         calls.handle(ToPlayer::Ended(RunId(1)), |_, _| async { unreachable!() });
         assert!(first.get() && !other.get());
         assert!(!tab.game_settings().hide_players);
+    }
+
+    #[test]
+    fn a_panic_inside_a_call_leaves_stopping_the_script_to_the_player_exit() {
+        let (message, replies) = call(1, 7);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _call = message;
+            panic!("game call failed");
+        }));
+        assert!(result.is_err());
+        assert!(matches!(
+            replies.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]

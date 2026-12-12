@@ -135,9 +135,16 @@ impl Summary {
 
 impl RuffleView {
     pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
+        if self.status.is_err() {
+            return;
+        }
+        // The launch belongs to this tab even if player initialization failed.
         self.link(account);
-        self.status = None;
+        self.status = Ok(None);
         self.signing_in(account.id(), asked, cx);
+        if !self.ensure_player(cx) {
+            return;
+        }
         self.use_account_settings(account.id(), cx);
         self.session
             .sign_in(account.credentials(), account.server.clone());
@@ -189,10 +196,13 @@ impl RuffleView {
     }
 
     pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
+        if !self.ensure_player(cx) {
+            return;
+        }
         if let Status::Online { player, .. } = &status {
             self.identified(Some(player.clone()), cx);
         }
-        self.status = Some(status);
+        self.status = Ok(Some(status));
         self.connection_changed(cx);
         self.changed(cx);
     }
@@ -201,8 +211,18 @@ impl RuffleView {
         self.account.as_ref().map(Link::id)
     }
 
+    fn login_status(&self) -> Result<Option<&Status>, &str> {
+        if let Some(error) = self.session.exit.failure() {
+            return Err(error);
+        }
+        self.status
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(String::as_str)
+    }
+
     pub(super) fn online(&self) -> bool {
-        matches!(self.status, Some(Status::Online { .. }))
+        matches!(self.login_status(), Ok(Some(Status::Online { .. })))
     }
 
     pub(super) fn watched_run(&self) -> Option<Instant> {
@@ -218,11 +238,12 @@ impl RuffleView {
     }
 
     pub(super) fn publish_status(&mut self, cx: &App) {
-        if self.session.stopped() {
+        if self.session.closing() {
             return;
         }
-        let server = match &self.status {
-            Some(Status::Online { server, .. }) => server.clone(),
+        let server = match self.login_status() {
+            Err(_) => return self.seat.publish(None),
+            Ok(Some(Status::Online { server, .. })) => server.clone(),
             _ => None,
         };
         let status = self.bar.identity().map(|identity| roster::Status {
@@ -249,34 +270,35 @@ impl RuffleView {
     }
 
     pub(crate) fn summary(&self, cx: &App) -> Summary {
-        let login = match (&self.error, self.status.as_ref()) {
-            (Some(error), _) => Login::Broken(error.clone().into()),
-            (None, None) => Login::Loading(match self.loading {
+        let status = self.login_status();
+        let login = match status {
+            Err(error) => Login::Broken(error.to_owned().into()),
+            Ok(None) => Login::Loading(match self.loading {
                 Loading::Percent(percent) => Some(percent),
                 Loading::Started | Loading::Done => None,
             }),
-            (None, Some(Status::LoggingIn { attempt, of })) => Login::LoggingIn {
+            Ok(Some(Status::LoggingIn { attempt, of })) => Login::LoggingIn {
                 attempt: *attempt,
                 of: *of,
             },
-            (None, Some(Status::Retrying { attempt, of })) => Login::Retrying {
+            Ok(Some(Status::Retrying { attempt, of })) => Login::Retrying {
                 attempt: *attempt,
                 of: *of,
             },
-            (None, Some(Status::ChooseServer)) => Login::ChooseServer,
-            (None, Some(Status::Online { .. })) => Login::Online,
-            (None, Some(Status::Offline | Status::LoggedOut)) if relogging(&self.auto_relogin) => {
+            Ok(Some(Status::ChooseServer)) => Login::ChooseServer,
+            Ok(Some(Status::Online { .. })) => Login::Online,
+            Ok(Some(Status::Offline | Status::LoggedOut)) if relogging(&self.auto_relogin) => {
                 Login::Reconnecting
             }
-            (None, Some(Status::Offline | Status::LoggedOut)) => Login::Disconnected,
-            (None, Some(Status::Failed(error))) => Login::Failed(error.clone().into()),
+            Ok(Some(Status::Offline | Status::LoggedOut)) => Login::Disconnected,
+            Ok(Some(Status::Failed(error))) => Login::Failed(error.clone().into()),
         };
         let online = login == Login::Online;
         let place = online.then(|| {
             let location = self.bar.location();
             Place {
-                server: match self.status.as_ref() {
-                    Some(Status::Online { server, .. }) => server.clone().map(Into::into),
+                server: match status {
+                    Ok(Some(Status::Online { server, .. })) => server.clone().map(Into::into),
                     _ => None,
                 },
                 area: location.map(|location| match location.room {
@@ -320,12 +342,12 @@ impl RuffleView {
     }
 
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
-        let at_login = match self.status.as_ref() {
-            None => matches!(self.loading, Loading::Done),
-            Some(Status::Offline | Status::LoggedOut) => true,
-            Some(_) => false,
+        let at_login = match self.login_status() {
+            Ok(None) => matches!(self.loading, Loading::Done),
+            Ok(Some(Status::Offline | Status::LoggedOut)) => true,
+            _ => false,
         };
-        if at_login && self.account.is_none() && self.error.is_none() {
+        if at_login && self.account.is_none() {
             return Glance::quiet("Not logged in");
         }
         account_card::glance(&self.summary(cx), now)
@@ -358,7 +380,7 @@ impl RuffleView {
     }
 
     pub(crate) fn can_stop(&self) -> bool {
-        self.script.status().can_stop
+        self.script.status().can_stop && self.player_running()
     }
 
     pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
@@ -378,7 +400,10 @@ impl RuffleView {
     }
 
     pub(crate) fn signed_out(&self) -> bool {
-        self.account.is_some() && signed_out(self.status.as_ref(), &self.auto_relogin)
+        self.account.is_some()
+            && self
+                .login_status()
+                .is_ok_and(|status| signed_out(status, &self.auto_relogin))
     }
 
     pub(super) fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {

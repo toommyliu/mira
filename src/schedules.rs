@@ -390,6 +390,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
         Err(Unstarted::Unreadable) => RunResult::AccountsUnreadable,
         Err(Unstarted::Gone) => RunResult::NoSetup,
         Err(Unstarted::NoScript) => RunResult::NoScript,
+        Err(Unstarted::PlayersFailed) => RunResult::Unavailable,
         Err(Unstarted::Unready(Unready::Broken)) => RunResult::ScriptBroken,
         Err(Unstarted::Unready(Unready::Inputs)) => RunResult::NeedsInputs,
         Err(Unstarted::InputsUnreadable) => RunResult::InputsUnreadable,
@@ -404,6 +405,7 @@ pub(crate) enum Unstarted {
     Unreadable,
     Gone,
     NoScript,
+    PlayersFailed,
     Unready(Unready),
     Conflicts(Vec<Account>),
     InputsUnreadable,
@@ -499,6 +501,7 @@ pub(crate) async fn start_as_saved(
             let work = ruffle_view::prepare_saved_setup(&setup, &accounts, start, conflicts, cx)
                 .map_err(|unstartable| match unstartable {
                     Unstartable::NoScript => Unstarted::NoScript,
+                    Unstartable::PlayersFailed => Unstarted::PlayersFailed,
                     Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
                     Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
                 })?;

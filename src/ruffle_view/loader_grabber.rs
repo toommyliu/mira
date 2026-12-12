@@ -307,7 +307,7 @@ impl LoaderGrabber {
         let location = self
             .shown
             .as_ref()
-            .and_then(|shown| shown.view.upgrade())
+            .and_then(ShownTab::player)
             .and_then(|view| view.read(cx).bar.location().cloned());
         if !switched {
             self.follow(location, cx);
@@ -362,13 +362,9 @@ impl LoaderGrabber {
         &self,
         job: impl FnOnce(Reply<T>) -> Job,
         cx: &mut Context<Self>,
-    ) -> Option<async_channel::Receiver<Result<T, CallError>>> {
-        let view = self.shown.as_ref()?.view.upgrade()?;
-        let (reply, answer) = async_channel::bounded(1);
-        view.update(cx, |view, _| {
-            view.session.command(Command::Grabber(job(reply)))
-        });
-        Some(answer)
+    ) -> Option<super::PlayerReply<Result<T, CallError>>> {
+        let view = self.shown.as_ref()?.player()?;
+        Some(view.read(cx).request(|reply| Command::Grabber(job(reply))))
     }
 
     fn start_over(&mut self, cx: &mut Context<Self>) {
@@ -395,14 +391,13 @@ impl LoaderGrabber {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        let Some(view) = self.shown.as_ref().and_then(|shown| shown.view.upgrade()) else {
+        let Some(view) = self.shown.as_ref().and_then(ShownTab::player) else {
             return;
         };
         let (changed, changes) = async_channel::bounded(1);
         let source = self.source;
         view.update(cx, |view, _| {
-            view.session
-                .command(Command::Grabber(Job::Watch { source, changed }))
+            view.command(Command::Grabber(Job::Watch { source, changed }))
         });
         self.watching = Some(cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
@@ -624,7 +619,7 @@ impl LoaderGrabber {
     }
 
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
-        let Some(automation) = self.shown.as_ref().map(|shown| shown.automation.clone()) else {
+        let Some(automation) = self.shown.as_ref().and_then(ShownTab::active_automation) else {
             return;
         };
         let action = match act {
@@ -1697,7 +1692,7 @@ impl Render for LoaderGrabber {
                 .text_color(outcome.color(&theme))
                 .child(outcome.text.clone())
         }));
-        let has_tab = self.shown.is_some();
+        let has_tab = self.shown.as_ref().is_some_and(ShownTab::available);
         let body = if has_tab {
             let navigation = self.navigation();
             let empty = match &self.snapshot {
@@ -1719,10 +1714,7 @@ impl Render for LoaderGrabber {
                         }),
                 )
         } else {
-            v_flex().flex_1().child(centered(Empty::new(
-                "No tabs open",
-                "Open a tab to load and grab from it.",
-            )))
+            shown_tab::unavailable(self.shown.as_ref(), "Open a tab to load and grab from it.")
         };
         div()
             .flex()
@@ -1770,6 +1762,42 @@ mod tests {
         });
         cx.run_until_parked();
         (grabber, cx)
+    }
+
+    #[gpui::test]
+    fn player_failure_discards_a_buffered_copy_reply(cx: &mut TestAppContext) {
+        use crate::ruffle::{Msg, Runtime};
+        let (grabber, cx) = open(cx);
+        let (session, player) = Runtime::observed();
+        let tab = cx.update(|window, cx| {
+            let tab = cx.new(|cx| super::super::RuffleView::detached(window, cx));
+            tab.update(cx, |tab, _| tab.session = session);
+            grabber.update(cx, |grabber, cx| {
+                grabber
+                    .client
+                    .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+                grabber.show(cx);
+                grabber.take_all(false, window, cx);
+            });
+            tab
+        });
+        let reply = player
+            .try_iter()
+            .find_map(|msg| match msg {
+                Msg::Command(Command::Grabber(Job::Raw { reply, .. })) => Some(reply),
+                _ => None,
+            })
+            .expect("the player was asked for the source");
+        let before = cx.read_from_clipboard().and_then(|item| item.text());
+        tab.update(cx, |tab, _| {
+            reply.try_send(Ok(Some("buffered data".into()))).unwrap();
+            tab.session.exit.fail("Player stopped");
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            before
+        );
     }
 
     fn press(cx: &mut VisualTestContext, keys: &'static str) {
