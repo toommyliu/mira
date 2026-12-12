@@ -1,3 +1,4 @@
+pub(super) mod presets;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,7 +30,7 @@ use super::{
 };
 use crate::{
     script_inputs,
-    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Supplied, Values},
+    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
 };
 
 pub(crate) type Read = Result<Declared, (&'static str, String)>;
@@ -143,10 +144,12 @@ pub(super) struct InputsForm {
     pub(super) state: FormState,
     saved: Option<Values>,
     touched: bool,
+    presets: presets::State,
     _store: Option<Subscription>,
 }
 
 pub(super) struct Unfinished {
+    script: Option<PathBuf>,
     definition: Definition,
     drafts: Vec<FieldDraft>,
     saved: Option<Values>,
@@ -167,6 +170,8 @@ impl InputsForm {
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // A form owns the inputs of the file whose definition it displays.
+        let script = script_inputs::canonical(&script);
         let saved = saved_values(&script, cx);
         let shown = saved.clone().unwrap_or_default();
         let mut form = Self::new(read, unread, &shown, cx);
@@ -174,6 +179,12 @@ impl InputsForm {
         form.saved = saved;
         form._store = Some(cx.observe_global::<script_inputs::Store>(Self::sync_saved));
         form
+    }
+
+    pub(super) fn still_shows(&self, path: &Path) -> bool {
+        self.script
+            .as_ref()
+            .is_some_and(|script| *script == script_inputs::canonical(path))
     }
 
     pub(super) fn queued(
@@ -272,6 +283,7 @@ impl InputsForm {
             state,
             saved: None,
             touched: false,
+            presets: presets::State::default(),
             _store: None,
         }
     }
@@ -470,6 +482,7 @@ impl InputsForm {
 
     pub(super) fn detach(&mut self) -> Option<Unfinished> {
         self._store = None;
+        self.presets = presets::State::default();
         let FormState::Fields {
             definition, drafts, ..
         } = std::mem::replace(&mut self.state, FormState::Plain { unread: None })
@@ -483,6 +496,7 @@ impl InputsForm {
             return None;
         }
         Some(Unfinished {
+            script: self.script.take(),
             definition,
             drafts,
             saved: self.saved.take(),
@@ -496,6 +510,7 @@ impl InputsForm {
             texts,
             ..
         } = &mut self.state
+            && self.script == unfinished.script
             && *definition == unfinished.definition
             && self.saved == unfinished.saved
         {
@@ -506,9 +521,10 @@ impl InputsForm {
     }
 
     fn store(&mut self, cx: &mut Context<Self>) {
+        self.presets.undo = None;
         let edited = self.edited();
         if let (Some(script), Some(edited)) = (&self.script, &edited)
-            && !script_inputs::unreadable(cx)
+            && !script_inputs::unreadable(script, cx)
         {
             script_inputs::save(script, edited.clone(), cx);
         }
@@ -525,7 +541,12 @@ impl InputsForm {
         if saved == self.saved {
             return;
         }
+        self.presets.undo = None;
+        let unfinished = self.holds_edits() && self.edited().is_none();
         let readable_before = std::mem::replace(&mut self.saved, saved.clone()).is_some();
+        if unfinished && readable_before {
+            return;
+        }
         let (
             Some(saved),
             FormState::Fields {
@@ -554,7 +575,9 @@ impl InputsForm {
     }
 
     fn unreadable(&self, cx: &App) -> bool {
-        self.script.is_some() && script_inputs::unreadable(cx)
+        self.script
+            .as_ref()
+            .is_some_and(|s| script_inputs::unreadable(s, cx))
     }
 
     fn leading(&self, cx: &App) -> (bool, bool) {
@@ -562,17 +585,16 @@ impl InputsForm {
             FormState::Fields { drafts, .. } => drafts.iter().any(|draft| draft.stale.is_some()),
             FormState::Broken { .. } | FormState::Plain { .. } => false,
         };
-        let store =
-            self.script.is_some() && (script_inputs::unreadable(cx) || script_inputs::unsaved(cx));
+        let store = self
+            .script
+            .as_ref()
+            .is_some_and(|s| script_inputs::unreadable(s, cx) || script_inputs::unsaved(s, cx));
         (store, stale)
     }
 }
 
 fn saved_values(script: &std::path::Path, cx: &App) -> Option<Values> {
-    match script_inputs::saved(script, cx) {
-        Supplied::Values(values) => Some(values),
-        Supplied::StoreUnreadable => None,
-    }
+    script_inputs::inputs(script, cx).map(|inputs| inputs.current.clone())
 }
 
 fn show_drafts(
@@ -597,17 +619,17 @@ fn show_drafts(
     }
 }
 
-pub(super) fn unreadable_alert() -> Alert {
+pub(super) fn unreadable_alert(script: PathBuf) -> Alert {
     Alert::new(
         "inputs-unreadable",
         Tone::Warning,
         "Saved inputs couldn't be read",
     )
-    .body("Start fresh to back up the file and use each script's defaults.")
+    .body("Start fresh to back up the file and use default values.")
     .action(
         Button::new("inputs-start-fresh", "Start fresh")
             .size(Size::Small)
-            .on_click(|_, _, cx| script_inputs::start_fresh(cx)),
+            .on_click(move |_, _, cx| script_inputs::start_fresh(&script, cx)),
     )
 }
 
@@ -635,8 +657,8 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
     let saved = inputs.script.is_some();
     let (store, stale) = inputs.leading(cx);
     let store = store.then(|| {
-        if script_inputs::unreadable(cx) {
-            unreadable_alert()
+        if inputs.unreadable(cx) {
+            unreadable_alert(inputs.script.clone().unwrap())
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
                 .body("They apply until Mira quits. Your next change tries saving them again.")

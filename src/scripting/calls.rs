@@ -118,6 +118,7 @@ impl Drop for Replier {
 
 pub(crate) struct Calls {
     schedule: Schedule,
+    automation: Automation,
     runs: HashMap<RunId, RunCalls>,
 }
 
@@ -126,7 +127,15 @@ struct RunCalls {
     state: Rc<RunState>,
 }
 
+impl Drop for RunCalls {
+    fn drop(&mut self) {
+        self.state.automation.end_run(self.state.run);
+    }
+}
+
 pub(crate) struct RunState {
+    run: RunId,
+    automation: Automation,
     feeds: Feeds,
     army: army::Membership,
     following: follow::Following,
@@ -135,9 +144,10 @@ pub(crate) struct RunState {
 }
 
 impl Calls {
-    pub(crate) fn new(schedule: Schedule) -> Self {
+    pub(crate) fn new(schedule: Schedule, automation: Automation) -> Self {
         Self {
             schedule,
+            automation,
             runs: HashMap::new(),
         }
     }
@@ -152,6 +162,8 @@ impl Calls {
                 let run = self.runs.entry(call.run).or_insert_with(|| RunCalls {
                     tasks: Rc::default(),
                     state: Rc::new(RunState {
+                        run: call.run,
+                        automation: self.automation.clone(),
                         feeds: Feeds::new(self.schedule.clone()),
                         army: army::Membership::default(),
                         following: follow::Following::default(),
@@ -188,7 +200,6 @@ impl Calls {
 pub(crate) async fn answer(
     bridge: Bridge,
     logins: Rc<Logins>,
-    automation: Automation,
     armies: Armies,
     roster: Viewer,
     counter_attacks: CounterAttacks,
@@ -197,24 +208,17 @@ pub(crate) async fn answer(
     state: Rc<RunState>,
     call: Call,
 ) {
-    let Call {
-        run,
-        request,
-        reply,
-        ..
-    } = call;
+    let Call { request, reply, .. } = call;
     bridge.ready().await;
     reply.send(
         serve(
             &bridge,
             &logins,
-            &automation,
             &armies,
             &roster,
             &counter_attacks,
             &cooldown,
             &profiles,
-            run,
             &state,
             request,
         )
@@ -225,16 +229,16 @@ pub(crate) async fn answer(
 async fn serve(
     bridge: &Bridge,
     logins: &Logins,
-    automation: &Automation,
     armies: &Armies,
     roster: &Viewer,
     counter_attacks: &CounterAttacks,
     cooldown: &CombatCooldown,
     profiles: &watch::Receiver<Arc<Library>>,
-    run: RunId,
     state: &RunState,
     request: Request,
 ) -> Reply {
+    let automation = &state.automation;
+    let run = state.run;
     let feeds = &state.feeds;
     match request {
         Request::Army(request) => {
@@ -250,11 +254,11 @@ async fn serve(
         }
         Request::Auth(request) => auth::serve(bridge, logins, request).await,
         Request::AutoRelogin(request) => automation::serve_relogin(automation, request),
-        Request::Settings(request) => automation::serve_settings(automation, request),
+        Request::Settings(request) => automation::serve_settings(automation, run, request),
         Request::ScriptOptions(request) => automation::serve_script_options(automation, request),
-        Request::QuestRegistry(request) => environment::serve_quests(automation, request),
-        Request::DropRegistry(request) => environment::serve_drops(automation, request),
-        Request::BoostRegistry(request) => environment::serve_boosts(automation, request),
+        Request::QuestRegistry(request) => environment::serve_quests(automation, run, request),
+        Request::DropRegistry(request) => environment::serve_drops(automation, run, request),
+        Request::BoostRegistry(request) => environment::serve_boosts(automation, run, request),
         Request::Packets(request) => packets::serve(
             bridge,
             |wants| bridge.subscribe_unbounded(wants),
@@ -383,9 +387,29 @@ mod tests {
     }
 
     #[test]
+    fn temporary_edits_reject_unknown_fields_and_invalid_registrations() {
+        for request in [
+            json!({ "domain": "settings", "op": "update", "temporary": true, "walk": 14 }),
+            json!({ "domain": "dropRegistry", "op": "register", "temporary": true, "items": [1] }),
+            json!({ "domain": "questRegistry", "op": "register", "temporary": true, "quests": [7] }),
+            json!({ "domain": "boostRegistry", "op": "configure", "temporary": true, "acceptRewards": false }),
+            json!({ "domain": "questRegistry", "op": "configure", "temporary": "yes" }),
+            json!({ "domain": "dropRegistry", "op": "unregister", "items": [], "temporary": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(request.clone()).is_err(),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
     fn completed_calls_are_released_without_waiting_for_another_call() {
         let (schedule, ready) = mpsc::channel();
-        let mut calls = Calls::new(Arc::new(move |task| schedule.send(task).unwrap()));
+        let mut calls = Calls::new(
+            Arc::new(move |task| schedule.send(task).unwrap()),
+            Automation::default(),
+        );
         let mut queued = Vec::new();
         for id in 0..64 {
             let (message, replies) = call(1, id);
@@ -408,9 +432,17 @@ mod tests {
 
     #[test]
     fn ending_a_run_cancels_only_that_runs_calls() {
-        let mut calls = Calls::new(Arc::new(|task| {
-            task.run();
-        }));
+        let tab = Automation::default();
+        let mut calls = Calls::new(
+            Arc::new(|task| {
+                task.run();
+            }),
+            tab.clone(),
+        );
+        tab.update_game_settings_for_run(
+            RunId(1),
+            serde_json::from_value(json!({ "hidePlayers": true })).unwrap(),
+        );
         let first = start(&mut calls, call(1, 1).0);
         let second = start(&mut calls, call(1, 2).0);
         let other = start(&mut calls, call(2, 1).0);
@@ -422,8 +454,10 @@ mod tests {
             |_, _| async { unreachable!() },
         );
         assert!(!first.get() && second.get() && !other.get());
+        assert!(tab.game_settings().hide_players);
         calls.handle(ToPlayer::Ended(RunId(1)), |_, _| async { unreachable!() });
         assert!(first.get() && !other.get());
+        assert!(!tab.game_settings().hide_players);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -11,7 +12,7 @@ namespace Mira.Skua;
 
 static class Compiler
 {
-    private const string Version = "mira-skua-compile-4";
+    private const string Version = "mira-skua-compile-5";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);
@@ -220,22 +221,19 @@ static class Compiler
     private static List<MetadataReference> References()
     {
         var framework = RuntimeEnvironment.GetRuntimeDirectory();
-        var shared = Directory.EnumerateFiles(framework, "*.dll").Where(IsManaged);
-        var ours = RunContext.Private.Select(name => Path.Combine(AppContext.BaseDirectory, name + ".dll"));
-        return shared.Concat(ours).Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
-    }
-
-    private static bool IsManaged(string path)
-    {
-        try
-        {
-            System.Reflection.AssemblyName.GetAssemblyName(path);
-            return true;
-        }
-        catch (BadImageFormatException)
-        {
-            return false;
-        }
+        var standalone = framework == AppContext.BaseDirectory;
+        var manifest = standalone ? "Mira.Skua.deps.json" : "Microsoft.NETCore.App.deps.json";
+        var package = standalone ? "runtimepack.Microsoft.NETCore.App.Runtime." : "Microsoft.NETCore.App.Runtime.";
+        using var deps = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(framework, manifest)));
+        var root = deps.RootElement;
+        var target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
+        var runtime = root.GetProperty("targets").GetProperty(target).EnumerateObject()
+            .Single(library => library.Name.StartsWith(package, StringComparison.Ordinal))
+            .Value.GetProperty("runtime").EnumerateObject()
+            .Select(file => Path.Combine(framework, file.Name));
+        var api = RunContext.Private.Select(name => Path.Combine(AppContext.BaseDirectory, name + ".dll"));
+        return runtime.Concat(api).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
     }
 
     private static string Key(List<Source> sources, string? depends)

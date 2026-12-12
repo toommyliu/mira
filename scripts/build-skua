@@ -2,4 +2,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 out="${1:-target/Resources/skua}"
-dotnet publish skua/Host/Mira.Skua.csproj -c Release --self-contained false -o "$out" -nologo -v q
+if [ "$#" -gt 1 ]; then
+    echo "Usage: $0 [output-directory | --standalone]" >&2
+    exit 2
+fi
+if [ "$out" != --standalone ]; then
+    exec dotnet publish skua/Host/Mira.Skua.csproj -c Release --self-contained false -o "$out" -nologo -v q
+fi
+
+echo 'Private build only. The runner still contains assemblies derived from auqw/Skua.' >&2
+mkdir -p target/skua-runner
+work=$(mktemp -d target/skua-runner/.build-XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+dotnet publish skua/Host/Mira.Skua.csproj -c Release -r osx-arm64 --self-contained true \
+    --artifacts-path "$work/build" -o "$work/runner" -p:DebugType=None -nologo -v q
+python3 scripts/package-skua.py "$work"

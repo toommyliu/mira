@@ -340,9 +340,12 @@ impl Runtime {
         let mut calls = PlayerCalls {
             exit: &self.exit,
             bridge: &Bridge::default(),
-            scripts: Calls::new(Arc::new(|task| {
-                task.run();
-            })),
+            scripts: Calls::new(
+                Arc::new(|task| {
+                    task.run();
+                }),
+                Automation::default(),
+            ),
         };
         calls.scripts.handle(message, |call, _| async move {
             let _call = call;
@@ -703,7 +706,7 @@ fn run(
     let mut calls = PlayerCalls {
         exit,
         bridge: &bridge,
-        scripts: Calls::new(Arc::new(schedule(&inbox))),
+        scripts: Calls::new(Arc::new(schedule(&inbox)), automation.clone()),
     };
     let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
@@ -740,7 +743,6 @@ fn run(
                     scripting::answer(
                         bridge.clone(),
                         logins.clone(),
-                        automation.clone(),
                         armies.clone(),
                         roster.clone(),
                         counter_attacks.clone(),
@@ -1086,7 +1088,7 @@ mod tests {
         let calls = PlayerCalls {
             exit: &session.exit,
             bridge: &bridge,
-            scripts: Calls::new(Arc::new(schedule(&session.inbox))),
+            scripts: Calls::new(Arc::new(schedule(&session.inbox)), Automation::default()),
         };
         let start = || {
             let (send, reply) = mpsc::channel();

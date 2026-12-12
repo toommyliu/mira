@@ -70,6 +70,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
+uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "8", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
 

@@ -1,22 +1,28 @@
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::Arc,
     time::Instant,
 };
 
 use futures::future::Shared;
-use gpui::{Global, Task};
+use gpui::{App, BorrowAppContext as _, Global, Subscription, Task};
 
 use super::super::{
+    InputRead,
     account_card::{Presence, Status},
     client::Home,
+    jobs::{ScriptStatus, input_hash},
     queue::EntryId,
     requests::{Claim, Progress, Receipt, Target},
 };
 use crate::{
     accounts::AccountId,
-    setups::{Setup, SetupId},
+    schedules, script_inputs,
+    scripting::Definition,
+    setups::{Assignment, Setup, SetupId},
 };
 
 pub(crate) type Reached = Shared<Task<bool>>;
@@ -24,53 +30,164 @@ pub(crate) type Reached = Shared<Task<bool>>;
 #[derive(Default)]
 pub(crate) struct Runs {
     started: HashMap<SetupId, Run>,
-    starting: Rc<HashMap<SetupId, Starting>>,
+    starting: HashMap<SetupId, Starting>,
+    inputs: Option<Subscription>,
+    refreshes: RefCell<HashMap<PathBuf, Task<()>>>,
 }
 
 pub(crate) struct Run {
     pub(super) script: PathBuf,
     pub(super) started: Instant,
-    members: HashMap<AccountId, Receipt>,
+    pub(super) latest_opening: Weak<Attempt>,
+    members: HashMap<AccountId, MemberRun>,
+    pub(super) inputs: HashMap<Assignment, Inputs>,
+}
+
+struct MemberRun {
+    receipt: Receipt,
+    assignment: Assignment,
+    hash: u64,
+}
+
+pub(super) struct Inputs {
+    definition: Option<Rc<Definition>>,
+    pub(super) hash: Option<u64>,
+}
+
+impl Inputs {
+    pub(super) fn new(inputs: &schedules::ResolvedInputs) -> Self {
+        Self {
+            definition: inputs.definition.clone(),
+            hash: Some(input_hash(&inputs.values)),
+        }
+    }
+
+    fn current(&self, assignment: &Assignment, cx: &App) -> Option<u64> {
+        let inputs = script_inputs::cached_inputs(&assignment.script, cx)?;
+        let values = match assignment.preset {
+            Some(id) => &inputs.preset(id)?.values,
+            None => &inputs.current,
+        };
+        Some(match &self.definition {
+            Some(definition) => input_hash(&definition.resolve(values).ok()?),
+            None if assignment.preset.is_some() => return None,
+            None => input_hash(values),
+        })
+    }
 }
 
 impl Run {
     #[cfg(test)]
     pub(super) fn fixture(&mut self, member: AccountId, progress: Progress) {
-        self.members.insert(member, Receipt::at(progress));
+        let assignment = Assignment {
+            script: self.script.clone(),
+            preset: None,
+        };
+        let hash = input_hash(&Default::default());
+        self.inputs.insert(
+            assignment.clone(),
+            Inputs {
+                definition: None,
+                hash: Some(hash),
+            },
+        );
+        self.members.insert(
+            member,
+            MemberRun {
+                receipt: Receipt::at(progress),
+                assignment,
+                hash,
+            },
+        );
     }
 
-    pub(super) fn request(&mut self, member: AccountId) -> (Rc<Claim>, Option<EntryId>) {
-        let (receipt, claim) = Receipt::new();
-        let previous = self.members.insert(member, receipt);
-        (claim, previous.as_ref().and_then(Receipt::queued))
+    pub(super) fn request(
+        &mut self,
+        member: AccountId,
+        assignment: Assignment,
+        hash: u64,
+    ) -> (Rc<Claim>, Option<EntryId>) {
+        let (receipt, claim) = Receipt::with_preset(assignment.preset);
+        let previous = self.members.insert(
+            member,
+            MemberRun {
+                receipt,
+                assignment,
+                hash,
+            },
+        );
+        (claim, previous.and_then(|m| m.receipt.queued()))
+    }
+
+    pub(super) fn retain_inputs(&mut self) {
+        let used: HashSet<_> = self.members.values().map(|m| &m.assignment).collect();
+        self.inputs
+            .retain(|assignment, _| used.contains(assignment));
     }
 
     pub(super) fn queued(&self, account: &AccountId) -> Option<EntryId> {
-        self.members.get(account)?.queued()
+        self.members.get(account)?.receipt.queued()
+    }
+
+    pub(super) fn reusable(
+        &self,
+        account: &AccountId,
+        script: &Path,
+        hash: u64,
+    ) -> Option<EntryId> {
+        let old = self.members.get(account)?;
+        let entry = old.receipt.queued()?;
+        (old.assignment.script == script && old.hash == hash).then_some(entry)
     }
 
     pub(super) fn into_queued(self) -> Vec<(AccountId, EntryId)> {
         self.members
             .into_iter()
-            .filter_map(|(account, receipt)| Some((account, receipt.queued()?)))
+            .filter_map(|(account, member)| Some((account, member.receipt.queued()?)))
             .collect()
     }
 
     pub(super) fn finished(&self, member: &AccountId) -> Option<Instant> {
-        match self.members.get(member)?.progress() {
+        match self.members.get(member)?.receipt.progress() {
             Progress::Finished(at) => Some(at),
             _ => None,
         }
+    }
+
+    pub(super) fn done(
+        &self,
+        setup: &Setup,
+        inputs: &HashMap<Assignment, Inputs>,
+    ) -> HashSet<AccountId> {
+        setup
+            .members
+            .iter()
+            .filter_map(|member| {
+                let id = member.id();
+                let old = self.members.get(&id)?;
+                if !matches!(old.receipt.progress(), Progress::Finished(_)) {
+                    return None;
+                }
+                let matches = match &member.assignment {
+                    Some(assignment) => assignment == &old.assignment,
+                    None => {
+                        setup.script.as_ref() == Some(&old.assignment.script)
+                            && setup.preset == old.assignment.preset
+                    }
+                };
+                (matches && inputs.get(&old.assignment)?.hash == Some(old.hash)).then_some(id)
+            })
+            .collect()
     }
 
     pub(super) fn work(&self, setup: &Setup) -> Stoppable {
         let mut found = Stoppable::default();
         for member in &setup.members {
             let id = member.id();
-            let Some(receipt) = self.members.get(&id) else {
+            let Some(member) = self.members.get(&id) else {
                 continue;
             };
-            match receipt.progress() {
+            match member.receipt.progress() {
                 Progress::Running(_) => found.running.push(id),
                 Progress::Waiting(_) | Progress::Held(_) | Progress::Opening => {
                     found.waiting.push(id)
@@ -85,23 +202,116 @@ impl Run {
         accounts
             .into_iter()
             .map(|id| {
-                let target = self.members[&id].target();
+                let target = self.members[&id].receipt.target();
                 (id, target)
             })
             .collect()
     }
 }
 
+type Attempt = HashMap<AccountId, (Assignment, u64)>;
+
 #[derive(Clone)]
 pub(crate) struct Starting {
     pub(super) home: Home,
     pub(super) reached: Reached,
-    pub(super) attempt: Rc<()>,
+    pub(super) attempt: Rc<Attempt>,
 }
 
 impl Global for Runs {}
 
 impl Runs {
+    pub(crate) fn refresh_finished(cx: &App) {
+        let Some(runs) = cx.try_global::<Self>() else {
+            return;
+        };
+        // Describing Skua scripts launches the compiler. Reuse their normal input reads.
+        let scripts: HashSet<_> = runs
+            .started
+            .values()
+            .flat_map(|run| run.members.values())
+            .filter(|member| matches!(member.receipt.progress(), Progress::Finished(_)))
+            .map(|member| &member.assignment.script)
+            .filter(|path| !crate::scripting::is_skua(path))
+            .collect();
+        for script in scripts {
+            let path = script.clone();
+            let read = super::super::inputs_form::read_static(path.clone(), cx);
+            let task = cx.spawn(async move |cx| {
+                let read = read.await;
+                cx.update(|cx| Self::refresh_script(&path, &read, cx));
+            });
+            runs.refreshes.borrow_mut().insert(script.clone(), task);
+        }
+    }
+
+    pub(crate) fn refresh_script(path: &Path, read: &InputRead, cx: &mut App) {
+        let Some(runs) = cx.try_global::<Self>() else {
+            return;
+        };
+        runs.refreshes.borrow_mut().remove(path);
+        let Some(definition) = read
+            .as_ref()
+            .ok()
+            .and_then(|read| read.inputs.as_ref().ok())
+        else {
+            return;
+        };
+        let changed = runs.started.values().any(|run| {
+            run.inputs.iter().any(|(assignment, inputs)| {
+                assignment.script == path && inputs.definition.as_deref() != definition.as_ref()
+            })
+        });
+        if !changed {
+            return;
+        }
+        let definition = definition.clone().map(Rc::new);
+        cx.update_global::<Self, _>(|runs, cx| {
+            for run in runs.started.values_mut() {
+                for (assignment, inputs) in &mut run.inputs {
+                    if assignment.script == path {
+                        inputs.definition = definition.clone();
+                        inputs.hash = inputs.current(assignment, cx);
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn watching<'a>(
+        cx: &'a mut App,
+        current: &HashMap<Assignment, Inputs>,
+    ) -> &'a mut Self {
+        if cx.default_global::<Self>().inputs.is_none() {
+            let watch = cx.observe_global::<script_inputs::Store>(|cx| {
+                let mut changed = Vec::new();
+                for (id, run) in &cx.global::<Self>().started {
+                    for (assignment, inputs) in &run.inputs {
+                        let hash = inputs.current(assignment, cx);
+                        if hash != inputs.hash {
+                            changed.push((*id, assignment.clone(), hash));
+                        }
+                    }
+                }
+                if changed.is_empty() {
+                    return;
+                }
+                let runs = cx.global_mut::<Self>();
+                for (id, assignment, hash) in changed {
+                    let run = runs.started.get_mut(&id).unwrap();
+                    run.inputs.get_mut(&assignment).unwrap().hash = hash;
+                }
+            });
+            cx.global_mut::<Self>().inputs = Some(watch);
+        }
+        let runs = cx.global_mut::<Self>();
+        // A new launch already read these scripts. Discard any older background reads.
+        for assignment in current.keys() {
+            runs.refreshes.get_mut().remove(&assignment.script);
+        }
+        runs
+    }
+
     pub(super) fn run(&self, setup: SetupId) -> Option<&Run> {
         self.started.get(&setup)
     }
@@ -114,7 +324,7 @@ impl Runs {
         self.run(setup)?
             .members
             .values()
-            .map(Receipt::revision)
+            .map(|m| m.receipt.revision())
             .max()
     }
 
@@ -125,28 +335,42 @@ impl Runs {
         fresh: bool,
         now: Instant,
     ) -> (&mut Run, Option<Run>) {
-        let previous = if fresh || self.run(setup).is_some_and(|run| run.script != script) {
-            self.forget(setup)
+        let opening = self.starting.remove(&setup);
+        let mut previous = if fresh || self.run(setup).is_some_and(|run| run.script != script) {
+            self.started.remove(&setup)
         } else {
             None
         };
         let run = self.started.entry(setup).or_insert_with(|| Run {
             script: script.to_owned(),
             started: now,
+            latest_opening: Weak::new(),
             members: HashMap::new(),
+            inputs: HashMap::new(),
         });
+        run.latest_opening = Weak::new();
+        if opening.is_some() {
+            run.members
+                .retain(|_, member| member.receipt.progress() != Progress::Opening);
+        }
+        if !fresh && let Some(old) = &mut previous {
+            run.inputs = std::mem::take(&mut old.inputs);
+            run.members.extend(old.members.extract_if(|_, member| {
+                matches!(member.receipt.progress(), Progress::Finished(_))
+            }));
+        }
         (run, previous)
     }
 
     pub(super) fn forget(&mut self, setup: SetupId) -> Option<Run> {
-        if self.starting.contains_key(&setup) {
-            Rc::make_mut(&mut self.starting).remove(&setup);
-        }
+        self.starting.remove(&setup);
         self.started.remove(&setup)
     }
 
     pub(super) fn remove_member(&mut self, setup: SetupId, member: &AccountId) -> Option<EntryId> {
-        let receipt = self.started.get_mut(&setup)?.members.remove(member)?;
+        let run = self.started.get_mut(&setup)?;
+        let receipt = run.members.remove(member)?.receipt;
+        run.retain_inputs();
         self.cancel_if_stopped(setup);
         receipt.queued()
     }
@@ -156,28 +380,31 @@ impl Runs {
             && self.run(setup).is_none_or(|run| {
                 !run.members
                     .values()
-                    .any(|request| request.progress() == Progress::Opening)
+                    .any(|m| m.receipt.progress() == Progress::Opening)
             })
         {
-            Rc::make_mut(&mut self.starting).remove(&setup);
+            self.starting.remove(&setup);
         }
     }
 
-    pub(crate) fn openings(&self) -> Rc<HashMap<SetupId, Starting>> {
-        self.starting.clone()
+    pub(super) fn opening(&self, setup: SetupId) -> Option<Starting> {
+        self.starting.get(&setup).cloned()
     }
 
     pub(super) fn open(&mut self, setup: SetupId, starting: Starting) {
-        Rc::make_mut(&mut self.starting).insert(setup, starting);
+        if let Some(run) = self.started.get_mut(&setup) {
+            run.latest_opening = Rc::downgrade(&starting.attempt);
+        }
+        self.starting.insert(setup, starting);
     }
 
-    pub(super) fn land(&mut self, setup: SetupId, attempt: &Rc<()>) {
+    pub(super) fn land(&mut self, setup: SetupId, attempt: &Rc<Attempt>) {
         if self
             .starting
             .get(&setup)
             .is_some_and(|start| Rc::ptr_eq(&start.attempt, attempt))
         {
-            Rc::make_mut(&mut self.starting).remove(&setup);
+            self.starting.remove(&setup);
         }
     }
 }
@@ -188,9 +415,9 @@ pub(crate) enum Start {
     Fresh,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Conflicts {
     Ask,
+    Confirmed(super::Jobs),
     Replace,
     Leave,
 }
@@ -207,6 +434,7 @@ pub(super) fn plan(
     presences: &HashMap<AccountId, Presence>,
     done: &HashSet<AccountId>,
     start: Start,
+    hash: impl Fn(&AccountId) -> Option<u64>,
 ) -> Plan {
     let mut plan = Plan::default();
     let Some(script) = setup.script.as_deref() else {
@@ -220,29 +448,51 @@ pub(super) fn plan(
         if presence.broken() || (start == Start::Continue && done.contains(&id)) {
             continue;
         }
-        match reach(presence, script) {
+        let script = member
+            .assignment
+            .as_ref()
+            .map_or(script, |a| a.script.as_path());
+        match reach_with_inputs(presence, script, hash(&id)) {
             Reach::Start => plan.start.push(id),
-            Reach::Replace(_) => plan.conflicts.push(id),
+            Reach::Replace(..) => plan.conflicts.push(id),
             Reach::LogIn | Reach::Leave => plan.join.push(id),
         }
     }
     plan
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(in crate::ruffle_view) enum Reach<'a> {
     Start,
-    Replace(&'a Path),
+    Replace(&'a Path, &'a Arc<ScriptStatus>),
     LogIn,
     Leave,
 }
 
+#[cfg(test)]
 pub(in crate::ruffle_view) fn reach<'a>(presence: &'a Presence, script: &Path) -> Reach<'a> {
-    match presence.busy_with() {
-        None => Reach::Start,
-        Some(kept) if kept != script => Reach::Replace(kept),
-        Some(_) if presence.signed_out() => Reach::LogIn,
-        Some(_) => Reach::Leave,
+    reach_with_inputs(presence, script, None)
+}
+
+pub(super) fn reach_with_inputs<'a>(
+    presence: &'a Presence,
+    script: &Path,
+    hash: Option<u64>,
+) -> Reach<'a> {
+    let (Some(kept), Some(live)) = (presence.busy_with(), presence.live()) else {
+        return Reach::Start;
+    };
+    let different = live
+        .script
+        .input_hash
+        .zip(hash)
+        .is_some_and(|(live, requested)| live != requested);
+    if kept != script || different {
+        Reach::Replace(kept, &live.script)
+    } else if presence.signed_out() {
+        Reach::LogIn
+    } else {
+        Reach::Leave
     }
 }
 
@@ -364,10 +614,64 @@ mod tests {
             members
                 .iter()
                 .map(|username| Member {
+                    assignment: None,
                     username: (*username).into(),
                 })
                 .collect(),
         )
+    }
+
+    #[gpui::test]
+    fn rereading_changed_defaults_updates_completion_before_continue(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = dir.join("daily.ts");
+        let mut setup = setup(&["main", "alt"]);
+        setup.set_script(Some(path.clone()));
+        let assignment = setup.assignment(&setup.members[0]).unwrap();
+        let source = |kills| {
+            format!(
+                r#"export const inputs = {{ kills: {{ type: "number", label: "Kills", default: {kills} }} }};"#
+            )
+        };
+        cx.update(|cx| {
+            script_inputs::init(dir.join("inputs.json"), cx);
+            let declared = crate::scripting::extract("daily.ts", &path, &source(5)).unwrap();
+            let definition = declared.inputs.unwrap().unwrap();
+            let values = definition
+                .resolve(&script_inputs::values(&path, cx).unwrap())
+                .unwrap();
+            let hash = input_hash(&values);
+            let current = HashMap::from([(
+                assignment.clone(),
+                Inputs {
+                    definition: Some(Rc::new(definition)),
+                    hash: Some(hash),
+                },
+            )]);
+            let (run, _) =
+                Runs::watching(cx, &current).begin(setup.id(), &path, true, Instant::now());
+            run.inputs = current;
+            let (claim, _) = run.request(id("main"), assignment, hash);
+            claim.update(Progress::Finished(Instant::now()));
+            assert_eq!(crate::ruffle_view::setup_done(&setup, cx).len(), 1);
+        });
+        for (kills, done) in [(6, 0), (5, 1)] {
+            std::fs::write(&path, source(kills)).unwrap();
+            cx.update(|cx| Runs::refresh_finished(cx));
+            cx.run_until_parked();
+            cx.read(|cx| assert_eq!(crate::ruffle_view::setup_done(&setup, cx).len(), done));
+        }
+        // Scripts already loaded a newer definition while the focus refresh was pending.
+        cx.update(|cx| {
+            Runs::refresh_finished(cx);
+            let newer = crate::scripting::extract("daily.ts", &path, &source(7)).unwrap();
+            Runs::refresh_script(&path, &Ok(newer), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(crate::ruffle_view::setup_done(&setup, cx).is_empty()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -380,11 +684,11 @@ mod tests {
         ]);
         let done = HashSet::from([id("main")]);
         assert_eq!(
-            plan(&setup, &presences, &done, Start::Continue).start,
+            plan(&setup, &presences, &done, Start::Continue, |_| None).start,
             [id("alt1"), id("alt2")]
         );
         assert_eq!(
-            plan(&setup, &presences, &done, Start::Fresh).start,
+            plan(&setup, &presences, &done, Start::Fresh, |_| None).start,
             [id("main"), id("alt1"), id("alt2")]
         );
     }
@@ -403,7 +707,7 @@ mod tests {
             (id("alt3"), online("/s/hunt.ts", ScriptPhase::Finished)),
         ]);
         assert_eq!(
-            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh, |_| None),
             Plan {
                 start: vec![id("alt3")],
                 conflicts: vec![id("alt1")],
@@ -439,7 +743,7 @@ mod tests {
             (id("alt6"), restarting("/s/hunt.ts")),
         ]);
         assert_eq!(
-            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh, |_| None),
             Plan {
                 start: vec![id("main"), id("alt1"), id("alt4")],
                 conflicts: vec![id("alt3"), id("alt6")],
@@ -506,7 +810,7 @@ mod tests {
             (id("alt"), Presence::Closed(None)),
         ]);
         assert_eq!(
-            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh, |_| None),
             Plan {
                 start: vec![id("alt")],
                 ..Plan::default()

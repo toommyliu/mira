@@ -1,0 +1,594 @@
+use super::*;
+use crate::{accounts::Accounts, ruffle_view::script_form::shown};
+use mira_ui::{
+    ActiveTheme as _,
+    primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Save,
+    Rename(Uuid),
+    Delete(Uuid),
+    Update(Uuid),
+}
+
+struct Prompt {
+    action: Action,
+    name: Option<Entity<Input>>,
+    _watch: Option<Subscription>,
+    check: Option<Task<()>>,
+    message: Option<String>,
+    blocked: bool,
+}
+
+pub(super) struct Undo {
+    selection: Option<Uuid>,
+    current: Values,
+    drafts: Vec<FieldDraft>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    prompt: Option<Prompt>,
+    pub(super) undo: Option<Undo>,
+}
+
+impl InputsForm {
+    fn load_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(script) = &self.script else { return };
+        let Some(saved) = script_inputs::inputs(script, cx) else {
+            return;
+        };
+        let Some(preset) = saved.preset(id) else {
+            return;
+        };
+        let FormState::Fields {
+            definition,
+            drafts: fields,
+            texts,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let next = drafts(definition, &preset.values);
+        let current = definition
+            .resolve(&preset.values)
+            .unwrap_or_else(|_| saved.current.clone());
+        self.presets.undo = Some(Undo {
+            selection: saved.selected_preset_id,
+            current: saved.current.clone(),
+            drafts: std::mem::replace(fields, next),
+        });
+        self.saved = Some(current.clone());
+        self.touched = true;
+        show_drafts(definition, fields, texts, cx);
+        script_inputs::edit(script, cx, |inputs| {
+            inputs.current = current;
+            inputs.selected_preset_id = Some(id);
+        });
+        cx.emit(Edited(self.edited()));
+        cx.notify();
+    }
+
+    fn undo_switch(&mut self, cx: &mut Context<Self>) {
+        let (Some(script), Some(undo)) = (&self.script, self.presets.undo.take()) else {
+            return;
+        };
+        let FormState::Fields {
+            definition,
+            drafts,
+            texts,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        *drafts = undo.drafts;
+        self.saved = Some(undo.current.clone());
+        show_drafts(definition, drafts, texts, cx);
+        script_inputs::edit(script, cx, |inputs| {
+            inputs.current = undo.current;
+            inputs.selected_preset_id = undo.selection.filter(|id| inputs.preset(*id).is_some());
+        });
+        cx.emit(Edited(self.edited()));
+        cx.notify();
+    }
+
+    fn prompt(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(script) = &self.script else { return };
+        let Some(inputs) = script_inputs::inputs(script, cx) else {
+            return;
+        };
+        let mut prompt = Prompt {
+            action,
+            name: None,
+            _watch: None,
+            check: None,
+            message: None,
+            blocked: false,
+        };
+        match action {
+            Action::Save | Action::Rename(_) => {
+                let name = match action {
+                    Action::Rename(id) => inputs.preset(id).map(|p| p.name.clone()),
+                    _ => None,
+                };
+                let input = cx.new(|cx| {
+                    let mut input = Input::new("Preset name", cx).placeholder("Preset name");
+                    if let Some(name) = name {
+                        input.set_text(name, cx);
+                        input.select_all(cx);
+                    }
+                    input
+                });
+                prompt._watch = Some(cx.subscribe(&input, |this, _, event, cx| match event {
+                    InputEvent::Submitted => this.confirm(cx),
+                    InputEvent::Changed => cx.notify(),
+                }));
+                prompt.name = Some(input);
+            }
+            Action::Delete(id) | Action::Update(id) => {
+                self.presets.prompt = Some(prompt);
+                self.check_setups(id, false, cx);
+                return;
+            }
+        }
+        self.presets.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    fn check_setups(&mut self, id: Uuid, confirm_delete: bool, cx: &mut Context<Self>) {
+        let Some(prompt) = self.presets.prompt.as_mut() else {
+            return;
+        };
+        let Some(preset) = self
+            .script
+            .as_ref()
+            .and_then(|script| script_inputs::inputs(script, cx))
+            .and_then(|inputs| inputs.preset(id))
+        else {
+            self.presets.prompt = None;
+            cx.notify();
+            return;
+        };
+        let name = preset.name.clone();
+        let deleting = matches!(prompt.action, Action::Delete(_));
+        prompt.blocked = true;
+        prompt.message = Some("Checking saved setups…".into());
+        let path = script_inputs::accounts_path(cx);
+        prompt.check = Some(cx.spawn(async move |this, cx| {
+            let saved = Accounts::for_launch(&path, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(prompt) = this.presets.prompt.as_mut() else {
+                    return;
+                };
+                let Ok(saved) = saved else {
+                    prompt.message =
+                        Some("Mira couldn’t check which setups use this preset.".into());
+                    cx.notify();
+                    return;
+                };
+                let names = saved
+                    .iter()
+                    .flat_map(|accounts| accounts.setups())
+                    .filter(|s| s.uses(id))
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if confirm_delete && names.is_empty() {
+                    this.apply(cx);
+                    return;
+                }
+                prompt.blocked = deleting && !names.is_empty();
+                prompt.message = Some(match (deleting, names.is_empty()) {
+                    (true, true) => {
+                        format!("Delete “{name}”? Your current inputs will stay as they are.")
+                    }
+                    (true, false) => {
+                        format!("Choose another preset in {names} before deleting “{name}”.")
+                    }
+                    (false, true) => format!("Replace “{name}” with the current inputs?"),
+                    (false, false) => format!("Updating “{name}” changes future runs of {names}."),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.presets.prompt else {
+            return;
+        };
+        if prompt.blocked || !self.valid_name(cx) {
+            return;
+        }
+        // Manager can save a new reference and close while this dialog is open.
+        if let Action::Delete(id) = prompt.action {
+            self.check_setups(id, true, cx);
+        } else {
+            self.apply(cx);
+        }
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let (Some(script), Some(prompt)) = (&self.script, &self.presets.prompt) else {
+            return;
+        };
+        let action = prompt.action;
+        let name = prompt
+            .name
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_owned())
+            .unwrap_or_default();
+        let values = self.ready_values(cx);
+        script_inputs::edit(script, cx, |inputs| match action {
+            Action::Save => {
+                if let Some(values) = values {
+                    inputs.create(&name, values)
+                }
+            }
+            Action::Rename(id) => {
+                if let Some(p) = inputs.presets.iter_mut().find(|p| p.id == id) {
+                    p.name = name
+                }
+            }
+            Action::Delete(id) => inputs.delete(id),
+            Action::Update(id) => {
+                if let Some(values) = values
+                    && let Some(p) = inputs.presets.iter_mut().find(|p| p.id == id)
+                {
+                    p.values = values
+                }
+            }
+        });
+        self.presets = State::default();
+        cx.notify();
+    }
+
+    fn valid_name(&self, cx: &App) -> bool {
+        let Some(prompt) = &self.presets.prompt else {
+            return false;
+        };
+        let Some(name) = &prompt.name else {
+            return true;
+        };
+        let except = if let Action::Rename(id) = prompt.action {
+            Some(id)
+        } else {
+            None
+        };
+        self.script
+            .as_ref()
+            .and_then(|s| script_inputs::inputs(s, cx))
+            .is_some_and(|i| i.name_available(name.read(cx).text(), except))
+    }
+}
+
+fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
+    let inputs = form.read(cx);
+    let prompt = inputs.presets.prompt.as_ref();
+    let (title, label, variant) = match prompt.map(|p| p.action) {
+        Some(Action::Delete(_)) => ("Delete preset", "Delete", Variant::Danger),
+        Some(Action::Update(_)) => ("Update preset", "Update", Variant::Primary),
+        Some(Action::Rename(_)) => ("Rename preset", "Rename", Variant::Primary),
+        _ => ("Save as preset", "Save", Variant::Primary),
+    };
+    let valid = inputs.valid_name(cx);
+    let this = form.downgrade();
+    let close = move |_: &mut Window, cx: &mut App| {
+        let _ = this.update(cx, |form, cx| {
+            form.presets.prompt = None;
+            cx.notify();
+        });
+    };
+    let cancel = close.clone();
+    let this = form.downgrade();
+    Dialog::new("preset-dialog", prompt.is_some(), title)
+        .width(px(340.0))
+        .when_some(prompt.and_then(|p| p.message.clone()), Dialog::description)
+        .when_some(prompt.and_then(|p| p.name.clone()), |d, name| {
+            let duplicate = !valid && !name.read(cx).text().trim().is_empty();
+            d.body(name)
+                .when(duplicate, |d| d.body("That preset name is taken."))
+        })
+        .action(Button::new("cancel-preset", "Cancel").on_click(move |_, w, cx| cancel(w, cx)))
+        .action(
+            Button::new("confirm-preset", label)
+                .variant(variant)
+                .disabled(!valid || prompt.is_some_and(|p| p.blocked))
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |form, cx| form.confirm(cx));
+                }),
+        )
+        .on_close(close)
+}
+
+fn preview(form: &WeakEntity<InputsForm>, id: Uuid, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mut panel = v_flex().p(theme.space(2.0)).gap(theme.space(2.0));
+    if let Some(form) = form.upgrade() {
+        let form = form.read(cx);
+        if let (Some(definition), Some(preset)) = (
+            form.definition(),
+            form.script
+                .as_ref()
+                .and_then(|s| script_inputs::inputs(s, cx))
+                .and_then(|i| i.preset(id)),
+        ) {
+            panel = panel.child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(preset.name.clone()),
+            );
+            for field in definition.fields() {
+                let value = preset
+                    .values
+                    .get(&field.key)
+                    .cloned()
+                    .or_else(|| field.initial());
+                let text = value
+                    .as_ref()
+                    .map_or_else(|| SharedString::from("Missing"), |v| shown(Some(field), v));
+                panel = panel.child(
+                    v_flex()
+                        .child(note(field.label.clone(), true, theme))
+                        .child(text),
+                );
+            }
+        }
+    }
+    panel.into_any_element()
+}
+
+fn menu(form: &Entity<InputsForm>, manage: bool, cx: &App) -> Vec<MenuItem> {
+    let inputs = form.read(cx);
+    let Some(saved) = inputs
+        .script
+        .as_ref()
+        .and_then(|s| script_inputs::inputs(s, cx))
+    else {
+        return Vec::new();
+    };
+    let load = |label: SharedString, id| {
+        let this = form.downgrade();
+        MenuItem::action(label, move |_, cx| {
+            let _ = this.update(cx, |f, cx| f.load_preset(id, cx));
+        })
+    };
+    let mut items = saved
+        .presets
+        .iter()
+        .map(|p| {
+            let id = p.id;
+            let this = form.downgrade();
+            load(p.name.clone().into(), id)
+                .checked(saved.selected_preset_id == Some(id))
+                .preview(move |cx| preview(&this, id, cx))
+        })
+        .collect::<Vec<_>>();
+    if !manage {
+        return items;
+    }
+    let action = |label, action| {
+        let this = form.downgrade();
+        MenuItem::action(label, move |_, cx| {
+            let _ = this.update(cx, |f, cx| f.prompt(action, cx));
+        })
+    };
+    let valid = inputs.ready_values(cx).is_some();
+    items.push(MenuItem::separator());
+    if let Some(p) = saved.selected()
+        && edited(inputs, p, cx)
+    {
+        items.push(action("Update preset", Action::Update(p.id)).disabled(!valid));
+        items.push(load("Revert changes".into(), p.id));
+    }
+    items.push(action("Save as new…", Action::Save).disabled(!valid));
+    if let Some(p) = saved.selected() {
+        items.push(MenuItem::separator());
+        items.push(action("Rename…", Action::Rename(p.id)));
+        items.push(action("Delete…", Action::Delete(p.id)).danger());
+    }
+    items
+}
+
+fn edited(inputs: &InputsForm, preset: &script_inputs::Preset, cx: &App) -> bool {
+    let Some(definition) = inputs.definition() else {
+        return false;
+    };
+    let Ok(values) = definition.resolve(&preset.values) else {
+        return true;
+    };
+    inputs.ready_values(cx).as_ref() != Some(&values)
+}
+
+pub(in crate::ruffle_view) fn control(
+    form: &Entity<InputsForm>,
+    manage: bool,
+    cx: &App,
+) -> Option<AnyElement> {
+    let inputs = form.read(cx);
+    inputs.definition()?;
+    let saved = script_inputs::inputs(inputs.script.as_ref()?, cx)?;
+    if !manage && saved.presets.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let label = saved.selected().map_or_else(
+        || {
+            if saved.presets.is_empty() {
+                "Save as preset"
+            } else {
+                "Presets"
+            }
+        },
+        |p| p.name.as_str(),
+    );
+    let trigger = Button::new("presets-trigger", label.to_owned())
+        .size(Size::Small)
+        .variant(Variant::Ghost)
+        .tooltip(label.to_owned())
+        .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0));
+    let this = form.downgrade();
+    let button = if saved.presets.is_empty() {
+        trigger
+            .disabled(inputs.ready_values(cx).is_none())
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, |f, cx| f.prompt(Action::Save, cx));
+            })
+            .into_any_element()
+    } else {
+        DropdownMenu::new("script-presets")
+            .width(px(224.0))
+            .trigger(trigger.end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)))
+            .items(move |_, cx| {
+                this.upgrade()
+                    .map_or_else(Vec::new, |form| menu(&form, manage, cx))
+            })
+            .into_any_element()
+    };
+    let this = form.downgrade();
+    Some(
+        h_flex()
+            .min_w_0()
+            .gap(theme.space(1.0))
+            .child(div().min_w_0().max_w(px(184.0)).child(button))
+            .when(
+                saved.selected().is_some_and(|p| edited(inputs, p, cx)),
+                |row| row.child(note("Edited", true, theme).flex_none()),
+            )
+            .when(inputs.presets.undo.is_some(), |row| {
+                row.child(
+                    Button::new("undo-switch", "Undo")
+                        .size(Size::Small)
+                        .variant(Variant::Ghost)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |f, cx| f.undo_switch(cx));
+                        }),
+                )
+            })
+            .when(manage, |row| row.child(dialog(form, cx)))
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn switching_and_undo_restore_the_selection_and_unfinished_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let path = folder.join("farm.ts");
+        let (form, daily, stack) = cx.update(|cx| {
+            mira_ui::init(cx);
+            script_inputs::init(folder.join("script-inputs.json"), cx);
+            let read =
+                Ok(
+                    scripting::extract("farm.ts", &path, include_str!("../../../examples/farm.ts"))
+                        .unwrap(),
+                );
+            let form = cx.new(|cx| InputsForm::saved(path.clone(), read, None, cx));
+            let mut values = form.read(cx).edited().unwrap();
+            script_inputs::edit(&path, cx, |i| {
+                values.insert("quantity".into(), 500.into());
+                i.create("Daily", values.clone());
+                values.insert("quantity".into(), 1000.into());
+                i.create("Full stack", values);
+            });
+            let presets = &script_inputs::inputs(&path, cx).unwrap().presets;
+            (form, presets[0].id, presets[1].id)
+        });
+        cx.run_until_parked();
+        form.update(cx, |form, cx| form.load_preset(daily, cx));
+        cx.run_until_parked();
+        let quantity = form.read_with(cx, |form, _| {
+            let index = form
+                .definition()
+                .unwrap()
+                .fields()
+                .iter()
+                .position(|f| f.key == "quantity")
+                .unwrap();
+            form.text(index).unwrap()
+        });
+        quantity.update(cx, |input, cx| input.set_text("750", cx));
+        cx.run_until_parked();
+        quantity.update(cx, |input, cx| input.set_text("", cx));
+        cx.run_until_parked();
+        form.update(cx, |form, cx| {
+            assert!(form.ready_values(cx).is_none());
+            form.load_preset(stack, cx);
+            assert_eq!(form.ready_values(cx).unwrap()["quantity"], 1000);
+        });
+        cx.run_until_parked();
+        form.update(cx, |form, cx| form.undo_switch(cx));
+        cx.run_until_parked();
+        form.update(cx, |form, cx| {
+            let saved = script_inputs::inputs(&path, cx).unwrap();
+            assert_eq!(saved.current["quantity"], 750);
+            assert_eq!(saved.selected().unwrap().id, daily);
+            assert_eq!(saved.selected().unwrap().values["quantity"], 500);
+            assert!(form.ready_values(cx).is_none());
+            form.load_preset(daily, cx);
+            assert_eq!(form.ready_values(cx).unwrap()["quantity"], 500);
+            form.prompt(Action::Rename(daily), cx);
+            let name = form.presets.prompt.as_ref().unwrap().name.clone().unwrap();
+            name.update(cx, |input, cx| input.set_text("Restock", cx));
+            form.confirm(cx);
+            assert_eq!(
+                script_inputs::inputs(&path, cx)
+                    .unwrap()
+                    .selected()
+                    .unwrap()
+                    .name,
+                "Restock"
+            );
+        });
+        cx.run_until_parked();
+        form.update(cx, |form, cx| form.prompt(Action::Delete(daily), cx));
+        cx.run_until_parked();
+        assert!(!form.read_with(cx, |form, _| form.presets.prompt.as_ref().unwrap().blocked));
+        crate::data_file::write_json(
+            &folder.join("accounts.json"),
+            &serde_json::json!({
+                "accounts": [],
+                "setups": [{"name": "Morning", "script": path, "preset": daily, "members": []}]
+            }),
+        )
+        .unwrap();
+        form.update(cx, |form, cx| form.confirm(cx));
+        cx.run_until_parked();
+        form.update(cx, |form, cx| {
+            let prompt = form.presets.prompt.as_ref().unwrap();
+            assert!(prompt.blocked);
+            assert!(prompt.message.as_ref().unwrap().contains("Morning"));
+            form.confirm(cx);
+            assert!(
+                script_inputs::inputs(&path, cx)
+                    .unwrap()
+                    .preset(daily)
+                    .is_some()
+            );
+        });
+        form.update(cx, |form, cx| form.prompt(Action::Delete(stack), cx));
+        cx.run_until_parked();
+        form.update(cx, |form, cx| form.confirm(cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                script_inputs::inputs(&path, cx)
+                    .unwrap()
+                    .preset(stack)
+                    .is_none()
+            )
+        });
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

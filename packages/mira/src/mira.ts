@@ -109,6 +109,9 @@ const wireProfile = (profile: Profile) => ({
   steps: profile.steps.map(wireStep),
 });
 
+const wireQuestRegistration = (quest: QuestRegistration) =>
+  typeof quest === "number" ? { questId: quest } : quest;
+
 export type Server = {
   readonly name: string;
   readonly players: number;
@@ -191,6 +194,13 @@ export type Boost = "gold" | "xp" | "rep" | "classPoints";
 export type BoostConfig = {
   /** False pauses using boosts. Registrations stay. */
   readonly enabled: boolean;
+};
+export type TemporaryOptions = {
+  /**
+   * Limit this change to the current run, even if the script fails or is forced to stop.
+   * Later edits in the app or without this option survive the run. Defaults to `false`.
+   */
+  readonly temporary?: boolean;
 };
 export type CellOptions = { readonly cell?: string; readonly pad?: string };
 export type PadOptions = { readonly pad?: string };
@@ -282,20 +292,27 @@ export const Player = {
    * ```
    */
   follow: (username: string): Effect.Effect<Following> => followPlayer(username),
-  /** Registrations and config last until the session closes, after scripts end. */
+  /** Use registered boosts automatically. */
   boosts: {
     isActive: (kind: Boost) => player<boolean>("hasBoost", { kind }),
     /**
      * Uses a registered item from the inventory whenever its kind of boost isn't active. Items of
-     * the same kind are used in the order they were registered.
+     * the same kind are used in the order they were registered. Registrations last for the
+     * session, or just this run with `{ temporary: true }`. Returns `void`. Use `unregister`
+     * or `unregisterAll` to remove entries from the session.
      */
-    register: (items: readonly ItemQuery[]) => boostRegistry<void>("register", { items }),
+    register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
+      boostRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
     unregister: (items: readonly ItemQuery[]) => boostRegistry<void>("unregister", { items }),
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
     getConfig: () => boostRegistry<BoostConfig>("config"),
-    /** Changes only the given fields and returns the config as stored. */
-    configure: (changes: Partial<BoostConfig>) => boostRegistry<BoostConfig>("configure", changes),
+    /**
+     * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+     * Returns the full config in effect, including temporary changes.
+     */
+    configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
+      boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
   },
   factions: {
     /** All factions in your reputation list. */
@@ -823,6 +840,11 @@ export const Items = {
 };
 
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";
+/**
+ * `done` means a one-time quest is complete. `waitingForReset` lasts until the next daily,
+ * weekly or monthly reset. `locked` means you don't meet the quest's requirements.
+ */
+export type QuestStatus = "available" | "inProgress" | "done" | "waitingForReset" | "locked";
 export type ItemCount = {
   readonly itemId: number;
   readonly name: string;
@@ -839,6 +861,7 @@ export type QuestReward = ItemCount & {
 export type Quest = {
   readonly id: number;
   readonly name: string;
+  readonly status: QuestStatus;
   readonly cadence: QuestCadence;
   readonly once: boolean;
   readonly slot: number | null;
@@ -846,9 +869,13 @@ export type Quest = {
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
-/** Quests load through the quest log unless `silent`. */
+/**
+ * `silent: true` loads missing quests without opening the quest log, which a modal can block.
+ * It defaults to `true` for `Quests.get`, `Quests.hasCompleted` and `Quests.isOnCooldown`, and
+ * `false` for actions and batch loads.
+ */
 export type QuestLoadOptions = { readonly silent?: boolean };
-export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
+export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
@@ -869,13 +896,15 @@ const questHistory = (questId: number, options: QuestLoadOptions) =>
 
 /** Manage quests and automate turn-ins. */
 export const Quests = {
-  load: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("load", { questId, ...options }),
+  /**
+   * Reads a cached quest or loads it silently. Pass `{ silent: false }` to open the quest log
+   * when loading a missing quest. Returns `null` if the quest can't be loaded.
+   */
+  get: (questId: number, options: QuestLoadOptions = {}) =>
+    quests<Quest | null>("get", { questId, ...options }),
   /** One result per quest, in order. Missing quests load together, up to 30 per request. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("loadBatch", { questIds, ...options }),
-  /** Reads see only loaded quests. */
-  get: (questId: number) => quests<Quest | null>("get", { questId }),
   getAccepted: () => quests<readonly Quest[]>("accepted"),
   isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
@@ -886,14 +915,23 @@ export const Quests = {
   /** Loads the quests together, then accepts each in turn. One result per quest, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
-  /** Item rewards land in the drop list. */
+  /**
+   * Turns in once by default. Set `turnIns` to `"max"` for as many turn-ins as the quest and
+   * your items allow. Item rewards land in the drop list.
+   */
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
-  /** Always false for a quest with no `slot`. */
+  /**
+   * Loads a missing quest silently by default. Returns false if the quest has no `slot` or
+   * can't be loaded.
+   */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
-  /** True when a daily, weekly or monthly quest is done for now. */
+  /**
+   * True when a daily, weekly or monthly quest is done for now. Loads missing quests silently
+   * by default and returns false if the quest can't be loaded.
+   */
   isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks the quest done in this client only. False for a quest with no `slot`. */
@@ -901,21 +939,34 @@ export const Quests = {
     quests<boolean>("fakeComplete", { questId, ...options }),
   /**
    * Accepts each quest whenever it's available and completes it with as many turn-ins as the items
-   * allow. Registering a quest again replaces its `rewardItemId`; a quest with `choice` rewards
-   * isn't completed without one. Registrations and config last until the session closes, after
-   * scripts end.
+   * allow. Registering a quest again replaces its `rewardItemId`. Pass just the quest ID to
+   * clear the choice. A quest with `choice` rewards isn't completed without one.
+   * Registrations last for the session, or just this run with `{ temporary: true }`.
+   * Returns `void`. Use `unregister` with quest IDs or `unregisterAll` to remove entries
+   * from the session.
    */
-  register: (quests: readonly QuestRegistration[]) =>
-    questRegistry<void>("register", {
-      quests: quests.map((quest) => (typeof quest === "number" ? { questId: quest } : quest)),
-    }),
+  register: (quests: readonly QuestRegistration[], options?: TemporaryOptions) =>
+    questRegistry<null>("register", {
+      quests: quests.map(wireQuestRegistration),
+      temporary: options?.temporary,
+    }).pipe(Effect.asVoid),
   unregister: (questIds: readonly number[]) => questRegistry<void>("unregister", { questIds }),
   unregisterAll: () => questRegistry<void>("unregisterAll"),
   getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
   getConfig: () => questRegistry<QuestConfig>("config"),
-  /** Changes only the given fields and returns the config as stored. */
-  configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
+  /**
+   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+   * Returns the full config in effect, including temporary changes.
+   */
+  configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
+    questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
+
+// Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
+Object.defineProperty(Quests, "load", {
+  value: (questId: number, options?: QuestLoadOptions) =>
+    Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
+});
 
 /** Rules for drops that aren't registered. `Ac` matches an `Item`'s `coins`, `MemberOnly` its `member`. */
 export type DropConfig = {
@@ -940,18 +991,28 @@ export const Drops = {
   accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
   reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
   /**
-   * Accepts these items whenever they're in the drop list. Registrations and config last until the
-   * session closes, after scripts end.
+   * Accepts these items whenever they're in the drop list. Registrations last for the session,
+   * or just this run with `{ temporary: true }`. Returns `void`. Use `unregister` or
+   * `unregisterAll` to remove entries from the session.
    */
-  register: (items: readonly ItemQuery[]) => dropRegistry<void>("register", { items }),
+  register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
+    dropRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
   unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
   getConfig: () => dropRegistry<DropConfig>("config"),
-  /** Changes only the given fields and returns the config as stored. */
-  configure: (changes: Partial<DropConfig>) => dropRegistry<DropConfig>("configure", changes),
+  /**
+   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+   * Returns the full config in effect, including temporary changes.
+   */
+  configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
+    dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
 
+/**
+ * Pass a `ShopItem` directly to select its listing by `shopItemId`, even when several listings
+ * share an `itemId`. `canBuy` and `buy` default to one purchase. Use `{ quantity }` for more.
+ */
 export type ShopItemQuery = ItemQuery | { readonly shopItemId: number };
 export type ShopItem = {
   readonly shopItemId: number;
@@ -982,22 +1043,32 @@ export type Shop = {
 };
 export type QuantityOptions = { readonly quantity?: number };
 
+const wireItemQuery = (query: ItemQuery) =>
+  typeof query === "string" ? query : { itemId: query.itemId };
+
+const wireShopItemQuery = (query: ShopItemQuery) =>
+  typeof query !== "string" && "shopItemId" in query
+    ? { shopItemId: query.shopItemId }
+    : wireItemQuery(query);
+
 /** Buy, sell, and enhance items. */
 export const Shops = {
   load: (shopId: number) => shops<boolean>("load", { shopId }),
   getCurrent: () => shops<Shop | null>("current"),
   getItems: () => shops<readonly ShopItem[]>("items"),
-  getItem: (query: ShopItemQuery) => shops<ShopItem | null>("item", { query }),
+  getItem: (query: ShopItemQuery) =>
+    shops<ShopItem | null>("item", { query: wireShopItemQuery(query) }),
   isOpen: (shopId?: number) => shops<boolean>("isOpen", { shopId }),
   close: (shopId?: number) => shops<boolean>("close", { shopId }),
   canBuy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("canBuy", { query, ...options }),
-  getMaxBuyQuantity: (query: ShopItemQuery) => shops<number>("maxBuyQuantity", { query }),
+    shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
+  getMaxBuyQuantity: (query: ShopItemQuery) =>
+    shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("buy", { query, ...options }),
+    shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
   /** Sells the whole stack unless `quantity` is given. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("sell", { query, ...options }),
+    shops<boolean>("sell", { query: wireItemQuery(query), ...options }),
   /**
    * Opens the shop that sells the enhancement, joining /forge or /museum first when the shop is
    * there, and applies the highest level the player can buy, skipping listings locked by level,
@@ -1005,7 +1076,7 @@ export const Shops = {
    * that enhancement at the best level on offer.
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
-    shops<boolean>("enhanceItem", { query, ...selector }),
+    shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
 };
 
 /**
@@ -1029,10 +1100,10 @@ export type GameSettings = {
   readonly walkSpeed: number;
   /**
    * The game's current frame rate, from 1 to 60, or `null` before the game loads.
-   * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option;
-   * other rates last until the game or Mira changes it again.
-   * Minimal rendering caps the rate at 2 FPS once the world is ready.
-   * Frame rate changes are ignored while minimal rendering is selected.
+   * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option unless
+   * you pass `{ temporary: true }`. Other rates last until the game or Mira changes them.
+   * Minimal rendering ignores ordinary frame rate changes and caps even temporary rates
+   * at 2 FPS once the world is ready.
    */
   readonly frameRate: number | null;
   /** Shown only to this client. `null` restores the character's own name. */
@@ -1061,8 +1132,13 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 /** Read and change client settings. */
 export const Settings = {
   get: () => settings<GameSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
-  update: (patch: SettingsPatch) => settings<GameSettings>("update", patch),
+  /**
+   * Changes only the given fields. Changes outlast the script unless you pass
+   * `{ temporary: true }` to limit them to this run. Returns all settings in effect,
+   * including temporary changes. Mira rounds fractions and clamps out-of-range values.
+   */
+  update: (patch: SettingsPatch, options?: TemporaryOptions) =>
+    settings<GameSettings>("update", { ...patch, temporary: options?.temporary }),
 };
 
 export type ExitOptions = { readonly logout?: boolean; readonly closeTab?: boolean };
@@ -1182,7 +1258,7 @@ export type ScriptOptionsPatch = {
 export const Script = {
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
-    /** Changes only the given fields and returns the options as stored. */
+    /** Saves the given fields for the logged-in character and returns the stored options. */
     update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
   },
   /** Waits until the user dismisses it. Interrupting the effect closes the dialog. */
@@ -1196,8 +1272,9 @@ export const Script = {
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
   /** Plays Mira's chime `times` times and waits for the last one to finish. Interrupting the effect cuts it off. */
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
-  /** The values this run started with. Pass `typeof inputs` to type them; Mira checks the values, not the type. */
-  inputs: <D extends Inputs = Inputs>(): InputValues<D> => inputs.values as InputValues<D>,
+  /** The values Mira validated before this run. Pass the exported `inputs` to infer their types. */
+  inputs: <const D extends Inputs = Inputs>(_definition?: D): InputValues<D> =>
+    inputs.values as InputValues<D>,
   sleep: (duration: Duration) => Effect.sleep(duration),
   /** Aborts when the script is stopped or exits, before cleanup runs, or when it ends. */
   signal: stopping.signal,
