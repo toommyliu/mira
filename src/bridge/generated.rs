@@ -170,7 +170,10 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.attackPlayer",
     "skua.availableMonsters",
     "skua.canUseSkill",
+    "skua.cellPlayers",
+    "skua.currentClassCandidates",
     "skua.disableDeathAd",
+    "skua.findAddedItem",
     "skua.findItemsById",
     "skua.findItemsByName",
     "skua.GetAuraRuleStacks",
@@ -1574,10 +1577,33 @@ pub(crate) mod skua {
         Ok(decode("skua.canUseSkill", reply)?)
     }
 
+    pub(crate) fn cell_players(loader: &impl Loader) -> Result<Option<String>, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.cellPlayers", call_args)?;
+        Ok(decode("skua.cellPlayers", reply)?)
+    }
+
+    pub(crate) fn current_class_candidates(
+        loader: &impl Loader,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.currentClassCandidates", call_args)?;
+        Ok(decode("skua.currentClassCandidates", reply)?)
+    }
+
     pub(crate) fn disable_death_ad(loader: &impl Loader, enable: bool) -> Result<(), CallError> {
         let call_args = vec![Value::Bool(enable)];
         let reply = loader.call("skua.disableDeathAd", call_args)?;
         Ok(decode("skua.disableDeathAd", reply)?)
+    }
+
+    pub(crate) fn find_added_item(
+        loader: &impl Loader,
+        item_id: i32,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![Value::Number(f64::from(item_id))];
+        let reply = loader.call("skua.findAddedItem", call_args)?;
+        Ok(decode("skua.findAddedItem", reply)?)
     }
 
     pub(crate) fn find_items_by_id(

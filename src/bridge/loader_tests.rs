@@ -138,6 +138,11 @@ fn loader_callbacks() {
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
     with_game(&root, loader, |game, _| {
+        game.check_cell_players();
+        game.check_current_class();
+        game.check_added_items();
+    });
+    with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
         game.check_sparse_drops();
         game.check_farm_goals();
@@ -307,6 +312,80 @@ impl Callbacks<'_> {
                 ["move", 7, 8, 13]
             ])
         );
+    }
+
+    fn check_cell_players(&self) {
+        let players = || self.json_text("skua.cellPlayers", json!([]));
+        let guest = json!({"uoName":"Guest", "entID":4, "strFrame":"enter", "strPad":"Left",
+            "intHP":87,"intHPMax":120,"intMP":44,"intLevel":42,"intState":2,"afk":false,
+            "tx":1.5,"ty":11,"sta":{"$STR":9,"$tha":0.125}});
+        self.set("world.uoTree.guest", guest.clone());
+        assert_eq!(
+            players(),
+            json!([{"strFrame":"Enter","intHP":50,"intMP":20,"sta":{"$tha":0,"$cmc":1}}])
+        );
+        self.set("world.strFrame", json!("enter"));
+        assert_eq!(players(), json!([guest]));
+        self.set("world.strFrame", json!("Elsewhere"));
+        assert_eq!(players(), json!([]));
+        self.set("world.uoTree.guest", Json::Null);
+        assert_eq!(players(), json!([null]));
+        self.set("world.uoTree", Json::Null);
+        assert_eq!(players(), Json::Null);
+    }
+
+    fn check_current_class(&self) {
+        let class = "skua.currentClassCandidates";
+        let item = json!({"sType":"cLaSs","bEquip":"TrUe","ItemID":5,"CharItemID":23,"iQty":0,"EnhPatternID":9});
+        self.set(
+            "world.myAvatar.items",
+            json!([
+                null, {"sType":"Sword","bEquip":1,"EnhPatternID":null}, {"sType":"Class","bEquip":"0"},
+                item, {"sType":"Class","bEquip":1,"ItemID":6}
+            ]),
+        );
+        for state in [0, 3] {
+            self.set("world.myAvatar.dataLeaf.intState", json!(state));
+            assert_eq!(self.call(class, json!([])), Json::Null);
+        }
+        for state in [1, 2] {
+            self.set("world.myAvatar.dataLeaf.intState", json!(state));
+            assert_eq!(self.json_text(class, json!([])), json!([item]));
+        }
+        self.set("sfc.isConnected", json!(false));
+        assert_eq!(self.call(class, json!([])), Json::Null);
+        self.set("sfc.isConnected", json!(true));
+        self.set(
+            "world.myAvatar.items",
+            json!([{"sType":"Class","bEquip":" 1 "}]),
+        );
+        assert_eq!(self.call(class, json!([])), Json::Null);
+        let unusual = json!([
+            {"sType":"Sword,Axe","bEquip":true},
+            {"sType":" +014 ","bEquip":"1"},
+            item
+        ]);
+        self.set("world.myAvatar.items", unusual.clone());
+        assert_eq!(self.json_text(class, json!([])), unusual);
+        self.set("world.myAvatar.objData", Json::Null);
+        assert_eq!(self.call(class, json!([])), Json::Null);
+    }
+
+    fn check_added_items(&self) {
+        let find = || self.json_text("skua.findAddedItem", json!([7]));
+        let bag = json!([{"ItemID":7,"CharItemID":11},{"ItemID":"7","CharItemID":12}]);
+        let temp = json!([{"ItemID":7,"bTemp":1}]);
+        let bank = json!([{"ItemID":7,"iQty":4}]);
+        self.set("world.myAvatar.items", bag.clone());
+        self.set("world.myAvatar.tempitems", temp.clone());
+        self.set("world.bankinfo", json!({"items":bank}));
+        assert_eq!(find(), json!({"inventory":bag}));
+        self.set("world.myAvatar.items", json!([{"ItemID":1}]));
+        assert_eq!(find(), json!({"temporary":temp}));
+        self.set("world.myAvatar.tempitems", Json::Null);
+        assert_eq!(find(), json!({"bank":bank}));
+        self.set("world.bankinfo", Json::Null);
+        assert_eq!(find(), json!({"bank":[]}));
     }
 
     fn check_skua_jumps(&self, advance: &mut dyn FnMut(u32)) {

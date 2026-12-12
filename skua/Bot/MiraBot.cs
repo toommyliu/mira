@@ -25,7 +25,7 @@ public sealed class MiraBot : IScriptInterface
         Options = new Members.Options(game, paths, flash, () => (Members.Drops)Drops!);
         var combat = new Members.Combat(game, flash, paths, () => Monsters!);
         Combat = combat;
-        Player = new Members.Player(game, paths, flash, () => Inventory!);
+        Player = new Members.Player(game, paths, flash);
         Map = new Members.Map(game, paths, flash, () => this);
         Monsters = new Members.Monsters(flash, Map, Player);
         Inventory = new Members.Inventory(game, flash, paths, () => this);
