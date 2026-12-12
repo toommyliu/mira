@@ -3,11 +3,11 @@ title: Army scripts
 order: 8
 ---
 
-An army is a group of accounts that run the same script together. Each account does its part and waits for the others at the points you choose.
+An army runs the same script on several accounts. Use [`Army`](/reference/army/) to meet in one room, share progress, and take turns.
 
 ## Create an army config
 
-Create `~/Mira/armies/example.yaml` with the accounts in player order and a private room number. Quote the room number.
+Save `~/Mira/armies/example.yaml`. Replace the player names and quote the room number. Player numbers start at 1 in list order.
 
 ```yaml
 players:
@@ -26,23 +26,21 @@ sets:
 
 ## Define gear sets
 
-Gear sets use two keys in the army config:
+`items` defines aliases. In the `battle` set, player 1 uses `tank` (Legion Revenant). Player 2 overrides just the class with Lord of Order.
 
-- `items` maps an alias, such as `tank`, to a gear name. Any gear field can use the alias.
-- `sets` names each set. A set's `default` gear applies to every player. `player1`, `player2`, and later keys override only the fields they set.
-
-A gear entry accepts `class`, `weapon`, `cape`, `helm`, `armor`, `pet`, `pots`, `scroll`, `safeClass`, and `safePot`. `pots` takes a list.
+Set gear under `default` or `playerN`. Use `class`, `weapon`, `cape`, `helm`, `armor`, `pet`, `scroll`, `safeClass`, `safePot`, or `pots`. Only `pots` takes a list.
 
 ## Start the army
 
-Start the same script on every account. You can use a setup in **Manager**.
+Run the script on every account, individually or through **Manager**. Pass the config name without `.yaml`.
 
 ```ts
 import { Army } from "mira";
 
 export default function* () {
-  const army = yield* Army.start("example");
-  console.log(`player ${army.number} of ${army.size}`);
+  const army = yield* Army.start("example", { timeout: "1 minute" });
+  if (!army) return;
+  console.log(`Player ${army.number} of ${army.size}`);
   if (!(yield* Army.joinMap("battleontown"))) return;
   yield* Army.equipSet("battle");
 }
@@ -50,48 +48,52 @@ export default function* () {
 
 ## Sync and gather
 
-[`Army.sync`](/reference/army/#sync) waits until every player reaches the same label. [`Army.gather`](/reference/army/#gather) also waits, then returns one value from each player in player order. Every player gets the same list, so every player makes the same decision.
+All players must reach shared steps in the same order. [`Army.sync`](/reference/army/#sync) waits at a label. [`Army.gather`](/reference/army/#gather) also shares each player's value in config order.
 
 ```ts
 import { Army, Inventory } from "mira";
 
 export default function* () {
   yield* Army.start("example");
-  const potions = yield* Army.gather("potions", yield* Inventory.getQuantity("Healer Elixir"));
-  if (potions.some((count) => count < 5)) {
-    console.log("a player is low on potions");
-    return;
-  }
-  yield* Army.sync("ready");
+  const count = yield* Inventory.getQuantity("Healer Elixir");
+  const counts = yield* Army.gather("potions", count);
+  if (counts.some((n) => n < 5)) return;
+  yield* Army.joinMap("arcangrove");
 }
 ```
 
-Without a timeout, a step waits forever. Pass `{ timeout: "30 seconds" }` to end the army when a player doesn't arrive in time.
+Steps wait indefinitely by default. A timeout on `start` returns `null`. A timeout on a shared step ends the army.
 
 ## Coordinate work in rounds
 
-[`Army.until`](/reference/army/#until) runs `work` on every player in rounds until `done` returns `true` for all of them at the same time. A player that is done keeps working. Rounds start at least 500 ms apart. Set `interval` to change the gap.
+[`Army.until`](/reference/army/#until) keeps everyone working until all players meet the goal. Faster players may get more than three kills here.
 
 ```ts
 import { Army, Combat } from "mira";
 
 export default function* () {
   yield* Army.start("example");
+  if (!(yield* Army.joinMap("arcangrove", { cell: "LeftBack" }))) return;
+
   let kills = 0;
   yield* Army.until("three kills each", {
     done: function* () {
       return kills >= 3;
     },
     work: function* () {
-      if (yield* Combat.kill("*")) kills += 1;
+      if (yield* Combat.kill("Gorillaphant")) kills++;
     },
   });
 }
 ```
 
+Set `interval` to change the minimum time between rounds. The default is 500 ms.
+
 ## Take turns
 
-[`Army.takeTurns`](/reference/army/#takeTurns) runs `turn` on one player at a time, in the order of `players`. Every listed player must call it with the same label, and turns start once they all have. `turn` returns whether the player acted. If no player acts in a full lap, the next turn waits 1 second. Turns run in the background until you call `stop` or the script ends.
+[`Army.takeTurns`](/reference/army/#takeTurns) starts when all listed players join the same rotation. Return `true` after acting. If everyone passes, the next round waits 1 second.
+
+Reserve skill 3 for the rotation by leaving it out of `Combat.kill`.
 
 ```ts
 import { Army, Combat } from "mira";
@@ -100,11 +102,9 @@ export default function* () {
   yield* Army.start("example");
   const rotation = yield* Army.takeTurns("skill 3", {
     players: [1, 2],
-    turn: function* () {
-      return yield* Combat.useSkill(3, { target: "Boss" });
-    },
+    turn: () => Combat.useSkill(3, { target: "Boss" }),
   });
-  yield* Combat.kill("Boss");
+  yield* Combat.kill("Boss", { skills: [1, 2, 4] });
   yield* rotation.stop();
 }
 ```

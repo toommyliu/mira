@@ -3,7 +3,7 @@ title: Unsupported calls
 order: 13
 ---
 
-These calls stop the run with `Mira doesn't support Bot.<name> yet.`:
+An unsupported Skua call stops the script. The error names the call.
 
 - `Bot.Auto`, `Bot.Stats`, `Bot.AuraMonitor`, and `Bot.GameProxy`
 - `Bot.SellJunk`
@@ -14,4 +14,4 @@ These calls stop the run with `Mira doesn't support Bot.<name> yet.`:
 - `Bot.Servers.ConnectIP` and `Bot.Servers.ReloginIP`
 - `Bot.UltraBossHelper.IsCounterAttackActive`, `AnalyzeChargeMechanics`, `CheckAuraThreshold`, `GetAurasMatchingPattern`, and `ShouldUseSkill`
 
-A Skua script also can't start or restart a script. Start and restart Skua scripts from **Scripts**.
+Skua scripts can't restart themselves or launch other scripts.
