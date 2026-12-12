@@ -6276,6 +6276,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_stalled_tile_releases_the_grid_and_can_join_late(cx: &mut gpui::TestAppContext) {
+        use crate::ruffle::{Msg, Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (first, messages) = Runtime::observed();
+        let (second, neighbor) = Runtime::observed();
+        let (active, slow) = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, first, window, cx);
+                let slow = hold_player(client, second, window, cx);
+                client.show(window, cx);
+                (active, slow)
+            })
+        });
+        cx.run_until_parked();
+        let (full, frame) = next_frame_request(&messages);
+        assert!(frame.send(Surface::new(full)).is_ok());
+        cx.run_until_parked();
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.run_until_parked();
+        let (left, frame) = next_frame_request(&messages);
+        let (right, delayed) = next_frame_request(&neighbor);
+        assert!(frame.send(Surface::new(left)).is_ok());
+        cx.run_until_parked();
+        let shown = || {
+            messages
+                .try_iter()
+                .filter(|m| matches!(m, Msg::Show))
+                .count()
+        };
+        assert_eq!(
+            shown(),
+            0,
+            "the ready tile must stay paused before attachment"
+        );
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Single));
+        cx.executor().advance_clock(super::super::FRAME_GRACE);
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+        assert_eq!(shown(), 1);
+        assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+        assert!(!slow.read_with(cx, |view, _| view.pointer_ready()));
+        assert!(!neighbor.try_iter().any(|m| matches!(m, Msg::Show)));
+        assert!(delayed.send(Surface::new(right)).is_ok());
+        cx.run_until_parked();
+        assert!(slow.read_with(cx, |view, _| view.pointer_ready()));
+        assert_eq!(
+            neighbor
+                .try_iter()
+                .filter(|m| matches!(m, Msg::Show))
+                .count(),
+            1
+        );
+        assert_eq!(shown(), 0);
+    }
+
+    #[gpui::test]
+    fn a_dropped_drawable_request_can_be_retried_without_restarting_the_player(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (runtime, messages) = Runtime::observed();
+        let active = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, runtime, window, cx);
+                client.show(window, cx);
+                active
+            })
+        });
+        cx.run_until_parked();
+        let (original, reply) = next_frame_request(&messages);
+        drop(reply);
+        cx.run_until_parked();
+        let retry = cx
+            .debug_bounds("retry-display")
+            .expect("retry control")
+            .center();
+        cx.simulate_click(retry, Modifiers::none());
+        cx.run_until_parked();
+        let (again, reply) = next_frame_request(&messages);
+        assert_eq!(again, original);
+        assert!(reply.send(Surface::new(again)).is_ok());
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+        assert!(cx.debug_bounds("retry-display").is_none());
+    }
+
+    #[test]
+    fn snapshot_unavailable_game_frame() {
+        let folder = crate::storyboard::scratch("unavailable-frame");
+        mira_ui::snapshot(
+            "unavailable-frame",
+            size(px(700.), px(380.)),
+            |window, cx| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                let client = Client::empty_for_tests(&folder, cx);
+                let (runtime, _) = crate::ruffle::Runtime::observed();
+                client.update(cx, |client, cx| {
+                    hold_player(client, runtime, window, cx);
+                    client.show(window, cx);
+                });
+                client
+            },
+        );
+    }
+
+    #[gpui::test]
     fn switching_accounts_during_a_sidebar_resize_removes_the_outgoing_player(
         cx: &mut gpui::TestAppContext,
     ) {

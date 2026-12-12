@@ -50,6 +50,7 @@ use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
     Resize(Viewport, Option<oneshot::Sender<Surface>>),
+    Show,
     Hide,
     View(ViewEvent),
     MenuClosed(Option<MenuSelection>),
@@ -298,6 +299,10 @@ impl Runtime {
         self.viewport = Some(viewport);
         self.inbox.post(Msg::Resize(viewport, Some(request)));
         waiter
+    }
+
+    pub(crate) fn show(&self) {
+        self.inbox.post(Msg::Show);
     }
 
     pub(crate) fn hide(&self) {
@@ -718,8 +723,8 @@ fn run(
     let mut frame_clock_enabled = false;
     let mut stage = None;
     let mut waiting_for_frame = first_frame;
-    pacing.shown = waiting_for_frame.is_some();
-    pacing.resized = pacing.shown;
+    pacing.shown = false;
+    let mut retrying = false;
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -796,6 +801,7 @@ fn run(
                     ),
                 ),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
+                Some(Msg::Show) => pacing.shown = true,
                 Some(Msg::Hide) => {
                     pacing.shown = false;
                     waiting_for_frame = None;
@@ -864,8 +870,9 @@ fn run(
         let rendering = automation.rendering();
         let minimal = rendering.minimal();
         if let Some((next, request)) = resize {
-            pacing.shown = request.is_some();
-            pacing.resized = pacing.shown;
+            pacing.shown = false;
+            pacing.resized = false;
+            retrying = false;
             waiting_for_frame = request;
             if viewport != next {
                 let mut player = player.lock().unwrap();
@@ -893,7 +900,12 @@ fn run(
                 let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
-        if pacing.refresh_interface(now, rendering.mode())
+        let preparing = waiting_for_frame
+            .as_ref()
+            .is_some_and(|reply| !reply.is_closed())
+            && pacing.visible
+            && !pacing.minimal;
+        if pacing.refresh_interface(now, rendering.mode(), preparing)
             && automation.online()
             && let Err(error) = bridge::settings::set_world_visible(&bridge, false)
         {
@@ -912,20 +924,32 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        if pacing.draw(
-            now,
-            player.needs_render(),
-            interpolating,
-            frame_shown_at.is_some(),
-        ) {
+        if preparing
+            || pacing.draw(
+                now,
+                player.needs_render(),
+                interpolating,
+                frame_shown_at.is_some(),
+            )
+        {
             let fit = stage_fit(&mut player);
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if !surface.render(&mut player, waiting_for_frame.is_some()) {
+            if surface.render(&mut player, preparing) {
+                if let Some(reply) = waiting_for_frame.take() {
+                    let _ = reply.send(surface.clone());
+                }
+            } else if !preparing {
                 pacing.resized = true;
-            } else if let Some(reply) = waiting_for_frame.take() {
-                let _ = reply.send(surface.clone());
+            } else if retrying {
+                // A second acquisition timeout leaves the game running behind a retry button.
+                waiting_for_frame = None;
+            } else {
+                retrying = true;
+                if let Err(error) = surface.resize(&mut player, viewport) {
+                    break Err(error);
+                }
             }
         }
         stats.sample(&mut player, viewport.dimensions());
