@@ -58,6 +58,7 @@ pub(super) struct InputsDialog {
     script: PathBuf,
     purpose: Purpose,
     running: bool,
+    pub(super) running_preset: Option<String>,
     form: Entity<InputsForm>,
     open: bool,
     scroll: ScrollHandle,
@@ -84,6 +85,7 @@ impl InputsDialog {
             script,
             purpose,
             running,
+            running_preset: None,
             form,
             open: true,
             scroll: ScrollHandle::new(),
@@ -168,7 +170,9 @@ impl InputsDialog {
         match self.purpose {
             Purpose::Fill => Some("Fill in its inputs before it starts."),
             Purpose::Start => Some("Fill in its inputs to start it."),
-            Purpose::Edit if self.running => Some("Changes apply the next time it starts."),
+            Purpose::Edit if self.running => {
+                Some("Edits change shared inputs for future starts. Saved presets stay unchanged.")
+            }
             Purpose::Edit => None,
         }
     }
@@ -219,7 +223,19 @@ impl Render for InputsDialog {
             self.open,
             title,
         )
-        .when_some(self.description(), Dialog::description)
+        .when_some(
+            self.running_preset
+                .as_ref()
+                .map(|name| {
+                    format!("Running “{name}”. Edits here change shared inputs for future starts.")
+                })
+                .or_else(|| self.description().map(str::to_owned)),
+            Dialog::description,
+        )
+        .when_some(
+            inputs_form::presets::control(&self.form, false, cx),
+            Dialog::header_end_slot,
+        )
         .max_height((window.viewport_size().height * 0.6).min(px(480.0)))
         .scroll(self.scroll.clone());
         let dialog = body

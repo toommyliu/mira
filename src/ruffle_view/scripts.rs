@@ -2550,7 +2550,14 @@ impl ScriptsWindow {
         let key = FormKey::Script(entry.path.clone());
         let about = self.about(&entry.path, &key, cx);
         Some(Detail {
-            heading: heading(theme, &about, home_relative(&entry.path), None).into_any_element(),
+            heading: heading(
+                theme,
+                &about,
+                home_relative(&entry.path),
+                self.inputs_form(&key)
+                    .and_then(|form| inputs_form::presets::control(form, true, cx)),
+            )
+            .into_any_element(),
             body: self.inputs(theme, &key, cx),
             bar,
         })
@@ -3458,15 +3465,25 @@ fn heading(
         .min_w_0()
         .child(
             h_flex()
-                .h(typography.body_line)
+                .min_h(typography.body_line)
+                .flex_wrap()
                 .gap(layout.space(2.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
+                        .min_w(px(106.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(about.name.clone()),
+                        .child(
+                            HoverCard::new("full-script-name", about.name.clone())
+                                .fit()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(about.name.clone()),
+                                ),
+                        ),
                 )
                 .children(action),
         )
@@ -5049,6 +5066,75 @@ export default function* () {}"#,
                     update_scripts(cx, window, |scripts, cx| {
                         Toaster::push(&scripts.toasts, toast.clone(), cx);
                     })
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_preset_menu() {
+        snapshot_window_with(
+            "scripts-save-preset",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[("scripts/hunt.ts", include_str!("../../examples/hunt.ts"))],
+            |_| {},
+            pointer(
+                gpui::point(px(703.0), px(62.0)),
+                Some(gpui::MouseButton::Left),
+            ),
+        );
+        for (name, long) in [("scripts-presets", false), ("scripts-presets-long", true)] {
+            let mut source = include_str!("../../examples/farm.ts").to_owned();
+            if long {
+                source = source.replace(
+                    "name: \"Farm\"",
+                    "name: \"Farm every reagent for the ArchMage quest and replenish all daily crafting materials\"",
+                );
+            }
+            snapshot_window_with(
+                name,
+                (MIN_WIDTH, MIN_HEIGHT),
+                "Alt 1",
+                &[("scripts/farm.ts", &source)],
+                |_| {},
+                move |cx, window| {
+                    update_scripts(cx, window, |scripts, cx| {
+                        let path = scripts.folder.join("farm.ts");
+                        crate::script_inputs::edit(&path, cx, |i| {
+                            if !i.presets.is_empty() {
+                                return;
+                            }
+                            let values = |quantity: u32| {
+                                serde_json::json!({
+                                    "monster": "Skeleton Warrior",
+                                    "item": "Bone Dust",
+                                    "quantity": quantity
+                                })
+                                .as_object()
+                                .unwrap()
+                                .clone()
+                            };
+                            i.create("Full stack", values(1000));
+                            i.create(
+                                if long {
+                                    "Weekly restock for all crafting materials and quests"
+                                } else {
+                                    "Daily restock"
+                                },
+                                values(500),
+                            );
+                            i.current = values(750);
+                        });
+                        cx.notify();
+                    });
+                    if !long {
+                        pointer(
+                            gpui::point(px(663.0), px(62.0)),
+                            Some(gpui::MouseButton::Left),
+                        )(cx, window);
+                        pointer(gpui::point(px(644.0), px(99.0)), None)(cx, window);
+                    }
                 },
             );
         }

@@ -1,3 +1,4 @@
+pub(super) mod presets;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -125,6 +126,7 @@ pub(super) struct InputsForm {
     pub(super) state: FormState,
     saved: Option<Values>,
     touched: bool,
+    presets: presets::State,
     _store: Option<Subscription>,
 }
 
@@ -256,6 +258,7 @@ impl InputsForm {
             state,
             saved: None,
             touched: false,
+            presets: presets::State::default(),
             _store: None,
         }
     }
@@ -453,6 +456,7 @@ impl InputsForm {
     }
 
     fn store(&mut self, cx: &mut Context<Self>) {
+        self.presets.undo = None;
         let edited = self.edited();
         if let (Some(script), Some(edited)) = (&self.script, &edited)
             && !script_inputs::unreadable(script, cx)
@@ -472,7 +476,12 @@ impl InputsForm {
         if saved == self.saved {
             return;
         }
+        self.presets.undo = None;
+        let unfinished = self.holds_edits() && self.edited().is_none();
         let readable_before = std::mem::replace(&mut self.saved, saved.clone()).is_some();
+        if unfinished && readable_before {
+            return;
+        }
         let (
             Some(saved),
             FormState::Fields {
