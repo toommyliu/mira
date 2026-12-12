@@ -1,6 +1,9 @@
 using Skua.Core.Interfaces;
+using Skua.Core.Models.Monsters;
 
 namespace Mira.Skua.Bot.Members;
+
+internal enum MonsterIdKind { Spawn, Species, SpawnOrSpecies }
 
 public sealed class Combat(Game game, IFlashUtil flash, Paths paths, Func<IScriptMonster> monsters) : IScriptCombat
 {
@@ -39,20 +42,38 @@ public sealed class Combat(Game game, IFlashUtil flash, Paths paths, Func<IScrip
 
     public void ApproachTarget() => paths.Call("world.approachTarget");
 
-    public bool Attack(int id) =>
-        monsters().CurrentAvailableMonsters
-            .Where(monster => monster.MapID == id || monster.ID == id)
-            .OrderBy(monster => monster.HP <= 0).ThenBy(monster => monster.HP).ThenBy(monster => monster.MapID)
-            .FirstOrDefault() is { } target
-        && game.Request("combat", "attack", new { query = new { monMapId = target.MapID } })?.GetValue<bool>() == true;
+    internal static Monster? Select(List<Monster> available, int id, MonsterIdKind kind)
+    {
+        if (kind != MonsterIdKind.Species)
+        {
+            var spawn = available.Find(m => m.MapID == id);
+            if (spawn is not null || kind == MonsterIdKind.Spawn)
+                return spawn is { Alive: true } ? spawn : null;
+        }
+        return available.Where(m => m.ID == id && m.Alive).MinBy(m => (m.HP, m.MapID));
+    }
 
-    public bool Attack(string name) => game.Request("combat", "attack", new { query = name })?.GetValue<bool>() == true;
+    public bool Attack(int id) => Attack(id, MonsterIdKind.SpawnOrSpecies);
+
+    public bool Attack(Monster monster) => Attack(monster.MapID, MonsterIdKind.Spawn);
+
+    private bool Attack(int id, MonsterIdKind kind) =>
+        Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(new { monMapId = target.MapID }, game.Calls);
+
+    public bool Attack(string name) => Attack(name, game.Calls);
+
+    internal bool Attack(object query, CancellationToken token) =>
+        game.Request("combat", "attack", new { query }, token)?.GetValue<bool>() == true;
 
     public bool AttackPlayer(string name) => flash.Call<bool>("attackPlayer", name);
 
-    public void CancelAutoAttack() => game.Request("combat", "cancelAutoAttack");
+    public void CancelAutoAttack() => CancelAutoAttack(game.Calls);
 
-    public void CancelTarget() => game.Request("combat", "cancelTarget");
+    internal void CancelAutoAttack(CancellationToken token) => game.Request("combat", "cancelAutoAttack", null, token);
+
+    public void CancelTarget() => CancelTarget(game.Calls);
+
+    internal void CancelTarget(CancellationToken token) => game.Request("combat", "cancelTarget", null, token);
 
     public void Exit() => game.Request("combat", "exit");
 

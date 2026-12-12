@@ -206,6 +206,7 @@ package mira.generated
       external.externalize("skua.globalCooldownRemaining", Skua.globalCooldownRemaining);
       external.externalize("skua.HasAnyActiveAura", SkuaAuras.HasAnyActiveAura);
       external.externalize("skua.hasInventoryCategories", SkuaItems.hasInventoryCategories);
+      external.externalize("skua.hasItem", SkuaItems.hasItem);
       external.externalize("skua.hasTarget", Skua.hasTarget);
       external.externalize("skua.inventoryBagUsedSlots", SkuaItems.inventoryBagUsedSlots);
       external.externalize("skua.inventoryHasSpaceFor", SkuaItems.inventoryHasSpaceFor);
