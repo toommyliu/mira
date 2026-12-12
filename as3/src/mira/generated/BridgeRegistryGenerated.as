@@ -237,10 +237,8 @@ package mira.generated
       external.externalize("skua.rebuildmonTree", SkuaAuras.rebuildmonTree);
       external.externalize("skua.rebuilduoTree", SkuaAuras.rebuilduoTree);
       external.externalize("skua.rejectExcept", Skua.rejectExcept);
-      external.externalize("skua.skillCooldownRemaining", Skua.skillCooldownRemaining);
       external.externalize("skua.skipCutscenes", Skua.skipCutscenes);
       external.externalize("skua.untargetSelf", Skua.untargetSelf);
-      external.externalize("skua.useSkill", Skua.useSkill);
       external.externalize("skua.walkTo", Skua.walkTo);
       external.externalize("tempInventory.getItem", TempInventory.getItem);
       external.externalize("tempInventory.getItems", TempInventory.getItems);
