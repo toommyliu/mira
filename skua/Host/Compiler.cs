@@ -87,7 +87,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
         string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
         string? depends = null, Source? entry = null)
     {
-        var key = Key(sources, depends);
+        var key = Key(sources, depends, entry);
         var folder = Path.Combine(cache, key);
         var assembly = Path.Combine(folder, name + ".dll");
         var className = Path.Combine(folder, "class.txt");
@@ -243,13 +243,15 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
     }
 
-    private static string Key(List<Source> sources, string? depends)
+    private static string Key(List<Source> sources, string? depends, Source? entry)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
         Add(Version);
         Add(RuntimeInformation.FrameworkDescription);
         Add(depends ?? string.Empty);
+        if (entry is not null)
+            Add(entry.Path);
         foreach (var path in RunContext.Private)
             Add(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, path + ".dll")))));
         foreach (var source in sources.OrderBy(source => source.Path, StringComparer.Ordinal))

@@ -88,7 +88,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         try
         {
             var (entry, _) = compiler.CompileOnly(path);
-            // Cyclic includes can give two distinct entries the same assembly cache key.
+            // Keep only the shared helpers on disk between entries.
             Directory.Delete(entry.Folder, recursive: true);
             return new Result(entry.Class, null, []);
         }
