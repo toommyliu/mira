@@ -20,6 +20,7 @@ sealed class Fight
     {
         "skua.isPlayerLoaded:" => true,
         "player.state" => "idle",
+        "flash.getGameObject:world.strFrame" => "\"Enter\"",
         "skua.hasTarget:" => TargetAlive,
         "skua.getTargetMonster:" => TargetAlive ? Frogzard : "null",
         "flash.getGameObject:world.actions.active" when Interlocked.Decrement(ref SkillListFailures) >= 0 => throw new InvalidOperationException("Mira refused the read."),
@@ -149,7 +150,8 @@ public class SkillTests
     public void A_hunt_by_map_or_monster_id_attacks_the_map_id_until_the_target_dies(int id)
     {
         var fight = new Fight();
-        var bot = new Offline(fight.Answer).Bot();
+        var game = new Offline(fight.Answer);
+        var bot = game.Bot();
 
         var hunt = Task.Run(() => bot.Hunt.Monster(id));
         Assert.True(SpinWait.SpinUntil(() => !fight.Attacks.IsEmpty, Patience));
@@ -158,6 +160,7 @@ public class SkillTests
 
         Assert.True(hunt.Wait(Patience));
         Assert.All(fight.Attacks, id => Assert.Equal(1, id));
+        Assert.DoesNotContain(game.Calls, call => (string?)call["function"] == "skua.jumpCorrectRoom");
     }
 
     [Fact]
