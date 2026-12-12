@@ -2027,14 +2027,10 @@ mod tests {
         let moved = Path::new("/Volumes/Backup/bots");
         let other = Path::new("/Users/me/scripts");
         cx.update(|cx| {
-            cx.set_global(Store {
-                path: path.clone(),
-                settings: Settings {
-                    script_folders: vec![usb.into(), other.into()],
-                    ..Settings::default()
-                },
-                on_change: |_| {},
-            });
+            init(path.clone(), |_| {}, cx);
+            add_script_folder(usb.into(), cx);
+            add_script_folder(other.into(), cx);
+            fs::remove_file(&path).unwrap();
 
             replace_script_folder(usb, usb.into(), cx);
             assert_eq!(script_folders(cx), [usb, other]);
