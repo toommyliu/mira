@@ -127,7 +127,7 @@ impl File {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Packages(HashMap<PathBuf, (u64, String)>);
 
 impl Packages {
@@ -356,10 +356,13 @@ impl Store {
         )
     }
 
-    fn for_launch(&self, script: &Path) -> Option<&Inputs> {
-        // A link may point to a different script since the previous launch.
+    fn refresh_key(&self, script: &Path) -> Option<Arc<Key>> {
         self.keys.borrow_mut().remove(script);
-        self.inputs(script)
+        self.key(script)
+    }
+
+    fn for_launch(&self, script: &Path) -> Option<&Inputs> {
+        self.lookup(self.refresh_key(script)?.as_ref())
     }
 
     fn saved(&self, script: &Path) -> Supplied {
@@ -369,7 +372,7 @@ impl Store {
             })
     }
 
-    fn start_fresh(&mut self, script: &Path) -> io::Result<()> {
+    fn start_fresh(&mut self, script: &Path, shown: Option<&Key>) -> io::Result<()> {
         if self.unavailable {
             if self.folder.try_exists()? {
                 return Err(io::Error::other("couldn't read inputs directory"));
@@ -377,13 +380,40 @@ impl Store {
             data_file::move_aside(&self.legacy)?;
             self.load()?;
             self.unavailable = false;
-        } else if let Some(key) = self.key(script)
+        } else if let Some(shown) = shown
+            && let Some(key) = self.refresh_key(script)
+            && shown.script == key.script
             && self.damaged.contains(&key.filename)
         {
             data_file::move_aside(&self.folder.join(&key.filename))?;
             self.damaged.remove(&key.filename);
         }
         Ok(())
+    }
+}
+
+pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
+    let Some(store) = cx
+        .try_global::<Store>()
+        .filter(|s| !s.keys.borrow().is_empty())
+    else {
+        return Task::ready(Vec::new());
+    };
+    let keys = store.keys.borrow().clone();
+    let packages = store.packages.clone();
+    cx.background_spawn(async move {
+        keys.into_iter()
+            .filter_map(|(path, key)| (packages.identify(&path) != key.script).then_some(path))
+            .collect()
+    })
+}
+
+pub(crate) fn refresh_paths(paths: Vec<PathBuf>, cx: &mut App) {
+    if !paths.is_empty() {
+        let store = cx.global_mut::<Store>();
+        for path in paths {
+            store.refresh_key(&path);
+        }
     }
 }
 
@@ -542,9 +572,20 @@ pub(crate) fn save(script: &Path, values: Values, cx: &mut App) {
     edit(script, cx, |inputs| inputs.current = values);
 }
 
-pub(crate) fn start_fresh(script: &Path, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().start_fresh(script) {
-        tracing::error!(%error, "couldn't move unreadable script inputs aside");
+pub(crate) struct Recovery(Option<Arc<Key>>);
+
+impl Recovery {
+    pub(crate) fn shown(script: &Path, cx: &App) -> Self {
+        Self(cx.global::<Store>().key(script))
+    }
+
+    pub(crate) fn start_fresh(&self, entry: &Path, cx: &mut App) {
+        if let Err(error) = cx
+            .global_mut::<Store>()
+            .start_fresh(entry, self.0.as_deref())
+        {
+            tracing::error!(%error, "couldn't move unreadable script inputs aside");
+        }
     }
 }
 
@@ -610,7 +651,9 @@ mod tests {
         let mut broken = open(&legacy);
         assert_eq!(broken.saved(&farm), Supplied::StoreUnreadable);
         assert_eq!(broken.saved(&missing), reopened.saved(&missing));
-        broken.start_fresh(&farm).unwrap();
+        broken
+            .start_fresh(&farm, broken.key(&farm).as_deref())
+            .unwrap();
         assert!(data_file::backed_up(&broken.folder, "{"));
         assert!(open(&legacy).inputs(&farm).unwrap().current.is_empty());
         fs::remove_dir_all(dir).unwrap();
@@ -765,7 +808,7 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"oops\": ");
 
-        store.start_fresh(&folder.join("hunt.ts")).unwrap();
+        store.start_fresh(&folder.join("hunt.ts"), None).unwrap();
         assert_eq!(store.saved(&hunt), Supplied::Values(Values::new()));
         assert!(!path.exists());
         let backups: Vec<String> = fs::read_dir(&folder)
@@ -794,7 +837,7 @@ mod tests {
         locked.set_readonly(true);
         fs::set_permissions(&folder, locked).unwrap();
 
-        assert!(store.start_fresh(&folder.join("hunt.ts")).is_err());
+        assert!(store.start_fresh(&folder.join("hunt.ts"), None).is_err());
         assert_eq!(
             store.saved(&folder.join("hunt.ts")),
             Supplied::StoreUnreadable
