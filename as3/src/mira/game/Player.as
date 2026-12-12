@@ -1,7 +1,8 @@
 package mira.game {
-  import flash.events.Event;
-  import flash.utils.clearTimeout;
-  import flash.utils.setTimeout;
+  import flash.display.DisplayObject;
+  import flash.utils.clearInterval;
+  import flash.utils.getQualifiedClassName;
+  import flash.utils.setInterval;
   import mira.Main;
 
   [BridgeNamespace("player")]
@@ -13,6 +14,7 @@ package mira.game {
         return;
 
       var game:Object = Main.Game;
+      cancelArrival();
       game.world.gotoTown(map, cell, pad);
     }
 
@@ -28,67 +30,72 @@ package mira.game {
         return;
 
       var game:Object = Main.Game;
+      cancelArrival();
       game.world.moveToCell(cell, pad);
     }
 
-    private static var cancelArrival:Function;
+    private static const PAD_CLASS:RegExp = /(?:^|::)Pad_\d+$/;
+    private static var arrival:uint;
+
+    private static function cancelArrival():void {
+      if (arrival) {
+        clearInterval(arrival);
+        arrival = 0;
+      }
+    }
 
     internal static function moveToCell(cell:String, pad:String, correct:Boolean, clientOnly:Boolean):void {
-      if (cancelArrival != null) {
-        cancelArrival();
-      }
-
+      cancelArrival();
       var world:Object = Main.Game.world;
-      world.moveToCell(cell, pad, clientOnly);
       var map:Object = world.map;
+      var mapName:String = world.strMapName;
+      world.moveToCell(cell, pad, clientOnly);
       if (!correct || !map || !map.stage || pad.toLowerCase() == "none") {
         return;
       }
 
-      // The map passes through Blank. Its pads are placed together when the destination is constructed.
-      var pending:uint;
-      var expiry:uint = setTimeout(cancel, 2000);
-      function cancel():void {
-        map.removeEventListener(Event.ADDED, schedule);
-        clearTimeout(expiry);
-        clearTimeout(pending);
-        cancelArrival = null;
-      }
-      function schedule(event:Event = null):void {
-        if (!pending) {
-          pending = setTimeout(check, 50);
-        }
-      }
-      function check():void {
-        pending = 0;
-        if (world.map !== map || world.strFrame != cell || world.strPad != pad || !map.stage) {
-          cancel();
+      // The timeline and bitWalk can settle after the last display-list event.
+      var attempts:int = 40;
+      arrival = setInterval(function():void {
+        if (!Main.Game || Main.Game.world !== world || world.map !== map || world.strMapName != mapName ||
+            !map.stage || world.mapLoadInProgress || world.strFrame != cell || world.strPad != pad) {
+          cancelArrival();
           return;
         }
-        if (map.isPlaying || map.currentLabel != cell || !world.bitWalk) {
+        if (!world.bitWalk || map.isPlaying || map.currentLabel != cell) {
+          if (--attempts == 0) {
+            cancelArrival();
+          }
           return;
         }
 
-        cancel();
-        if (!map[pad]) {
-          var fallback:String = correctedPad(pad);
+        cancelArrival();
+        if (!(pad in map) || !map[pad]) {
+          var fallback:String = fallbackPad(map);
           if (fallback) {
             world.moveToCell(cell, fallback, clientOnly);
           }
         }
-      }
-      cancelArrival = cancel;
-      map.addEventListener(Event.ADDED, schedule);
-      schedule();
+      }, 50);
     }
 
-    private static function correctedPad(requested:String):String {
-      var pads:Object = {};
-      for each (var name:String in World.getCellPads()) {
-        pads[name.toLowerCase()] = name;
+    private static function fallbackPad(map:Object):String {
+      var first:String;
+      var count:int = map.numChildren;
+      for (var i:int = 0; i < count; i++) {
+        var child:DisplayObject = map.getChildAt(i);
+        var name:String = child.name;
+        if (!name || !(name in map) || map[name] !== child || !PAD_CLASS.test(getQualifiedClassName(child))) {
+          continue;
+        }
+        if (name == "Left") {
+          return name;
+        }
+        if (!first) {
+          first = name;
+        }
       }
-      return pads[requested.toLowerCase()] || pads.left || pads.spawn || pads.center ||
-        pads.right || pads.top || pads.bottom || pads.up || pads.down;
+      return first;
     }
 
     [BridgeExport]
@@ -225,6 +232,7 @@ package mira.game {
     internal static function walk(x:int, y:int, speed:Number):void {
       var world:Object = Main.Game.world;
       var movie:Object = world.myAvatar.pMC;
+      cancelArrival();
       movie.walkTo(x, y, speed);
       world.moveRequest({mc: movie, tx: x, ty: y, sp: speed});
     }
@@ -330,6 +338,7 @@ package mira.game {
       }
 
       var game:Object = Main.Game;
+      cancelArrival();
       game.world['goto'](name);
     }
   }

@@ -4,6 +4,7 @@ package {
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
   import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
+  import map_fla.Pad_1;
 
   public dynamic class Game extends MovieClip {
     // The loader resolves these classes by name through the game domain.
@@ -77,7 +78,7 @@ package {
         turnin: [{ItemID: 2, sName: "Ore", iQty: 2}], TokID: 2, TokQty: 1, TokName: "Ore"
       };
       world = {
-        myAvatar: me, avatars: {3: me, 4: guest}, uoTree: {hero: leaf},
+        WALKSPEED: 13, myAvatar: me, avatars: {3: me, 4: guest}, uoTree: {hero: leaf},
         monTree: {9: rat.dataLeaf}, monsters: [rat], strFrame: "Enter", strMapName: "town",
         auraDescs: {Ward: "Shield"}, auraCatOf: function(aura:Object):String { return aura.cat; },
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
@@ -117,7 +118,7 @@ package {
 
     public function enterMap():void {
       world.map = addChild(new MapClip());
-      world.moveToCell = function(cell:String, pad:String, clientOnly:Boolean):void {
+      world.moveToCell = function(cell:String, pad:String, clientOnly:Boolean = false):void {
         history.push(["jump", cell, pad, clientOnly]);
         world.strFrame = cell;
         world.strPad = pad;
@@ -126,13 +127,24 @@ package {
       };
     }
 
-    public function land():void {
+    public function land(names:String = "Left", bound:Boolean = true, plain:Boolean = false):void {
       world.map.label = world.strFrame;
-      var pad:MovieClip = new MovieClip();
-      pad.name = "Left";
-      world.map.Left = pad;
-      world.map.addChild(pad);
-      world.bitWalk = true;
+      for each (var name:String in names.split(",")) {
+        var pad:MovieClip = plain ? new MovieClip() : new Pad_1();
+        pad.name = name;
+        if (bound) {
+          world.map[name] = pad;
+        }
+        world.map.addChild(pad);
+      }
+    }
+
+    public function replaceWorld():void {
+      var replacement:Object = {};
+      for (var key:String in world) {
+        replacement[key] = world[key];
+      }
+      world = replacement;
     }
 
     private function addDrop(name:String):void {

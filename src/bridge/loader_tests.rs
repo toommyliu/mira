@@ -118,21 +118,26 @@ fn game_fixture(categorized: bool) -> PathBuf {
 #[test]
 #[ignore = "requires AS3_SDK to compile the offline game"]
 fn loader_callbacks() {
-    for categorized in [true, false] {
-        let root = game_fixture(categorized);
-        verify_callbacks(
-            &root,
-            include_bytes!("../../assets/loader.swf"),
-            categorized,
-        );
-        if let Some(path) = std::env::var_os("MIRA_TEST_BASELINE_LOADER") {
-            verify_callbacks(&root, &fs::read(path).unwrap(), categorized);
-        }
-        fs::remove_dir_all(root).unwrap();
+    let loader = include_bytes!("../../assets/loader.swf").as_slice();
+    let baseline =
+        std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
+    let root = game_fixture(true);
+    with_game(&root, loader, |game, advance| {
+        verify_callbacks(game, advance);
+        game.check_arrival_guards(advance);
+    });
+    if let Some(bytes) = &baseline {
+        with_game(&root, bytes, verify_callbacks);
     }
+
+    let root = game_fixture(false);
+    for bytes in std::iter::once(loader).chain(baseline.as_deref()) {
+        with_game(&root, bytes, |game, _| game.check_uncategorized_inventory());
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
-fn verify_callbacks(root: &Path, loader: &[u8], categorized: bool) {
+fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
     let mut executor = NullExecutor::new();
     let bridge = Bridge::default();
     let movie = SwfMovie::from_data(loader, "file:///mira/loader.swf".into(), None, None).unwrap();
@@ -170,11 +175,10 @@ fn verify_callbacks(root: &Path, loader: &[u8], categorized: bool) {
         }
     };
 
-    let game = Callbacks(&bridge);
-    if !categorized {
-        game.check_uncategorized_inventory();
-        return;
-    }
+    check(&Callbacks(&bridge), &mut advance);
+}
+
+fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     game.check_packets();
     game.check_player();
     game.check_inventory();
@@ -187,19 +191,7 @@ fn verify_callbacks(root: &Path, loader: &[u8], categorized: bool) {
     game.call("settings.setCollisionsEnabled", json!([true]));
     assert_eq!(game.get("world.arrSolid"), json!([3]));
 
-    game.call("flash.callGameFunction0", json!(["enterMap"]));
-    game.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
-    advance(2);
-    game.call("skua.jumpCorrectRoom", json!(["r2", "Right", false, true]));
-    game.call("flash.callGameFunction0", json!(["land"]));
-    advance(44);
-    assert_eq!(
-        game.history(),
-        json!([
-            ["jump", "r2", "Right", false],
-            ["jump", "r2", "Right", true]
-        ])
-    );
+    game.check_pad_choices(advance);
 
     let server = json!({"sName":"Twilly","sIP":"test","iPort":5588,"bOnline":1,"iCount":4,"iMax":2000,"iChat":2});
     assert_eq!(
@@ -289,6 +281,7 @@ impl Callbacks<'_> {
         );
         assert_eq!(self.call("skua.clickServer", json!(["twilly"])), "true");
         self.call("skua.walkTo", json!([5, 6, 0]));
+        self.call("skua.walkTo", json!([7, 8, 8]));
         self.call("skua.jumpCorrectRoom", json!(["r2", "Left"]));
         self.call("skua.jumpCorrectRoom", json!(["r3", "Right", false, true]));
         assert_eq!(
@@ -297,10 +290,119 @@ impl Callbacks<'_> {
                 "click",
                 ["walk", 5, 6, 0],
                 ["move", 5, 6, 0],
+                ["walk", 7, 8, 13],
+                ["move", 7, 8, 13],
                 ["jump", "r2", "Left", false],
                 ["jump", "r3", "Right", true]
             ])
         );
+    }
+
+    fn start_jump(&self, client_only: bool) {
+        self.call("flash.callGameFunction0", json!(["enterMap"]));
+        self.call(
+            "skua.jumpCorrectRoom",
+            json!(["r2", "Right", true, client_only]),
+        );
+        assert_eq!(
+            self.history(),
+            json!([["jump", "r2", "Right", client_only]])
+        );
+    }
+
+    fn check_pad_choices(&self, advance: &mut dyn FnMut(u32)) {
+        for (names, bound, plain, expected) in [
+            ("Left", true, true, None),
+            ("Left", false, false, None),
+            ("Left", true, false, Some("Left")),
+            ("West", true, false, Some("West")),
+            ("West,Left", true, false, Some("Left")),
+            ("Up,Spawn", true, false, Some("Up")),
+        ] {
+            self.start_jump(true);
+            self.call(
+                "flash.callGameFunction",
+                json!(["land", names, bound, plain]),
+            );
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            let moves =
+                expected.map_or_else(|| json!([]), |pad| json!([["jump", "r2", pad, true]]));
+            assert_eq!(
+                self.history(),
+                moves,
+                "{names}, bound={bound}, plain={plain}"
+            );
+        }
+    }
+
+    fn check_arrival_guards(&self, advance: &mut dyn FnMut(u32)) {
+        for (gate, blocked, ready) in [
+            ("world.bitWalk", false, true),
+            ("world.map.playing", true, false),
+        ] {
+            self.start_jump(false);
+            advance(2);
+            self.call("flash.callGameFunction0", json!(["land"]));
+            self.set("world.bitWalk", json!(true));
+            self.set(gate, json!(blocked));
+            advance(5);
+            assert_eq!(self.history(), json!([]));
+            self.set(gate, json!(ready));
+            advance(2);
+            assert_eq!(self.history(), json!([["jump", "r2", "Left", false]]));
+        }
+
+        self.start_jump(false);
+        self.call("flash.callGameFunction", json!(["land", "Left,Right"]));
+        self.set("world.bitWalk", json!(true));
+        advance(44);
+        assert_eq!(self.history(), json!([]));
+
+        for replacement in ["replaceWorld", "enterMap"] {
+            self.start_jump(false);
+            self.call("flash.callGameFunction0", json!(["land"]));
+            self.set("world.bitWalk", json!(true));
+            self.call("flash.callGameFunction0", json!([replacement]));
+            advance(44);
+            assert_eq!(self.history(), json!([]), "{replacement}");
+        }
+
+        for field in ["world.strFrame", "world.strPad", "world.strMapName"] {
+            self.start_jump(false);
+            self.call("flash.callGameFunction0", json!(["land"]));
+            self.set(field, json!("changed"));
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            assert_eq!(self.history(), json!([]), "{field}");
+        }
+
+        for (name, args, client_only) in [
+            (
+                "skua.jumpCorrectRoom",
+                json!(["r2", "Right", false, true]),
+                true,
+            ),
+            ("player.jump", json!(["r2", "Right"]), false),
+        ] {
+            self.start_jump(false);
+            advance(2);
+            self.call(name, args);
+            self.call("flash.callGameFunction0", json!(["land"]));
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            assert_eq!(
+                self.history(),
+                json!([["jump", "r2", "Right", client_only]])
+            );
+        }
+
+        self.start_jump(false);
+        advance(44);
+        self.call("flash.callGameFunction0", json!(["land"]));
+        self.set("world.bitWalk", json!(true));
+        advance(3);
+        assert_eq!(self.history(), json!([]));
     }
 
     fn check_uncategorized_inventory(&self) {

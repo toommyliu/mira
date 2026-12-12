@@ -70,7 +70,7 @@ package mira.game {
 
     [BridgeExport]
     public static function walkTo(xPos:int, yPos:int, walkSpeed:int):void {
-      Player.walk(xPos, yPos, walkSpeed);
+      Player.walk(xPos, yPos, walkSpeed == 8 ? Main.Game.world.WALKSPEED : walkSpeed);
     }
 
     [BridgeExport]
