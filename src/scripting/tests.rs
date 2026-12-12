@@ -3471,15 +3471,17 @@ export default function* () {
 
 #[test]
 fn quest_requests_reach_the_player_typed() {
+    use crate::domain::quests::TurnIns;
+
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Quests } from "mira";
 
 export default function* () {
-  yield* Quests.load(6552);
-  yield* Quests.load(6553, { silent: true });
+  const quest = yield* Quests.get(6552);
+  const missing = yield* Quests.get(6553, { silent: false });
+  console.log(`${quest?.status} ${missing === null}`);
   yield* Quests.loadBatch([8152, 8153], { silent: true });
-  yield* Quests.get(6552);
   yield* Quests.getAccepted();
   yield* Quests.isInProgress(6552);
   yield* Quests.isAvailable(6552);
@@ -3490,6 +3492,7 @@ export default function* () {
   yield* Quests.acceptBatch([8152, 8153]);
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
+  yield* Quests.complete(6552, { turnIns: "max", rewardItemId: 45230 });
   yield* Quests.abandon(6552);
   const done = yield* Quests.hasCompleted(6552);
   const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
@@ -3505,6 +3508,9 @@ export default function* () {
         Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
+                Request::Quests(Q::Get { quest_id: 6552, .. }) => {
+                    json!({ "id": 6552, "status": "waitingForReset" })
+                }
                 Request::Quests(Q::History { quest_id: 6552, .. }) => {
                     json!({ "completed": true, "onCooldown": false })
                 }
@@ -3514,7 +3520,7 @@ export default function* () {
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["true false false"]);
+    assert_eq!(finished.logs, ["waitingForReset true", "true false false"]);
     let requests: Vec<Request> = player
         .seen()
         .into_iter()
@@ -3526,19 +3532,18 @@ export default function* () {
     assert_eq!(
         requests,
         [
-            Q::Load {
+            Q::Get {
                 quest_id: 6552,
                 silent: None,
             },
-            Q::Load {
+            Q::Get {
                 quest_id: 6553,
-                silent: Some(true),
+                silent: Some(false),
             },
             Q::LoadBatch {
                 quest_ids: vec![8152, 8153],
                 silent: Some(true),
             },
-            Q::Get { quest_id: 6552 },
             Q::Accepted,
             Q::InProgress { quest_id: 6552 },
             Q::Available { quest_id: 6552 },
@@ -3563,7 +3568,12 @@ export default function* () {
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(3),
+                turn_ins: Some(TurnIns::Exact(3)),
+                reward_item_id: Some(45230),
+            },
+            Q::Complete {
+                quest_id: 6552,
+                turn_ins: Some(TurnIns::Maximum),
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
