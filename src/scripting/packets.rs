@@ -65,7 +65,8 @@ fn wants(from: Option<Sender>, cmds: Option<Vec<String>>) -> impl Fn(&Event) -> 
                 })
         }),
         Event::ExtensionResponse { packet } => {
-            from != Some(Sender::Client)
+            !packet.is_local()
+                && from != Some(Sender::Client)
                 && cmds.as_ref().is_none_or(|cmds| {
                     packet
                         .command()
@@ -142,6 +143,12 @@ mod tests {
         let ct = r#"{"type":"json","dataObj":{"cmd":"ct","m":{}}}"#;
         let respawn = r#"{"type":"str","dataObj":["respawnMon","-1","2"]}"#;
         for event in [
+            Event::parse(
+                "onExtensionResponse",
+                &[crate::bridge::from_json(json!(["json", "ct", ct, true]))],
+            )
+            .unwrap()
+            .unwrap(),
             Event::ExtensionResponse {
                 packet: r#"{"type":"json","dataObj":{"cmd":"cts"}}"#.into(),
             },

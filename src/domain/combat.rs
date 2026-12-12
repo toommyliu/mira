@@ -19,6 +19,7 @@ use super::{
     players::{self, FightPlayer, RoomPlayer},
     poll,
     rotation::Fighter,
+    state::Session,
     taunt::{Acknowledged, Applied},
     world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
 };
@@ -227,8 +228,8 @@ async fn wait_for_target(
         TargetSearch::Map { .. } => None,
     };
     loop {
-        let mut matches = world::monsters(loader, cell)?;
-        matches.retain(|monster| !monster.cell.is_empty() && query.matches(monster));
+        let mut matches = world::matching_monsters(loader, cell, query)?;
+        matches.retain(|monster| !monster.cell.is_empty());
         if matches.is_empty() {
             return Ok(Sought::Absent);
         }
@@ -311,7 +312,7 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     }
     packet.read::<CtPacket>().is_some_and(|packet| {
         packet.monsters.iter().any(|(id, monster)| {
-            monster.state.is_some_and(|state| state > 0.0) && id.parse().is_ok_and(matching)
+            monster.as_ref().is_some_and(MonsterState::alive) && id.parse().is_ok_and(matching)
         })
     })
 }
@@ -450,7 +451,7 @@ async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, CallError> {
 #[derive(Deserialize)]
 pub(crate) struct CtPacket {
     #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, MonsterState>,
+    monsters: HashMap<String, Option<MonsterState>>,
     #[serde(default, deserialize_with = "section")]
     pub(super) anims: Vec<Option<Animation>>,
     #[serde(rename = "a", default, deserialize_with = "section")]
@@ -467,11 +468,29 @@ pub(crate) struct CtPacket {
 struct MonsterState {
     #[serde(rename = "intState", default, deserialize_with = "wire::number")]
     state: Option<f64>,
+    #[serde(rename = "intHP", default, deserialize_with = "wire::number")]
+    hp: Option<f64>,
+}
+
+impl MonsterState {
+    // Both fields are sparse. A contradiction invalidates a fight without confirming a kill.
+    fn alive(&self) -> bool {
+        self.state.is_some_and(|state| state > 0.0) || self.hp.is_some_and(|hp| hp > 0.0)
+    }
+
+    fn signals_death(&self) -> bool {
+        self.state == Some(0.0) || self.hp.is_some_and(|hp| hp <= 0.0)
+    }
+
+    fn died(&self) -> bool {
+        self.signals_death() && !self.alive()
+    }
 }
 
 impl Packet for CtPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "ct";
+    const ALIASES: &'static [&'static str] = &["cb"];
 }
 
 fn section<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
@@ -528,7 +547,7 @@ impl CtPacket {
         let mut deaths: Vec<i32> = self
             .monsters
             .iter()
-            .filter(|(_, monster)| monster.state == Some(0.0))
+            .filter(|(_, monster)| monster.as_ref().is_some_and(MonsterState::died))
             .filter_map(|(id, _)| id.parse().ok())
             .collect();
         deaths.sort_unstable();
@@ -556,7 +575,8 @@ pub(crate) async fn kill(
     else {
         return Ok(false);
     };
-    let engaged = Engaged(loader);
+    let session = loader.state().map(|state| state.session());
+    let engaged = Engaged(loader, session.as_deref());
     let killed = fight(
         loader,
         &subscribe,
@@ -597,59 +617,67 @@ pub(crate) async fn farm(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<Farmed, CallError> {
-    loader.moves().calm().await;
-    let Some(start) = bridge::player::get_cell(loader)? else {
-        return Ok(Farmed::Interrupted);
-    };
-    match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
-        Ensured::Held => return Ok(Farmed::Held),
-        Ensured::Stuck => return Ok(Farmed::NoRoom),
-        Ensured::Missing => {}
-    }
-    let news = subscribe(item_news);
-    let mut tally = Tally {
-        loader,
-        item: goal.item,
-        item_id: match goal.item {
-            ItemQuery::ItemId { item_id } => Some(*item_id),
-            ItemQuery::Name(_) => None,
-        },
-        wanted: goal.quantity,
-        held: 0,
-    };
-    if let Some(done) = tally.recount()? {
-        return Ok(done);
-    }
-    if drops::item(loader, goal.item)?.is_some()
-        && let Some(done) = tally.take(&subscribe).await?
-    {
-        return Ok(done);
-    }
-    let farming = Farming {
-        loader,
-        subscribe: &subscribe,
-        counter_attacks,
-        goal: &goal,
-        start: &start,
-        interval,
-        priority,
-    };
-    let _engaged = Engaged(loader);
-    loop {
-        let round = farming.round(&mut fighter);
-        pin!(round);
-        let finished = loop {
-            select! {
-                biased;
-                event = news.next() => if let Some(done) = tally.hear(event, &subscribe).await? {
-                    return Ok(done);
-                },
-                finished = &mut round => break finished?,
-            }
+    let session = loader.state().map(|state| state.session());
+    let run = async {
+        loader.moves().calm().await;
+        let Some(start) = bridge::player::get_cell(loader)? else {
+            return Ok(Farmed::Interrupted);
         };
-        if let Some(done) = finished {
+        match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
+            Ensured::Held => return Ok(Farmed::Held),
+            Ensured::Stuck => return Ok(Farmed::NoRoom),
+            Ensured::Missing => {}
+        }
+        let news = subscribe(item_news);
+        let mut tally = Tally {
+            loader,
+            item: goal.item,
+            item_id: match goal.item {
+                ItemQuery::ItemId { item_id } => Some(*item_id),
+                ItemQuery::Name(_) => None,
+            },
+            wanted: goal.quantity,
+            held: 0,
+        };
+        if let Some(done) = tally.recount()? {
             return Ok(done);
         }
+        if drops::item(loader, goal.item)?.is_some()
+            && let Some(done) = tally.take(&subscribe).await?
+        {
+            return Ok(done);
+        }
+        let farming = Farming {
+            loader,
+            subscribe: &subscribe,
+            counter_attacks,
+            goal: &goal,
+            start: &start,
+            interval,
+            priority,
+        };
+        let _engaged = Engaged(loader, session.as_deref());
+        loop {
+            let round = farming.round(&mut fighter);
+            pin!(round);
+            let finished = loop {
+                select! {
+                    biased;
+                    event = news.next() => if let Some(done) = tally.hear(event, &subscribe).await? {
+                        return Ok(done);
+                    },
+                    finished = &mut round => break finished?,
+                }
+            };
+            if let Some(done) = finished {
+                return Ok(done);
+            }
+        }
+    };
+    select! {
+        biased;
+        () = Session::expired(session.as_deref()) => Ok(Farmed::Interrupted),
+        outcome = run => outcome,
     }
 }
 
@@ -743,7 +771,7 @@ impl<L: Loader> Tally<'_, L> {
             added
                 .items
                 .iter()
-                .any(|item| self.ours(item.item_id.or(item.key_id), &item.name))
+                .any(|item| self.ours(item.item_id, &item.name))
         });
         let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
             reply.success
@@ -897,10 +925,13 @@ async fn fight(
     }
 }
 
-struct Engaged<'a, L: Loader>(&'a L);
+struct Engaged<'a, L: Loader>(&'a L, Option<&'a Session>);
 
 impl<L: Loader> Drop for Engaged<'_, L> {
     fn drop(&mut self) {
+        if self.1.is_some_and(|session| session.ended.get()) {
+            return;
+        }
         if let Err(error) = bridge::combat::cancel_target(self.0) {
             tracing::debug!(%error, "couldn't cancel the target of an interrupted kill");
         }
@@ -926,6 +957,24 @@ mod tests {
             testing::{FakeLoader, readiness},
         },
     };
+
+    use crate::domain::state::TabState;
+
+    struct Game(FakeLoader, TabState);
+
+    impl Loader for Game {
+        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
+            self.0.call(callback, args)
+        }
+
+        fn moves(&self) -> &bridge::Moves {
+            self.0.moves()
+        }
+
+        fn state(&self) -> Option<&TabState> {
+            Some(&self.1)
+        }
+    }
 
     struct Monster {
         id: f64,
@@ -1143,13 +1192,13 @@ mod tests {
                     number(7.0)
                 }
                 "drops.accept" => number(0.0),
-                "world.getMonsters" => Value::List(
+                "world.getMonsters" | "world.findMonsters" => Value::List(
                     fight
                         .monsters
                         .iter()
-                        .filter(|_| match args {
-                            [Value::Null] => true,
-                            [Value::String(cell)] => fight.lair().eq_ignore_ascii_case(cell),
+                        .filter(|_| match args.first() {
+                            Some(Value::Null) => true,
+                            Some(Value::String(cell)) => fight.lair().eq_ignore_ascii_case(cell),
                             _ => panic!("unexpected monster scope {args:?}"),
                         })
                         .map(|monster| {
@@ -1397,6 +1446,25 @@ mod tests {
         assert_eq!((fight.monsters[1].hp, fight.monsters[2].hp), (0, 0));
     }
 
+    #[test]
+    fn sparse_combat_updates_report_only_unambiguous_deaths() {
+        for cmd in ["ct", "cb"] {
+            let Event::ExtensionResponse { packet } = json_packet(serde_json::json!({
+                "cmd": cmd, "m": {
+                    "1": null, "2": {}, "3": {"intMP": 0},
+                    "4": {"intHP": "0"}, "5": {"intState": "0"},
+                    "6": {"intHP": 0, "intState": 2},
+                    "7": {"intState": 0, "intHP": 100},
+                    "8": {"intHP": 0, "intState": "0"},
+                    "9": {"intHP": null, "intState": "unknown"}
+                }
+            })) else {
+                unreachable!()
+            };
+            assert_eq!(packet.read::<CtPacket>().unwrap().deaths(), [4, 5, 8]);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_death_lost_to_a_flood_of_packets_still_ends_the_kill() {
         let (loader, fight, events) = fighting(Fight {
@@ -1431,8 +1499,8 @@ mod tests {
             ..Fight::default()
         });
         let loader = FakeLoader::new(move |callback, args| {
-            if callback == "world.getMonsters" {
-                assert_eq!(args, [Value::String("Enter".into())]);
+            if callback == "world.findMonsters" {
+                assert_eq!(args.first(), Some(&Value::String("Enter".into())));
             }
             game.call(callback, args.to_vec())
         });
@@ -1449,7 +1517,8 @@ mod tests {
             .await,
             Ok(false)
         );
-        assert_eq!(loader.count("world.getMonsters"), 1);
+        assert_eq!(loader.count("world.findMonsters"), 1);
+        assert_eq!(loader.count("world.getMonsters"), 0);
         assert!(fight.borrow().cast.is_empty());
     }
 
@@ -1825,7 +1894,7 @@ mod tests {
                             .map(|cell| Value::String(cell.into()))
                             .to_vec(),
                     ),
-                    "world.getMonsters" => Value::List(
+                    "world.findMonsters" => Value::List(
                         lair.iter()
                             .zip(1..)
                             .map(|((name, cell, hp_state), id)| {
@@ -2213,6 +2282,40 @@ mod tests {
     const ROAM: TargetSearch = TargetSearch::Map {
         most_matches: false,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relogin_discards_queued_loot_without_touching_the_next_avatar() {
+        let (loader, state, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            ..Fight::default()
+        });
+        let game = Game(loader, TabState::default());
+        let (monster, item) = (named("Frogzard"), ItemQuery::Name("frog tooth".into()));
+        let counters = CounterAttacks::default();
+        let farming = farm(
+            &game,
+            |wants| events.subscribe(wants),
+            &counters,
+            Goal {
+                monster: &monster,
+                item: &item,
+                quantity: 1,
+                search: ROAM,
+            },
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        );
+        pin!(farming);
+        assert!(timeout(TICK / 4, &mut farming).await.is_err());
+        let calls = game.0.total_calls();
+        events.publish(&another_tooth());
+        game.1.before_call("auth.login");
+        state.borrow_mut().held = 1;
+        assert_eq!(timeout(TICK, farming).await, Ok(Ok(Farmed::Interrupted)));
+        assert_eq!(game.0.total_calls(), calls);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn farming_counts_the_item_only_when_one_arrives() {

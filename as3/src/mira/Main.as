@@ -13,6 +13,7 @@ package mira {
 	import flash.utils.getQualifiedClassName;
 
 	import mira.Externalizer;
+	import mira.game.Inventory;
 	import mira.module.Modules;
 	import mira.ui.ChatRecall;
 	import mira.ui.CopyMenu;
@@ -25,6 +26,7 @@ package mira {
 
 		private static var _gameClass:Class;
 		private static var _handler:*;
+		private static var _localResponse:Boolean = false;
 		private static var _serverPacketLines:Boolean = false;
 
 		private var game:*;
@@ -139,7 +141,16 @@ package mira {
 			if (command == "ct") {
 				this.dropUncastSpellEffects();
 			}
-			this.emitExtensionResponse([format, command is String ? command : null, JSON.stringify(params)]);
+			var fields:Array = [format, command is String ? command : null, JSON.stringify(params)];
+			if (_localResponse) {
+				fields.push(true);
+			} else if (command == "addItems" || command == "getDrop") {
+				var resolved:String = Inventory.resolveItemUpdate(body);
+				if (resolved) {
+					fields.push(resolved);
+				}
+			}
+			this.emitExtensionResponse(fields);
 		}
 
 		// Game.doAnim queues the attack's spell effect before AvatarMC.queueAnim, which returns early
@@ -274,16 +285,20 @@ package mira {
 			var funcName:String = parts.pop();
 			var obj:* = _getObjectA(_instance.game, parts);
 			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply(obj, args));
+			var result:String;
+			var previous:Boolean = _localResponse;
+			_localResponse = true;
+			try {
+				result = JSON.stringify(func.apply(obj, args));
+			} finally {
+				_localResponse = previous;
+			}
+			return result;
 		}
 
 		[BridgeExport]
 		public static function callGameFunction0(path:String):String {
-			var parts:Array = path.split('.');
-			var funcName:String = parts.pop();
-			var obj:* = _getObjectA(_instance.game, parts);
-			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply(obj));
+			return callGameFunction(path);
 		}
 
 		[BridgeExport]
@@ -350,18 +365,24 @@ package mira {
 				var cls:Class = Class(_instance.gameDomain.getDefinition('it.gotoandplay.smartfoxserver.handlers.ExtHandler'));
 				_handler = new cls(_instance.game.sfc);
 			}
-			switch (type) {
-				case 'xml':
-					xmlReceived(packet);
-					break;
-				case 'json':
-					jsonReceived(packet);
-					break;
-				case 'str':
-					strReceived(packet);
-					break;
-				default:
-					_instance.external.debug('Invalid packet type.');
+			var previous:Boolean = _localResponse;
+			_localResponse = true;
+			try {
+				switch (type) {
+					case 'xml':
+						xmlReceived(packet);
+						break;
+					case 'json':
+						jsonReceived(packet);
+						break;
+					case 'str':
+						strReceived(packet);
+						break;
+					default:
+						_instance.external.debug('Invalid packet type.');
+				}
+			} finally {
+				_localResponse = previous;
 			}
 		}
 

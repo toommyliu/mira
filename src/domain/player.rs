@@ -62,6 +62,16 @@ pub(crate) struct Faction {
     id: i32,
 }
 
+pub(crate) fn user_id(loader: &impl Loader) -> Result<i32, CallError> {
+    if let Some(id) = loader
+        .state()
+        .and_then(|state| state.session().player.as_ref().map(|player| player.id))
+    {
+        return Ok(id);
+    }
+    bridge::player::get_user_id(loader)
+}
+
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
     Ok(State::from_game(bridge::player::get_state(loader)?))
 }
@@ -478,7 +488,7 @@ fn departs(moves: &bridge::Moves, event: &Event) -> bool {
             }
             departs
         }
-        Event::ExtensionResponse { packet } => {
+        Event::ExtensionResponse { packet } if !packet.is_local() => {
             (packet.is::<WarningLine>() || packet.is::<ServerLine>()) && moves.departing()
         }
         event => disconnected(event) && moves.departing(),
@@ -768,7 +778,7 @@ pub(crate) async fn wear_outfit(
     if !bridge::outfits::wear(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let uid = i64::from(bridge::player::get_user_id(loader)?);
+    let uid = i64::from(user_id(loader)?);
     Ok(replies
         .answer(OUTFIT_TIMEOUT, |packet| {
             (packet.uid == uid).then_some(packet.success)
@@ -1787,6 +1797,38 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 assert!(loader.moves().moving());
                 landing.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_local_warning_cannot_release_a_pending_transfer() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched { loader, events, .. } = watched().await;
+                events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
+                tokio::task::yield_now().await;
+                let warning =
+                    r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#;
+                let local = Event::parse(
+                    "onExtensionResponse",
+                    &[Value::List(vec![
+                        "str".into(),
+                        "warning".into(),
+                        warning.into(),
+                        Value::Bool(true),
+                    ])],
+                )
+                .unwrap()
+                .unwrap();
+                events.publish(&local);
+                tokio::task::yield_now().await;
+                assert!(loader.moves().moving());
+                events.publish(&Event::ExtensionResponse {
+                    packet: warning.into(),
+                });
+                tokio::task::yield_now().await;
+                assert!(!loader.moves().moving());
             })
             .await;
     }

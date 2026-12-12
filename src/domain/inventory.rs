@@ -308,7 +308,11 @@ impl Row {
     }
 
     pub(super) fn integer<T: TryFrom<i64>>(&self, key: &str) -> Option<T> {
-        wire::whole(self.number(key)?)
+        match self.0.get(key)? {
+            Value::String(text) => wire::whole(text.trim().parse().ok()?),
+            Value::Number(number) => wire::whole(*number),
+            _ => None,
+        }
     }
 
     pub(super) fn positive<T: TryFrom<i64> + PartialOrd + Default>(&self, key: &str) -> Option<T> {
@@ -466,33 +470,60 @@ pub(crate) struct AddItemsPacket {
     pub(crate) items: Vec<AddedItem>,
 }
 
-fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedItem>, D::Error> {
-    Ok(wire::keyed::<_, AddedItem>(input)?
-        .into_iter()
-        .map(|(key, mut item)| {
-            item.key_id = key.trim().parse().ok();
-            item
-        })
-        .collect())
-}
-
 impl Packet for AddItemsPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "addItems";
 }
 
-#[derive(Deserialize)]
 pub(crate) struct AddedItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
     pub(crate) item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
     pub(crate) name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
     pub(crate) quantity: Option<i32>,
-    #[serde(rename = "bTemp", default, deserialize_with = "wire::flag")]
     pub(crate) temp: bool,
-    #[serde(skip)]
-    pub(crate) key_id: Option<i32>,
+}
+
+pub(super) fn added_items<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<AddedItem>, D::Error> {
+    fn temp_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+        wire::flag(input).map(Some)
+    }
+
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
+        item_id: Option<i32>,
+        #[serde(rename = "CharItemID", default, deserialize_with = "wire::integer")]
+        char_item_id: Option<i64>,
+        #[serde(rename = "sName", default, deserialize_with = "wire::text")]
+        name: String,
+        #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
+        quantity: Option<i32>,
+        #[serde(rename = "bTemp", default, deserialize_with = "temp_flag")]
+        temp: Option<bool>,
+        #[serde(rename = "bBank", default, deserialize_with = "wire::flag")]
+        bank: bool,
+    }
+
+    Ok(wire::keyed::<_, Fields>(input)?
+        .into_iter()
+        .map(|(key, item)| {
+            let keyed = key.trim().parse::<i32>().ok().filter(|id| *id > 0);
+            let explicit = item.item_id.filter(|id| *id > 0);
+            let item_id = match (keyed, explicit) {
+                (Some(a), Some(b)) if a != b => None,
+                _ => explicit.or(keyed),
+            };
+            AddedItem {
+                item_id,
+                name: item.name,
+                quantity: item.quantity,
+                temp: item
+                    .temp
+                    .unwrap_or(!item.bank && item.char_item_id.is_none()),
+            }
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -676,7 +707,7 @@ async fn equip_gear(
         if !bridge::inventory::equip(loader, by_id(item.item_id))? {
             return Ok(false);
         }
-        let uid = bridge::player::get_user_id(loader)?;
+        let uid = super::player::user_id(loader)?;
         Ok(reply(&replies, |packet| {
             (packet.item_id == Some(item.item_id) && packet.uid == Some(uid)).then_some(true)
         })
@@ -730,7 +761,7 @@ async fn wear_item(
         if !bridge::inventory::wear(loader, by_id(item.item_id))? {
             return Ok(false);
         }
-        let uid = bridge::player::get_user_id(loader)?;
+        let uid = super::player::user_id(loader)?;
         Ok(reply(&replies, |packet| {
             (packet.item_id == Some(item.item_id) && packet.uid == Some(uid))
                 .then_some(packet.success)
@@ -776,7 +807,7 @@ pub(crate) async fn unequip(
         if !bridge::inventory::unequip(loader, by_id(item.item_id))? {
             return Ok(false);
         }
-        let uid = bridge::player::get_user_id(loader)?;
+        let uid = super::player::user_id(loader)?;
         Ok(reply(&replies, |packet| {
             (packet.item_id == Some(item.item_id) && packet.uid == Some(uid)).then_some(true)
         })
@@ -955,12 +986,54 @@ mod tests {
     }
 
     #[test]
+    fn keyed_item_events_preserve_received_quantities_and_skip_ambiguous_ids() {
+        use crate::domain::events::{Kind, KnownPlayer};
+
+        let mut events = Vec::new();
+        let me = KnownPlayer::default();
+        Kind::ItemAdded.read(
+            &packet(json!({"cmd":"addItems", "items": {
+                "87": {"CharItemID":8.3779747e8, "iQty":"2", "iQtyNow":22, "bBank":1},
+                "88": {"ItemID":"89", "sName":"Conflicting IDs", "iQty":3},
+                "89": {"ItemID":"89", "sName":"Leaf", "iQty":3, "bTemp":"1"},
+                "91": {"iQty":4},
+                "92": {"bTemp":false, "iQty":1},
+                "93": {"bTemp":null, "iQty":2},
+                "94": {"bTemp":null, "CharItemID":"100", "iQty":6}
+            }})),
+            &me,
+            &mut events,
+        );
+        Kind::ItemDrop.read(
+            &packet(json!({"cmd":"dropItem", "items": {
+                "90": {"sName":"Ring"}
+            }})),
+            &me,
+            &mut events,
+        );
+        assert_eq!(
+            json!(events),
+            json!([
+                {"type":"itemAdded", "itemId":87, "name":"", "quantity":2, "temp":false},
+                {"type":"itemAdded", "itemId":89, "name":"Leaf", "quantity":3, "temp":true},
+                {"type":"itemAdded", "itemId":91, "name":"", "quantity":4, "temp":true},
+                {"type":"itemAdded", "itemId":92, "name":"", "quantity":1, "temp":false},
+                {"type":"itemAdded", "itemId":93, "name":"", "quantity":2, "temp":false},
+                {"type":"itemAdded", "itemId":94, "name":"", "quantity":6, "temp":false},
+                {"type":"itemDrop", "itemId":90, "name":"Ring", "quantity":1}
+            ])
+        );
+    }
+
+    #[test]
     fn enhancement_and_class_rank_appear_only_on_items_that_have_them() {
         let potion = with(
             potion(),
             &[
                 ("description", text("Restores health.")),
-                ("quantity", Value::Number(3.0)),
+                ("itemId", text("7539")),
+                ("charItemId", text("7.539E4")),
+                ("quantity", text("3")),
                 ("pool", text("misc")),
                 ("enhId", Value::Number(0.0)),
             ],
@@ -980,8 +1053,8 @@ mod tests {
                 ("slot", text("ar")),
                 ("pool", text("class")),
                 ("classRank", Value::Number(10.0)),
-                ("enhId", Value::Number(55.0)),
-                ("enhLevel", Value::Number(100.0)),
+                ("enhId", text("55")),
+                ("enhLevel", text("100")),
                 ("enhPatternId", Value::Number(0.0)),
                 ("enhProcId", Value::Number(3.0)),
                 ("enhDps", Value::Number(100.0)),
