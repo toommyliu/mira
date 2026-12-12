@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -21,7 +22,7 @@ pub(crate) type Reached = Shared<Task<bool>>;
 #[derive(Default)]
 pub(crate) struct Runs {
     started: HashMap<SetupId, Run>,
-    starting: HashMap<SetupId, Starting>,
+    starting: Rc<HashMap<SetupId, Starting>>,
 }
 
 pub(crate) struct Run {
@@ -62,16 +63,16 @@ impl Runs {
         self.started.remove(&setup);
     }
 
-    pub(super) fn starting(&self, setup: SetupId) -> Option<&Starting> {
-        self.starting.get(&setup)
+    pub(crate) fn openings(&self) -> Rc<HashMap<SetupId, Starting>> {
+        self.starting.clone()
     }
 
     pub(super) fn open(&mut self, setup: SetupId, starting: Starting) {
-        self.starting.insert(setup, starting);
+        Rc::make_mut(&mut self.starting).insert(setup, starting);
     }
 
     pub(super) fn land(&mut self, setup: SetupId) {
-        self.starting.remove(&setup);
+        Rc::make_mut(&mut self.starting).remove(&setup);
     }
 }
 
