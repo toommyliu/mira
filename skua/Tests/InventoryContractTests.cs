@@ -62,20 +62,50 @@ public class InventoryContractTests
                     {"ItemID":1,"sName":"Stone","bCoins":1},
                     {"ItemID":2,"sName":"Gem","bCoins":1,"sType":"Cape"},
                     {"ItemID":3,"sName":"Ring","bCoins":1,"bEquip":1},
-                    {"ItemID":4,"sName":"Ink","bCoins":0}
+                    {"ItemID":4,"sName":"Ink","bCoins":0},
+                    {"ItemID":5,"sName":"Treasure Potion","bCoins":1},
+                    {"ItemID":6,"sName":"TREASURE POTION","bCoins":1}
                 ]
                 """,
         });
         var bag = game.Bot().Inventory;
 
+        bag.BankAllCoinItems();
         bag.BankAllCoinItems(excludeNames: ["stone", "Gem"]);
         bag.BankAllCoinItems(excludeIds: [1]);
         bag.BankAllCoinItems(filterOut: [ItemCategory.Cape]);
-        bag.BankAllCoinItems(predicate: item => item.Name == "Gem");
+        bag.BankAllCoinItems(predicate: item => item.ID != 1);
 
         var deposits = game.Calls.Where(call => call["op"]?.ToString() == "deposit");
-        Assert.Equal([1, 2, 1, 2], deposits.Select(call => call["query"]!["itemId"]!.GetValue<int>()));
-        Assert.Equal(8, game.Calls.Count);
+        Assert.Equal([1, 2, 1, 2, 1, 2], deposits.Select(call => call["query"]!["itemId"]!.GetValue<int>()));
+        Assert.Equal(11, game.Calls.Count);
+    }
+
+    [Fact]
+    public void Only_the_item_overload_reports_a_successful_withdrawal()
+    {
+        const string ink = """[{"ItemID":7,"sName":"Ink"}]""";
+        var game = new Offline(answers: new()
+        {
+            ["skua.findItemsById:world.bankinfo.items"] = ink,
+            ["skua.findItemsByName:world.bankinfo.items"] = ink,
+            ["bank.withdraw"] = true,
+        });
+        var bank = game.Bot().Bank;
+
+        Assert.True(bank.ToInventory(new InventoryItem { ID = 7, Name = "Ink" }));
+        Assert.False(bank.ToInventory(7));
+        Assert.False(bank.ToInventory("Ink"));
+        Assert.Equal(3, game.Calls.Count(call => call["op"]?.ToString() == "withdraw"));
+    }
+
+    [Fact]
+    public void Bulk_equipment_resolves_names_before_invoking_the_id_overload()
+    {
+        var gear = new Gear();
+        ICanEquip bag = gear;
+        bag.EquipItems("Ink", "missing", "Ink");
+        Assert.Equal([7, 7], gear.Equipped);
     }
 
     [Fact]
@@ -218,5 +248,19 @@ public class InventoryContractTests
     private sealed class Stock : ICheckInventory<ItemBase>
     {
         public required List<ItemBase> Items { get; init; }
+    }
+
+    private sealed class Gear : ICanEquip
+    {
+        public List<InventoryItem> Items { get; } = [new() { ID = 7, Name = "Ink" }];
+        public List<int> Equipped { get; } = [];
+        public void EquipItem(int id) => Equipped.Add(id);
+        public void EquipItem(string name) => throw new InvalidOperationException(name);
+        public int Slots => 1;
+        public int UsedSlots => Items.Count;
+        public bool ToBank(InventoryItem item) => throw new NotSupportedException();
+        public bool EnsureToBank(string name) => throw new NotSupportedException();
+        public bool EnsureToBank(int id) => throw new NotSupportedException();
+        public void EquipUsableItem(InventoryItem? item) => throw new NotSupportedException();
     }
 }

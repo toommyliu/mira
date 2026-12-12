@@ -14,7 +14,9 @@ public interface ICanEquip : ICheckEquipped
 {
     void EquipItem(int id);
 
-    void EquipItem(string name)
+    void EquipItem(string name) => EquipByName(name);
+
+    private void EquipByName(string name)
     {
         if (TryGetItem(name, out var item))
             EquipItem(item.ID);
@@ -29,7 +31,7 @@ public interface ICanEquip : ICheckEquipped
     void EquipItems(params string[] names)
     {
         foreach (var name in names)
-            EquipItem(name);
+            EquipByName(name);
     }
 
     void EquipUsableItem(InventoryItem? item);

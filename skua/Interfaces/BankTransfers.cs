@@ -50,8 +50,10 @@ public interface ICanBank : ICheckInventory<InventoryItem>, ILimitedInventory
 
     private void DepositCoins(Predicate<InventoryItem> include)
     {
-        foreach (var item in Items.Where(item => item is { Coins: true, Equipped: false }))
-            if (include(item))
+        foreach (var item in Items)
+            if (item is { Coins: true, Equipped: false } &&
+                !string.Equals(item.Name, "Treasure Potion", StringComparison.OrdinalIgnoreCase) &&
+                include(item))
                 ToBank(item);
     }
 }
@@ -69,8 +71,15 @@ public interface IScriptBank : ICheckInventory<InventoryItem>, ILimitedInventory
     bool EnsureSwap(string invItem, string bankItem, bool loadBank = true);
 
     bool ToInventory(InventoryItem item);
-    bool ToInventory(int id) => TryGetItem(id, out var item) && ToInventory(item);
-    bool ToInventory(string name) => TryGetItem(name, out var item) && ToInventory(item);
+    bool ToInventory(int id) => TryGetItem(id, out var item) && RequestWithdrawal(item);
+    bool ToInventory(string name) => TryGetItem(name, out var item) && RequestWithdrawal(item);
+
+    private bool RequestWithdrawal(InventoryItem item)
+    {
+        // Skua's name and ID overloads report false even when the transfer succeeds.
+        _ = ToInventory(item);
+        return false;
+    }
 
     void ToInventory(params int[] ids)
     {
