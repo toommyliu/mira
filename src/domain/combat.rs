@@ -509,18 +509,26 @@ struct MonsterState {
     hp: Option<f64>,
 }
 
+#[derive(PartialEq, Eq)]
+enum Death {
+    Confirmed,
+    Conflicting,
+}
+
 impl MonsterState {
-    // Both fields are sparse. A contradiction invalidates a fight without confirming a kill.
     fn alive(&self) -> bool {
         self.state.is_some_and(|state| state > 0.0) || self.hp.is_some_and(|hp| hp > 0.0)
     }
 
-    fn signals_death(&self) -> bool {
-        self.state == Some(0.0) || self.hp.is_some_and(|hp| hp <= 0.0)
-    }
-
-    fn died(&self) -> bool {
-        self.signals_death() && !self.alive()
+    fn death(&self) -> Option<Death> {
+        let signaled = self.state == Some(0.0) || self.hp.is_some_and(|hp| hp <= 0.0);
+        if !signaled {
+            None
+        } else if self.alive() {
+            Some(Death::Conflicting)
+        } else {
+            Some(Death::Confirmed)
+        }
     }
 }
 
@@ -584,7 +592,9 @@ impl CtPacket {
         let mut deaths: Vec<i32> = self
             .monsters
             .iter()
-            .filter(|(_, monster)| monster.as_ref().is_some_and(MonsterState::died))
+            .filter(|(_, monster)| {
+                monster.as_ref().and_then(MonsterState::death) == Some(Death::Confirmed)
+            })
             .filter_map(|(id, _)| id.parse().ok())
             .collect();
         deaths.sort_unstable();
@@ -612,7 +622,7 @@ pub(crate) async fn kill(
     };
     let session = loader.state().map(|state| state.session());
     let engaged = Engaged(loader, session.as_deref());
-    let killed = fight(
+    let death = fight(
         loader,
         &subscribe,
         counter_attacks,
@@ -623,7 +633,7 @@ pub(crate) async fn kill(
     )
     .await;
     std::mem::forget(engaged);
-    killed
+    Ok(death? == Some(Death::Confirmed))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -854,7 +864,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
                 Sought::Moved => return self.recover().await,
                 Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
             };
-        let killed = fight(
+        let death = fight(
             loader,
             self.subscribe,
             self.counter_attacks,
@@ -864,10 +874,10 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
             self.priority,
         )
         .await?;
-        if killed {
-            Ok(None)
-        } else {
-            self.recover().await
+        match death {
+            Some(Death::Confirmed) => Ok(None),
+            Some(Death::Conflicting) => Ok(Some(Farmed::Interrupted)),
+            None => self.recover().await,
         }
     }
 
@@ -911,7 +921,7 @@ fn ends_fight(event: &Event, id: f64, key: &str, updated: &Cell<bool>) -> bool {
         return interrupted(event);
     };
     if let Some(tick) = packet.read::<CtPacket>() {
-        return tick.monster(key).is_some_and(MonsterState::signals_death);
+        return tick.monster(key).and_then(MonsterState::death).is_some();
     }
     if packet.is::<ReplaceMonsterLine>() {
         return packet
@@ -940,9 +950,9 @@ async fn fight(
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<bool, CallError> {
+) -> Result<Option<Death>, CallError> {
     let Some(mut calm) = loader.moves().calm_now() else {
-        return Ok(false);
+        return Ok(None);
     };
     let session = loader.state().map(|state| state.session());
     let ended = || session.as_ref().is_some_and(|session| session.ended.get());
@@ -956,7 +966,7 @@ async fn fight(
     let mut first_attack = true;
     loop {
         if calm.broken() || ended() {
-            return Ok(false);
+            return Ok(None);
         }
         fighter.prepare(subscribe);
         let in_cell = match wanted(loader, counter_attacks, id, priority)? {
@@ -970,21 +980,23 @@ async fn fight(
             None => bridge::player::is_in_game_at(loader, Some(cell))?,
         };
         if !in_cell {
-            return Ok(false);
+            return Ok(None);
         }
         let tick = sleep(interval);
         pin!(tick);
         loop {
             select! {
                 biased;
-                () = &mut expired => return Ok(false),
-                () = calm.breaks() => return Ok(false),
+                () = &mut expired => return Ok(None),
+                () = calm.breaks() => return Ok(None),
                 event = end.next() => {
                     let Ok(Event::ExtensionResponse { packet }) = event else {
-                        return Ok(false);
+                        return Ok(None);
                     };
-                    return Ok(!ended() && !packet.is_local() && packet.read::<CtPacket>()
-                        .is_some_and(|tick| tick.monster(&key).is_some_and(MonsterState::died)));
+                    if ended() || packet.is_local() {
+                        return Ok(None);
+                    }
+                    return Ok(packet.read::<CtPacket>().and_then(|tick| tick.monster(&key)?.death()));
                 }
                 () = fighter.listen(loader, subscribe) => {}
                 () = &mut tick => break,
@@ -2497,6 +2509,26 @@ mod tests {
     const ROAM: TargetSearch = TargetSearch::Map {
         most_matches: false,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_farm_stops_instead_of_reengaging_after_a_conflicting_death() {
+        for (cmd, state, hp) in [("ct", 0, 100), ("cb", 2, 0)] {
+            let (loader, fight, events) = fighting(Fight {
+                cell: "r2",
+                monsters: sturdy_frogzard(),
+                ..Fight::default()
+            });
+            let farm = farm_teeth(&loader, &events, 1, ROAM);
+            pin!(farm);
+            assert!(timeout(TICK / 4, &mut farm).await.is_err());
+            events.publish(&json_packet(serde_json::json!({
+                "cmd":cmd, "m":{"2":{"intState":state,"intHP":hp}}
+            })));
+            assert_eq!(timeout(TICK, farm).await, Ok(Ok(Farmed::Interrupted)));
+            assert_eq!(fight.borrow().attacked, [2.0]);
+            assert_eq!(loader.count("combat.engageMonster"), 1);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_relogin_discards_queued_loot_without_touching_the_next_avatar() {
