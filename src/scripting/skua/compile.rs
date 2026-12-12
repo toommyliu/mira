@@ -2,7 +2,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
-    sync::{Mutex, TryLockError},
+    sync::Mutex,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -10,10 +10,12 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::super::inputs::{Definition, Field, Kind};
+use super::{
+    super::inputs::{Definition, Field, Kind},
+    POLL,
+};
 use crate::packages::SKUA_FOLDER;
 
-const POLL: Duration = Duration::from_millis(25);
 const TIMEOUT: Duration = Duration::from_secs(120);
 const LISTED_DIAGNOSTICS: usize = 8;
 
@@ -47,18 +49,11 @@ pub(crate) enum Halt {
 }
 
 pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
-    let _turn = loop {
-        match COMPILING.try_lock() {
-            _ if stopped() => return Err(Halt::Stopped),
-            Ok(turn) => break turn,
-            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => thread::sleep(POLL),
-        }
-    };
+    let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
     let setup = super::setup().map_err(Halt::Failed)?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, entry) = locate(entry, &scripts);
-    let mut process = super::runner(setup).map_err(Halt::Failed)?;
+    let mut process = super::runner(setup, stopped)?;
     process
         .arg("compile")
         .arg("--scripts")
@@ -69,6 +64,9 @@ pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compil
         .arg(entry)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
     let mut child = process
         .spawn()
         .map_err(|error| Halt::Failed(super::not_started(&error)))?;

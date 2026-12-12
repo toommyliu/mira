@@ -6,15 +6,18 @@ use std::{
 
 use ruffle_core::backend::storage::StorageBackend;
 
+use crate::shared_objects::SaveOrder;
+
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct Storage {
     folder: PathBuf,
+    writes: SaveOrder,
 }
 
 impl Storage {
-    pub(crate) fn new(folder: PathBuf) -> Self {
-        Self { folder }
+    pub(crate) fn new(folder: PathBuf, writes: SaveOrder) -> Self {
+        Self { folder, writes }
     }
 
     fn path_of(&self, name: &str) -> Option<PathBuf> {
@@ -43,7 +46,7 @@ impl StorageBackend for Storage {
         let Some(path) = self.path_of(name) else {
             return false;
         };
-        match replace(&path, value) {
+        match replace(&path, value, &self.writes) {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "couldn't save a shared object");
@@ -54,12 +57,15 @@ impl StorageBackend for Storage {
 
     fn remove_key(&mut self, name: &str) {
         if let Some(path) = self.path_of(name) {
-            let _ = fs::remove_file(path);
+            let _ = self.writes.commit(&path, || match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            });
         }
     }
 }
 
-fn replace(path: &Path, value: &[u8]) -> io::Result<()> {
+fn replace(path: &Path, value: &[u8], writes: &SaveOrder) -> io::Result<()> {
     let (Some(folder), Some(file)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -70,11 +76,12 @@ fn replace(path: &Path, value: &[u8]) -> io::Result<()> {
         std::process::id(),
         WRITES.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&temporary, value)
-        .and_then(|()| fs::rename(&temporary, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+    let renamed = fs::write(&temporary, value)
+        .and_then(|()| writes.commit(path, || fs::rename(&temporary, path)));
+    if !matches!(renamed, Ok(true)) {
+        let _ = fs::remove_file(&temporary);
+    }
+    renamed.map(|_| ())
 }
 
 #[cfg(test)]
@@ -87,14 +94,48 @@ mod tests {
         std::env::temp_dir().join(format!("mira-storage-{:x}", u64::from_ne_bytes(random)))
     }
 
+    #[gpui::test]
+    fn a_delayed_final_save_cannot_overwrite_a_later_close(cx: &mut gpui::TestAppContext) {
+        use crate::{ruffle::Runtime, shared_objects::PlayerStorage};
+
+        let folder = temporary_folder();
+        let player = || {
+            let storage = cx.update(|cx| PlayerStorage::new(folder.clone(), None, cx));
+            let (mut session, _) = Runtime::observed();
+            session.writes = storage.writes.clone();
+            (session, Storage::new(storage.folder, storage.writes))
+        };
+        let (mut first, mut delayed) = player();
+        let (mut second, mut newer) = player();
+        assert!(delayed.put("options", b"old"));
+        assert!(delayed.put("removed", b"old"));
+        first.stop();
+        assert!(newer.put("live", b"live"));
+        second.stop();
+        assert!(newer.put("options", b"saved"));
+        newer.remove_key("removed");
+        drop(newer);
+
+        assert!(delayed.put("options", b"stale"));
+        assert!(delayed.put("removed", b"stale"));
+        delayed.remove_key("live");
+        assert!(delayed.put("unique", b"first"));
+        assert_eq!(delayed.get("options").unwrap(), b"saved");
+        assert_eq!(delayed.get("live").unwrap(), b"live");
+        assert!(delayed.get("removed").is_none());
+        assert_eq!(delayed.get("unique").unwrap(), b"first");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn players_sharing_a_folder_never_read_a_partial_save() {
         let folder = temporary_folder();
         let old = vec![1; 256 * 1024];
         let new = vec![2; 128 * 1024];
-        let mut writer = Storage::new(folder.clone());
+        let mut writer = Storage::new(folder.clone(), SaveOrder::default());
         assert!(writer.put("localhost/AQLite_Data", &old));
-        let reader = Storage::new(folder.clone());
+        let reader = Storage::new(folder.clone(), SaveOrder::default());
         std::thread::scope(|scope| {
             let (old, new) = (&old, &new);
             scope.spawn(move || {
@@ -119,7 +160,7 @@ mod tests {
     #[test]
     fn names_that_leave_the_folder_are_refused() {
         let folder = temporary_folder();
-        let mut storage = Storage::new(folder.join("default"));
+        let mut storage = Storage::new(folder.join("default"), SaveOrder::default());
         for name in ["../escaped", "/escaped", "localhost/../../escaped"] {
             assert!(!storage.put(name, b"data"), "{name}");
             assert_eq!(storage.get(name), None, "{name}");

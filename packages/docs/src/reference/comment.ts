@@ -4,10 +4,10 @@ import type { Comment } from "./model.ts";
 
 type Links = ReadonlyMap<number, string>;
 
-function text(parts: readonly J.CommentDisplayPart[], links: Links): string {
+function text(parts: readonly J.CommentDisplayPart[], links?: Links): string {
   return parts
     .map((part) => {
-      if (part.kind !== "inline-tag") return part.text;
+      if (links === undefined || part.kind !== "inline-tag") return part.text;
       const href = typeof part.target === "number" ? links.get(part.target) : undefined;
       return href === undefined ? `\`${part.text}\`` : `[\`${part.text}\`](${href})`;
     })
@@ -19,11 +19,25 @@ function inline(markdown: string): string {
   return fenced?.[1] === undefined ? markdown : `\`${fenced[1]}\``;
 }
 
+function deprecation(comment: Comment | undefined) {
+  return comment?.blockTags?.find((tag) => tag.tag === "@deprecated")?.content;
+}
+
+export function isDeprecated(comment: Comment | undefined): boolean {
+  return deprecation(comment) !== undefined;
+}
+
+export function deprecationMarkdown(comment: Comment | undefined, links: Links): string {
+  const notice = deprecation(comment);
+  return notice === undefined ? "" : `**Deprecated** ${text(notice, links)}`.trimEnd();
+}
+
 export function commentText(comment: Comment | undefined): string {
   if (comment === undefined) return "";
-  return comment.summary
-    .map((part) => part.text.replaceAll("`", ""))
-    .join("")
+  const notice = deprecation(comment);
+  return [notice && `Deprecated ${text(notice)}`, text(comment.summary)]
+    .join(" ")
+    .replaceAll("`", "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -35,7 +49,6 @@ export function commentMarkdown(comment: Comment, links: Links): string {
     if (tag.tag === "@example") blocks.push(content);
     if (tag.tag === "@defaultValue" || tag.tag === "@default")
       blocks.push(`Default: ${inline(content)}`);
-    if (tag.tag === "@deprecated") blocks.push(`**Deprecated.** ${content}`);
   }
   return blocks.filter((block) => block.trim() !== "").join("\n\n");
 }

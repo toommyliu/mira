@@ -4142,3 +4142,51 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
     assert_eq!(notice(&manager, cx), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_removed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{characters, shared_objects, worker::Worker};
+    use std::{fs, sync::mpsc};
+
+    cx.executor().allow_parking();
+    let (manager, cx, dir) = open_manager("closing-player", None, cx);
+    let root = dir.join("characters");
+    let storage = shared_objects::seed(&root.join("alt8"));
+    let (finish, pending) = mpsc::channel();
+    let (released, joined) = tokio::sync::oneshot::channel::<()>();
+    cx.update(|_, cx| {
+        characters::init(root.clone(), cx);
+        let folder = storage.clone();
+        Worker::spawn("player", move || {
+            pending.recv_timeout(Duration::from_secs(5)).unwrap();
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("options.sol"), "saved").unwrap();
+        })
+        .unwrap()
+        .track(
+            released,
+            Some((storage, tokio::sync::watch::channel(()).1)),
+            cx,
+        );
+    });
+    manager.update(cx, |manager, cx| {
+        let account = accounts(manager, &["alt8"]).remove(0);
+        manager.remove(&account.id(), cx);
+        assert_eq!(accounts(manager, &["alt8"]), [account.clone()]);
+        manager.edit(Some(&account), cx);
+        set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
+        manager.save(cx);
+        assert_eq!(accounts(manager, &["alt8"]), [account]);
+    });
+    finish.send(()).unwrap();
+    let _ = joined.await;
+    manager.update(cx, |manager, cx| manager.save(cx));
+    let saved = shared_objects::seed(&root.join("renamed")).join("options.sol");
+    assert_eq!(fs::read_to_string(saved).unwrap(), "saved");
+    assert!(!root.join("alt8").exists());
+    manager.update(cx, |manager, cx| manager.remove(&id("renamed"), cx));
+    assert!(!root.join("renamed").exists());
+    fs::remove_dir_all(dir).unwrap();
+}

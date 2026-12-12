@@ -944,6 +944,41 @@ code.type a:hover {
   margin-bottom: 0;
 }
 
+.deprecation {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.deprecation svg {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  margin-top: calc((1lh - 1em) / 2);
+  color: var(--warning);
+}
+
+.prose .deprecation p {
+  margin: 0;
+}
+
+.deprecation strong {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.entry h3 a.deprecated,
+.contents-list a.deprecated,
+.search-title.deprecated,
+dt > code.deprecated {
+  text-decoration-line: line-through;
+  text-decoration-color: var(--muted-foreground);
+}
+
+.entry h3 a.deprecated:hover {
+  text-decoration-line: underline line-through;
+}
+
 .prose .fails {
   margin: 12px 0 0;
   color: var(--muted-foreground);
@@ -1520,6 +1555,10 @@ kbd {
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 16px;
+}
+
+.search-deprecated {
+  color: var(--warning);
 }
 
 .search-empty {

@@ -109,6 +109,9 @@ package mira.generated
       external.externalize("player.getCharId", Player.getCharId);
       external.externalize("player.getClassName", Player.getClassName);
       external.externalize("player.getData", Player.getData);
+      external.externalize("player.getFaction", Player.getFaction);
+      external.externalize("player.getFactionRank", Player.getFactionRank);
+      external.externalize("player.getFactionRep", Player.getFactionRep);
       external.externalize("player.getFactions", Player.getFactions);
       external.externalize("player.getGender", Player.getGender);
       external.externalize("player.getGold", Player.getGold);

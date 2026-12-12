@@ -14,7 +14,12 @@ import { routes } from "../routes.ts";
 import page from "../scripts/page.js?raw";
 import { base, unversioned, url, versions } from "../version.ts";
 
-export type Heading = { readonly depth: number; readonly slug: string; readonly text: string };
+export type Heading = {
+  readonly depth: number;
+  readonly slug: string;
+  readonly text: string;
+  readonly deprecated?: boolean;
+};
 
 interface Props {
   title: string;
