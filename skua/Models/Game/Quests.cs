@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Newtonsoft.Json;
 using Skua.Core.Models.Converters;
 using Skua.Core.Models.Items;
@@ -102,7 +103,7 @@ public class QuestData : IEqualityComparer<QuestData>
 
     public bool Equals(QuestData? x, QuestData? y) => x?.ID == y?.ID;
     public override bool Equals(object? obj) => obj is QuestData quest && quest.ID == ID;
-    public int GetHashCode(QuestData obj) => HashCode.Combine(obj.ID, obj.Name);
+    public int GetHashCode([DisallowNull] QuestData obj) => HashCode.Combine(obj.ID, obj.Name);
     public override int GetHashCode() => GetHashCode(this);
-    public override string ToString() => $"[{ID}] {Name}";
+    public override string ToString() => Upgrade ? $"[{ID}] {Name} (Member)" : $"[{ID}] {Name}";
 }

@@ -193,6 +193,8 @@ public class ItemModelTests
             {"ID":4,"Name":"Spindle","Once":true,"Requirements":[{"ItemID":5,"iQty":7}],"SimpleRewards":[{"iRate":12.5}]}
             """)!;
         Assert.Equal("[4] Spindle", cached.ToString());
+        cached.Upgrade = true;
+        Assert.Equal("[4] Spindle (Member)", cached.ToString());
         Assert.True(cached.Once);
         Assert.Equal(7, Assert.Single(cached.Requirements).Quantity);
         Assert.Equal(12.5, Assert.Single(cached.SimpleRewards).Rate);
