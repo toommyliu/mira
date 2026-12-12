@@ -37,7 +37,9 @@ pub(super) struct State {
 
 impl InputsForm {
     fn load_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(script) = &self.script else { return };
+        let Some(script) = self.source.current_script() else {
+            return;
+        };
         let Some(saved) = script_inputs::inputs(script, cx) else {
             return;
         };
@@ -74,7 +76,8 @@ impl InputsForm {
     }
 
     fn undo_switch(&mut self, cx: &mut Context<Self>) {
-        let (Some(script), Some(undo)) = (&self.script, self.presets.undo.take()) else {
+        let (Some(script), Some(undo)) = (self.source.current_script(), self.presets.undo.take())
+        else {
             return;
         };
         let FormState::Fields {
@@ -98,7 +101,9 @@ impl InputsForm {
     }
 
     fn prompt(&mut self, action: Action, cx: &mut Context<Self>) {
-        let Some(script) = &self.script else { return };
+        let Some(script) = self.source.current_script() else {
+            return;
+        };
         let Some(inputs) = script_inputs::inputs(script, cx) else {
             return;
         };
@@ -145,8 +150,8 @@ impl InputsForm {
             return;
         };
         let Some(preset) = self
-            .script
-            .as_ref()
+            .source
+            .script()
             .and_then(|script| script_inputs::inputs(script, cx))
             .and_then(|inputs| inputs.preset(id))
         else {
@@ -215,7 +220,8 @@ impl InputsForm {
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
-        let (Some(script), Some(prompt)) = (&self.script, &self.presets.prompt) else {
+        let (Some(script), Some(prompt)) = (self.source.current_script(), &self.presets.prompt)
+        else {
             return;
         };
         let action = prompt.action;
@@ -261,8 +267,8 @@ impl InputsForm {
         } else {
             None
         };
-        self.script
-            .as_ref()
+        self.source
+            .script()
             .and_then(|s| script_inputs::inputs(s, cx))
             .is_some_and(|i| i.name_available(name.read(cx).text(), except))
     }
@@ -314,8 +320,8 @@ fn preview(form: &WeakEntity<InputsForm>, id: Uuid, cx: &App) -> AnyElement {
         let form = form.read(cx);
         if let (Some(definition), Some(preset)) = (
             form.definition(),
-            form.script
-                .as_ref()
+            form.source
+                .script()
                 .and_then(|s| script_inputs::inputs(s, cx))
                 .and_then(|i| i.preset(id)),
         ) {
@@ -347,8 +353,8 @@ fn preview(form: &WeakEntity<InputsForm>, id: Uuid, cx: &App) -> AnyElement {
 fn menu(form: &Entity<InputsForm>, manage: bool, cx: &App) -> Vec<MenuItem> {
     let inputs = form.read(cx);
     let Some(saved) = inputs
-        .script
-        .as_ref()
+        .source
+        .script()
         .and_then(|s| script_inputs::inputs(s, cx))
     else {
         return Vec::new();
@@ -413,7 +419,7 @@ pub(in crate::ruffle_view) fn control(
 ) -> Option<AnyElement> {
     let inputs = form.read(cx);
     inputs.definition()?;
-    let saved = script_inputs::inputs(inputs.script.as_ref()?, cx)?;
+    let saved = script_inputs::inputs(inputs.source.script()?, cx)?;
     if !manage && saved.presets.is_empty() {
         return None;
     }
@@ -494,7 +500,7 @@ mod tests {
                     scripting::extract("farm.ts", &path, include_str!("../../../examples/farm.ts"))
                         .unwrap(),
                 );
-            let form = cx.new(|cx| InputsForm::saved(path.clone(), read, None, cx));
+            let form = cx.new(|cx| InputsForm::saved(ScriptFile::new(&path, None), read, None, cx));
             let mut values = form.read(cx).edited().unwrap();
             script_inputs::edit(&path, cx, |i| {
                 values.insert("quantity".into(), 500.into());

@@ -76,7 +76,14 @@ impl InputsDialog {
         running: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let form = cx.new(|cx| InputsForm::saved(script.clone(), read, unread, cx));
+        let form = cx.new(|cx| {
+            InputsForm::saved(
+                inputs_form::ScriptFile::new(&script, None),
+                read,
+                unread,
+                cx,
+            )
+        });
         let watch = [
             cx.observe(&form, |_, _, cx| cx.notify()),
             cx.subscribe(&form, |this, _, _: &Submitted, cx| this.accept(cx)),
@@ -132,7 +139,7 @@ impl InputsDialog {
         match self.purpose {
             Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
             Purpose::Start => {
-                let Some(values) = self.form.read(cx).ready_values(cx) else {
+                let Some(values) = self.form.read(cx).current_values(cx) else {
                     return;
                 };
                 cx.emit(InputsEvent::Start(values));
@@ -809,7 +816,7 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (true, vec![]));
 
-        cx.update(|_, cx| script_inputs::start_fresh(&script, cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&script, cx).start_fresh(&script, cx));
         cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
