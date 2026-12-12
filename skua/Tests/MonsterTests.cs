@@ -10,7 +10,8 @@ public class MonsterTests
         ["flash.getGameObject:world.strFrame"] = "\"Den\"",
         ["flash.selectArrayObjects:world.map.currentScene.labels"] = """["Clearing","Den","Empty","DEN","Den"]""",
         ["skua.getMonsters:"] = """
-            [{"strMonName":" Moss Bat ","MonID":3,"MonMapID":11,"strFrame":"den","intHP":28,"intState":1},
+            [{"strMonName":" Moss Bat ","MonID":3,"MonMapID":11,"strFrame":"den","intHP":28,"intState":1,
+              "intHPMax":30,"sRace":"Beast","strMonFileName":"bat.swf"},
              {"strMonName":"Wolf","MonID":4,"MonMapID":12,"strFrame":"DEN","intHP":0,"intState":2},
              {"strMonName":"Moss Bat","MonID":3,"MonMapID":13,"strFrame":"Clearing","intHP":27,"intState":0},
              {"strMonName":"Moss Bat","MonID":3,"MonMapID":14,"strFrame":" Den ","intHP":10,"intState":2}]
@@ -41,6 +42,7 @@ public class MonsterTests
         Assert.Equal(["Clearing", "Den", "Empty", "DEN"], cells.Keys);
         Assert.Equal(13, Assert.Single(cells["Clearing"]).MapID);
         Assert.Equal([11, 12], cells["Den"].Select(monster => monster.MapID));
+        Assert.Equivalent(cells["Den"], cells["DEN"], strict: true);
         Assert.Equal([11, 12], cells["DEN"].Select(monster => monster.MapID));
         cells["Den"][0].HP = 0;
         Assert.Equal(28, cells["DEN"][0].HP);
