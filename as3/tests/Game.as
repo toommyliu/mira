@@ -1,0 +1,139 @@
+package {
+  import flash.display.MovieClip;
+  import flash.events.MouseEvent;
+  import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
+  import liteAssets.draw.dEntry;
+  import liteAssets.draw.FavStore;
+
+  public dynamic class Game extends MovieClip {
+    // The loader resolves these classes by name through the game domain.
+    private static const LINKED:Array = [
+      ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
+      MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
+      LPFPanelListShopInvA, InvCat, FavStore
+    ];
+
+    public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
+    public var params:Object = {};
+    public var sfc:* = new MovieClip();
+    public var world:Object;
+    public var mcLogin:Object;
+    public var litePreference:Object = {data: {}};
+    public var ui:Object = {dropStack: new MovieClip()};
+    public var mcExtSWF:MovieClip = new MovieClip();
+    public var userPreference:Object = {data: {}};
+    public var chatF:Object = {};
+    public var cDropsUI:Object;
+    private var history:Array = [];
+
+    public function Game() {
+      sfc.record = record("packet");
+      sfc.isConnected = true;
+      sfc.myUserName = "Hero";
+      sfc.myUserId = 3;
+      mcLogin = {ModalStack: new MovieClip(), warning: {visible: false}, sl: {iList: new MovieClip()}};
+      var row:* = new MovieClip();
+      row.tName = {ti: {text: "Twilly"}};
+      row.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void { history.push("click"); });
+      mcLogin.sl.iList.addChild(row);
+
+      mcExtSWF.addChild(new MovieClip());
+      addDrop("Gem");
+      addDrop("Ore x3");
+      cDropsUI = {
+        invTree: [{sName: "Gem"}, {sName: "Ore"}],
+        onBtNo: function(item:Object):void { history.push("decline " + item.sName); }
+      };
+
+      var leaf:Object = {
+        strFrame: "Enter", intHP: 50, intMP: 20, sta: {$tha: 0, $cmc: 1},
+        hudAuras: {Ward: {n: 3, seq: 2, end: 0}, Burn: {n: 1, seq: 1, end: 0}}
+      };
+      leaf.auras = [{nam: "Ward", val: 2.5, cLeaf: leaf}, {nam: "Haste"}];
+      var me:Object = {
+        uid: 3, pnm: "Hero", isMyAvatar: true, dataLeaf: leaf,
+        objData: {strGender: "F", iBagSlots: 2},
+        items: [{ItemID: 1, sName: "Gem"}],
+        rootClass: {spFX: "original"},
+        pMC: {x: 12, y: 20, spFX: {}, walkTo: record("walk"), artLoaded: function():Boolean { return true; }}
+      };
+      var guest:Object = {
+        pnm: "Guest", npcType: "player", strFrame: "Enter", rootClass: {}, pMC: {},
+        dataLeaf: {strFrame: "Enter"}, objData: {strUsername: "Guest"},
+        hideMC: record("hide"), showMC: record("show")
+      };
+      var rat:Object = {
+        npcType: "monster", pMC: {x: 45, y: 55},
+        objData: {MonID: 52, MonMapID: 9, strMonName: "Rat", extra: "obj"},
+        dataLeaf: {MonMapID: 9, intHP: 90, intHPMax: 100, intState: 1, auras: [{nam: "Weak", val: 4}]}
+      };
+      me.target = rat;
+
+      var ring:Object = {
+        ItemID: 14, ShopItemID: 21, sName: "Ring", iQty: 2,
+        turnin: [{ItemID: 2, sName: "Ore", iQty: 2}], TokID: 2, TokQty: 1, TokName: "Ore"
+      };
+      world = {
+        myAvatar: me, avatars: {3: me, 4: guest}, uoTree: {hero: leaf},
+        monTree: {9: rat.dataLeaf}, monsters: [rat], strFrame: "Enter", strMapName: "town",
+        auraDescs: {Ward: "Shield"}, auraCatOf: function(aura:Object):String { return aura.cat; },
+        arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
+        invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [ring]},
+        objInfo: {customs: {loadouts: {Test: {ar: 123}}}}, actions: {active: []}, GCD: 0, GCDTS: 0,
+        getMonstersByCell: function(cell:String):Array { return [rat]; },
+        getAvatarByUserName: function(name:String):Object { return name.toLowerCase() == "guest" ? guest : null; },
+        moveRequest: function(move:Object):void { history.push(["move", move.tx, move.ty, move.sp]); },
+        moveToCell: record("jump"), cancelTarget: record("cancel"),
+        setTarget: function(target:Object):void { history.push(target.npcType); },
+        approachTarget: record("approach"),
+        testAction: function(skill:Object):void { history.push(["cast", skill.index]); },
+        sendBuyItemRequest: function(item:Object):void { history.push(["buy", item.ShopItemID]); },
+        sendBuyItemRequestWithQuantity: function(order:Object):void {
+          history.push(["buy", order.iSel.ShopItemID, order.iQty, order.accept]);
+        }
+      };
+      for (var i:int = 0; i < 6; i++) {
+        world.actions.active.push({index: i, isOK: true, mp: 2, cd: 100, ts: 0, tgt: "h", ref: "a" + i, range: 15});
+      }
+    }
+
+    public function enterMap():void {
+      world.map = addChild(new MapClip());
+      world.moveToCell = function(cell:String, pad:String, clientOnly:Boolean):void {
+        history.push(["jump", cell, pad, clientOnly]);
+        world.strFrame = cell;
+        world.strPad = pad;
+        world.bitWalk = false;
+        world.map.label = "Blank";
+      };
+    }
+
+    public function land():void {
+      world.map.label = world.strFrame;
+      var pad:MovieClip = new MovieClip();
+      pad.name = "Left";
+      world.map.Left = pad;
+      world.map.addChild(pad);
+      world.bitWalk = true;
+    }
+
+    private function addDrop(name:String):void {
+      var frame:DFrame2MC = new DFrame2MC();
+      frame.cnt = {strName: {text: name}, nbtn: new MovieClip(), ybtn: new MovieClip()};
+      frame.cnt.nbtn.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void {
+        history.push("click " + name);
+        ui.dropStack.removeChild(frame);
+      });
+      ui.dropStack.addChild(frame);
+    }
+
+    private function record(name:String):Function {
+      return function(...args):void { history.push([name].concat(args)); };
+    }
+
+    public function drain():Array { return history.splice(0); }
+    public function showTracking(step:String):void { history.push(["track", step]); }
+    public function connectTo(host:String, port:int):void { history.push(["connect", host, port]); }
+    public function clearExternamSWF():void { history.push("clear"); }
+  }
+}
