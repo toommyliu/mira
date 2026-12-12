@@ -27,7 +27,7 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied},
+    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, is_skua},
 };
 
 pub(super) struct Finished;
@@ -40,6 +40,7 @@ pub(super) struct Script {
     dialogs: Option<Dialogs>,
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
+    pub(super) loading_options: bool,
     reads: u64,
     walk: Option<Walk>,
 }
@@ -99,6 +100,10 @@ impl Script {
         self.jobs.ids()
     }
 
+    pub(super) fn skua_selected(&self) -> bool {
+        self.jobs.upcoming().is_some_and(|path| is_skua(path))
+    }
+
     pub(super) fn has_inputs(&self) -> bool {
         let Some(entry) = self.jobs.upcoming() else {
             return false;
@@ -110,12 +115,13 @@ impl Script {
     }
 
     fn next_read(&mut self) -> u64 {
+        self.loading_options = false;
         self.reads += 1;
         self.reads
     }
 
     fn forget_reads(&mut self) {
-        self.reads += 1;
+        self.next_read();
     }
 
     fn latest(&self, issued: u64) -> bool {
@@ -260,6 +266,11 @@ impl RuffleView {
         if !self.ensure_player(cx) {
             return;
         }
+        let skua = is_skua(&entry);
+        if skua {
+            self.script.forget_reads();
+            self.script.declares = None;
+        }
         let load = Event::Load {
             script: entry.clone(),
             start,
@@ -269,14 +280,14 @@ impl RuffleView {
             .iter()
             .any(|effect| matches!(effect, Effect::Check { .. }));
         self.carry_out(effects, cx);
-        if !checks {
+        if !checks && !skua {
             self.check_inputs(entry, Purpose::Fill, cx);
         }
         self.changed(cx);
     }
 
     pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) {
+        if self.script.asking_inputs(cx) || self.script.loading_options {
             return;
         }
         if let Some(entry) = self.script.jobs.upcoming().cloned() {
@@ -305,7 +316,7 @@ impl RuffleView {
     fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
         self.read_inputs(entry, cx, move |this, entry, read, _, cx| {
             let saved = script_inputs::saved(&entry, cx);
-            let inputs = match ready_to_run(&read, &saved) {
+            let inputs = match ready_to_run(&read.0, &saved) {
                 Ok(inputs) => Some(inputs),
                 Err(Unready::Inputs) => None,
                 Err(Unready::Broken) => Some(saved),
@@ -319,17 +330,22 @@ impl RuffleView {
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
+        let options = purpose == Purpose::Edit && is_skua(&entry);
         self.read_inputs(entry, cx, move |this, entry, read, latest, cx| {
             if !latest || this.script.jobs.upcoming() != Some(&entry) {
                 return;
             }
-            let saved = script_inputs::saved(&entry, cx);
-            if (purpose == Purpose::Edit && declares_inputs(&read))
-                || preflight(&read, &saved) == Preflight::Ask
+            if options
+                || (purpose == Purpose::Edit && declares_inputs(&read.0))
+                || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
             {
                 this.ask_inputs(entry, read, purpose, cx);
             }
         });
+        if options && self.player_running() {
+            self.script.loading_options = true;
+            self.changed(cx);
+        }
     }
 
     pub(crate) fn check_script_inputs(
@@ -337,20 +353,22 @@ impl RuffleView {
         entry: PathBuf,
         cx: &mut App,
     ) -> impl Future<Output = Option<Read>> + use<> {
-        inputs_form::read_for_tab(entry, self.session.exit.clone(), cx)
+        let read = inputs_form::read_for_tab(entry, self.session.exit.clone(), cx);
+        async move { read.await.map(|(read, _)| read) }
     }
 
     fn read_inputs(
         &mut self,
         entry: PathBuf,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, PathBuf, inputs_form::Inspected, bool, &mut Context<Self>)
+        + 'static,
     ) {
         if !self.player_running() {
             return;
         }
         let issued = self.script.next_read();
-        let read = self.check_script_inputs(entry.clone(), cx);
+        let read = inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), cx);
         cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
@@ -360,7 +378,9 @@ impl RuffleView {
                     return;
                 }
                 let latest = this.script.latest(issued);
-                if this.script.read(&entry, declares_inputs(&read), issued) {
+                let finished = latest && std::mem::take(&mut this.script.loading_options);
+                let declares = read.1.is_some() || declares_inputs(&read.0);
+                if this.script.read(&entry, declares, issued) || finished {
                     this.changed(cx);
                 }
                 then(this, entry, read, latest, cx)
@@ -369,7 +389,13 @@ impl RuffleView {
         .detach();
     }
 
-    fn ask_inputs(&mut self, entry: PathBuf, read: Read, purpose: Purpose, cx: &mut Context<Self>) {
+    fn ask_inputs(
+        &mut self,
+        entry: PathBuf,
+        read: inputs_form::Inspected,
+        purpose: Purpose,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(inputs) = &self.script.inputs {
             let view = inputs.view.clone();
             let shown = view.read_with(cx, |view, _| view.open() && *view.script() == entry);
@@ -799,6 +825,30 @@ mod tests {
         script.forget_reads();
         script.read(Path::new("hunt.ts"), false, issued);
         assert!(script.has_inputs(), "stopping invalidates the pending read");
+    }
+
+    #[gpui::test]
+    fn reloading_a_skua_script_reopens_options_without_reading_them(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = tab(cx);
+        let path = folder.join("daily.cs");
+        std::fs::write(&path, "").unwrap();
+        let pending = tab.update(cx, |tab, cx| {
+            tab.load_script(path.clone(), false, cx);
+            let issued = tab.script.next_read();
+            tab.script.read(&path, false, issued);
+            assert!(!tab.script.has_inputs());
+            tab.script.next_read()
+        });
+        std::fs::write(&path, "// options added").unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.load_script(path.clone(), false, cx);
+            assert!(tab.script.has_inputs());
+            tab.script.read(&path, false, pending);
+            assert!(tab.script.has_inputs());
+        });
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| assert!(!tab.script.asking_inputs(cx)));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";

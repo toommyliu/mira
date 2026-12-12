@@ -421,6 +421,11 @@ pub(crate) struct ResolvedInputs {
 
 pub(crate) type Resolved = HashMap<Assignment, ResolvedInputs>;
 
+pub(crate) enum Check {
+    Schedule,
+    Start,
+}
+
 #[derive(Default)]
 pub(crate) struct Definitions(HashMap<PathBuf, Result<Option<Rc<scripting::Definition>>, ()>>);
 
@@ -440,7 +445,12 @@ impl Definitions {
         self.0.insert(script, definition);
     }
 
-    pub(crate) fn resolve(&self, setup: &Setup, cx: &App) -> Result<Resolved, Unstarted> {
+    pub(crate) fn resolve(
+        &self,
+        setup: &Setup,
+        check: Check,
+        cx: &App,
+    ) -> Result<Resolved, Unstarted> {
         let mut resolved = HashMap::new();
         let mut saved = HashMap::new();
         for (member, target) in setup.assignments() {
@@ -481,6 +491,9 @@ impl Definitions {
                 Some(definition) => definition.resolve(values).map_err(|problems| {
                     Unstarted::NeedsInputs(detail(&scripting::describe_inputs(label, &problems)))
                 })?,
+                None if matches!(check, Check::Schedule) && scripting::is_skua(script) => {
+                    values.clone()
+                }
                 None if target.preset.is_some() => {
                     return Err(Unstarted::NeedsInputs(detail(&format!(
                         "“{label}” needs a script with inputs."
@@ -583,7 +596,7 @@ pub(crate) async fn start_as_saved(
             if let Some(script) = definitions.next(&setup) {
                 return Ok(Step::Read(script));
             }
-            let inputs = definitions.resolve(&setup, cx)?;
+            let inputs = definitions.resolve(&setup, Check::Start, cx)?;
             let work =
                 ruffle_view::prepare_with_inputs(&setup, &accounts, start, &conflicts, inputs, cx)
                     .map_err(|unstartable| match unstartable {
@@ -606,7 +619,7 @@ pub(crate) async fn start_as_saved(
         match step {
             Step::Read(script) => {
                 let inputs = cx
-                    .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
+                    .update(|cx| ruffle_view::read_inputs_for_start(script.clone(), cx))
                     .await;
                 definitions.insert(script, inputs);
             }

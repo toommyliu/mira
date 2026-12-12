@@ -1167,7 +1167,7 @@ impl Manager {
         for id in &targets {
             self.checking.insert(id.clone(), check.clone());
         }
-        let read = super::read_inputs(script.clone(), cx);
+        let read = super::read_inputs_for_start(script.clone(), cx);
         cx.spawn(async move |this, cx| {
             let values = match read.await {
                 Ok(Declared {
