@@ -456,12 +456,27 @@ public class RunnerTests
             File.WriteAllText(Path.Combine(scripts, "Prober.cs"), $$"""
                 using System.ComponentModel;
                 using System.ComponentModel.DataAnnotations;
+                using System.Data;
                 using System.Net.Http.Json;
                 using System.Text.Json;
                 using Stj = System.Text.Json.Serialization;
 
                 public class Prober
                 {
+                    public Prober()
+                    {
+                        CheckType(typeof(DataTable), "system.data");
+                        var settings = new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All };
+                        var current = JsonConvert.SerializeObject(new List<DataTable>(), settings);
+                        const string legacy = "{\"$type\":\"System.Collections.Generic.List`1[[System.Data.DataTable, System.Data]], mscorlib\",\"$values\":[]}";
+                        foreach (var json in new[] { current, legacy })
+                        {
+                            if (JsonConvert.DeserializeObject<object>(json, settings) is not List<DataTable> ||
+                                JsonConvert.DeserializeObject<List<DataTable>>(json, settings)?.Count != 0)
+                                throw new InvalidOperationException($"Could not restore the script's generic type from {json}.");
+                        }
+                    }
+
                     public void ScriptMain(IScriptInterface bot)
                     {
                         bot.Map.Join("battleon");
@@ -473,7 +488,6 @@ public class RunnerTests
                         CheckType(typeof(ColorConverter), "system.drawing");
                         CheckType(typeof(TypeConverter), "system");
                         CheckType(typeof(TypeDescriptor), "NETSTANDARD");
-                        CheckType(typeof(System.Data.DataTable), "system.data");
                         CheckType(typeof(System.Data.DataRowExtensions), "system.data.datasetextensions");
                         CheckType(typeof(RequiredAttribute), "system.componentmodel.dataannotations");
                         RoundTrip(Color.Red, "Red");
@@ -484,7 +498,7 @@ public class RunnerTests
                         if (TypeDescriptor.GetConverter(typeof(Component)) is not ComponentConverter)
                             throw new InvalidOperationException("Component lost its converter.");
                         CheckType(typeof(TypeDescriptor), "netstandard");
-                        CheckType(typeof(System.Data.DataTable), "System.Data");
+                        CheckType(typeof(DataTable), "System.Data");
                         CheckType(typeof(System.Data.DataRowExtensions), "System.Data.DataSetExtensions");
                         CheckType(typeof(RequiredAttribute), "System.ComponentModel.DataAnnotations");
                         object rows = new System.Data.DataView();
@@ -547,6 +561,7 @@ public class RunnerTests
                 public enum Mode { First, Second }
                 """);
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Prober.cs");
+            Assert.Null(compiled["options"]!["unread"]);
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Prober.cs", "{}"u8.ToArray());
             var game = new Offline((key, _) =>
             {
