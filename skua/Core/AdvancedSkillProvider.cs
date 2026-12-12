@@ -128,6 +128,8 @@ public class AdvancedSkillProvider(IScriptPlayer player, IScriptSelfAuras self, 
                 if (players is not { Count: > 0 })
                     return false;
                 var cell = player.Cell;
+                if (string.IsNullOrEmpty(cell))
+                    return false;
                 foreach (var member in players.Values)
                 {
                     if (member is { HP: > 0 } && string.Equals(member.Cell, cell, StringComparison.OrdinalIgnoreCase)

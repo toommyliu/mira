@@ -91,9 +91,8 @@ internal sealed record RotationStep(int Skill, bool Skip, bool Any, RotationStep
 
             rest = rest.TrimStart();
             var number = rest;
-            ReadDigits();
-            if (Take("."))
-                ReadDigits();
+            while (!rest.IsEmpty && (char.IsAsciiDigit(rest[0]) || rest[0] == '.'))
+                rest = rest[1..];
             float.TryParse(number[..(number.Length - rest.Length)], NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var stacks);
 
@@ -119,7 +118,7 @@ internal sealed record RotationStep(int Skill, bool Skip, bool Any, RotationStep
                     if (rest[0] == '"')
                         break;
                 }
-                else if (char.IsWhiteSpace(rest[0]) || char.IsAsciiDigit(rest[0]))
+                else if (char.IsWhiteSpace(rest[0]) || char.IsAsciiDigit(rest[0]) || rest[0] == '.')
                     break;
 
                 rest = rest[1..];

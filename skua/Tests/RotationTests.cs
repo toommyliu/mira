@@ -178,6 +178,9 @@ public class RotationTests
     }
 
     [Theory]
+    [InlineData("A>ward.5", true, "Self:ward")]
+    [InlineData("""A>"ward" 3.2.2 TARGET""", true, "Target:ward")]
+    [InlineData("""MA>"ward" 3.2.2 TARGET""", true, "Target:ward")]
     [InlineData("""A>"Fire OR Ice" 2.5""", true, "Self:fire or ice")]
     [InlineData("""A<"Fire OR Ice" 2.4""", false, "Self:fire or ice")]
     [InlineData("""A<"Counter Attack" 0 TARGET""", true, "Target:counter attack")]
@@ -194,6 +197,29 @@ public class RotationTests
         Assert.Equal(passes, rotation.ShouldUseSkill(0, true));
         Assert.Equal(reads.Split(','), game.Calls.Where(call => (string?)call["function"] == "skua.GetAuraRuleStacks")
             .Select(call => $"{call["args"]![0]}:{call["args"]![1]}"));
+    }
+
+    [Fact]
+    public void A_leading_decimal_is_part_of_the_stack_count()
+    {
+        rotation.Load("1 A>ward.5");
+        answers["skua.GetAuraRuleStacks:Self"] = "0.49";
+        Assert.False(rotation.ShouldUseSkill(0, true));
+        answers["skua.GetAuraRuleStacks:Self"] = "0.5";
+        Assert.True(rotation.ShouldUseSkill(0, true));
+    }
+
+    [Fact]
+    public void Party_health_requires_a_known_cell()
+    {
+        answers["flash.getGameObject:world.uoTree"] = """
+            {"a":{"strFrame":"","intHP":1,"intHPMax":100},
+             "b":{"intHP":2,"intHPMax":100}}
+            """;
+        rotation.Load("1 PH<50%");
+        Assert.False(rotation.ShouldUseSkill(0, true));
+        answers["flash.getGameObject:world.strFrame"] = "\"\"";
+        Assert.False(rotation.ShouldUseSkill(0, true));
     }
 
     [Fact]
