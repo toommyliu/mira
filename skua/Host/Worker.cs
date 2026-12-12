@@ -9,6 +9,7 @@ namespace Mira.Skua;
 
 static partial class Worker
 {
+    public const int ProtocolVersion = 1;
     private const int MaxFrame = 16 << 20;
     private const int Channel = 3;
     private const int Interrupted = 4;
@@ -26,7 +27,7 @@ static partial class Worker
         host.Send(json =>
         {
             json.WriteString("type", "ready");
-            json.WriteNumber("protocol", 1);
+            json.WriteNumber("protocol", ProtocolVersion);
         });
         host.Listen();
         Environment.Exit(0);
