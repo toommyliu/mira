@@ -9,6 +9,106 @@ namespace Mira.Skua.Tests;
 public class ScriptOptionsAndDialogsTests
 {
     [Fact]
+    public void Saved_options_restore_mixed_defaults_and_case_sensitive_keys()
+    {
+        const string source = """"
+            public class Trip
+            {
+                const string Saved = """
+                    [
+                      {"$type":"Skua.Core.Options.Option`1[[System.Int32, System.Private.CoreLib]], Skua.Core","Name":"Stops","DefaultValue":4},
+                      {"$type":"Skua.Core.Options.Option`1[[System.Boolean, System.Private.CoreLib]], Skua.Core","Name":"stops","DefaultValue":true},
+                      {"$type":"Skua.Core.Options.Option`1[[System.String, System.Private.CoreLib]], Skua.Core","Name":"Note","DefaultValue":"Mt Ash","Transient":true},
+                      {"$type":"Skua.Core.Options.Option`1[[Skua.Core.Models.HuntPriorities, Skua.Core.Models]], Skua.Core","Name":"Priority","DefaultValue":6}
+                    ]
+                    """;
+                public List<IOption> Options = JsonConvert.DeserializeObject<List<IOption>>(Saved,
+                    new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.Auto });
+
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    IOptionContainer config = bot.Config;
+                    config.Set(name: "Stops", value: 7);
+                    bot.Log($"{config.Get<int>(name: "Stops")} {config.Get<bool>(name: "stops")} {config.Get<int>(name: "STOPS")}");
+                    config.SetDefaults();
+                    bot.Log($"{config.GetDirect(option: Options[0])} {config.Get<string>(option: Options[2])} {Options[2].Transient}");
+                    bot.Log(((HuntPriorities)Options[3].DefaultValue).ToString());
+                    config.Set(option: Options[3], value: HuntPriorities.LowHP);
+                    bot.Log(config.Get<HuntPriorities>(category: "Options", name: "Priority").ToString());
+                }
+            }
+            """";
+
+        var (game, fields) = Run(source, "{}");
+        Assert.Equal(["integer", "boolean", "text", "select"], fields.Select(field => (string?)field!["kind"]));
+        Assert.Equal(["7 True 0", "4 Mt Ash True", "HighHP, Close", "LowHP"], game.Logs.Select(log => log.Text));
+    }
+
+    [Fact]
+    public void Scripts_can_read_and_clear_the_log_and_recognize_a_cancelled_choice()
+    {
+        const string source = """
+            using Skua.Core.ViewModels;
+            using Choice = Skua.Core.Models.DialogResult;
+
+            public class Destination
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var dialogs = Ioc.Default.GetRequiredService<IDialogService>();
+                    var logs = Ioc.Default.GetRequiredService<ILogService>();
+                    var input = new InputDialogViewModel("Stops");
+                    if (dialogs.ShowDialog(viewModel: input, Title: "Trip") == true)
+                        logs.ScriptLog(message: input.DialogTextInput);
+                    var saved = logs.GetLogs(logType: LogType.Script);
+                    logs.ClearLog(logType: LogType.Script);
+                    var choice = dialogs.ShowMessageBox(message: "Go?", caption: "Trip", buttons: ["Go", "Stay"]);
+                    var (text, index) = choice;
+                    bot.Log($"{saved.Single()} {logs.GetLogs(LogType.Script).Count} {text} {index}");
+                    bot.Log($"{choice == Choice.Cancelled} {choice == new Choice(Text: "cancel", Value: -1)}");
+                }
+            }
+            """;
+
+        var (game, _) = Run(source, "{}", "3", null);
+        Assert.Equal(["3", "3 0 Cancel -1", "True False"], game.Logs.Select(log => log.Text));
+    }
+
+    [Fact]
+    public void Unsupported_services_and_aura_monitoring_still_fail_explicitly()
+    {
+        const string source = """
+            using Skua.Core.Interfaces.Services;
+
+            public class Check
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    IAuraMonitorService monitor = bot.AuraMonitor;
+                    CheckAccess(() => monitor.EnsureMonitoring());
+                    CheckAccess(() => monitor.StartMonitoring(pollIntervalMs: 250));
+                    CheckAccess(() => Ioc.Default.GetRequiredService<IFileDialogService>());
+                    CheckAccess(() => Ioc.Default.GetRequiredService<IQuestDataLoaderService>());
+
+                    void CheckAccess(Action use)
+                    {
+                        try { use(); }
+                        catch (NotSupportedException error) { bot.Log(error.Message); }
+                    }
+                }
+            }
+            """;
+
+        var (game, _) = Run(source, "{}");
+        Assert.Equal([
+            "Mira doesn't support Bot.AuraMonitor.EnsureMonitoring yet.",
+            "Mira doesn't support Bot.AuraMonitor.StartMonitoring yet.",
+            "Mira doesn't support Skua's IFileDialogService yet.",
+            "Mira doesn't support Skua's IQuestDataLoaderService yet."
+        ], game.Logs.Select(log => log.Text));
+    }
+
+    [Fact]
     public void Options_keep_the_declared_type_and_use_the_current_display_name()
     {
         var count = new Option<int>(name: "Count", displayName: "", description: "Items", transient: true);
