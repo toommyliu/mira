@@ -95,3 +95,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test everything but the app's snapshot_ tests, which only write images
         run: cargo test --locked --workspace -- --skip ::snapshot_
+      - name: Compare the full gallery with the rendered assertions on the same runner
+        run: |
+          cargo test --locked --workspace --test snapshots
+          cargo test --locked --workspace --test snapshots -- --skip ::snapshot_
+          cargo test --locked --workspace --test snapshots -- --skip ::snapshot_
+          cargo test --locked --workspace --test snapshots
+          cargo test --locked --workspace --test snapshots
+          cargo test --locked --workspace --test snapshots -- --skip ::snapshot_
