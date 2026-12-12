@@ -4,6 +4,7 @@ mod bundled;
 pub(crate) mod fake;
 pub(crate) mod github;
 mod manifest;
+pub(crate) mod runner;
 mod service;
 mod skua;
 mod state;
@@ -18,7 +19,7 @@ pub(crate) use bundled::{Recommended, resources};
 #[cfg(test)]
 pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
-pub(crate) use service::{Failure, Installed, Updated};
+pub(crate) use service::{Failure, Installed, SkuaInstall, Updated};
 pub(crate) use skua::{FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, listed as skua_listed};
 #[cfg(test)]
 pub(crate) use state::init_against;
@@ -34,14 +35,6 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(locator: &github::Locator) -> Self {
-        if skua::is(locator) {
-            Self::Skua
-        } else {
-            Self::Mira
-        }
-    }
-
     fn generated(self) -> &'static [&'static str] {
         match self {
             Self::Mira => &["tsconfig.json"],

@@ -71,17 +71,21 @@ pub(super) fn is(locator: &Locator) -> bool {
             .is_none_or(|branch| branch == BRANCH)
 }
 
+pub(super) fn locator() -> Locator {
+    Locator {
+        owner: OWNER.into(),
+        repo: REPO.into(),
+        branch: Some(BRANCH.into()),
+        path: PackagePath::default(),
+    }
+}
+
 pub(super) fn recommended() -> Recommended {
     Recommended {
         name: NAME.into(),
         description: Some(
             "Run Skua scripts in Mira. Experimental, and needs .NET 10 or later.".into(),
         ),
-        locator: Locator {
-            owner: OWNER.into(),
-            repo: REPO.into(),
-            branch: Some(BRANCH.into()),
-            path: PackagePath::default(),
-        },
+        locator: locator(),
     }
 }

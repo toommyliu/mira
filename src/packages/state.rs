@@ -5,12 +5,15 @@ use std::{
     sync::Arc,
 };
 
+use futures::{FutureExt as _, future::WeakShared};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use tokio::sync::oneshot;
 
 use super::{
-    Kind, Sha,
+    Kind, Sha, SkuaInstall,
     bundled::{self, Recommended},
     github::{API, GitHub, Locator},
+    runner,
     service::{self, Failure, Installed, Updated},
     skua,
     store::{self, Store},
@@ -18,6 +21,7 @@ use super::{
 };
 
 const BUSY: &str = "Wait for the current package action to finish.";
+type Installation = Task<Result<Installed, Failure>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -49,6 +53,7 @@ pub(crate) struct Packages {
     token_path: PathBuf,
     token: Option<String>,
     activity: Option<Activity>,
+    skua_install: Option<(SkuaInstall, WeakShared<Installation>)>,
     status: HashMap<PathBuf, Status>,
     queued_check: Option<bool>,
 }
@@ -130,15 +135,20 @@ impl Packages {
             token_path,
             token,
             activity: None,
+            skua_install: None,
             status: HashMap::new(),
             queued_check: None,
         }
     }
 
-    fn store(&self, kind: Kind) -> &Store {
-        match kind {
-            Kind::Mira => &self.mira,
-            Kind::Skua => &self.skua,
+    pub(crate) fn runner(&self) -> runner::Source {
+        runner::Source {
+            resources: self.resources.clone(),
+            data: self
+                .token_path
+                .parent()
+                .map(Path::to_owned)
+                .unwrap_or_default(),
         }
     }
 
@@ -206,15 +216,47 @@ impl Packages {
         }
     }
 
-    pub(crate) fn install(
-        &mut self,
-        locator: Locator,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Installed, Failure>> {
-        let store = self.store(Kind::of(&locator)).clone();
+    pub(crate) fn install(&mut self, locator: Locator, cx: &mut Context<Self>) -> Installation {
+        if skua::is(&locator) {
+            return self.install_skua(SkuaInstall::Collection, cx);
+        }
+        let store = self.mira.clone();
         self.start(Activity::Installing, cx, async move |github| {
             service::install(&github, &store, &locator).await
         })
+    }
+
+    pub(crate) fn install_skua(
+        &mut self,
+        target: SkuaInstall,
+        cx: &mut Context<Self>,
+    ) -> Installation {
+        if let Some((pending, task)) = &self.skua_install
+            && let Some(task) = task.upgrade()
+        {
+            let same = *pending == target;
+            return cx.spawn(async move |this, cx| {
+                let result = task.await;
+                if same {
+                    return result;
+                }
+                this.update(cx, |this, cx| this.install_skua(target, cx))
+                    .map_err(|error| error.to_string())?
+                    .await
+            });
+        }
+        if self.activity.is_some() {
+            return Task::ready(Err(Failure::Other(BUSY.into())));
+        }
+        let store = self.skua.clone();
+        let source = self.runner();
+        let task = self
+            .start(Activity::Installing, cx, async move |github| {
+                service::install_skua(&github, &store, source, target).await
+            })
+            .shared();
+        self.skua_install = task.downgrade().map(|task| (target, task));
+        cx.spawn(async move |_, _| task.await)
     }
 
     pub(crate) fn check(
@@ -284,8 +326,9 @@ impl Packages {
         let Some((store, dir)) = self.locate(&root) else {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
+        let source = (store.kind() == Kind::Skua).then(|| self.runner());
         let work = self.start(Activity::Updating(root.clone()), cx, async move |github| {
-            service::update(&github, &store, &dir, overwrite_edits).await
+            service::update(&github, &store, &dir, overwrite_edits, source).await
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -348,24 +391,43 @@ impl Packages {
         cx.notify();
         let token = self.token.clone();
         let api = self.api.clone();
+        let (mut finish, done) = oneshot::channel();
         let work = cx.background_spawn(async move {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
-            let github = GitHub::at(&api, token).map_err(|error| E::from(format!("{error}.")))?;
-            runtime.block_on(work(github))
+                .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))
+                .and_then(|runtime| {
+                    let result = runtime.block_on(async {
+                        let github = GitHub::at(&api, token)
+                            .map_err(|error| E::from(format!("{error}.")))?;
+                        tokio::select! {
+                            biased;
+                            _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
+                            result = work(github) => result,
+                        }
+                    });
+                    runtime.shutdown_background();
+                    result
+                });
+            (finish, result)
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (finish, result) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.activity = None;
+                this.skua_install = None;
                 cx.notify();
                 if let Some(quiet) = this.queued_check.take() {
                     this.check_when_idle(quiet, cx);
                 }
             });
-            result
+            let _ = finish.send(result);
+        })
+        .detach();
+        cx.spawn(async move |_, _| {
+            done.await
+                .unwrap_or_else(|_| Err(E::from("Cancelled.".to_owned())))
         })
     }
 }
@@ -656,3 +718,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod skua_tests;

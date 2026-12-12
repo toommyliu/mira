@@ -183,8 +183,7 @@ impl Store {
             .root
             .join(STAGING)
             .join(format!("{:016x}", u64::from_ne_bytes(random)));
-        fs::create_dir_all(dir.join(UNPACKED))?;
-        Ok(Staged { dir, kept: false })
+        Staged::new(dir)
     }
 
     pub(crate) fn publish(
@@ -242,6 +241,11 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(dir.join(UNPACKED))?;
+        Ok(Self { dir, kept: false })
+    }
+
     pub(crate) fn unpacked(&self) -> PathBuf {
         self.dir.join(UNPACKED)
     }
@@ -262,7 +266,7 @@ impl Drop for Staged {
     }
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
