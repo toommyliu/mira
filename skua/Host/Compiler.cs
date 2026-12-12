@@ -14,6 +14,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
 {
     private readonly Files files = new(scripts, snapshot);
     private readonly Lazy<List<MetadataReference>> references = new(References);
+    private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
 
     private const string Version = "mira-skua-compile-5";
     private const string Include = "//cs_include ";
@@ -70,9 +71,9 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
         Built? core = null;
         if (closure.Any(file => CoreFiles.Contains(file.Path)))
         {
-            var coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
-            core = Build(RunContext.Core, coreSources, references, "the Skua core scripts");
-            closure = closure.Where(file => !coreSources.Any(shared => shared.Path == file.Path)).ToList();
+            var shared = snapshot is null ? BuildCore() : (snapshotCore ??= new(BuildCore)).Value;
+            core = shared.Build;
+            closure.RemoveAll(file => shared.Paths.Contains(file.Path));
             if (closure.Count == 0)
                 throw new Failure($"{entry} is a shared helper.");
         }
@@ -81,6 +82,13 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
         var built = Build("Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
         return (built, core);
+    }
+
+    private (Built Build, HashSet<string> Paths) BuildCore()
+    {
+        var sources = files.Closure(CoreFiles.Select(files.Find).OfType<Source>());
+        var build = Build(RunContext.Core, sources, references, "the Skua core scripts");
+        return (build, sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal));
     }
 
     private Built Build(
@@ -303,7 +311,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             return File.Exists(outside) ? Read(outside) : null;
         }
 
-        public List<Source> Closure(IEnumerable<Source> starts)
+        public List<Source> Closure(IEnumerable<Source> starts, bool stopAtCore = false)
         {
             var seen = new Dictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
             var order = new List<Source>();
@@ -311,6 +319,11 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             {
                 if (!seen.TryAdd(source.Path, source))
                     return;
+                if (stopAtCore && CoreFiles.Contains(source.Path))
+                {
+                    order.Add(source);
+                    return;
+                }
                 foreach (var line in source.Text.Split('\n'))
                 {
                     var trimmed = line.Trim();
@@ -326,7 +339,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             return order;
         }
 
-        public List<Source> Closure(Source entry) => Closure([entry]);
+        public List<Source> Closure(Source entry) => Closure([entry], stopAtCore: snapshot is not null);
     }
 
     public sealed class Failure(string message, IEnumerable<Diagnostic>? diagnostics = null) : Exception(message)

@@ -13,7 +13,12 @@ sealed class ApiUsage
     {
         [JsonRequired] public SortedSet<string> Named { get; init; } = new(StringComparer.Ordinal);
         [JsonRequired] public SortedSet<string> Defaults { get; init; } = new(StringComparer.Ordinal);
-        public SortedSet<string> Calls { get; init; } = new(StringComparer.Ordinal);
+        public SortedDictionary<string, SortedSet<string>> Bindings { get; init; } = new(StringComparer.Ordinal);
+
+        [JsonPropertyName("Calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? LegacyCalls { get; init; }
+
+        public IEnumerable<string> Locations() => LegacyCalls ?? Bindings.Values.SelectMany(sites => sites);
     }
 
     [JsonRequired] public SortedDictionary<string, Use> Members { get; init; } = new(StringComparer.Ordinal);
@@ -50,13 +55,13 @@ sealed class ApiUsage
                 switch (model.GetOperation(node))
                 {
                     case IInvocationOperation call:
-                        Call(call.TargetMethod, call.Arguments, node);
+                        Record(call.TargetMethod, node, call.Arguments);
                         break;
                     case IObjectCreationOperation { Constructor: { } constructor } creation:
-                        Call(constructor, creation.Arguments, node);
+                        Record(constructor, node, creation.Arguments);
                         break;
                     case IPropertyReferenceOperation indexer:
-                        Call(indexer.Property, indexer.Arguments, node);
+                        Record(indexer.Property, node, indexer.Arguments);
                         break;
                     case IDynamicInvocationOperation invocation:
                         var target = (invocation.Operation as IDynamicMemberReferenceOperation)?.MemberName;
@@ -70,52 +75,63 @@ sealed class ApiUsage
         }
     }
 
-    private void Call(ISymbol symbol, IEnumerable<IArgumentOperation> arguments, SyntaxNode node)
+    private void Record(ISymbol symbol, SyntaxNode node, IEnumerable<IArgumentOperation>? arguments = null)
     {
-        if (Record(symbol, node) is not { } use)
+        if (symbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol)
+            || symbol.ContainingAssembly?.Name is not { } assembly || !RunContext.Private.Contains(assembly))
             return;
-        // Chained calls can share their starting position.
-        use.Calls.Add(Location(node, end: true));
+        if (symbol is IMethodSymbol reduced && reduced.GetConstructedReducedFrom() is { } extension)
+            symbol = extension;
+        var key = symbol.ToDisplayString();
+        if (IsFaultHandler(key))
+            return;
+        if (!Members.TryGetValue(key, out var use))
+        {
+            var type = symbol switch
+            {
+                IMethodSymbol method => method.ReturnType,
+                IPropertySymbol property => property.Type,
+                IFieldSymbol field => field.Type,
+                IEventSymbol handler => handler.Type,
+                _ => null,
+            };
+            Members[key] = use = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node));
+        }
+        if (arguments is not null)
+            Call(use, symbol, arguments, node);
+    }
+
+    private void Call(Use use, ISymbol symbol, IEnumerable<IArgumentOperation> arguments, SyntaxNode node)
+    {
+        var parameters = new List<string>();
         foreach (var argument in arguments)
         {
             if (argument.Parameter is not { } parameter)
                 continue;
-            if (argument.Syntax is ArgumentSyntax { NameColon: not null })
-                use.Named.Add(parameter.Name);
-            if (argument.ArgumentKind == ArgumentKind.DefaultValue && parameter.HasExplicitDefaultValue)
+            var label = parameter.Name;
+            if (argument.ArgumentKind == ArgumentKind.DefaultValue)
             {
                 var constant = argument.Value.ConstantValue;
                 if (!constant.HasValue && argument.Value is IConversionOperation conversion)
                     constant = conversion.Operand.ConstantValue;
                 var value = constant.HasValue ? JsonSerializer.Serialize(constant.Value) : $"default({parameter.Type})";
-                use.Defaults.Add($"{parameter.Name}={value}");
+                label = $"{parameter.Name}={value}";
+                if (parameter.HasExplicitDefaultValue)
+                    use.Defaults.Add(label);
             }
+            if (argument.Syntax is ArgumentSyntax { NameColon: not null })
+                use.Named.Add(parameter.Name);
+            else
+                parameters.Add($"{parameter.Ordinal}:{label}");
             if (parameter.Ordinal == 0 && symbol.ContainingType.Name == "IFlashUtil")
                 Flash.Add($"{symbol.Name} {argument.Value.ConstantValue.Value as string ?? "<computed>"} at {Location(node)}");
         }
-    }
-
-    private Use? Record(ISymbol symbol, SyntaxNode node)
-    {
-        if (symbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol)
-            || symbol.ContainingAssembly?.Name is not { } assembly || !RunContext.Private.Contains(assembly))
-            return null;
-        if (symbol is IMethodSymbol reduced && reduced.GetConstructedReducedFrom() is { } extension)
-            symbol = extension;
-        var key = symbol.ToDisplayString();
-        if (IsFaultHandler(key))
-            return null;
-        if (Members.TryGetValue(key, out var use))
-            return use;
-        var type = symbol switch
-        {
-            IMethodSymbol method => method.ReturnType,
-            IPropertySymbol property => property.Type,
-            IFieldSymbol field => field.Type,
-            IEventSymbol handler => handler.Type,
-            _ => null,
-        };
-        return Members[key] = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node));
+        var declaration = symbol.OriginalDefinition.GetDocumentationCommentId() ?? symbol.OriginalDefinition.ToDisplayString();
+        var binding = $"{declaration} [{string.Join(", ", parameters)}]";
+        if (!use.Bindings.TryGetValue(binding, out var calls))
+            use.Bindings[binding] = calls = new(StringComparer.Ordinal);
+        // Chained calls can share their starting position.
+        calls.Add(Location(node, end: true));
     }
 
     private static string Location(SyntaxNode node, bool end = false)

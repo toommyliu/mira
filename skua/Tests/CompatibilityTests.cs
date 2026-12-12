@@ -19,15 +19,65 @@ public class CompatibilityTests(ITestOutputHelper output)
         using (var file = new FileStream(path, FileMode.CreateNew))
             file.Write(json);
         output.WriteLine($"{report.Compiled}/{report.Listed} compiled. {report.Failed} failed. Report at {path}");
-        Assert.NotEqual(0, report.Compiled);
 
         if (Environment.GetEnvironmentVariable("MIRA_SKUA_BASELINE") is not { } baseline)
+        {
+            Assert.NotEqual(0, report.Compiled);
             return;
+        }
         var previous = JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(baseline))!;
         var (regressions, notes) = report.Compare(previous);
         foreach (var change in notes.Concat(regressions))
             output.WriteLine(change);
         Assert.Empty(regressions);
+    }
+
+    [Fact]
+    public void A_broken_core_is_compiled_once_per_snapshot_and_fails_every_dependent_entry()
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string core = """
+                public class CoreBots
+                {
+                    void AprilFools() { }
+                    void UserSpecificMessages() { }
+                    void CollectData() { }
+                    void SkuaVersionCheckerAsync() { }
+                    void AutoReport() { }
+                }
+                """;
+            var snapshot = new Dictionary<string, string>
+            {
+                ["CoreBots.cs"] = core + "public class Fixture { public void Broken() => UnknownMethod(); }",
+            };
+            string[] entries = ["A.cs", "B.cs", "C.cs"];
+            foreach (var entry in entries)
+                snapshot[entry] = "//cs_include CoreBots.cs\npublic class Probe { public void ScriptMain(IScriptInterface bot) { } }";
+
+            var builds = 0;
+            var compiler = new Compiler(cache.FullName, cache.FullName, snapshot, compilation =>
+            {
+                if (compilation.AssemblyName == RunContext.Core)
+                    builds++;
+            });
+            foreach (var entry in entries)
+            {
+                var failure = Assert.Throws<Compiler.Failure>(() => compiler.CompileOnly(entry));
+                Assert.Equal("Couldn't compile the Skua core scripts.", failure.Message);
+                Assert.Equal("CS0103", Assert.Single(failure.Diagnostics).Id);
+            }
+            Assert.Equal(1, builds);
+
+            var repaired = new Dictionary<string, string>(snapshot) { ["CoreBots.cs"] = core };
+            var fresh = new Compiler(cache.FullName, cache.FullName, repaired);
+            Assert.Equal("Probe", fresh.CompileOnly(entries[0]).Entry.Class);
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
     }
 
     [Theory]
@@ -54,6 +104,24 @@ public class CompatibilityTests(ITestOutputHelper output)
         var after = WaitReport("bool ForDrop(string name, int timeout = 5);", calls: calls);
 
         Assert.Empty(after.Compare(before).Regressions);
+    }
+
+    [Fact]
+    public void A_legacy_report_still_checks_call_locations_and_aggregate_defaults()
+    {
+        var current = WaitReport("bool ForDrop(string name, int timeout = 5);");
+        var baseline = current with
+        {
+            Usage = JsonSerializer.Deserialize<ApiUsage>("""
+                {"Members": {"Skua.Core.Interfaces.IScriptWait.ForDrop(string, int)": {
+                    "Kind": "Method", "Type": "bool", "Named": [], "Defaults": ["timeout=10"],
+                    "Calls": ["Probe.cs:9:12"]
+                }}}
+                """)!,
+        };
+        var (regressions, _) = current.Compare(baseline);
+        Assert.Contains(regressions, change => change.Contains("Probe.cs:9:12"));
+        Assert.Contains(regressions, change => change.Contains("timeout=10") && change.Contains("timeout=5"));
     }
 
     [Fact]
@@ -102,6 +170,121 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void An_existing_member_cannot_take_over_a_script_extension_call()
+    {
+        static Compatibility Probe(string inherits) => Report($$"""
+            public interface IScriptWait { bool ForDrop(string name); }
+            public interface IOther {{inherits}} { }
+            """, "IScriptWait wait, IOther other", """
+            wait.ForDrop("first");
+            other.ForDrop("second");
+            """, helpers: """
+            public static class ScriptExtensions
+            {
+                public static bool ForDrop(this IOther other, string name) => true;
+            }
+            """);
+
+        var before = Probe("");
+        var after = Probe(": IScriptWait");
+        var regression = Assert.Single(after.Compare(before).Regressions);
+        Assert.Contains("Probe.cs:3:", regression);
+        Assert.Contains("IScriptWait.ForDrop(string)", regression);
+    }
+
+    [Fact]
+    public void Fixing_an_entry_can_add_a_call_and_its_first_omitted_default()
+    {
+        static Compatibility Probe(string inherits, string? error = null) => Report($$"""
+            public interface IScriptWait { bool ForDrop(string name, int timeout = 10); }
+            public interface IOther {{inherits}} { }
+            """, "IScriptWait wait, IOther other", """
+            wait.ForDrop("first", 30);
+            other.ForDrop("second");
+            """, error: error);
+
+        var before = Probe("", "CS1061");
+        var after = Probe(": IScriptWait");
+        var (regressions, notes) = after.Compare(before);
+        Assert.Empty(regressions);
+        Assert.Contains(notes, note => note.Contains("Probe.cs:3:"));
+        Assert.Contains(notes, note => note.Contains("timeout=10"));
+    }
+
+    [Fact]
+    public void A_baseline_without_call_locations_only_compares_aggregate_usage()
+    {
+        var current = WaitReport("bool ForDrop(string name);");
+        var baseline = current with
+        {
+            Usage = JsonSerializer.Deserialize<ApiUsage>("""
+                {"Members": {"Skua.Core.Interfaces.IScriptWait.ForDrop(string)": {
+                    "Kind": "Method", "Type": "bool", "Named": [], "Defaults": []
+                }}}
+                """)!,
+        };
+        Assert.Empty(current.Compare(baseline).Regressions);
+    }
+
+    [Fact]
+    public void A_constructor_cannot_take_over_a_call_with_the_same_constructed_signature()
+    {
+        static Compatibility Options(string extra = "", string assembly = "Skua.Core.Interfaces") =>
+            Report($$"""
+                public class Option<T>
+                {
+                    public Option(string name, T defaultValue, bool transient = false) { }
+                    {{extra}}
+                }
+                """, "", """new Option<bool>("Keep", false);""", assembly);
+
+        var before = Options();
+        var after = Options("public Option(string name, bool defaultValue, bool transient = false) { }");
+        var (regressions, notes) = after.Compare(before);
+        Assert.Empty(notes);
+        var regression = Assert.Single(regressions);
+        Assert.Contains("Option<bool>.Option(string, bool, bool)", regression);
+        Assert.Contains("Probe.cs", regression);
+
+        var unused = Options("public Option(string name, int defaultValue, bool transient = false) { }", "Skua.Core");
+        Assert.Empty(unused.Compare(before).Regressions);
+    }
+
+    [Fact]
+    public void Each_call_must_keep_its_omitted_arguments_even_if_the_aggregate_defaults_match()
+    {
+        const string calls = """
+            bot.Map.Jump("Cell", "Pad");
+            bot.Map.Jump("Cell", "Pad", false);
+            """;
+        var before = JumpReport("bool autoCorrect = true, bool clientOnly = false", calls);
+        var after = JumpReport("bool clientOnly = false, bool autoCorrect = true", calls);
+        var baseline = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(before))!;
+        Assert.Empty(before.Compare(baseline).Regressions);
+        var (regressions, notes) = after.Compare(baseline);
+        Assert.Empty(notes);
+        var second = Assert.Single(regressions, change => change.Contains("Probe.cs:3:"));
+        Assert.Contains("3:clientOnly=false", second);
+        Assert.Contains("3:autoCorrect=true", second);
+    }
+
+    [Theory]
+    [InlineData("""bot.Map.Jump("Cell", "Pad", false, true);""", true)]
+    [InlineData("""bot.Map.Jump("Cell", "Pad", autoCorrect: false, clientOnly: true);""", false)]
+    public void Swapping_parameters_changes_positional_arguments_but_preserves_explicit_names(string calls, bool changed)
+    {
+        var before = JumpReport("bool autoCorrect = true, bool clientOnly = false", calls);
+        var after = JumpReport("bool clientOnly = false, bool autoCorrect = true", calls);
+        Assert.Equal(changed, after.Compare(before).Regressions.Any());
+    }
+
+    private static Compatibility JumpReport(string flags, string calls) =>
+        Report($$"""
+            public interface IScriptInterface { IScriptMap Map { get; } }
+            public interface IScriptMap { void Jump(string cell, string pad, {{flags}}); }
+            """, "IScriptInterface bot", calls);
+
+    [Fact]
     public void Assembly_and_runtime_changes_are_informational_for_the_same_source_contract()
     {
         const string method = "bool ForDrop(string name);";
@@ -116,23 +299,32 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     private static Compatibility WaitReport(string method, string assembly = "Skua.Core.Interfaces",
-        string calls = """wait.ForDrop("item");""")
+        string calls = """wait.ForDrop("item");""") =>
+        Report($"public interface IScriptWait {{ {method} }}", "IScriptWait wait", calls, assembly);
+
+    private static Compatibility Report(string declarations, string parameters, string calls,
+        string assembly = "Skua.Core.Interfaces", string helpers = "", string? error = null)
     {
         var runtime = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
         var library = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
         var api = CSharpCompilation.Create(assembly, [CSharpSyntaxTree.ParseText($$"""
             namespace Skua.Core.Interfaces;
-            public interface IScriptWait { {{method}} }
+            {{declarations}}
             """)], [runtime], library);
         var script = CSharpSyntaxTree.ParseText($$"""
             using Skua.Core.Interfaces;
-            public class Probe { public void ScriptMain(IScriptWait wait) { {{calls}} } }
+            public class Probe { public void ScriptMain({{parameters}}) { {{calls}} } }
+            {{helpers}}
             """, path: "Probe.cs");
         var compilation = CSharpCompilation.Create("Entry", [script], [runtime, api.ToMetadataReference()], library);
-        Assert.DoesNotContain(compilation.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error);
+        if (error is null)
+            Assert.Empty(errors);
+        else
+            Assert.Equal(error, Assert.Single(errors).Id);
         var report = new Compatibility(null, "same inputs", 1, 1, [])
         {
-            Entries = { ["Probe.cs"] = new("Probe", null, []) },
+            Entries = { ["Probe.cs"] = error is null ? new("Probe", null, []) : new(null, "failed", [error]) },
             Assemblies = { [assembly] = "hash" },
         };
         report.Usage.Inspect(compilation);
@@ -193,14 +385,15 @@ public class CompatibilityTests(ITestOutputHelper output)
     {
         var usage = Inspect("""
             int[] items = [1, 2];
-            items.Swap(indexA: 0, 1);
-            EnumerableExtensions.Swap(items, 0, indexB: 1);
+            items.Swap(indexA: 0, indexB: 1);
+            EnumerableExtensions.Swap(items, indexA: 0, indexB: 1);
             """);
 
         var swap = Assert.Single(usage.Members, item => item.Key.Contains(".Swap"));
         Assert.StartsWith("Skua.Core.Utils.EnumerableExtensions.Swap<int>(", swap.Key);
         Assert.Equal("System.Collections.Generic.IList<int>", swap.Value.Type);
         Assert.Equal(["indexA", "indexB"], swap.Value.Named);
+        Assert.Equal(2, Assert.Single(swap.Value.Bindings).Value.Count);
     }
 
     private static ApiUsage Inspect(string body)

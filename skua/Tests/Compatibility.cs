@@ -57,6 +57,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 notes.Add($"{path} has different diagnostics.");
         }
 
+        var trackedCalls = previous.Usage.Members.Values.Any(use => use.LegacyCalls is not null || use.Bindings.Count > 0);
         foreach (var (signature, old) in previous.Usage.Members)
         {
             if (ApiUsage.IsFaultHandler(signature))
@@ -67,13 +68,42 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
             {
                 if (old.Kind != current.Kind || old.Type != current.Type)
                     regressions.Add($"{signature} changed from {old.Kind} {old.Type} to {current.Kind} {current.Type}.");
-                if (!current.Defaults.SetEquals(old.Defaults))
-                    regressions.Add($"{signature} omitted defaults changed from [{string.Join(", ", old.Defaults)}] " +
-                        $"to [{string.Join(", ", current.Defaults)}].");
                 foreach (var name in old.Named.Except(current.Named))
                     regressions.Add($"{signature} lost named argument {name}.");
-                foreach (var call in old.Calls.Except(current.Calls))
-                    regressions.Add($"{call} no longer binds to {signature}.");
+                if (old.LegacyCalls is { Length: > 0 } locations)
+                {
+                    foreach (var call in locations.Except(current.Locations()))
+                        regressions.Add($"{call} no longer binds to {signature}.");
+                }
+                var gainedInFailedEntry = false;
+                if (trackedCalls)
+                {
+                    foreach (var call in current.Locations().Except(old.Locations()))
+                    {
+                        var source = call[..call.LastIndexOf(':', call.LastIndexOf(':') - 1)];
+                        var failed = previous.Entries.GetValueOrDefault(source)?.Error is not null;
+                        gainedInFailedEntry |= failed;
+                        (failed ? notes : regressions).Add($"{call} now binds to {signature}.");
+                    }
+                }
+
+                var bindingChanged = false;
+                foreach (var (binding, calls) in old.Bindings)
+                {
+                    var sites = current.Bindings.GetValueOrDefault(binding);
+                    var lost = calls.FirstOrDefault(call => sites?.Contains(call) != true);
+                    if (lost is null)
+                        continue;
+                    var replacement = current.Bindings.FirstOrDefault(pair => pair.Value.Contains(lost)).Key;
+                    regressions.Add($"{lost} changed binding for {signature} from {binding} to {replacement ?? "none"}.");
+                    bindingChanged = true;
+                }
+                if (!bindingChanged && !current.Defaults.SetEquals(old.Defaults))
+                {
+                    var changes = gainedInFailedEntry && current.Defaults.IsSupersetOf(old.Defaults) ? notes : regressions;
+                    changes.Add($"{signature} omitted defaults changed from [{string.Join(", ", old.Defaults)}] " +
+                        $"to [{string.Join(", ", current.Defaults)}].");
+                }
             }
         }
         foreach (var signature in Usage.Members.Keys.Except(previous.Usage.Members.Keys))
