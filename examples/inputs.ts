@@ -56,7 +56,7 @@ export const inputs = {
 } as const satisfies Inputs;
 
 export default function* () {
-  const values = Script.inputs<typeof inputs>();
+  const values = Script.inputs(inputs);
   for (const [key, value] of Object.entries(values)) {
     console.log(
       `${key} = ${JSON.stringify(value)} (${Array.isArray(value) ? "list" : typeof value})`,
