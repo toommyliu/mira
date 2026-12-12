@@ -156,7 +156,6 @@ package mira.generated
       external.externalize("quests.isInProgress", Quests.isInProgress);
       external.externalize("quests.load", Quests.load);
       external.externalize("settings.enemyMagnet", Settings.enemyMagnet);
-      external.externalize("settings.infiniteRange", Settings.infiniteRange);
       external.externalize("settings.provokeCell", Settings.provokeCell);
       external.externalize("settings.resetCustomGuild", Settings.resetCustomGuild);
       external.externalize("settings.resetCustomName", Settings.resetCustomName);
@@ -167,7 +166,9 @@ package mira.generated
       external.externalize("settings.setCustomGuild", Settings.setCustomGuild);
       external.externalize("settings.setCustomName", Settings.setCustomName);
       external.externalize("settings.setFrameRate", Settings.setFrameRate);
+      external.externalize("settings.setInfiniteRange", Settings.setInfiniteRange);
       external.externalize("settings.setOtherPlayersVisible", Settings.setOtherPlayersVisible);
+      external.externalize("settings.setStageFrameRate", Settings.setStageFrameRate);
       external.externalize("settings.setWalkSpeed", Settings.setWalkSpeed);
       external.externalize("settings.setWorldVisible", Settings.setWorldVisible);
       external.externalize("settings.skipCutscenes", Settings.skipCutscenes);

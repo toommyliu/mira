@@ -296,8 +296,13 @@ impl Packages {
             return self.install_skua(SkuaInstall::Collection, cx);
         }
         let store = self.mira.clone();
-        Box::pin(self.start(Activity::Installing, cx, async move |github| {
+        let work = self.start(Activity::Installing, cx, async move |github| {
             service::install(&github, &store, &locator).await
+        });
+        Box::pin(cx.spawn(async move |_, cx| {
+            let installed = work.await?;
+            cx.update(|cx| crate::script_inputs::installed(&installed, cx));
+            Ok(installed)
         }))
     }
 
@@ -380,6 +385,9 @@ impl Packages {
                         })).await
                     }
                 };
+                if let Ok(installed) = &collection {
+                    cx.update(|cx| crate::script_inputs::installed(installed, cx));
+                }
                 setup.collection.send_replace(Some(collection));
             }
             let update = this.update(cx, |this, _| this.skua_update.take());
@@ -555,22 +563,23 @@ impl Packages {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
         let work = self.start(Activity::Removing(root.clone()), cx, async move |_| {
+            let canonical = crate::script_inputs::canonical(&store.package(&dir));
             store
                 .uninstall(&dir)
-                .map_err(|error| format!("Couldn't move it to the Trash: {error}."))
+                .map_err(|error| format!("Couldn't move it to the Trash: {error}."))?;
+            Ok::<_, String>(canonical)
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
-            if result.is_ok() {
-                let _ = this.update(cx, |this, cx| {
-                    if root == this.skua_scripts() {
-                        this.support_error = None;
-                    }
-                    this.status.remove(&root);
-                    cx.notify();
-                });
-            }
-            result
+            let canonical = work.await?;
+            let _ = this.update(cx, |this, cx| {
+                if root == this.skua_scripts() {
+                    this.support_error = None;
+                }
+                this.status.remove(&root);
+                crate::script_inputs::uninstalled(&canonical, cx);
+                cx.notify();
+            });
+            Ok(())
         })
     }
 
@@ -776,12 +785,22 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let root = scratch("state");
+        fs::create_dir_all(root.join("library")).unwrap();
+        std::os::unix::fs::symlink(root.join("library"), root.join("packages")).unwrap();
         let (_bin, trash) = Bin::new(&root);
         let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
         let skua = Store::new(root.join("skua"), trash, Kind::Skua);
         let (staged, files) = stage_files(&store, &[("package.json", "{}"), ("scripts/a.ts", "a")]);
         store.publish(staged, "o-r", &receipt(files)).unwrap();
         let installed = store.package("o-r");
+        let script = installed.join("scripts/a.ts");
+        cx.update(|cx| {
+            crate::script_inputs::init(root.join("script-inputs.json"), cx);
+            crate::script_inputs::edit(&script, cx, |inputs| {
+                inputs.create("Daily", Default::default());
+            });
+        });
+        cx.run_until_parked();
         let fake = Fake::start();
         let packages = cx.new(|_| Packages::new(fake.url(), store, skua, root.join("token"), None));
         let (uninstall, check) = packages.update(cx, |packages, cx| {
@@ -799,6 +818,16 @@ mod tests {
         assert_eq!(check.await, Err(BUSY.into()));
         assert_eq!(uninstall.await, Ok(()));
         assert!(!installed.exists());
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "loose copy").unwrap();
+        cx.read(|cx| {
+            assert!(
+                crate::script_inputs::inputs(&script, cx)
+                    .unwrap()
+                    .presets
+                    .is_empty()
+            )
+        });
         packages.read_with(cx, |packages, _| {
             assert_eq!(packages.activity(), None);
             assert_eq!(packages.status(&installed), None);

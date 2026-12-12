@@ -91,7 +91,7 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::read as read_inputs;
+pub(crate) use inputs_form::{Read as InputRead, read as read_inputs};
 #[cfg(test)]
 pub(crate) use jobs::ScriptStatus;
 pub(crate) use jobs::{ScriptPhase, Shown};
@@ -100,10 +100,10 @@ use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
+    ConflictingJobs, Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
     Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_saved_setup, saved_setups, setup_activity, setup_done,
-    stop_accounts, stop_saved_setup,
+    open_manager_entity, prepare_with_inputs, saved_setups, setup_activity, setup_done,
+    setup_script_label, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
@@ -1058,7 +1058,7 @@ impl RuffleView {
 
     fn change_game_settings(
         &mut self,
-        change: impl FnOnce(&mut game_settings::Settings),
+        change: impl FnOnce(&mut game_settings::Settings) + Clone,
         cx: &mut Context<Self>,
     ) {
         let game = self.automation.update_game_settings(change);
@@ -1431,22 +1431,26 @@ impl Render for RuffleView {
                 ))
             })
             .when(cover_minimal || inactive_tile, |view| {
-                let panel = (cover_minimal
-                    && matches!(self.loading, Loading::Done)
-                    && self.status.is_ok())
-                .then(|| {
-                    minimal_rendering(
-                        self.title(),
-                        &self.glance(Instant::now(), cx),
-                        self.game_size,
-                        window,
-                        cx.theme(),
-                        cx.listener(|this, _, window, cx| {
-                            native::present_next_frame_with_players(window);
-                            this.change_game_settings(|settings| settings.rendering.resume(), cx)
-                        }),
-                    )
-                });
+                let panel =
+                    (cover_minimal && matches!(self.loading, Loading::Done) && self.status.is_ok())
+                        .then(|| {
+                            minimal_rendering(
+                                self.title(),
+                                &self.glance(Instant::now(), cx),
+                                self.game_size,
+                                window,
+                                cx.theme(),
+                                cx.listener(|this, _, window, cx| {
+                                    native::present_next_frame_with_players(window);
+                                    let mut rendering = this.automation.game_settings().rendering;
+                                    rendering.resume();
+                                    this.change_game_settings(
+                                        |settings| settings.rendering.set(rendering.mode()),
+                                        cx,
+                                    )
+                                }),
+                            )
+                        });
                 let this = cx.weak_entity();
                 view.child(player_cover(inactive_tile, panel, move |_, _, cx| {
                     this.update(cx, |this, cx| {

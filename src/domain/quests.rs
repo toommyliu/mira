@@ -55,6 +55,7 @@ pub(crate) struct History {
 pub(crate) struct Quest {
     pub(super) id: i32,
     pub(super) name: String,
+    pub(super) status: QuestStatus,
     pub(super) cadence: Cadence,
     pub(super) once: bool,
     slot: Option<i32>,
@@ -63,11 +64,13 @@ pub(crate) struct Quest {
     pub(super) rewards: Vec<QuestReward>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum QuestStatus {
     Available,
     InProgress,
     Done,
+    WaitingForReset,
     Locked,
 }
 
@@ -102,6 +105,13 @@ fn quest_from(value: Value) -> Option<Quest> {
     Some(Quest {
         id: quest.positive("id")?,
         name: quest.text("name"),
+        status: match quest.text("status").as_str() {
+            "available" => QuestStatus::Available,
+            "inProgress" => QuestStatus::InProgress,
+            "done" => QuestStatus::Done,
+            "waitingForReset" => QuestStatus::WaitingForReset,
+            _ => QuestStatus::Locked,
+        },
         cadence: match quest.text("cadence").as_str() {
             "daily" => Cadence::Daily,
             "weekly" => Cadence::Weekly,
@@ -116,8 +126,18 @@ fn quest_from(value: Value) -> Option<Quest> {
     })
 }
 
-pub(crate) fn quest(loader: &impl Loader, quest_id: i32) -> Result<Option<Quest>, CallError> {
-    Ok(quest_from(bridge::quests::get(loader, quest_id)?))
+pub(crate) async fn get(
+    loader: &impl Loader,
+    quest_id: i32,
+    silent: bool,
+) -> Result<Option<Quest>, CallError> {
+    if quest_id <= 0 {
+        return Ok(None);
+    }
+    read_or_load(loader, quest_id, silent, || {
+        Ok(quest_from(bridge::quests::get(loader, quest_id)?))
+    })
+    .await
 }
 
 pub(crate) fn drop_names(
@@ -142,22 +162,8 @@ pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, CallError> {
     Ok(rows(bridge::quests::get_accepted(loader)?, quest_from))
 }
 
-pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<(Quest, QuestStatus)>, CallError> {
-    Ok(rows(bridge::quests::get_loaded(loader)?, |value| {
-        let status = match &value {
-            Value::Object(fields) => match fields.get("status") {
-                Some(Value::String(status)) => match status.as_str() {
-                    "inProgress" => QuestStatus::InProgress,
-                    "done" => QuestStatus::Done,
-                    "locked" => QuestStatus::Locked,
-                    _ => QuestStatus::Available,
-                },
-                _ => QuestStatus::Available,
-            },
-            _ => return None,
-        };
-        Some((quest_from(value)?, status))
-    }))
+pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<Quest>, CallError> {
+    Ok(rows(bridge::quests::get_loaded(loader)?, quest_from))
 }
 
 pub(crate) async fn fake_complete(
@@ -171,28 +177,36 @@ pub(crate) async fn fake_complete(
     bridge::quests::fake_complete(loader, quest_id)
 }
 
-fn read_history(loader: &impl Loader, quest_id: i32) -> Result<Option<History>, CallError> {
-    let history = row(bridge::quests::get_history(loader, quest_id)?);
-    Ok(history.map(|history| History {
-        completed: history.flag("completed"),
-        on_cooldown: history.flag("onCooldown"),
-    }))
-}
-
 pub(crate) async fn history(
     loader: &impl Loader,
     quest_id: i32,
     silent: bool,
 ) -> Result<Option<History>, CallError> {
+    read_or_load(loader, quest_id, silent, || {
+        let history = row(bridge::quests::get_history(loader, quest_id)?);
+        Ok(history.map(|history| History {
+            completed: history.flag("completed"),
+            on_cooldown: history.flag("onCooldown"),
+        }))
+    })
+    .await
+}
+
+async fn read_or_load<T>(
+    loader: &impl Loader,
+    quest_id: i32,
+    silent: bool,
+    read: impl Fn() -> Result<Option<T>, CallError>,
+) -> Result<Option<T>, CallError> {
     if has_avatar(loader)?
-        && let Some(history) = read_history(loader, quest_id)?
+        && let Some(value) = read()?
     {
-        return Ok(Some(history));
+        return Ok(Some(value));
     }
     if !load(loader, quest_id, silent).await? {
         return Ok(None);
     }
-    read_history(loader, quest_id)
+    read()
 }
 
 fn id_list(quest_ids: &[i32]) -> Value {
@@ -304,11 +318,7 @@ pub(crate) async fn load_missing(
     Ok(())
 }
 
-pub(crate) async fn load(
-    loader: &impl Loader,
-    quest_id: i32,
-    silent: bool,
-) -> Result<bool, CallError> {
+async fn load(loader: &impl Loader, quest_id: i32, silent: bool) -> Result<bool, CallError> {
     Ok(load_batch(loader, &[quest_id], silent).await?[0])
 }
 
@@ -379,9 +389,19 @@ pub(crate) async fn accept_batch(
     Ok(accepted)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged, expecting = "a turn-in count or \"max\"")]
 pub(crate) enum TurnIns {
     Exact(i32),
+    #[serde(deserialize_with = "maximum_turn_ins")]
     Maximum,
+}
+
+fn maximum_turn_ins<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "max" => Ok(()),
+        other => Err(serde::de::Error::unknown_variant(other, &["max"])),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -458,6 +478,7 @@ mod tests {
         object(&[
             ("id", Value::Number(f64::from(id))),
             ("name", text("Quest")),
+            ("status", text("available")),
         ])
     }
 
@@ -566,6 +587,7 @@ mod tests {
             ("id", Value::Number(6552.0)),
             ("name", text("Power UP!")),
             ("cadence", text("daily")),
+            ("status", text("waitingForReset")),
             ("once", Value::Bool(false)),
             ("slot", Value::Number(75.0)),
             ("value", Value::Number(8.0)),
@@ -602,7 +624,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(quest_from(quest).unwrap()).unwrap(),
             json!({ "id": 6552, "name": "Power UP!", "cadence": "daily", "once": false,
-                    "slot": 75, "value": 8,
+                    "status": "waitingForReset", "slot": 75, "value": 8,
                     "requirements": [{ "itemId": 45277, "name": "Arcane Energy", "quantity": 6 }],
                     "rewards": [
                         { "itemId": 45230, "name": "Shadowscythe Templar", "quantity": 1,
@@ -610,6 +632,31 @@ mod tests {
                         { "itemId": 9, "name": "Gem", "quantity": 2,
                           "maxStack": 300, "kind": "random", "dropChance": 25.0 }
                     ] })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn get_returns_cached_quests_even_when_the_quest_log_is_blocked() {
+        let (loader, _, log) = quest_log(vec![7], Vec::new(), Vec::new());
+        log.borrow_mut().blocked = true;
+        let cached = get(&loader, 7, false).await.unwrap().unwrap();
+        assert_eq!(cached.status, QuestStatus::Available);
+        assert_eq!(loader.calls(), ["player.hasAvatar", "quests.get"]);
+        assert_eq!(get(&loader, 9, false).await, Ok(None));
+    }
+
+    #[test]
+    fn accepted_quests_include_their_current_status() {
+        let loader = FakeLoader::new(|callback, _| {
+            assert_eq!(callback, "quests.getAccepted");
+            Ok(Value::List(vec![object(&[
+                ("id", Value::Number(7.0)),
+                ("status", text("inProgress")),
+            ])]))
+        });
+        assert_eq!(
+            accepted(&loader).unwrap()[0].status,
+            QuestStatus::InProgress
         );
     }
 
