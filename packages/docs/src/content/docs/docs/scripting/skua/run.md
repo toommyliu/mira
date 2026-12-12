@@ -9,9 +9,9 @@ Mira can run C# scripts from your own folders or the [Skua package](/docs/script
 
 In **Scripts**, select a script and click **Run** or **Add to queue**. Mira uses saved values and defaults unless you change them. Each queue entry keeps its own values.
 
-To edit [script inputs](/docs/scripting/inputs/), choose **Load options** in the inspector or the menu beside **Start**. Loading options runs C# with your permissions. Only load options or run scripts you trust. Browsing and queueing scripts don’t run C#.
+Selecting a package script loads its [inputs](/docs/scripting/inputs/) automatically and can run C#. For local or edited scripts, choose **Load options** in the inspector or beside **Start**.
 
-Choose **Load options** again if Mira can’t read the options or if the script, an included file, or the location of `CoreBots.cs` changes. Mira restores unfinished edits when the options and saved values still match. Compilation times out after 2 minutes.
+Mira restores unfinished edits when the options and saved values still match. Compilation times out after 2 minutes.
 
 When the run ends, Mira restores your drop, quest, boost, and game settings.
 

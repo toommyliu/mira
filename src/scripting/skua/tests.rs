@@ -1134,7 +1134,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
     let change = fs::File::open(&home).unwrap();
     change.try_lock().unwrap();
     assert!(
-        matches!(describe(&entry, &|| false), Err(Halt::Failed(message)) if message.contains("Try again"))
+        matches!(describe(&entry, Discovery::Explicit, &|| false), Err(Halt::Failed(message)) if message.contains("Try again"))
     );
     assert!(!root.join("compile").exists());
     change.unlock().unwrap();
@@ -1204,7 +1204,8 @@ fn bundled_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
         root.join("packages"),
         root.join("cache"),
     );
-    let check = || describe(&entry, &|| false).map(|(description, _)| description);
+    let check =
+        || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);
     let unavailable = || {
         assert!(matches!(check(), Err(Halt::Failed(message))
             if message.contains("Reinstall Mira") && message.contains("scripts/build-skua")));
@@ -1244,15 +1245,19 @@ esac
             &Startup::default(),
         )
     };
-    let (runner, a, _) = compile(&entry, &|| false).unwrap();
+    let (runner, a, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
     let old = attach(runner.clone(), 1).unwrap();
     fs::write(bundle.join("Mira.Skua.dll"), "updated").unwrap();
     assert!(matches!(attach(runner, 4), Err(Halt::Failed(_))));
-    let (runner, b, _) = compile(&entry, &|| false).unwrap();
+    let (runner, b, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
     assert_ne!(a.assembly, b.assembly);
     let new = attach(runner, 2).unwrap();
     fs::write(bundle.join(".DS_Store"), "created").unwrap();
-    let sibling = attach(compile(&entry, &|| false).unwrap().0, 3).unwrap();
+    let sibling = attach(
+        compile(&entry, Discovery::Explicit, &|| false).unwrap().0,
+        3,
+    )
+    .unwrap();
     let workers = fs::read_to_string(root.join("workers")).unwrap();
     assert_eq!(
         workers.lines().map(PathBuf::from).collect::<Vec<_>>(),

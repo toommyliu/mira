@@ -358,7 +358,7 @@ fn focused_control(cx: &mut VisualTestContext) -> serde_json::Value {
 }
 
 #[gpui::test]
-fn install_controls_describe_the_source_and_permissions(cx: &mut TestAppContext) {
+fn install_controls_describe_the_source_and_script_execution(cx: &mut TestAppContext) {
     let fixture = SkuaFixture::new();
     let (_dialogs, cx) = open(&fixture, cx);
     cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
@@ -368,7 +368,7 @@ fn install_controls_describe_the_source_and_permissions(cx: &mut TestAppContext)
         let control = focused_control(cx);
         assert_eq!(control["label"], label);
         let detail = control["description"].as_str().unwrap();
-        assert!(detail.contains("C# scripts run with your account’s permissions."));
+        assert!(detail.contains("Selecting a script can run C#."));
         assert!(detail.contains("auqw"));
     };
     press(cx, "tab tab");
