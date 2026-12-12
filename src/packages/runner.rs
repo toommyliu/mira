@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -19,7 +20,7 @@ use super::{
     PackagePath,
     archive::{self, Files, Layout, Limits},
     github::GitHub,
-    store::{Directory, Staged, Trash, random_name},
+    store::{Directory, Staged, Trash, move_to_trash, random_name},
 };
 
 const ASSET: &str = "Mira.Skua-osx-arm64.zip";
@@ -88,6 +89,7 @@ impl Record {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Runner {
     trash: Trash,
     root: PathBuf,
@@ -102,6 +104,18 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    pub(crate) fn new(resources: Option<PathBuf>, data: PathBuf) -> Self {
+        Self {
+            trash: Arc::new(move_to_trash),
+            resources,
+            data,
+        }
+    }
+
+    pub(crate) fn developer_dll(&self) -> Option<PathBuf> {
+        Some(self.resources.as_ref()?.join("skua/Mira.Skua.dll"))
+    }
+
     pub(crate) fn load(&self) -> Result<Option<Runner>> {
         let Some(resources) = &self.resources else {
             return Ok(None);
@@ -114,14 +128,16 @@ impl Source {
             metadata.is_file()
                 && metadata.len() <= 16 * 1024
                 && !resources.join("skua").is_symlink(),
-            "Mira's C# support manifest must be a small file in the app"
+            "Mira’s C# support manifest is invalid. Reinstall Mira."
         );
         ensure!(
             self.data.is_absolute(),
             "Mira’s application data folder is unavailable"
         );
-        let manifest: Manifest = serde_json::from_slice(&fs::read(path)?)
-            .context("Mira's C# support manifest is damaged")?;
+        let bytes = fs::read(path).context("Couldn’t read Mira’s C# support manifest")?;
+        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| {
+            anyhow::anyhow!("Mira’s C# support manifest is damaged ({error}). Reinstall Mira.")
+        })?;
         let identity = &manifest.identity;
         ensure!(
             identity.name == HOST
@@ -138,7 +154,7 @@ impl Source {
                     .sha256
                     .bytes()
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "Mira's C# support manifest is incompatible"
+            "Mira’s C# support manifest is incompatible. Reinstall Mira."
         );
         Ok(Some(Runner {
             trash: self.trash.clone(),
@@ -148,12 +164,82 @@ impl Source {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+    bytes: u64,
+    mode: u32,
+}
+
+impl From<fs::Metadata> for Stamp {
+    fn from(file: fs::Metadata) -> Self {
+        Self {
+            device: file.dev(),
+            inode: file.ino(),
+            changed: (file.ctime(), file.ctime_nsec()),
+            modified: (file.mtime(), file.mtime_nsec()),
+            bytes: file.len(),
+            mode: file.mode(),
+        }
+    }
+}
+
+pub(crate) struct Verified {
+    runner: Runner,
+    host: PathBuf,
+    files: Vec<(PathBuf, Stamp)>,
+    metadata: Vec<(PathBuf, Stamp)>,
+}
+
+impl PartialEq for Verified {
+    fn eq(&self, other: &Self) -> bool {
+        self.host == other.host
+            && self.runner.manifest == other.runner.manifest
+            && self.files == other.files
+    }
+}
+
+impl Eq for Verified {}
+
+impl Verified {
+    pub(crate) fn host(&self) -> &Path {
+        &self.host
+    }
+
+    pub(crate) fn digest(&self) -> &str {
+        &self.runner.manifest.sha256
+    }
+
+    pub(crate) fn still_installed(&self) -> bool {
+        self.unchanged()
+            || self
+                .runner
+                .verified()
+                .is_ok_and(|current| current.as_deref() == Some(self))
+    }
+
+    fn unchanged(&self) -> bool {
+        self.files
+            .iter()
+            .chain(&self.metadata)
+            .all(|(path, expected)| {
+                path.symlink_metadata()
+                    .is_ok_and(|file| Stamp::from(file) == *expected)
+            })
+    }
+}
+
+static VERIFIED: Mutex<Option<Arc<Verified>>> = Mutex::new(None);
+
 impl Runner {
     pub(super) fn directory(&self) -> PathBuf {
         self.root.join(&self.manifest.sha256)
     }
 
-    pub(super) fn managed(&self) -> Result<bool> {
+    pub(crate) fn managed(&self) -> Result<bool> {
         self.check_root()?;
         Ok(self
             .directory()
@@ -175,17 +261,60 @@ impl Runner {
     }
 
     pub(crate) fn ready(&self) -> Result<Option<PathBuf>> {
+        Ok(self.verified()?.map(|verified| verified.host.clone()))
+    }
+
+    pub(crate) fn verified(&self) -> Result<Option<Arc<Verified>>> {
         self.check_root()?;
         let dir = self.directory();
+        let host = dir.join(HOST);
+        let mut cached = VERIFIED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(verified) = cached.as_ref()
+            && verified.host == host
+            && verified.runner.manifest == self.manifest
+            && verified.unchanged()
+        {
+            return Ok(Some(verified.clone()));
+        }
         let Some(folder) = open_runner(&dir)? else {
+            return Ok(None);
+        };
+        let record_path = dir.join(RECORD);
+        let Some(metadata) = record_path.symlink_metadata().map(Some).or_else(missing)? else {
             return Ok(None);
         };
         let Some(record) = self.record(&dir)? else {
             return Ok(None);
         };
-        let intact = inspect(&dir, &record.files)?;
+        let mut files = vec![(record_path, Stamp::from(metadata))];
+        let mut metadata = Vec::new();
+        let intact = inspect(&dir, &record.files, |path, file| {
+            // Finder can change directory timestamps and .DS_Store without replacing the runner.
+            if file.is_dir() || path.ends_with(".DS_Store") {
+                metadata.push((path, file.into()));
+            } else {
+                files.push((path, file.into()));
+            }
+        })?;
         folder.check(&dir)?;
-        Ok(intact.then(|| dir.join(HOST)))
+        if !intact {
+            return Ok(None);
+        }
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let verified = Arc::new(Verified {
+            runner: self.clone(),
+            host,
+            files,
+            metadata,
+        });
+        ensure!(
+            verified.unchanged(),
+            "C# support changed during verification"
+        );
+        *cached = Some(verified.clone());
+        Ok(Some(verified))
     }
 
     fn record(&self, dir: &Path) -> Result<Option<Record>> {
@@ -303,7 +432,7 @@ impl Runner {
                 )
             };
             let record = self.record(&target)?.with_context(unmanaged)?;
-            if inspect(&target, &record.files)? {
+            if inspect(&target, &record.files, |_, _| {})? {
                 root.check(&self.root)?;
                 self.refresh_record(&target, original, record)
                     .with_context(|| {
@@ -359,7 +488,7 @@ impl Runner {
         self.verify_identity(&dir).await?;
         let record = File::create_new(dir.join(RECORD))?;
         ensure!(
-            inspect(&dir, &files)?,
+            inspect(&dir, &files, |_, _| {})?,
             "The C# runner files changed during verification"
         );
         let verified = Record {
@@ -478,18 +607,27 @@ fn complete(files: &Files) -> bool {
             .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
 }
 
-fn inspect(dir: &Path, files: &Files) -> io::Result<bool> {
-    match verify_files(dir, files) {
+fn inspect(
+    dir: &Path,
+    files: &Files,
+    record: impl FnMut(PathBuf, fs::Metadata),
+) -> io::Result<bool> {
+    match verify_files(dir, files, record) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(false),
         result => result,
     }
 }
 
-fn verify_files(dir: &Path, files: &Files) -> io::Result<bool> {
+fn verify_files(
+    dir: &Path,
+    files: &Files,
+    mut record: impl FnMut(PathBuf, fs::Metadata),
+) -> io::Result<bool> {
     let mut folders = vec![dir.to_owned()];
     let mut found = 0;
     let mut bytes = 0;
     while let Some(folder) = folders.pop() {
+        record(folder.clone(), folder.symlink_metadata()?);
         for item in fs::read_dir(folder)? {
             let item = item?;
             let file = item.path();
@@ -517,6 +655,7 @@ fn verify_files(dir: &Path, files: &Files) -> io::Result<bool> {
                     && metadata.is_file()
                     && metadata.permissions().mode() & 0o7111 == 0
                 {
+                    record(file, metadata);
                     continue;
                 }
                 return Ok(false);
@@ -533,6 +672,7 @@ fn verify_files(dir: &Path, files: &Files) -> io::Result<bool> {
                 return Ok(false);
             }
             bytes += metadata.len();
+            record(file, metadata);
             found += 1;
         }
     }
