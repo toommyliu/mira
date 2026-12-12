@@ -52,16 +52,18 @@ impl SkuaSetup {
         })
     }
 
-    fn requested(&self) -> bool {
-        !self.collection.is_closed() || !self.support.is_closed() || !self.update.is_closed()
+    fn explicit(&self) -> bool {
+        !self.collection.is_closed() || !self.support.is_closed()
     }
 
-    async fn cancelled(&self) {
+    async fn cancelled(&self, managed: bool) {
         loop {
             self.collection.closed().await;
             self.support.closed().await;
-            self.update.closed().await;
-            if !self.requested() {
+            if managed {
+                self.update.closed().await;
+            }
+            if !self.explicit() && (!managed || self.update.is_closed()) {
                 return;
             }
         }
@@ -355,33 +357,39 @@ impl Packages {
             if let Err(error) = &previous && setup.support.is_closed() {
                 setup.collection.send_replace(Some(Err(error.clone().into())));
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(update) = this.skua_update.take() {
+                    if let Some(update) = this.skua_update.take()
+                        && !update.result.is_closed()
+                    {
+                        this.record_update(this.skua_scripts(), &Err(error.clone()), cx);
                         let _ = update.result.send(Err(error.clone()));
                     }
                     this.finish(cx);
                 });
                 return;
             }
-            let prepare = |explicit| {
-                let demand = setup.clone();
-                let source = source.clone();
-                download(api.clone(), token.clone(), async move |github| {
-                    tokio::select! {
-                        biased;
-                        _ = demand.cancelled() => Err("Cancelled.".into()),
-                        result = service::ensure_support(&github, source, explicit) => result,
+            let prepare = async |cx: &mut gpui::AsyncApp| {
+                loop {
+                    let demand = setup.clone();
+                    let source = source.clone();
+                    let work = download(api.clone(), token.clone(), async move |github| {
+                        service::ensure_support(&github, source, |managed| demand.cancelled(managed)).await
+                    });
+                    let result = cx.background_spawn(work).await.transpose();
+                    if let Some(support) = &result {
+                        if setup.explicit() || !setup.update.is_closed() {
+                            let _ = this.update(cx, |this, cx| this.record_support(support, cx));
+                            setup.support.send_replace(Some(service::Support::result(support)));
+                        }
+                        return result;
                     }
-                })
+                    if !setup.explicit() {
+                        return None;
+                    }
+                }
             };
-            let explicit = !setup.support.is_closed() || !setup.collection.is_closed();
-            let support = cx.background_spawn(prepare(explicit)).await;
-            let skipped = !explicit && support.as_ref().is_ok_and(|s| s.runner.is_none());
-            if !skipped && setup.requested() {
-                let _ = this.update(cx, |this, cx| this.record_support(&support, cx));
-                setup.support.send_replace(Some(service::Support::result(&support)));
-            }
-            if !setup.collection.is_closed() {
-                let collection = match (previous, support.clone()) {
+            let support = prepare(cx).await;
+            if !setup.collection.is_closed() && let Some(support) = support.clone() {
+                let collection = match (previous, support) {
                     (Err(message), _) | (_, Err(message)) => Err(Failure::Other(message)),
                     (Ok(previous), Ok(support)) => {
                         let demand = setup.clone();
@@ -402,21 +410,20 @@ impl Packages {
             }
             let update = this.update(cx, |this, _| this.skua_update.take());
             if let Ok(Some(ScriptUpdate { overwrite_edits, result })) = update {
+                let skipped = support.is_none();
                 let demand = setup.clone();
                 let outcome = cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
                     tokio::select! {
                         biased;
                         _ = demand.update.closed() => Err("Cancelled.".into()),
-                        update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, Some(support)) => update,
+                        update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, support) => update,
                     }
                 })).await;
                 if !result.is_closed() {
                     let _ = this.update(cx, |this, cx| this.record_update(this.skua_scripts(), &outcome, cx));
                 }
                 if skipped && !setup.support.is_closed() {
-                    let requested = cx.background_spawn(prepare(true)).await;
-                    let _ = this.update(cx, |this, cx| this.record_support(&requested, cx));
-                    setup.support.send_replace(Some(service::Support::result(&requested)));
+                    prepare(cx).await;
                 }
                 let _ = result.send(outcome.and_then(service::Update::result));
             }
@@ -439,16 +446,22 @@ impl Packages {
         quiet: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Checked, String>> {
-        let stores = [self.mira.clone(), self.skua.clone()];
+        let mira = self.mira.clone();
+        let skua = self.skua.clone();
         let work = self.start(Activity::Checking, cx, async move |github| {
             let mut results = Vec::new();
-            for store in &stores {
-                for (dir, receipt) in store.receipts() {
-                    results.push((
-                        store.package(&dir),
-                        service::check(&github, store, &receipt).await,
-                    ));
-                }
+            for (dir, receipt) in mira.receipts() {
+                results.push((
+                    mira.package(&dir),
+                    service::check(&github, &mira, &receipt).await,
+                ));
+            }
+            if let Some(receipt) = skua::receipt(&skua).transpose() {
+                let result = match receipt {
+                    Ok(receipt) => service::check(&github, &skua, &receipt).await,
+                    Err(message) => Err(message),
+                };
+                results.push((skua.package(skua::FOLDER), result));
             }
             Ok::<_, String>(results)
         });

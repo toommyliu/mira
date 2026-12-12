@@ -18,6 +18,7 @@ use super::{
 };
 
 const STAGING: &str = ".staging";
+const MARKER: &str = ".mira-stage";
 const UNPACKED: &str = "unpacked";
 const IGNORED: [&str; 1] = [".DS_Store"];
 
@@ -79,8 +80,12 @@ impl Edits {
             }
             match baseline.get(&path) {
                 Some(hash) => {
-                    if archive::hash(file)? != *hash {
-                        edits.changed.push(path.clone());
+                    match archive::hash(file) {
+                        Ok(actual) if actual == *hash => {}
+                        Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                            return Err(error);
+                        }
+                        _ => edits.changed.push(path.clone()),
                     }
                     seen.push(path);
                 }
@@ -201,20 +206,30 @@ impl Store {
 
     pub(crate) fn sweep(&self) -> io::Result<()> {
         self.check_root()?;
-        let items = match fs::read_dir(self.root.join(STAGING)) {
-            Ok(items) => items,
+        let path = self.root.join(STAGING);
+        let staging = match Directory::open(&path) {
+            Ok(staging) => staging,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        for item in items {
-            (self.trash)(&item?.path())?;
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            let metadata = item.metadata()?;
+            let dir = item.path();
+            if metadata.is_dir() && Staged::marked(&dir, &metadata) {
+                staging.check(&path)?;
+                (self.trash)(&dir)?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn stage(&self) -> io::Result<Staged> {
         self.check_root()?;
-        Staged::new(self.root.join(STAGING).join(random_name()?))
+        let staging = self.root.join(STAGING);
+        fs::create_dir_all(&staging)?;
+        Directory::open(&staging)?;
+        Staged::new(staging.join(random_name()?))
     }
 
     pub(crate) fn publish(
@@ -324,10 +339,19 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    pub(super) fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
+        let marker = dir.join(MARKER);
+        marker
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 20)
+            && fs::read_to_string(marker).is_ok_and(|s| s == metadata.ino().to_string())
+    }
+
     pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
-        fs::create_dir_all(dir.parent().unwrap())?;
         fs::create_dir(&dir)?;
         let container = Directory::open(&dir)?;
+        let mut marker = File::create_new(dir.join(MARKER))?;
+        write!(marker, "{}", container.0.metadata()?.ino())?;
         fs::create_dir(dir.join(UNPACKED))?;
         let unpacked = Directory::open(&dir.join(UNPACKED))?;
         Ok(Self {
@@ -468,7 +492,7 @@ pub(crate) mod tests {
             for item in fs::read_dir(&self.dir).unwrap() {
                 let root = item.unwrap().path();
                 visit(&root, &root, &mut |path, file| {
-                    if !path.as_str().ends_with(RECEIPT) {
+                    if !path.as_str().ends_with(RECEIPT) && path.as_str() != MARKER {
                         found.push(fs::read(file)?);
                     }
                     Ok(())

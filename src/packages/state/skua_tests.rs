@@ -154,6 +154,13 @@ impl Fixture {
         )
     }
 
+    fn trashed(&self, path: &str) -> PathBuf {
+        let mut items = fs::read_dir(self.root.join("trash")).unwrap();
+        let saved = items.next().unwrap().unwrap().path().join(path);
+        assert!(items.next().is_none());
+        saved
+    }
+
     fn requests(&self) -> Vec<String> {
         self.api
             .requests()
@@ -1078,6 +1085,15 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
         packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
     };
     let root = install(cx).await.unwrap().root;
+    fixture.newer_scripts();
+    assert_eq!(
+        packages
+            .update(cx, |p, cx| p.check(false, cx))
+            .await
+            .unwrap()
+            .available,
+        1
+    );
     let store = root.parent().unwrap();
     let moved = fixture.root.join("moved");
     fs::rename(store, &moved).unwrap();
@@ -1095,8 +1111,22 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
     ] {
         assert!(message.contains("symbolic link") && message.contains(store.to_str().unwrap()));
     }
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Failed(_))))
+    });
+    let checked = packages
+        .update(cx, |p, cx| p.check(false, cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        checked,
+        Checked {
+            failed: 1,
+            available: 0
+        }
+    );
     assert!(moved.join("Scripts/CoreBots.cs").exists());
-    assert_eq!(fixture.requests().len(), 3);
+    assert_eq!(fixture.requests().len(), 5);
 }
 
 #[tokio::test]
@@ -1126,4 +1156,191 @@ async fn an_interrupted_swap_is_recoverable_when_trash_becomes_available() {
     assert!(!stage.exists());
     assert!(bin.contents().contains(&b"keep this".to_vec()));
     assert_eq!(fixture.requests(), [RELEASE, ASSET, RELEASE, ASSET]);
+}
+
+#[test]
+fn script_staging_leaves_unowned_files_and_redirected_folders_in_place() {
+    let fixture = Fixture::new();
+    let (bin, trash) = Bin::new(&fixture.root);
+    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let staging = store.root().join(".staging");
+    let unrelated = fixture.root.join("unrelated");
+    fs::create_dir_all(store.root()).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    let file = unrelated.join("notes");
+    fs::write(&file, "keep").unwrap();
+    symlink(&unrelated, &staging).unwrap();
+    assert!(store.sweep().is_err());
+    assert!(store.stage().is_err());
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    fs::remove_file(&staging).unwrap();
+
+    let foreign = staging.join("0123456789abcdef");
+    fs::create_dir_all(foreign.join("unpacked")).unwrap();
+    fs::write(foreign.join("unpacked/notes"), "keep").unwrap();
+    fs::write(foreign.join(".mira-stage"), "0").unwrap();
+    symlink(&unrelated, staging.join("link")).unwrap();
+    fs::write(staging.join("mine"), "personal").unwrap();
+    let abandoned = store.stage().unwrap();
+    fs::write(abandoned.unpacked().join("partial"), "download").unwrap();
+    std::mem::forget(abandoned);
+    store.sweep().unwrap();
+    assert_eq!(fs::read(foreign.join("unpacked/notes")).unwrap(), b"keep");
+    assert_eq!(fs::read(staging.join("mine")).unwrap(), b"personal");
+    assert!(staging.join("link").is_symlink());
+    assert_eq!(bin.contents(), [b"download".to_vec()]);
+}
+
+#[tokio::test]
+async fn runner_repair_preserves_inaccessible_descendants_in_trash() {
+    for (path, mode) in [("notices", 0o000), ("libcoreclr.dylib", 0o044)] {
+        let fixture = Fixture::new();
+        let github = GitHub::at(&fixture.api.url(), None).unwrap();
+        let runner = fixture.runner();
+        runner.ensure(&github).await.unwrap();
+        let broken = runner.directory().join(path);
+        let before = fs::metadata(&broken).unwrap().permissions();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(runner.ready().unwrap().is_none());
+        assert!(runner.ensure(&github).await.unwrap());
+        assert!(runner.ready().unwrap().is_some());
+        let saved = fixture.trashed(path);
+        assert_eq!(
+            fs::metadata(&saved).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+        fs::set_permissions(&saved, before).unwrap();
+        if saved.is_dir() {
+            assert_eq!(fs::read(saved.join("Mira.txt")).unwrap(), b"Mira");
+        } else {
+            assert_eq!(fs::read(saved).unwrap(), b"runtime");
+        }
+    }
+}
+
+#[gpui::test]
+async fn unreadable_tracked_files_require_confirmation_and_are_kept_in_trash(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    let helper = root.join("CoreBots.cs");
+    fs::write(&helper, "my edits").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o000)).unwrap();
+    fixture.newer_scripts();
+    let update = |overwrite, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
+    };
+    let Updated::Edited(edits) = update(false, cx).await.unwrap() else {
+        panic!("expected an edit confirmation");
+    };
+    assert_eq!(edits.changed[0].as_str(), "CoreBots.cs");
+    let (bin, _) = Bin::new(&fixture.root);
+    assert!(bin.contents().is_empty());
+    assert_eq!(
+        fs::metadata(&helper).unwrap().permissions().mode() & 0o777,
+        0
+    );
+    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert_eq!(fs::read(helper).unwrap(), b"class CoreBots {}");
+    let saved = fixture.trashed("CoreBots.cs");
+    fs::set_permissions(&saved, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(saved).unwrap(), b"my edits");
+}
+
+#[gpui::test]
+async fn cancelling_first_time_support_leaves_only_the_scripts_update(cx: &mut TestAppContext) {
+    for turns in 0..=6 {
+        let fixture = Fixture::new();
+        fixture.scripts();
+        let packages = fixture.packages(cx);
+        let root = packages
+            .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+            .await
+            .unwrap()
+            .root;
+        fixture.newer_scripts();
+        let runner = fixture.runner();
+        let (support, update) = packages.update(cx, |p, cx| {
+            let support = p.install_skua(SkuaInstall::Support, cx);
+            (support, p.update(root.clone(), false, cx))
+        });
+        for _ in 0..turns {
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        let started = fixture.requests().iter().any(|path| path == RELEASE);
+        drop(support);
+        assert_eq!(update.await, Ok(Updated::Replaced));
+        if !started {
+            assert!(
+                !fixture
+                    .requests()
+                    .iter()
+                    .any(|path| path == RELEASE || path == ASSET)
+            );
+            assert!(!runner.directory().exists());
+        }
+    }
+}
+
+#[gpui::test]
+async fn cancelling_the_scripts_update_preserves_requested_support(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    let original = fs::read(root.join(RECEIPT)).unwrap();
+    fixture.newer_scripts();
+    let runner = fixture.runner();
+    let (update, support) = packages.update(cx, |p, cx| {
+        (
+            p.update(root.clone(), false, cx),
+            p.install_skua(SkuaInstall::Support, cx),
+        )
+    });
+    drop(update);
+    assert_eq!(support.await.unwrap().root, runner.directory());
+    cx.run_until_parked();
+    assert_eq!(&fixture.requests()[3..], [RELEASE, ASSET]);
+    assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), original);
+    assert!(runner.ready().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn cancellation_after_runner_verification_discards_the_staged_copy() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    let staging = fixture.root.join("data/runners/skua/.staging");
+    let (mut sender, request) = oneshot::channel::<()>();
+    let mut request = Some(request);
+    let mut install = std::pin::pin!(service::ensure_support(&github, fixture.source(), |_| {
+        sender.closed()
+    }));
+    let result = std::future::poll_fn(|cx| {
+        let poll = install.as_mut().poll(cx);
+        if staging.join("unpacked/.mira-runner.json").is_file() {
+            request.take();
+        }
+        poll
+    })
+    .await
+    .unwrap();
+    assert!(request.is_none());
+    assert!(result.is_none());
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
+    assert!(!runner.directory().exists());
+    assert!(!staging.exists());
 }

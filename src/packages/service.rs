@@ -68,7 +68,9 @@ pub(super) async fn install_skua(
         SkuaInstall::Collection => skua::receipt(store)?,
         SkuaInstall::Support => None,
     };
-    let support = ensure_support(github, source, true).await?;
+    let support = ensure_support(github, source, |_| std::future::pending())
+        .await?
+        .unwrap();
     match target {
         SkuaInstall::Support => support.installed(),
         SkuaInstall::Collection => install_collection(github, store, previous, &support).await,
@@ -78,7 +80,7 @@ pub(super) async fn install_skua(
 #[derive(Clone, Default)]
 pub(super) struct Support {
     pub(super) changed: bool,
-    pub(super) runner: Option<std::sync::Arc<runner::Runner>>,
+    runner: Option<std::sync::Arc<runner::Runner>>,
 }
 
 impl Support {
@@ -119,22 +121,25 @@ impl Support {
     }
 }
 
-pub(super) async fn ensure_support(
+pub(super) async fn ensure_support<F: Future<Output = ()>>(
     github: &GitHub,
     source: runner::Source,
-    install: bool,
-) -> Result<Support, String> {
+    cancelled: impl FnOnce(bool) -> F,
+) -> Result<Option<Support>, String> {
     let message = |error: anyhow::Error| format!("Couldn’t install C# support: {error:#}");
     let Some(runner) = source.load().map_err(message)? else {
-        return Ok(Support::default());
+        return Ok(Some(Support::default()));
     };
-    if !install && !runner.managed().map_err(message)? {
-        return Ok(Support::default());
-    }
-    Ok(Support {
-        changed: runner.ensure(github).await.map_err(message)?,
+    let managed = runner.managed().map_err(message)?;
+    let changed = tokio::select! {
+        biased;
+        _ = cancelled(managed) => return Ok(None),
+        result = runner.ensure(github) => result.map_err(message)?,
+    };
+    Ok(Some(Support {
+        changed,
         runner: Some(std::sync::Arc::new(runner)),
-    })
+    }))
 }
 
 pub(super) async fn install_collection(
@@ -336,7 +341,13 @@ pub(crate) async fn update(
     support: Option<runner::Source>,
 ) -> Result<Updated, String> {
     let support = match support {
-        Some(source) => Some(ensure_support(github, source, false).await),
+        Some(source) => ensure_support(github, source, |managed| async move {
+            if managed {
+                std::future::pending().await
+            }
+        })
+        .await
+        .transpose(),
         None => None,
     };
     update_components(github, store, dir, overwrite_edits, support)

@@ -206,19 +206,14 @@ impl Runner {
                 continue;
             }
             let folder = Directory::open(&path)?;
-            let marker = path.join(".mira-stage");
             let archive = path.join(ASSET);
-            let marked = marker
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= 20)
-                && fs::read_to_string(&marker).is_ok_and(|s| s == metadata.ino().to_string());
             let pinned = || {
                 archive
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file() && m.len() == self.manifest.bytes)
                     && archive::hash(&archive).is_ok_and(|hash| hash == self.manifest.sha256)
             };
-            if marked || pinned() {
+            if Staged::marked(&path, &metadata) || pinned() {
                 folder.check(&path)?;
                 (self.trash)(&path).with_context(|| {
                     format!(
@@ -265,10 +260,9 @@ impl Runner {
                 return Ok(false);
             }
         }
-        let mut staged = Staged::new(staging.clone())?;
-        let mut marker = File::create_new(staged.file(".mira-stage"))?;
-        write!(marker, "{}", staging.symlink_metadata()?.ino())?;
+        let mut staged = Staged::new(staging)?;
         let archive = staged.file(ASSET);
+        tokio::task::yield_now().await;
         crate::updates::download_pinned(
             github,
             ASSET,
@@ -297,8 +291,8 @@ impl Runner {
                 }]),
             "The C# runner doesn’t include the expected .NET runtime"
         );
-        self.verify_identity(&dir).await?;
         tokio::task::yield_now().await;
+        self.verify_identity(&dir).await?;
         let mut record = File::create_new(dir.join(RECORD))?;
         ensure!(
             inspect(&dir, &files)?,
@@ -311,6 +305,7 @@ impl Runner {
         };
         record.write_all(&serde_json::to_vec(&verified)?)?;
         record.sync_all()?;
+        tokio::task::yield_now().await;
         self.check_root()?;
         root.check(&self.root)?;
         if let Some(original) = original {
@@ -411,6 +406,13 @@ fn complete(files: &Files) -> bool {
 }
 
 fn inspect(dir: &Path, files: &Files) -> io::Result<bool> {
+    match verify_files(dir, files) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+        result => result,
+    }
+}
+
+fn verify_files(dir: &Path, files: &Files) -> io::Result<bool> {
     let mut folders = vec![dir.to_owned()];
     let mut found = 0;
     let mut bytes = 0;
