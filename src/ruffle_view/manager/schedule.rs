@@ -278,7 +278,7 @@ impl Manager {
             let mut definitions = schedules::Definitions::default();
             while let Some(script) = definitions.next(&setup) {
                 let read = cx
-                    .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
+                    .update(|cx| ruffle_view::inputs_form::read_static(script.clone(), cx))
                     .await;
                 definitions.insert(script, read);
             }
@@ -291,7 +291,7 @@ impl Manager {
                         cx,
                     );
                 }
-                let message = match definitions.resolve(&setup, cx) {
+                let message = match definitions.resolve(&setup, schedules::Check::Schedule, cx) {
                     Err(Unstarted::ScriptBroken(detail)) => {
                         detail.map_or_else(|| SCRIPT_BROKEN.into(), Into::into)
                     }
