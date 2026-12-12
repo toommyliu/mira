@@ -1551,3 +1551,64 @@ async fn cancellation_after_runner_verification_discards_the_staged_copy() {
     assert!(!runner.directory().exists());
     assert!(!staging.exists());
 }
+
+#[gpui::test]
+async fn skua_updates_and_removal_wait_for_the_last_run_but_support_can_be_repaired(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    let alias = fixture.root.join("alias");
+    symlink(root.parent().unwrap(), &alias).unwrap();
+    let run = |home: &std::path::Path| {
+        crate::packages::SkuaScripts::acquire(
+            home,
+            &fixture.root.join("packages"),
+            &root.join("Example.cs"),
+        )
+        .unwrap()
+    };
+    let first = run(root.parent().unwrap());
+    let last = run(&alias);
+    let update = |overwrite, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
+    };
+    let remove =
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.uninstall(root.clone(), cx));
+    let runner = fixture.runner();
+    let support = packages.update(cx, |p, cx| p.install_skua(SkuaInstall::Support, cx));
+    assert_eq!(support.await.unwrap().root, runner.directory());
+    assert_eq!(update(false, cx).await, Ok(Updated::Current));
+
+    fixture.newer_scripts();
+    let before = fs::read(root.join(RECEIPT)).unwrap();
+    let busy = update(false, cx).await.unwrap_err();
+    assert!(busy.contains("Stop"), "{busy}");
+    packages.read_with(cx, |p, _| {
+        assert_eq!(p.status(&root), Some(&Status::Failed(busy)));
+    });
+    drop(first);
+    let helper = root.join("CoreBots.cs");
+    fs::write(&helper, "my edits").unwrap();
+    assert!(update(true, cx).await.is_err());
+    assert!(remove(cx).await.unwrap_err().contains("Stop"));
+    assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), before);
+    assert_eq!(fs::read(&helper).unwrap(), b"my edits");
+    assert!(Bin::new(&fixture.root).0.contents().is_empty());
+
+    drop(last);
+    assert!(matches!(update(false, cx).await, Ok(Updated::Edited(_))));
+    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert_eq!(
+        fs::read(fixture.trashed("CoreBots.cs")).unwrap(),
+        b"my edits"
+    );
+    remove(cx).await.unwrap();
+    assert!(!root.exists());
+}

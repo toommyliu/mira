@@ -33,7 +33,41 @@ fn compiled() -> Compiled {
     }
 }
 
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let path = env::temp_dir().join(format!("mira-skua-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn in_use(&self) -> bool {
+        let in_use = |path: &Path| {
+            let home = fs::File::open(path).unwrap();
+            match home.try_lock() {
+                Ok(()) => {
+                    home.unlock().unwrap();
+                    false
+                }
+                Err(fs::TryLockError::WouldBlock) => true,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let home = in_use(&self.0);
+        assert_eq!(in_use(&self.0.join("packages/mixed")), home);
+        home
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Harness {
+    home: Home,
     session: Session,
     commands: mpsc::Receiver<Command>,
     inbox: mpsc::Sender<Command>,
@@ -59,8 +93,14 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
         dialogs: Rc::new(|_| {}),
         commands: inbox.clone(),
     };
+    let home = Home::new();
+    let packages = home.0.join("packages");
+    let entry = packages.join("mixed/test.cs");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, "").unwrap();
     Harness {
         session: Session {
+            files: Some(SkuaScripts::acquire(&home.0, &packages, &entry).unwrap()),
             worker,
             link,
             log: Box::new(move |_, text| {
@@ -68,6 +108,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
             }),
             grace,
         },
+        home,
         commands,
         inbox,
         calls,
@@ -132,6 +173,7 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
     );
     let (start, reply, refused) = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Completed);
+    assert!(!harness.home.in_use());
     assert_eq!(
         start,
         json!({
@@ -330,6 +372,7 @@ fn a_stop_during_startup_never_sends_start_to_the_worker() {
         &harness.commands,
     );
     assert_eq!(outcome, Outcome::Stopped);
+    assert!(!harness.home.in_use());
     worker.send(&json!({"type": "next"})).unwrap();
     assert_eq!(next(&mut theirs), json!({"type": "next"}));
 }
@@ -346,6 +389,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
     let outcome = thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(next(&mut theirs)["type"], "start");
+            assert!(harness.home.in_use());
             clock.stop_now();
             harness.inbox.send(Command::Stop).unwrap();
         });
@@ -359,6 +403,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
     });
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
+    assert!(harness.home.in_use());
     frame(
         &mut theirs,
         json!({ "type": "call", "run": 7, "id": 5, "request": { "domain": "player", "op": "cell" } }),
@@ -370,8 +415,47 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
         &mut theirs,
         json!({ "type": "ended", "run": 7, "outcome": { "kind": "stopped" } }),
     );
-    let (other, _) = mpsc::channel();
+    let (other, received) = mpsc::channel();
     assert!(worker.admit(RunId(8), &other));
+    frame(
+        &mut theirs,
+        json!({ "type": "log", "run": 8, "level": "info", "text": "next" }),
+    );
+    received.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!harness.home.in_use());
+}
+
+#[test]
+fn a_panicking_session_keeps_scripts_until_its_worker_exits() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let worker = Worker::connected(ours);
+    let mut harness = harness(worker.clone(), STOP_GRACE);
+    let (other, received) = mpsc::channel();
+    assert!(worker.admit(RunId(8), &other));
+    harness.session.log = Box::new(|_, _| panic!("log failed"));
+    frame(
+        &mut theirs,
+        json!({ "type": "log", "run": 7, "level": "info", "text": "hello" }),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        harness.session.run(
+            &compiled(),
+            Path::new("/x.cs"),
+            Values::new(),
+            &Clock::new(),
+            &harness.commands,
+        )
+    }));
+    assert!(result.is_err());
+    assert!(harness.home.in_use());
+    assert_eq!(next(&mut theirs)["type"], "start");
+    assert_eq!(next(&mut theirs)["type"], "stop");
+    drop(theirs);
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(2)),
+        Ok(Command::Skua(Event::Lost(_)))
+    ));
+    assert!(!harness.home.in_use());
 }
 
 #[test]
@@ -422,6 +506,7 @@ fn losing_the_worker_fails_the_run() {
         &harness.commands,
     );
     fake.join().unwrap();
+    assert!(!harness.home.in_use());
     assert_eq!(
         outcome,
         Outcome::Failed {
@@ -853,6 +938,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
     init(
         Source::new(Some(resources), home.clone()),
         home.clone(),
+        home.join("../packages"),
         home.join("../cache"),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
@@ -1026,6 +1112,108 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
 }
 
 #[test]
+fn external_runs_hold_shared_scripts_during_compile_and_worker_startup() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CHILD: &str = "MIRA_TEST_SCRIPT_HOME";
+    let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
+        let root = Home::new();
+        let dotnet = root.0.join("dotnet");
+        fs::write(
+            &dotnet,
+            r#"#!/bin/sh
+if [ "$1" = --list-runtimes ]; then
+    MIRA_TEST_PHASE=probe "$MIRA_TEST_BIN" --exact "$MIRA_TEST_CASE" >/dev/null || exit 1
+    echo 'Microsoft.NETCore.App 10.0.16 [/fake]'
+    exit 0
+fi
+MIRA_TEST_PHASE="$2" "$MIRA_TEST_BIN" --exact "$MIRA_TEST_CASE" >/dev/null || exit 1
+[ "$2" = compile ] && [ "$4" = "$MIRA_SKUA_DIR/Scripts" ] || exit 1
+echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&dotnet, fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = env::current_exe().unwrap();
+        let test = thread::current();
+        let name = test.name().unwrap();
+        let status = Process::new(&binary)
+            .args(["--exact", name])
+            .env(CHILD, &root.0)
+            .env("MIRA_TEST_BIN", &binary)
+            .env("MIRA_TEST_CASE", name)
+            .env("PATH", &root.0)
+            .env("SHELL", "/usr/bin/false")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let home = root.join("skua");
+    let package = root.join("packages/mixed");
+    let links = root.join("packages/links");
+    if let Some(phase) = env::var_os("MIRA_TEST_PHASE") {
+        for path in [&home, &links, &package] {
+            let dir = fs::File::open(path).unwrap();
+            assert!(matches!(dir.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        }
+        fs::write(root.join(phase), "protected").unwrap();
+        return;
+    }
+
+    let runner = root.join("Resources/skua/Mira.Skua.dll");
+    fs::create_dir_all(runner.parent().unwrap()).unwrap();
+    fs::write(&runner, "").unwrap();
+    fs::create_dir_all(home.join("Scripts")).unwrap();
+    fs::write(home.join("Scripts/CoreBots.cs"), "").unwrap();
+    init(
+        Source::new(Some(root.join("Resources")), root.clone()),
+        home.clone(),
+        root.join("packages"),
+        root.join("cache"),
+    );
+    fs::create_dir_all(&package).unwrap();
+    let entry = root.join("Example.cs");
+    fs::write(package.join("Example.cs"), "//cs_include CoreBots.cs").unwrap();
+    fs::create_dir(&links).unwrap();
+    std::os::unix::fs::symlink("../mixed/Example.cs", links.join("entry.cs")).unwrap();
+    std::os::unix::fs::symlink("packages/links/entry.cs", &entry).unwrap();
+    let change = fs::File::open(&home).unwrap();
+    change.try_lock().unwrap();
+    assert!(
+        matches!(describe(&entry, &|| false), Err(Halt::Failed(message)) if message.contains("Try again"))
+    );
+    assert!(!root.join("compile").exists());
+    change.unlock().unwrap();
+
+    let (inbox, commands) = mpsc::channel();
+    let outcome = execute(
+        &Launch {
+            entry,
+            inputs: Supplied::Values(Values::new()),
+        },
+        &Clock::new(),
+        &commands,
+        Box::new(|_, _| {}),
+        Link {
+            run: RunId(1),
+            player: Rc::new(|_| {}),
+            dialogs: Rc::new(|_| {}),
+            commands: inbox,
+        },
+        tokio::sync::oneshot::channel().0,
+        &Startup::default(),
+    );
+    assert!(matches!(outcome, Outcome::Failed { .. }));
+    assert!(root.join("probe").exists());
+    assert!(root.join("compile").exists());
+    assert!(root.join("worker").exists());
+    change.try_lock().unwrap();
+    fs::File::open(links).unwrap().try_lock().unwrap();
+    fs::File::open(package).unwrap().try_lock().unwrap();
+}
+
+#[test]
 fn managed_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
     use sha2::{Digest as _, Sha256};
     use std::os::unix::fs::PermissionsExt as _;
@@ -1067,6 +1255,7 @@ fn managed_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
     init(
         Source::new(Some(resources), root.clone()),
         root.clone(),
+        root.join("packages"),
         cache.clone(),
     );
     let select = |version: &str| {
@@ -1158,18 +1347,18 @@ esac
         )
         .unwrap()
     };
-    let (runner, a) = compile(&entry, &|| false).unwrap();
+    let (runner, a, _) = compile(&entry, &|| false).unwrap();
     let second = select("b");
     install(&second);
     let old = attach(runner, 1);
-    let (runner, b) = compile(&entry, &|| false).unwrap();
+    let (runner, b, _) = compile(&entry, &|| false).unwrap();
     assert_eq!(a.assembly, cache.join("a".repeat(64)).join("Entry.dll"));
     assert_eq!(b.assembly, cache.join("b".repeat(64)).join("Entry.dll"));
     let new = attach(runner, 2);
     let sibling = attach(compile(&entry, &|| false).unwrap().0, 3);
     let finder = second.join(".DS_Store");
     for (id, contents) in [(5, Some("created")), (6, Some("changed")), (7, None)] {
-        let (selected, _) = compile(&entry, &|| false).unwrap();
+        let (selected, _, _) = compile(&entry, &|| false).unwrap();
         if let Some(contents) = contents {
             fs::write(&finder, contents).unwrap();
         } else {
@@ -1179,7 +1368,7 @@ esac
         assert!(Arc::ptr_eq(&worker, &new));
         worker.leave(RunId(id));
     }
-    let (stale, _) = compile(&entry, &|| false).unwrap();
+    let (stale, _, _) = compile(&entry, &|| false).unwrap();
     fs::write(second.join("Mira.Skua.dll"), "wrong").unwrap();
     let result = worker::attach(stale, RunId(4), &inbox, &Clock::new(), &Startup::default());
     assert!(matches!(result, Err(Halt::Failed(message)) if message.contains("Repair C# support")));
@@ -1212,6 +1401,6 @@ fi
 "#,
     )
     .unwrap();
-    let (_, developer) = compile(&entry, &|| false).unwrap();
+    let (_, developer, _) = compile(&entry, &|| false).unwrap();
     assert_eq!(developer.assembly, Path::new("Developer.dll"));
 }
