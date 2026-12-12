@@ -5,6 +5,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
     POLL, Readiness, State, WarningLine, arrive, bank, combat,
+    events::{Kind, Myself, own_state},
     inventory::{self, ItemQuery, Row},
     players, poll, wait_for_action, wait_until_ready, world,
 };
@@ -64,6 +65,36 @@ pub(crate) struct Faction {
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
     Ok(State::from_game(bridge::player::get_state(loader)?))
+}
+
+pub(crate) async fn wait_for_combat_exit(
+    loader: &impl Loader,
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
+    timeout: Option<Duration>,
+) -> Result<bool, CallError> {
+    let events = subscribe(|event| Kind::PlayerState.wants(event));
+    let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
+    while super::has_avatar(loader)? && state(loader)? == Some(State::Combat) {
+        let now = Instant::now();
+        if deadline.is_some_and(|end| now >= end) {
+            return Ok(false);
+        }
+        // Local state can change without a packet, even during an unbounded wait.
+        let fallback = now + Duration::from_secs(1);
+        let wake = deadline.map_or(fallback, |end| end.min(fallback));
+        while let Ok(Ok(event)) = timeout_at(wake, events.next()).await {
+            if disconnected(&event) {
+                return Ok(true);
+            }
+            if matches!(
+                own_state(&event, &Myself(loader)),
+                Some(State::Idle | State::Dead)
+            ) {
+                break;
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn alive(loader: &impl Loader) -> Result<bool, CallError> {

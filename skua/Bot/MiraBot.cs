@@ -47,8 +47,7 @@ public sealed class MiraBot : IScriptInterface
         UltraBossHelper = new Members.UltraBossHelper(game, () => Combat);
         Accounts = new Members.Accounts(() => Player);
         Handlers = HandlerSource;
-        Wait = new Members.Wait(new(() => Flash), new(() => Player), new(() => status), new(() => Map), new(() => Combat), new(() => Inventory),
-            new(() => Monsters), new(() => House), new(() => Quests), new(() => Drops), new(() => Skills!));
+        Wait = new Members.Wait(game, this);
         Kill = new ScriptKill(new(() => Wait), new(() => Options), new(() => Combat), new(() => Player), new(() => Drops),
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), Services.Logs, new(() => Monsters));
         Hunt = new Members.Hunt(game, () => this, new(() => Options), new(() => Combat), new(() => Player), new(() => Monsters), new(() => Drops),
@@ -112,9 +111,10 @@ public sealed class MiraBot : IScriptInterface
 
     public void SellJunk() => throw Unsupported.Member("SellJunk");
 
-    public void Sleep(int ms)
+    public void Sleep(int ms) => Sleep(ms, Sleeps);
+
+    internal static void Sleep(int ms, CancellationToken token)
     {
-        var token = Sleeps;
         if (token.WaitHandle.WaitOne(Math.Max(ms, 0)))
             throw new OperationCanceledException(token);
     }
@@ -145,6 +145,7 @@ public sealed class MiraBot : IScriptInterface
     public Task Schedule(int delay, Action<IScriptInterface> action) =>
         Task.Run(async () =>
         {
+            game.DetachWait();
             await Task.Delay(delay, game.Stopping);
             action(this);
         }, game.Stopping);
@@ -152,6 +153,7 @@ public sealed class MiraBot : IScriptInterface
     public Task Schedule(int delay, Func<IScriptInterface, Task> function) =>
         Task.Run(async () =>
         {
+            game.DetachWait();
             await Task.Delay(delay, game.Stopping);
             await function(this);
         }, game.Stopping);

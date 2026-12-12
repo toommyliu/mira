@@ -243,6 +243,57 @@ public class RunnerTests
     }
 
     [Fact]
+    public void A_script_can_wait_for_combat_and_stop_without_blocking_cleanup()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-wait-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Rest.cs"), """
+                public class Rest
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        bot.Events.ScriptStopping += _ =>
+                        {
+                            int checks = 0;
+                            bool Check() { checks++; return false; }
+                            var sync = bot.Wait.ForTrue(Check, 4, 0);
+                            var asyncResult = bot.Wait.ForTrueAsync(Check, 4, 0).GetAwaiter().GetResult();
+                            bot.Log($"waits {sync} {asyncResult} {checks}");
+                            if (bot.Wait.ForCombatExit(timeout: -1) && bot.Player.IsMember)
+                                bot.Log("cleanup");
+                            return true;
+                        };
+                        bot.Wait.WAIT_SLEEP = 20;
+                        if (!bot.Wait.ForCombatExit(timeout: 5))
+                            bot.Stop();
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Rest.cs");
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return key switch { "player.waitForCombatExit" => false, "player.member" => true, _ => null };
+            });
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Rest.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.Equal(["waits True True 2", "cleanup"], game.Logs.Select(log => log.Text));
+            var wait = Assert.Single(game.Calls, call => call["op"]?.ToString() == "waitForCombatExit");
+            Assert.Single(game.Calls, call => call["op"]?.ToString() == "member");
+            Assert.Equal(100, wait["timeoutMs"]?.GetValue<int>());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void A_thread_from_the_run_cannot_sleep_while_stop_handlers_run()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-run-");

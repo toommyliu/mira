@@ -34,6 +34,9 @@ pub(crate) enum Request {
     Gold,
     Acs,
     State,
+    WaitForCombatExit {
+        timeout_ms: Option<u64>,
+    },
     Alive,
     Position,
     ClassName,
@@ -116,6 +119,7 @@ impl Request {
             | Request::ClassName
             | Request::Faction { .. }
             | Request::Aura { .. } => serde_json::Value::Null,
+            Request::WaitForCombatExit { .. } => json!(true),
             Request::Factions | Request::Outfits | Request::Auras => json!([]),
             Request::Ready
             | Request::Alive
@@ -153,6 +157,14 @@ pub(super) async fn serve(
     use bridge::player;
     Ok(match request {
         Request::Ready => json!(domain::ready(loader)?),
+        Request::WaitForCombatExit { timeout_ms } => json!(
+            domain::player::wait_for_combat_exit(
+                loader,
+                subscribe,
+                timeout_ms.map(std::time::Duration::from_millis)
+            )
+            .await?
+        ),
         Request::JoinMap {
             map,
             cell,
@@ -265,6 +277,177 @@ mod tests {
             request,
         )
         .await
+    }
+
+    async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> Reply {
+        serve(
+            loader,
+            |wants| events.subscribe(wants),
+            Rooms::Public,
+            &Roster::default().seat().viewer(),
+            Request::WaitForCombatExit { timeout_ms: None },
+        )
+        .await
+    }
+
+    fn update(name: &str, state: i32) -> Event {
+        Event::ExtensionResponse {
+            packet: json!({"type": "json", "dataObj": {"cmd": "uotls", "unm": name, "o": {"intState": state}}})
+                .to_string().into(),
+        }
+    }
+
+    fn fighter(state: &Rc<Cell<i32>>) -> FakeLoader {
+        let state = state.clone();
+        FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.hasAvatar" => Value::Bool(true),
+                "player.getState" => Value::Number(f64::from(state.get())),
+                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                other => panic!("unexpected call {other}"),
+            })
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn combat_exit_reads_once_at_start_and_once_at_timeout() {
+        let loader = fighter(&Rc::new(Cell::new(2)));
+        let start = tokio::time::Instant::now();
+        let request =
+            serde_json::from_value(json!({"op": "waitForCombatExit", "timeoutMs": 100})).unwrap();
+        let mut wait = std::pin::pin!(ask(&loader, request));
+        for _ in 0..5 {
+            assert!(futures::poll!(&mut wait).is_pending());
+            assert_eq!(loader.total_calls(), 2);
+            tokio::time::advance(Duration::from_millis(20)).await;
+        }
+        assert_eq!(wait.await, Ok(json!(false)));
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        assert_eq!(loader.count("player.hasAvatar"), 2);
+        assert_eq!(loader.count("player.getState"), 2);
+        assert_eq!(loader.total_calls(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn combat_exit_sees_a_change_during_the_initial_read() {
+        let events = Rc::new(Events::default());
+        let publisher = events.clone();
+        let mut fighting = true;
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.hasAvatar" => Value::Bool(true),
+                "player.getState" if fighting => {
+                    publisher.publish(&update("HERO", 1));
+                    fighting = false;
+                    Value::Number(2.0)
+                }
+                "player.getState" => Value::Number(1.0),
+                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let now = tokio::time::Instant::now();
+        let result = wait_for_exit(&loader, &events).await;
+        assert_eq!(result, Ok(json!(true)));
+        assert_eq!(now.elapsed(), Duration::ZERO);
+        assert_eq!(loader.count("player.getState"), 2);
+        assert_eq!(events.subscribers(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn combat_exit_checks_only_our_exit_and_verifies_it_against_the_avatar() {
+        let events = Events::default();
+        let state = Rc::new(Cell::new(2));
+        let loader = Rc::new(fighter(&state));
+        let mut cooldown = std::pin::pin!(domain::CombatCooldown::default().track(
+            loader.clone(),
+            events.subscribe(domain::CombatCooldown::wants),
+        ));
+        let mut wait = std::pin::pin!(wait_for_exit(&loader, &events));
+        assert!(futures::poll!(&mut wait).is_pending());
+        for _ in 0..=bridge::MAILBOX_CAPACITY {
+            events.publish(&Event::ExtensionResponse {
+                packet: r#"{"type":"json","dataObj":{"cmd":"loadBank"}}"#.into(),
+            });
+        }
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(loader.total_calls(), 2);
+        events.publish(&update("Other", 1));
+        events.publish(&update("hero", 2));
+        assert!(futures::poll!(&mut cooldown).is_pending());
+        assert_eq!(loader.count("flash.getGameObjectS"), 2);
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(loader.total_calls(), 4);
+        events.publish(&update("hero", 1));
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(loader.count("player.getState"), 2);
+        state.set(0);
+        events.publish(&update("hero", 0));
+        assert_eq!(
+            futures::poll!(wait),
+            std::task::Poll::Ready(Ok(json!(true)))
+        );
+        assert_eq!(loader.count("player.getState"), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn combat_exit_recovers_from_lag_disconnect_and_silent_state_changes() {
+        let events = Events::default();
+        let state = Rc::new(Cell::new(2));
+        let loader = fighter(&state);
+        let wait = || wait_for_exit(&loader, &events);
+        {
+            let mut lost = std::pin::pin!(wait());
+            assert!(futures::poll!(&mut lost).is_pending());
+            events.publish(&Event::Connection {
+                status: "OnConnectionLost".into(),
+            });
+            assert_eq!(
+                futures::poll!(lost),
+                std::task::Poll::Ready(Ok(json!(true)))
+            );
+            assert_eq!(loader.total_calls(), 2);
+        }
+        {
+            let mut lagged = std::pin::pin!(wait());
+            assert!(futures::poll!(&mut lagged).is_pending());
+            state.set(1);
+            let packet = update("Other", 2);
+            for _ in 0..=bridge::MAILBOX_CAPACITY {
+                events.publish(&packet);
+            }
+            assert_eq!(
+                futures::poll!(lagged),
+                std::task::Poll::Ready(Ok(json!(true)))
+            );
+            assert_eq!(loader.total_calls(), 6);
+        }
+        state.set(2);
+        let mut silent = std::pin::pin!(wait());
+        assert!(futures::poll!(&mut silent).is_pending());
+        state.set(1);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            futures::poll!(silent),
+            std::task::Poll::Ready(Ok(json!(true)))
+        );
+        assert_eq!(loader.total_calls(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_combat_exit_removes_the_listener_and_timer() {
+        let events = Events::default();
+        let loader = fighter(&Rc::new(Cell::new(2)));
+        {
+            let wait = wait_for_exit(&loader, &events);
+            tokio::pin!(wait);
+            assert!(futures::poll!(wait).is_pending());
+            assert_eq!(events.subscribers(), 1);
+        }
+        assert_eq!(events.subscribers(), 0);
+        events.publish(&update("hero", 1));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(loader.total_calls(), 2);
     }
 
     fn object(fields: &[(&str, Value)]) -> Value {
@@ -427,6 +610,7 @@ mod tests {
             (Request::Acs, json!(0)),
             (Request::Map, json!(null)),
             (Request::State, json!(null)),
+            (Request::WaitForCombatExit { timeout_ms: None }, json!(true)),
             (Request::Factions, json!([])),
             (Request::Outfits, json!([])),
             (Request::Auras, json!([])),

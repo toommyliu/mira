@@ -91,6 +91,9 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
     }
 
     internal event Action<string>? Commands;
+    internal AutoResetEvent Bought { get; } = new(false);
+    internal AutoResetEvent Sold { get; } = new(false);
+    internal AutoResetEvent BankLoaded { get; } = new(false);
 
     private void Json(JObject data)
     {
@@ -115,12 +118,16 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
             case "sellItem":
                 var sold = (CharItemID: data.Value<int>("CharItemID"), Quantity: data.Value<int>("iQty"), Now: data.Value<int>("iQtyNow"),
                     Amount: data.Value<int>("intAmount"), Coins: data.Value<int>("bCoins") == 1);
+                Sold.Set();
                 Messenger.Send(new ItemSoldMessage(sold.CharItemID, sold.Quantity, sold.Now, sold.Amount, sold.Coins));
                 Raise(nameof(ItemSold), sold.CharItemID, sold.Quantity, sold.Now, sold.Amount, sold.Coins);
                 break;
-            case "buyItem" when data.Value<int>("bitSuccess") == 1:
-                Messenger.Send(new ItemBoughtMessage(data.Value<int>("CharItemID")));
-                Raise(nameof(ItemBought), data.Value<int>("CharItemID"));
+            case "buyItem" when data.Value<int>("bitSuccess") == 1
+                && data["CharItemID"] is { Type: JTokenType.Integer or JTokenType.String } id
+                && int.TryParse(id.ToString(), out var charItemId) && charItemId > 0:
+                Bought.Set();
+                Messenger.Send(new ItemBoughtMessage(charItemId));
+                Raise(nameof(ItemBought), charItemId);
                 break;
             case "dropItem" when data["items"] is JObject items:
                 foreach (var item in items.Properties())
@@ -141,6 +148,7 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
                 Raise(nameof(QuestTurnedIn), data.Value<int>("QuestID"));
                 break;
             case "loadBank":
+                BankLoaded.Set();
                 Messenger.Send(new BankLoadedMessage());
                 break;
         }

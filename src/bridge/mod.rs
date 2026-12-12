@@ -177,7 +177,11 @@ impl Events {
             wants: Box::new(wants),
             queue: Queue::new(capacity),
         });
-        self.0.borrow_mut().push(Rc::downgrade(&mailbox));
+        let mut mailboxes = self.0.borrow_mut();
+        if mailboxes.len() == mailboxes.capacity() {
+            mailboxes.retain(|mailbox| mailbox.strong_count() > 0);
+        }
+        mailboxes.push(Rc::downgrade(&mailbox));
         mailbox
     }
 
@@ -732,6 +736,30 @@ pub(crate) mod tests {
             bridge.call("probe.echo", vec!["hello".into()]),
             Err(CallError::Stopped)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn immediate_combat_exits_do_not_accumulate_mailboxes_between_packets() {
+        let events = Events::default();
+        let listener = events.subscribe(|_| true);
+        let initial_capacity = events.0.borrow().capacity();
+        let loader = crate::domain::testing::FakeLoader::new(|callback, _| match callback {
+            "player.hasAvatar" => Ok(Value::Bool(true)),
+            "player.getState" => Ok(Value::Number(1.0)),
+            other => panic!("unexpected call {other}"),
+        });
+        for _ in 0..4096 {
+            let exit = crate::domain::player::wait_for_combat_exit(
+                &loader,
+                |wants| events.subscribe(wants),
+                None,
+            );
+            assert_eq!(exit.await, Ok(true));
+        }
+        assert_eq!(loader.total_calls(), 8192);
+        assert_eq!(events.0.borrow().capacity(), initial_capacity);
+        events.publish(&Event::Loaded);
+        assert_eq!(listener.next().await, Ok(Event::Loaded));
     }
 
     #[test]
