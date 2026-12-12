@@ -427,19 +427,45 @@ async fn concurrent_repairs_share_a_download_and_recover_from_disk() {
     assert_eq!(fs::read(outside).unwrap(), b"Mira");
 }
 
-#[tokio::test]
-async fn cancelling_during_identity_verification_leaves_no_active_install() {
+#[test]
+fn cancelling_identity_verification_reaps_the_probe_before_runtime_shutdown() {
     let fixture = Fixture::new();
-    let github = GitHub::at(&fixture.api.url(), None).unwrap();
-    let flag = fixture.root.join("started");
-    let command = format!("echo started > '{}'\nexec /bin/sleep 30", flag.display());
+    let pid = fixture.root.join("pid");
+    let command = format!("echo $$ > '{}'\nexec /bin/sleep 30", pid.display());
     let runner = fixture.release(&command, Item::File("notice", b"text"));
-    tokio::select! {
-        result = runner.ensure(&github) => panic!("probe ended early: {result:?}"),
-        _ = async { while !flag.exists() { tokio::time::sleep(Duration::from_millis(10)).await; } } => {}
-    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let github = GitHub::at(&fixture.api.url(), None).unwrap();
+        tokio::select! {
+            result = runner.ensure(&github) => panic!("probe ended early: {result:?}"),
+            _ = async {
+                while !fs::read_to_string(&pid).is_ok_and(|p| !p.trim().is_empty()) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+    });
+    runtime.shutdown_background();
+    let pid = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+    // SAFETY: a null status pointer discards the exit status of our own child.
+    let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+    assert_eq!(waited, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
     assert!(!runner.directory().exists());
     assert!(!fixture.root.join("data/runners/skua/.staging").exists());
+}
+
+#[tokio::test]
+async fn a_timed_out_identity_check_leaves_the_runner_installable() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.release("exec /bin/sleep 30", Item::File("notice", b"text"));
     let result = tokio::time::timeout(Duration::from_secs(10), runner.ensure(&github))
         .await
         .unwrap();

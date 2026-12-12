@@ -3,13 +3,17 @@ use std::{
     io::{self, Write as _},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Child, Command, Stdio},
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncReadExt as _, process::Command};
+use tokio::{
+    io::AsyncReadExt as _,
+    process::ChildStdout,
+    signal::unix::{SignalKind, signal},
+};
 
 use super::{
     PackagePath,
@@ -230,22 +234,22 @@ impl Runner {
 
     async fn verify_identity(&self, dir: &Path) -> Result<()> {
         const MAX: u64 = 4096;
-        let mut child = Command::new(dir.join(HOST))
-            .arg("identity")
-            .current_dir(dir)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Couldn’t start the C# runner")?;
-        let probe = async {
+        let mut exits = signal(SignalKind::child())?;
+        let mut probe = Probe(
+            Command::new(dir.join(HOST))
+                .arg("identity")
+                .current_dir(dir)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("Couldn’t start the C# runner")?,
+        );
+        let child = &mut probe.0;
+        let check = async {
             let mut output = Vec::new();
-            child
-                .stdout
-                .take()
-                .unwrap()
+            ChildStdout::from_std(child.stdout.take().unwrap())?
                 .take(MAX + 1)
                 .read_to_end(&mut output)
                 .await?;
@@ -253,10 +257,16 @@ impl Runner {
                 output.len() <= MAX as usize,
                 "The C# runner identity is too long"
             );
-            ensure!(
-                child.wait().await?.success(),
-                "The C# runner identity check failed"
-            );
+            let status = loop {
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+                exits
+                    .recv()
+                    .await
+                    .context("Couldn’t observe the C# runner")?;
+            };
+            ensure!(status.success(), "The C# runner identity check failed");
             let identity: Identity = serde_json::from_slice(&output)?;
             ensure!(
                 identity == self.manifest.identity,
@@ -264,11 +274,18 @@ impl Runner {
             );
             Ok(())
         };
-        let result = tokio::time::timeout(Duration::from_secs(5), probe).await;
-        if !matches!(result, Ok(Ok(()))) {
-            let _ = child.kill().await;
-        }
-        result.context("The C# runner identity check timed out")?
+        tokio::time::timeout(Duration::from_secs(5), check)
+            .await
+            .context("The C# runner identity check timed out")?
+    }
+}
+
+struct Probe(Child);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
