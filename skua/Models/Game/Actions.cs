@@ -31,6 +31,6 @@ public enum GameActions
 
 public readonly struct GameActionLock
 {
-    [JsonProperty("cd")] public long CD { get; }
-    [JsonProperty("ts")] public long TS { get; }
+    [JsonProperty("cd")] public long CD { get; private init; }
+    [JsonProperty("ts")] public long TS { get; private init; }
 }

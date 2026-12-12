@@ -31,9 +31,10 @@ public sealed class Hunt(
             base.Monster(id, token);
             return;
         }
-        using var calls = CancellationTokenSource.CreateLinkedTokenSource(game.Calls, cancel);
         try
         {
+            using var call = game.BeginCall();
+            using var calls = CancellationTokenSource.CreateLinkedTokenSource(call.Token, cancel);
             game.Request("combat", "hunt", new { query = new { monMapId = id } }, calls.Token);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)

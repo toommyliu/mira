@@ -35,6 +35,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "combat.hasTarget",
     "combat.useSkill",
     "drops.accept",
+    "drops.contains",
     "drops.getItem",
     "drops.getItems",
     "drops.isUsingCustomDrops",
@@ -502,6 +503,16 @@ pub(crate) mod drops {
         let call_args = vec![selector];
         let reply = loader.call("drops.accept", call_args)?;
         Ok(decode("drops.accept", reply)?)
+    }
+
+    pub(crate) fn contains(
+        loader: &impl Loader,
+        selector: Value,
+        quantity: i32,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![selector, Value::Number(f64::from(quantity))];
+        let reply = loader.call("drops.contains", call_args)?;
+        Ok(decode("drops.contains", reply)?)
     }
 
     pub(crate) fn get_item(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
