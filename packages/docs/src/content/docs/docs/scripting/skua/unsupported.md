@@ -24,3 +24,14 @@ Mira supports the string, collection, and reflection extensions in `Skua.Core.Ut
 - Networking and browser helpers, including `HttpClients`, `NetworkUtils`, `ValidatedHttpExtensions`, `Skua.Core.Utils.WebClient`, and `Link.OpenBrowser`.
 - `RangedObservableCollection<T>`, `SynchronizedList<T>`, and `TimeLimiter`.
 - `IDecamelizer`, `Decamelizer` and its options, `DefaultProvider`, `ITypedValueProvider`, `DefaultTypedValueProvider`, and `UnixDateTimeConverter`.
+
+### Desktop client types
+
+Mira supports `Skua.Core.Models.GitHub.ScriptInfo` for reading script metadata and checking local files. Custom scripts that reference any of the following desktop types won't compile.
+
+- Client files and updates — `IClientFilesService`, `IClientUpdateService`, `UpdateInfo`, and `Asset`.
+- GitHub sign-in and repository data — `DeviceCodeResponse`, `TokenResponse`, `GitHubCommit`, `CommitDetails`, `CommitAuthor`, `GitHubCompare`, `GitHubFile`, `GoalObject`, `ScriptRepo`, `ScriptTree`, and `ScriptTreeInfo`.
+- Settings and accounts — `ISettingsService`, `AppRole`, `SettingsRoot`, `SharedSettings`, `ClientSettings`, `ManagerSettings`, `AccountData`, `GroupData`, `AccountDataDictionaryJsonConverter`, and `StringCollectionJsonConverter`.
+- Windows and input — `IWindowService`, `IManagedWindow`, `IDispatcherService`, `IClipboardService`, `IHotKeyService`, `IHotKey`, and `HotKey`.
+- Themes and sound — `IThemeService`, `ColorScheme`, `ThemeChangedEventHandler`, `SchemeChangedEventHandler`, and `ISoundService`.
+- Desktop tools — `IProcessService`, `IGrabberService`, `GrabberTypes`, `IJunkService`, and `IMapService`.
