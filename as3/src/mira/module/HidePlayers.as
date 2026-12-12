@@ -1,15 +1,11 @@
 package mira.module {
-	public class HidePlayers extends Module {
-		public function HidePlayers() {
-			super("HidePlayers");
-		}
-
-		override public function onToggle(game:*):void {
+	public class HidePlayers extends FrameEffect {
+		override protected function onToggle(game:*):void {
 			applyNativePreference(game);
 			reconcilePlayers(game);
 		}
 
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			applyNativePreference(game);
 			reconcilePlayers(game);
 		}

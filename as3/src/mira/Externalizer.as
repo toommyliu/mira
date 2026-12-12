@@ -5,7 +5,7 @@ package mira
 
   public class Externalizer
   {
-    public function init(root:Main):void
+    public function init():void
     {
       BridgeRegistryGenerated.register(this);
       debug("Externalizer::init done.");
@@ -18,12 +18,8 @@ package mira
 
     public function call(name:String, ...rest):*
     {
-      var args:Array = [name];
-      for each (var item:* in rest)
-      {
-        args.push(item);
-      }
-      return ExternalInterface.call.apply(null, args);
+      rest.unshift(name);
+      return ExternalInterface.call.apply(null, rest);
     }
 
     public function debug(message:String):void

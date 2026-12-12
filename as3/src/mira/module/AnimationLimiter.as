@@ -3,7 +3,7 @@ package mira.module {
 	import flash.utils.Dictionary;
 	import flash.utils.getQualifiedClassName;
 
-	public class AnimationLimiter extends Module {
+	public class AnimationLimiter extends FrameEffect {
 		private static const CATEGORY_COSMETIC:String = "cosmetic";
 		private static const CATEGORY_MONSTER:String = "monster";
 		private static const CATEGORY_WEAPON:String = "weapon";
@@ -11,11 +11,7 @@ package mira.module {
 		private var preferencesSnapshot:Object = null;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
-		public function AnimationLimiter() {
-			super("AnimationLimiter");
-		}
-
-		override public function onToggle(game:*):void {
+		override protected function onToggle(game:*):void {
 			if (enabled) {
 				snapshotPreferences(game);
 				applyReducedPreferences(game);
@@ -30,7 +26,7 @@ package mira.module {
 			}
 		}
 
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			applyReducedPreferences(game);
 			reconcileAnimations(game);
 		}

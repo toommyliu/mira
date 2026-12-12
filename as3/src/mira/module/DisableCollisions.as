@@ -1,15 +1,11 @@
 package mira.module {
-	public class DisableCollisions extends Module {
+	public class DisableCollisions extends FrameEffect {
 		private var _empty:Array = [];
 		private var _emptyR:Array = [];
 		private var _old:*;
 		private var _oldR:*;
 
-		public function DisableCollisions() {
-			super("DisableCollisions");
-		}
-
-		override public function onToggle(game:*):void {
+		override protected function onToggle(game:*):void {
 			var world:* = game.world;
 			if (enabled) {
 				disableWorldCollisions(world);
@@ -26,7 +22,7 @@ package mira.module {
 			}
 		}
 
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			disableWorldCollisions(game.world);
 		}
 
