@@ -1,11 +1,15 @@
+mod cache;
+pub(super) use cache::{Stamp, developer_id};
+
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, Read},
     os::unix::fs::MetadataExt as _,
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex, Weak, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
@@ -29,7 +33,9 @@ pub(crate) struct Compiled {
     pub(super) assembly: PathBuf,
     pub(super) core: Option<PathBuf>,
     pub(super) class: String,
-    pub(super) sources: HashMap<PathBuf, Option<PathBuf>>,
+    pub(super) outputs: BTreeMap<PathBuf, String>,
+    pub(super) sources: BTreeMap<PathBuf, Option<PathBuf>>,
+    pub(super) source_hashes: Option<BTreeMap<PathBuf, String>>,
     pub(crate) definition: Definition,
     pub(super) unread: Option<String>,
 }
@@ -58,25 +64,132 @@ impl Halt {
     }
 }
 
+struct Pending {
+    request: cache::Request,
+    callers: Weak<()>,
+    replies: Vec<mpsc::Sender<Result<Compiled, Halt>>>,
+}
+
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+
 pub(super) fn compile(
     entry: &Path,
     stopped: &dyn Fn() -> bool,
-) -> Result<(Runner, Compiled, SkuaScripts), Halt> {
-    let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
+) -> Result<(Runner, Compiled, Arc<SkuaScripts>), Halt> {
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
     let setup = super::setup().map_err(Halt::Failed)?;
     // Even an external entry can read managed data through ClientFileSources at run time.
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
+    let files = Arc::new(files);
+    let request = request(entry, stopped)?;
+    let compiled = match request.load() {
+        Some(compiled) => compiled,
+        None => shared(&request, &files, stopped)?,
+    };
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
+    Ok((request.runner, compiled, files))
+}
+
+fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, Halt> {
+    let setup = super::setup().map_err(Halt::Failed)?;
     let scripts = setup.home.join(SKUA_FOLDER);
-    let (root, entry) = locate(entry, &scripts);
+    let (root, _) = locate(entry, &scripts);
     let runner = setup.select(stopped)?;
+    cache::Request::new(entry, root, runner.cache(&setup.cache), runner)
+}
+
+fn shared(
+    job: &cache::Request,
+    files: &Arc<SkuaScripts>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Compiled, Halt> {
+    let (send, receive) = mpsc::channel();
+    let mut pending = PENDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _caller = if let Some((caller, flight)) = pending
+        .iter_mut()
+        .filter(|flight| flight.request == *job)
+        .find_map(|flight| Some((flight.callers.upgrade()?, flight)))
+    {
+        flight.replies.push(send);
+        caller
+    } else {
+        let caller = Arc::new(());
+        let callers = Arc::downgrade(&caller);
+        let request = job.clone();
+        // The last caller may cancel before the compiler process has exited.
+        let reservation = Arc::clone(files);
+        thread::Builder::new()
+            .spawn(move || {
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    build(&request, &|| callers.strong_count() == 0)
+                }));
+                drop(reservation);
+                let mut pending = PENDING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let index = pending
+                    .iter()
+                    .position(|flight| flight.callers.ptr_eq(&callers))
+                    .unwrap();
+                let flight = pending.swap_remove(index);
+                drop(pending);
+                if let Ok(result) = result {
+                    for reply in flight.replies {
+                        let _ = reply.send(result.clone());
+                    }
+                }
+            })
+            .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
+        pending.push(Pending {
+            request: job.clone(),
+            callers: Arc::downgrade(&caller),
+            replies: vec![send],
+        });
+        caller
+    };
+    drop(pending);
+    while !stopped() {
+        match receive.recv_timeout(POLL) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Halt::Failed(
+                    "The Skua compiler stopped unexpectedly.".into(),
+                ));
+            }
+        }
+    }
+    Err(Halt::Stopped)
+}
+
+fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
+    let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
+    if let Some(compiled) = job.load() {
+        return Ok(compiled);
+    }
+    let started = SystemTime::now();
+    let runner = &job.runner;
+    let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
     process
+        .env(
+            "MIRA_SKUA_COMPILER_ID",
+            runner
+                .compiler_id()
+                .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+        )
         .arg("compile")
         .arg("--scripts")
-        .arg(root)
+        .arg(&job.root)
         .arg("--cache")
-        .arg(runner.cache(&setup.cache))
+        .arg(&job.cache)
         .arg("--entry")
         .arg(entry)
         .stdout(Stdio::piped())
@@ -95,7 +208,13 @@ pub(super) fn compile(
     if !status.success() {
         return Err(Halt::Failed(runner.quit(status, &stderr)));
     }
-    Ok((runner, parse(&stdout).map_err(Halt::Failed)?, files))
+    let output = stdout.trim_end().lines().next_back().unwrap_or_default();
+    let compiled = parse(output).map_err(Halt::Failed)?;
+    if &request(&job.entry, stopped)? != job {
+        return Err(Halt::changed());
+    }
+    job.save(&compiled, output, started)?;
+    Ok(compiled)
 }
 
 pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
@@ -107,7 +226,7 @@ pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a P
     (root, entry.strip_prefix(root).unwrap_or(entry))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize)]
 struct SourceStamp {
     target: PathBuf,
     identity: (u64, u64),
@@ -115,6 +234,20 @@ struct SourceStamp {
 }
 
 impl SourceStamp {
+    fn checked(
+        path: &Path,
+        target: Option<&Path>,
+        started: SystemTime,
+    ) -> Result<Option<Self>, Halt> {
+        let current = Self::read(path)?;
+        if current.as_ref().map(|file| file.target.as_path()) != target
+            || current.as_ref().is_some_and(|file| file.changed > started)
+        {
+            return Err(Halt::changed());
+        }
+        Ok(current)
+    }
+
     fn read(path: &Path) -> Result<Option<Self>, Halt> {
         let target = match fs::canonicalize(path) {
             Ok(target) => target,
@@ -122,17 +255,21 @@ impl SourceStamp {
             Err(_) => return Err(Halt::changed()),
         };
         let file = fs::metadata(&target).map_err(|_| Halt::changed())?;
+        Self::new(target, file).map(Some)
+    }
+
+    fn new(target: PathBuf, file: fs::Metadata) -> Result<Self, Halt> {
         let changed = SystemTime::UNIX_EPOCH
             .checked_add(Duration::new(
                 file.ctime().try_into().map_err(|_| Halt::changed())?,
                 file.ctime_nsec().try_into().map_err(|_| Halt::changed())?,
             ))
             .ok_or_else(Halt::changed)?;
-        Ok(Some(Self {
+        Ok(Self {
             target,
             identity: (file.dev(), file.ino()),
             changed,
-        }))
+        })
     }
 }
 
@@ -188,12 +325,7 @@ pub(crate) fn describe(
     };
     let mut files = Vec::with_capacity(compiled.sources.len() + 1);
     for (path, target) in compiled.sources {
-        let current = SourceStamp::read(&path)?;
-        if current.as_ref().map(|file| &file.target) != target.as_ref()
-            || current.as_ref().is_some_and(|file| file.changed > started)
-        {
-            return Err(Halt::changed());
-        }
+        let current = SourceStamp::checked(&path, target.as_deref(), started)?;
         files.push((path, current));
     }
     if SourceStamp::read(entry)?.as_ref() != Some(&selected) {
@@ -266,7 +398,11 @@ struct Raw {
     core: Option<PathBuf>,
     class: String,
     #[serde(default)]
-    sources: HashMap<PathBuf, Option<PathBuf>>,
+    outputs: BTreeMap<PathBuf, String>,
+    #[serde(default)]
+    sources: BTreeMap<PathBuf, Option<PathBuf>>,
+    #[serde(rename = "sourceHashes")]
+    source_hashes: Option<BTreeMap<PathBuf, String>>,
     options: RawOptions,
 }
 
@@ -335,7 +471,9 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
         assembly: raw.assembly,
         core: raw.core,
         class: raw.class,
+        outputs: raw.outputs,
         sources: raw.sources,
+        source_hashes: raw.source_hashes,
         definition: Definition::new(fields),
         unread: raw.options.unread,
     })
@@ -500,27 +638,234 @@ mod tests {
     }
 
     #[test]
-    fn stopping_while_another_compile_runs_returns_at_once() {
-        let _busy = COMPILING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (session, _) = crate::ruffle::Runtime::observed();
-        let exit = session.exit.clone();
-        let (waiting, started) = std::sync::mpsc::sync_channel(1);
-        let (done, finished) = std::sync::mpsc::channel();
-        thread::spawn(move || {
-            let _ = done.send(compile(Path::new("/x.cs"), &|| {
-                let stopped = exit.stopped();
-                let _ = waiting.try_send(());
-                stopped
-            }));
+    fn warm_launch_checks_sources_outputs_and_each_callers_cancellation() {
+        use crate::packages::runner::Source;
+        use std::{
+            env,
+            os::unix::fs::{PermissionsExt as _, symlink},
+            process::Command as Process,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+        const CHILD: &str = "MIRA_TEST_COMPILE_CACHE";
+        let Some(root) = env::var_os(CHILD) else {
+            let root = env::temp_dir().join(format!("mira-compile-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(root.join("Resources/skua")).unwrap();
+            let status = Process::new(env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, &root)
+                .env("PATH", &root)
+                .status()
+                .unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(status.success());
+            return;
+        };
+        let root = PathBuf::from(root);
+        let dotnet = root.join("dotnet");
+        fs::write(&dotnet, r#"#!/bin/sh
+set -eu
+if [ "$1" = --list-runtimes ]; then
+    echo probe >> "$MIRA_TEST_COMPILE_CACHE/probes"
+    echo "Microsoft.NETCore.App 10.0.16 [$MIRA_TEST_COMPILE_CACHE/other dotnet/shared/Microsoft.NETCore.App]"
+    exit
+fi
+echo "$MIRA_SKUA_COMPILER_ID" >> "$MIRA_SKUA_DIR/starts"
+while [ ! -f "$MIRA_SKUA_DIR/release" ]; do /bin/sleep .01; done
+/bin/mkdir -p "$6/entry" "$6/core"
+outputs=
+digest=dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22
+for file in entry/Entry.dll entry/Entry.pdb entry/class.txt entry/options.json entry/options.json.sha256 core/SkuaCore.dll core/SkuaCore.pdb entry/build.sha256 core/build.sha256; do
+    echo ok > "$6/$file"
+    outputs="${outputs:+$outputs,}\"$6/$file\":\"$digest\""
+done
+if [ -f "$MIRA_SKUA_DIR/replace" ]; then
+    echo replaced > "$6/entry/Entry.dll"
+fi
+hash() {
+    digest=$(/usr/bin/openssl dgst -sha256 < "$1")
+    echo "${digest##* }"
+}
+helper=$(/bin/realpath "$4/Sub/Helper.cs")
+farms=null
+hashes="\"$4/$8\":\"$(hash "$4/$8")\",\"$4/Sub/Helper.cs\":\"$(hash "$helper")\""
+if [ -f "$4/CoreFarms.cs" ]; then
+    farms=\"$(/bin/realpath "$4/CoreFarms.cs")\"
+    hashes="$hashes,\"$4/CoreFarms.cs\":\"$(hash "$4/CoreFarms.cs")\""
+fi
+read -r count < "$helper"
+if [ -d "$4/Next" ]; then
+    /bin/mv "$4/Sub" "$4/Old"
+    /bin/mv "$4/Next" "$4/Sub"
+fi
+/bin/cat <<JSON
+{"ok":{"assembly":"$6/entry/Entry.dll","core":"$6/core/SkuaCore.dll","class":"Probe","outputs":{$outputs},"sources":{"$4/$8":"$(/bin/realpath "$4/$8")","$4/Sub/Helper.cs":"$helper","$4/CoreFarms.cs":$farms},"sourceHashes":{$hashes},"options":{"fields":[{"key":"N","kind":"integer","label":"Count","default":$count}]}}}
+JSON
+"#).unwrap();
+        fs::set_permissions(&dotnet, fs::Permissions::from_mode(0o755)).unwrap();
+        let runtime = root.join("other dotnet/shared/Microsoft.NETCore.App/10.0.16");
+        fs::create_dir_all(&runtime).unwrap();
+        let dll = root.join("Resources/skua/Mira.Skua.dll");
+        fs::write(&dll, "runner").unwrap();
+        super::super::init(
+            Source::new(Some(root.join("Resources")), root.clone()),
+            root.clone(),
+            root.join("packages"),
+            root.join("cache"),
+        );
+        let scripts = root.join("Scripts");
+        fs::create_dir_all(scripts.join("Sub")).unwrap();
+        let entry = scripts.join("Probe.cs");
+        fs::write(&entry, "//cs_include Sub/Helper.cs").unwrap();
+        fs::write(scripts.join("CoreBots.cs"), "").unwrap();
+        let helper = scripts.join("Sub/Helper.cs");
+        fs::write(&helper, "1\n").unwrap();
+        let starts = || {
+            fs::read_to_string(root.join("starts"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let cancelled = AtomicBool::new(false);
+        let (done, finished) = mpsc::channel();
+        let (ready, joined) = mpsc::sync_channel(1);
+        let reserve =
+            || Arc::new(SkuaScripts::acquire(&root, &root.join("packages"), &entry).unwrap());
+        let job = request(&entry, &|| false).unwrap();
+        let other = request(&scripts.join("Waiting.cs"), &|| false).unwrap();
+        let (queued, queue) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = done.send(compile(&entry, &|| cancelled.load(Ordering::Acquire)));
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while starts() == 0 {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            scope.spawn(|| {
+                let _ = queued.send(shared(&other, &reserve(), &|| {
+                    cancelled.load(Ordering::Acquire)
+                }));
+            });
+            let second = scope.spawn(|| {
+                shared(&job, &reserve(), &|| {
+                    let _ = ready.try_send(());
+                    false
+                })
+            });
+            joined.recv_timeout(Duration::from_secs(5)).unwrap();
+            cancelled.store(true, Ordering::Release);
+            let stopped = finished.recv_timeout(Duration::from_secs(2));
+            let waiting = queue.recv_timeout(Duration::from_secs(2));
+            fs::write(root.join("release"), "").unwrap();
+            assert!(matches!(stopped, Ok(Err(Halt::Stopped))));
+            assert!(matches!(waiting, Ok(Err(Halt::Stopped))));
+            assert_eq!(second.join().unwrap().unwrap().class, "Probe");
         });
-        started.recv_timeout(Duration::from_secs(2)).unwrap();
-        session.exit.fail("Player stopped");
-        assert!(matches!(
-            finished.recv_timeout(Duration::from_secs(2)),
-            Ok(Err(Halt::Stopped))
-        ));
+        let check = |expected: usize, count: i32| {
+            let (_, compiled, _files) = compile(&entry, &|| false).unwrap();
+            let values = compiled
+                .definition
+                .resolve(&serde_json::Map::new())
+                .unwrap();
+            assert_eq!(values["N"], count);
+            assert_eq!(starts(), expected);
+            compiled
+        };
+        check(1, 1);
+        let home = fs::File::open(&root).unwrap();
+        let (_, _, reservation) = compile(&entry, &|| false).unwrap();
+        assert!(matches!(home.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        drop(reservation);
+        home.try_lock().unwrap();
+        home.unlock().unwrap();
+        assert_eq!(starts(), 1);
+        fs::write(scripts.join("Unrelated.cs"), "").unwrap();
+        check(1, 1);
+        fs::write(&helper, "2\n").unwrap();
+        check(2, 2);
+        let target = root.join("Other.cs");
+        fs::write(&target, "3\n").unwrap();
+        fs::remove_file(&helper).unwrap();
+        symlink(&target, &helper).unwrap();
+        check(3, 3);
+        fs::write(scripts.join("CoreFarms.cs"), "").unwrap();
+        check(4, 3);
+        fs::write(&entry, "//changed").unwrap();
+        let compiled = check(5, 3);
+        fs::remove_file(compiled.core.unwrap()).unwrap();
+        check(6, 3);
+        fs::write(compiled.assembly, "damaged").unwrap();
+        check(7, 3);
+        fs::write(&dll, "new runner").unwrap();
+        check(8, 3);
+        check(8, 3);
+        fs::write(dll.with_file_name("Mira.Skua.Api.dll"), "api").unwrap();
+        check(9, 3);
+        fs::write(runtime.join("System.Private.CoreLib.dll"), "runtime").unwrap();
+        check(10, 3);
+        fs::write(runtime.join("System.Private.CoreLib.dll"), "changed").unwrap();
+        check(11, 3);
+        check(11, 3);
+        let library = runtime.join("System.IO.Compression.Brotli.dll");
+        fs::write(&library, "one").unwrap();
+        check(12, 3);
+        fs::write(&library, "two").unwrap();
+        check(13, 3);
+        check(13, 3);
+
+        let replace = root.join("replace");
+        fs::write(&replace, "").unwrap();
+        fs::write(&target, "7\n").unwrap();
+        assert!(matches!(compile(&entry, &|| false), Err(error) if error == Halt::changed()));
+        fs::remove_file(replace).unwrap();
+        check(15, 7);
+        check(15, 7);
+        fs::File::open(&target)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        check(16, 7);
+        check(16, 7);
+
+        let previous = root.join("previous");
+        fs::rename(&scripts, &previous).unwrap();
+        fs::create_dir_all(scripts.join("Sub")).unwrap();
+        for name in ["Probe.cs", "CoreBots.cs", "CoreFarms.cs"] {
+            fs::copy(previous.join(name), scripts.join(name)).unwrap();
+        }
+        symlink(&target, &helper).unwrap();
+        check(17, 7);
+        check(17, 7);
+        let starts = fs::read_to_string(root.join("starts")).unwrap();
+        let mut compilers = starts.lines().rev();
+        assert_eq!(compilers.next(), compilers.next());
+
+        fs::remove_file(&helper).unwrap();
+        fs::copy(&target, &helper).unwrap();
+        check(18, 7);
+        fs::create_dir(scripts.join("Next")).unwrap();
+        fs::write(scripts.join("Next/Helper.cs"), "8\n").unwrap();
+        fs::write(&entry, "//edit").unwrap();
+        assert!(matches!(compile(&entry, &|| false), Err(error) if error == Halt::changed()));
+        check(20, 8);
+        check(20, 8);
+        assert_eq!(fs::read_to_string(root.join("probes")).unwrap(), "probe\n");
+
+        let shim = fs::read_to_string(&dotnet).unwrap();
+        let unknown = shim.replace(
+            " [$MIRA_TEST_COMPILE_CACHE/other dotnet/shared/Microsoft.NETCore.App]",
+            "",
+        );
+        fs::write(&dotnet, unknown).unwrap();
+        check(21, 8);
+        check(22, 8);
+        let starts = fs::read_to_string(root.join("starts")).unwrap();
+        let mut compilers = starts.lines().rev();
+        assert_ne!(compilers.next(), compilers.next());
+        fs::write(&dotnet, shim).unwrap();
+        check(23, 8);
+        check(23, 8);
     }
 
     #[test]

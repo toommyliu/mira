@@ -59,7 +59,13 @@ struct Setup {
 }
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
-static DOTNET: Mutex<Option<PathBuf>> = Mutex::new(None);
+static DOTNET: Mutex<Option<Arc<Dotnet>>> = Mutex::new(None);
+
+struct Dotnet {
+    path: PathBuf,
+    stamp: compile::Stamp,
+    frameworks: Option<Vec<PathBuf>>,
+}
 
 pub(crate) fn init(source: Source, home: PathBuf, packages: PathBuf, cache: PathBuf) {
     let _ = SETUP.set(Setup {
@@ -92,13 +98,17 @@ fn lock_while_running<'a, T>(
     None
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Program {
     Standalone(Arc<Verified>),
-    Developer { dotnet: PathBuf, dll: PathBuf },
+    Developer {
+        dotnet: PathBuf,
+        dll: PathBuf,
+        identity: Option<String>,
+    },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Runner {
     program: Program,
     home: PathBuf,
@@ -132,7 +142,14 @@ impl Setup {
                 return Err(Halt::Stopped);
             }
             let dotnet = found.ok_or_else(|| Halt::Failed(NO_DOTNET.into()))?;
-            Program::Developer { dotnet, dll }
+            let identity = compile::developer_id(&dotnet, &dll).map_err(|error| {
+                Halt::Failed(format!("Couldn't check the Skua runtime: {error}."))
+            })?;
+            Program::Developer {
+                dotnet: dotnet.path.clone(),
+                dll,
+                identity,
+            }
         };
         Ok(Runner {
             program,
@@ -142,6 +159,13 @@ impl Setup {
 }
 
 impl Runner {
+    fn compiler_id(&self) -> Option<&str> {
+        match &self.program {
+            Program::Standalone(verified) => Some(verified.digest()),
+            Program::Developer { identity, .. } => identity.as_deref(),
+        }
+    }
+
     fn cache(&self, root: &Path) -> PathBuf {
         match &self.program {
             Program::Standalone(verified) => root.join(verified.digest()),
@@ -152,7 +176,7 @@ impl Runner {
     fn command(&self) -> Process {
         let mut process = match &self.program {
             Program::Standalone(verified) => Process::new(verified.host()),
-            Program::Developer { dotnet, dll } => {
+            Program::Developer { dotnet, dll, .. } => {
                 let mut process = Process::new(dotnet);
                 process.arg(dll);
                 process
@@ -196,16 +220,19 @@ impl Runner {
     }
 }
 
-fn dotnet(stopped: &dyn Fn() -> bool) -> Option<PathBuf> {
+fn dotnet(stopped: &dyn Fn() -> bool) -> Option<Arc<Dotnet>> {
     let mut found = lock_while_running(&DOTNET, stopped)?;
-    if !found.as_ref().is_some_and(|dotnet| dotnet.is_file()) {
+    if !found.as_ref().is_some_and(|dotnet| {
+        fs::metadata(&dotnet.path).is_ok_and(|file| compile::Stamp::from(file) == dotnet.stamp)
+    }) {
         let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
         *found = usable(
             on_path(env::var_os("PATH"))
                 .into_iter()
                 .chain(std::iter::once_with(|| from_login_shell(&shell, stopped)).flatten()),
             stopped,
-        );
+        )
+        .map(Arc::new);
     }
     found.clone()
 }
@@ -213,17 +240,18 @@ fn dotnet(stopped: &dyn Fn() -> bool) -> Option<PathBuf> {
 fn usable(
     candidates: impl IntoIterator<Item = PathBuf>,
     stopped: &dyn Fn() -> bool,
-) -> Option<PathBuf> {
+) -> Option<Dotnet> {
     candidates
         .into_iter()
         .take_while(|_| !stopped())
-        .find(|dotnet| dotnet.is_file() && runs_skua(dotnet, PROBE_WAIT, stopped))
+        .find_map(|path| probe(path, PROBE_WAIT, stopped))
 }
 
-fn runs_skua(dotnet: &Path, wait: Duration, stopped: &dyn Fn() -> bool) -> bool {
+fn probe(path: PathBuf, wait: Duration, stopped: &dyn Fn() -> bool) -> Option<Dotnet> {
+    let file = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
     let listed = env::temp_dir().join(format!("mira-dotnet-runtimes-{}", std::process::id()));
     let spawned = fs::File::create(&listed).and_then(|output| {
-        Process::new(dotnet)
+        Process::new(&path)
             .arg("--list-runtimes")
             .stdin(Stdio::null())
             .stdout(output)
@@ -235,13 +263,33 @@ fn runs_skua(dotnet: &Path, wait: Duration, stopped: &dyn Fn() -> bool) -> bool 
     });
     let text = fs::read_to_string(&listed);
     let _ = fs::remove_file(&listed);
-    finished
-        && text.is_ok_and(|text| {
-            text.lines()
-                .filter_map(|line| line.strip_prefix(RUNTIME))
-                .filter_map(|version| version.split('.').next()?.parse::<u32>().ok())
-                .any(|major| major >= RUNTIME_MAJOR)
+    if !finished {
+        return None;
+    }
+    let text = text.ok()?;
+    let mut runtimes = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(RUNTIME))
+        .filter(|runtime| {
+            runtime
+                .split_once('.')
+                .and_then(|(major, _)| major.parse::<u32>().ok())
+                .is_some_and(|major| major >= RUNTIME_MAJOR)
         })
+        .peekable();
+    runtimes.peek()?;
+    let frameworks = runtimes
+        .map(|runtime| {
+            let (_, location) = runtime.split_once(" [")?;
+            let root = PathBuf::from(location.strip_suffix(']')?);
+            root.is_absolute().then_some(root)
+        })
+        .collect();
+    Some(Dotnet {
+        path,
+        stamp: file.into(),
+        frameworks,
+    })
 }
 
 fn exited(child: &mut Child, deadline: Instant, stopped: &dyn Fn() -> bool) -> Option<ExitStatus> {
@@ -445,7 +493,7 @@ fn options(display: &str, compiled: &Compiled, supplied: &Supplied) -> Result<Va
 }
 
 struct Session {
-    files: Option<SkuaScripts>,
+    files: Option<Arc<SkuaScripts>>,
     worker: Arc<Worker>,
     link: Link,
     log: Log,
