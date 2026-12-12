@@ -179,26 +179,43 @@ package mira.game {
 
     [BridgeExport]
     public static function findItemsByName(path:String, name:String):String {
-      return findItems(path, function(item:Object):Boolean {
+      return JSON.stringify(findItems(path, function(item:Object):Boolean {
         return String(item.sName).indexOf(name) >= 0;
-      });
+      }));
     }
 
     [BridgeExport]
     public static function findItemsById(path:String, itemId:int):String {
+      return JSON.stringify(itemsById(path, itemId));
+    }
+
+    [BridgeExport]
+    public static function findAddedItem(itemId:int):String {
+      var items:Array = itemsById("world.myAvatar.items", itemId);
+      if (items.length) {
+        return JSON.stringify({inventory: items});
+      }
+      items = itemsById("world.myAvatar.tempitems", itemId);
+      if (items.length) {
+        return JSON.stringify({temporary: items});
+      }
+      return JSON.stringify({bank: itemsById("world.bankinfo.items", itemId)});
+    }
+
+    private static function itemsById(path:String, itemId:int):Array {
       return findItems(path, function(item:Object):Boolean {
         return int(item.ItemID) == itemId;
       });
     }
 
-    private static function findItems(path:String, matches:Function):String {
+    private static function findItems(path:String, matches:Function):Array {
       var found:Array = [];
       for each (var item:Object in Main.resolvePath(Main.Game, path.split("."), true) as Array) {
         if (matches(item)) {
           found.push(item);
         }
       }
-      return JSON.stringify(found);
+      return found;
     }
   }
 }

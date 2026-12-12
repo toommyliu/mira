@@ -171,6 +171,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.cellPlayers",
     "skua.currentClassCandidates",
     "skua.disableDeathAd",
+    "skua.findAddedItem",
     "skua.findItemsById",
     "skua.findItemsByName",
     "skua.GetAuraRuleStacks",
@@ -1580,6 +1581,15 @@ pub(crate) mod skua {
         let call_args = vec![Value::Bool(enable)];
         let reply = loader.call("skua.disableDeathAd", call_args)?;
         Ok(decode("skua.disableDeathAd", reply)?)
+    }
+
+    pub(crate) fn find_added_item(
+        loader: &impl Loader,
+        item_id: i32,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![Value::Number(f64::from(item_id))];
+        let reply = loader.call("skua.findAddedItem", call_args)?;
+        Ok(decode("skua.findAddedItem", reply)?)
     }
 
     pub(crate) fn find_items_by_id(
