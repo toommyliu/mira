@@ -60,6 +60,11 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
 
         bool ReviewGain(string signature, string call)
         {
+            if (previous.Usage.ImplicitCalls is null && Usage.ImplicitCalls?.GetValueOrDefault(signature)?.Contains(call) == true)
+            {
+                notes.Add($"{call} is a newly tracked implicit call to {signature}.");
+                return true;
+            }
             if (previous.Usage.Initializers is null && Usage.Initializers?.Contains(call) == true)
             {
                 notes.Add($"{call} is a newly tracked initializer for {signature}.");
@@ -97,6 +102,8 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                     foreach (var call in currentLocations.Except(locations))
                         gainedForReview |= ReviewGain(signature, call);
                 }
+                else if (previous.Usage.ImplicitCalls is null && Usage.ImplicitCalls?.ContainsKey(signature) == true)
+                    gainedForReview = true;
 
                 var bindingChanged = false;
                 foreach (var (binding, calls) in old.Bindings ?? [])

@@ -28,6 +28,7 @@ sealed class ApiUsage
     public SortedSet<string> Flash { get; init; } = new(StringComparer.Ordinal);
     public SortedSet<string> Sources { get; init; } = new(StringComparer.Ordinal);
     [JsonInclude] public HashSet<string>? Initializers { get; private set; }
+    [JsonInclude] public Dictionary<string, HashSet<string>>? ImplicitCalls { get; private set; }
 
     public static bool IsFaultHandler(string signature) =>
         signature == "Mira.Skua.Bot.Faults" || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal);
@@ -35,6 +36,7 @@ sealed class ApiUsage
     public void Inspect(CSharpCompilation compilation)
     {
         Initializers ??= [];
+        ImplicitCalls ??= [];
         foreach (var tree in compilation.SyntaxTrees)
         {
             if (tree.FilePath == "<usings>")
@@ -53,12 +55,32 @@ sealed class ApiUsage
                         Dynamic.Add($"{member.MemberName} at {Location(node)}");
                     continue;
                 }
-                if (node is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-                    or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax
-                    or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax))
-                    continue;
-                switch (model.GetOperation(node))
+                var operation = node switch
                 {
+                    TypeDeclarationSyntax type when type.BaseList is not null || type.Modifiers.Any(SyntaxKind.PartialKeyword)
+                        => ImplicitConstructorBody(model, type),
+                    InitializerExpressionSyntax initializer when initializer.IsKind(SyntaxKind.CollectionInitializerExpression)
+                        => model.GetOperation(node),
+                    InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+                        or ConstructorDeclarationSyntax { Initializer: null } or AttributeSyntax
+                        or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax
+                        or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax
+                        => model.GetOperation(node),
+                    _ => null,
+                };
+                switch (operation)
+                {
+                    case IConstructorBodyOperation
+                    { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } }:
+                        Record(call.TargetMethod, node, call.Arguments, implicitCall: true);
+                        break;
+                    case IAttributeOperation { Operation: IObjectCreationOperation { Constructor: { } constructor } creation }:
+                        Record(constructor, node, creation.Arguments, implicitCall: true);
+                        break;
+                    case IObjectOrCollectionInitializerOperation initializer:
+                        foreach (var add in initializer.Initializers.OfType<IInvocationOperation>())
+                            Record(add.TargetMethod, add.Syntax, add.Arguments, implicitCall: true);
+                        break;
                     case IInvocationOperation call:
                         Record(call.TargetMethod, node, call.Arguments);
                         break;
@@ -83,7 +105,37 @@ sealed class ApiUsage
         }
     }
 
-    private void Record(ISymbol symbol, SyntaxNode node, IEnumerable<IArgumentOperation>? arguments = null)
+    private static IOperation? ImplicitConstructorBody(SemanticModel model, TypeDeclarationSyntax type)
+    {
+        if (type.BaseList?.Types.FirstOrDefault() is PrimaryConstructorBaseTypeSyntax
+            || model.GetDeclaredSymbol(type) is not
+            { TypeKind: TypeKind.Class, BaseType.ContainingAssembly.Name: { } assembly } symbol
+            || !RunContext.Private.Contains(assembly))
+            return null;
+        if (type.ParameterList is null)
+        {
+            if (!symbol.InstanceConstructors.Any(c => c.IsImplicitlyDeclared && c.Parameters.IsEmpty))
+                return null;
+            var first = symbol.Locations.OrderBy(l => l.SourceTree?.FilePath, StringComparer.Ordinal)
+                .ThenBy(l => l.SourceSpan.Start).First();
+            if (!first.Equals(type.Identifier.GetLocation()))
+                return null;
+        }
+
+        // Roslyn exposes no body for a synthesized constructor. Leave the initializer
+        // implicit in the inspection copy so caller-info arguments keep their defaults.
+        var marker = new SyntaxAnnotation();
+        var constructor = SyntaxFactory.ConstructorDeclaration(type.Identifier).WithBody(SyntaxFactory.Block())
+            .WithAdditionalAnnotations(marker);
+        var tree = model.SyntaxTree;
+        var root = tree.GetRoot().ReplaceNode(type, type.WithParameterList(null).AddMembers(constructor));
+        var copy = tree.WithRootAndOptions(root, tree.Options);
+        var inspection = model.Compilation.ReplaceSyntaxTree(tree, copy).GetSemanticModel(copy);
+        return inspection.GetOperation(copy.GetRoot().GetAnnotatedNodes(marker).Single());
+    }
+
+    private void Record(ISymbol symbol, SyntaxNode node, IEnumerable<IArgumentOperation>? arguments = null,
+        bool implicitCall = false)
     {
         if (symbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol)
             || symbol.ContainingAssembly?.Name is not { } assembly || !RunContext.Private.Contains(assembly))
@@ -128,7 +180,7 @@ sealed class ApiUsage
                 if (parameter.HasExplicitDefaultValue)
                     use.Defaults.Add(label);
             }
-            if (argument.Syntax is ArgumentSyntax { NameColon: not null })
+            if (argument.Syntax is ArgumentSyntax { NameColon: not null } or AttributeArgumentSyntax { NameColon: not null })
                 use.Named.Add(parameter.Name);
             else
                 parameters.Add($"{parameter.Ordinal}:{label}");
@@ -141,13 +193,25 @@ sealed class ApiUsage
         // Chained calls can share their starting position.
         var location = Location(node, end: true);
         calls.Add(location);
+        if (implicitCall)
+        {
+            if (!ImplicitCalls!.TryGetValue(key, out var sites))
+                ImplicitCalls[key] = sites = [];
+            sites.Add(location);
+        }
         if (node is ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or ImplicitElementAccessSyntax)
             Initializers!.Add(location);
     }
 
     private static string Location(SyntaxNode node, bool end = false)
     {
-        var span = node.GetLocation().GetLineSpan();
+        var location = node switch
+        {
+            TypeDeclarationSyntax type => type.Identifier.GetLocation(),
+            ConstructorDeclarationSyntax constructor => constructor.Identifier.GetLocation(),
+            _ => node.GetLocation(),
+        };
+        var span = location.GetLineSpan();
         var position = end ? span.EndLinePosition : span.StartLinePosition;
         return $"{span.Path}:{position.Line + 1}:{position.Character + 1}";
     }

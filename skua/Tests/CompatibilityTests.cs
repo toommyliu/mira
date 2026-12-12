@@ -367,6 +367,140 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Contains("transient=true", regression);
     }
 
+    [Theory]
+    [InlineData("public class Derived : TimerBase { public Derived(int id) { } }", "Probe.cs:3:50")]
+    [InlineData("public class Derived : TimerBase { }", "Probe.cs:3:21")]
+    [InlineData("public class Derived() : TimerBase { }", "Probe.cs:3:21")]
+    [InlineData("partial class Derived { }\npartial class Derived : TimerBase { }", "Probe.cs:3:22")]
+    [InlineData("partial class Derived : TimerBase { }\npartial class Derived : TimerBase { }", "Probe.cs:3:22")]
+    public void Implicit_base_calls_keep_the_selected_default(string derived, string site)
+    {
+        Compatibility Timer(int seconds) => Report($$"""
+            public class TimerBase
+            {
+                protected TimerBase(string name) { }
+                protected TimerBase(int seconds = {{seconds}}) { }
+            }
+            """, "", "", helpers: derived);
+
+        var before = Timer(9);
+        var baseline = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(before))!;
+        Assert.Empty(before.Compare(baseline).Regressions);
+        var regression = Assert.Single(Timer(7).Compare(baseline).Regressions);
+        Assert.StartsWith($"{site} ", regression);
+        Assert.Contains("TimerBase.TimerBase(int)", regression);
+        Assert.Contains("0:seconds=9", regression);
+        Assert.Contains("0:seconds=7", regression);
+        var constructor = Assert.Single(baseline.Usage.Members, pair => pair.Key.Contains(".TimerBase("));
+        Assert.Single(constructor.Value.Locations()!);
+    }
+
+    [Fact]
+    public void Only_implicit_base_calls_use_the_caller_line_default()
+    {
+        var timers = Report("""
+            public class TimerBase
+            {
+                protected TimerBase([System.Runtime.CompilerServices.CallerLineNumber] int line = 9) { }
+            }
+            """, "", "", helpers: """
+            class Written : TimerBase { public Written() { } public Written(int id) : this() { } }
+            class Synthesized : TimerBase { }
+            class Explicit : TimerBase { public Explicit() : base() { } }
+            """);
+        var constructor = Assert.Single(timers.Usage.Members, pair => pair.Key.Contains(".TimerBase(")).Value;
+        Assert.Equal(["line=5", "line=9"], constructor.Defaults);
+        Assert.Equal(3, constructor.Locations()!.Count());
+    }
+
+    [Theory]
+    [InlineData("public class Derived : TimerBase { public Derived() { } }")]
+    [InlineData("public class Derived : TimerBase { }")]
+    public void A_parameterless_overload_can_take_over_an_implicit_base_call(string derived)
+    {
+        Compatibility Timer(string extra) => Report($$"""
+            public class TimerBase
+            {
+                protected TimerBase(int seconds = 9) { }
+                {{extra}}
+            }
+            """, "", "", helpers: derived);
+
+        var before = Timer("");
+        var after = Timer("protected TimerBase() { }");
+        var (regressions, notes) = after.Compare(before);
+        Assert.Empty(notes);
+        Assert.Contains(regressions, change => change.Contains("TimerBase.TimerBase(int)"));
+        Assert.Contains(regressions, change => change.Contains("TimerBase.TimerBase()"));
+    }
+
+    [Theory]
+    [InlineData("[Delay] public class Derived { }", "")]
+    [InlineData("", "new Delays { 1, { 2, 3 } };")]
+    public void Attributes_and_collection_elements_keep_their_omitted_defaults(string helpers, string calls)
+    {
+        Compatibility Delays(int seconds) => Report($$"""
+            public class DelayAttribute : System.Attribute { public DelayAttribute(int seconds = {{seconds}}) { } }
+            public class Delays : System.Collections.IEnumerable
+            {
+                public System.Collections.IEnumerator GetEnumerator() => null;
+                public void Add(int id, int seconds = {{seconds}}) { }
+            }
+            """, "", calls, helpers: helpers);
+
+        var regression = Assert.Single(Delays(7).Compare(Delays(9)).Regressions);
+        Assert.Contains("seconds=9", regression);
+        Assert.Contains("seconds=7", regression);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    public void Older_reports_can_gain_an_implicit_call_and_its_first_default(string bindings)
+    {
+        var current = Report("public class TimerBase { public TimerBase(int seconds = 9) { } }",
+            "", "", helpers: "class Derived : TimerBase { }");
+        var previous = current with
+        {
+            Usage = JsonSerializer.Deserialize<ApiUsage>($$"""
+                {
+                    "Initializers": [],
+                    "Members": {
+                        "Skua.Core.Interfaces.TimerBase.TimerBase(int)": {
+                            "Kind": "Method", "Type": "void", "Named": [], "Defaults": [], "Bindings": {{bindings}}
+                        }
+                    }
+                }
+                """)!,
+        };
+
+        var (regressions, notes) = current.Compare(previous);
+        Assert.Empty(regressions);
+        Assert.Contains(notes, note => note.Contains("seconds=9"));
+    }
+
+    [Fact]
+    public void An_older_report_still_flags_an_explicit_call_inside_a_newly_tracked_collection_element()
+    {
+        var current = Report("""
+            public class Delays : System.Collections.IEnumerable
+            {
+                public System.Collections.IEnumerator GetEnumerator() => null;
+                public void Add(int seconds) { }
+                public static int Read() => 1;
+            }
+            """, "", "new Delays { Delays.Read() };");
+        var previous = current with
+        {
+            Usage = JsonSerializer.Deserialize<ApiUsage>("""{"Initializers": [], "Members": {}}""")!,
+        };
+
+        var (regressions, notes) = current.Compare(previous);
+        Assert.Contains(regressions, change => change.Contains(".Read()"));
+        Assert.Contains(notes, note => note.Contains(".Add(int)"));
+        Assert.DoesNotContain(regressions, change => change.Contains(".Add(int)"));
+    }
+
     [Fact]
     public void Older_reports_still_flag_indexer_gains_outside_initializers()
     {
