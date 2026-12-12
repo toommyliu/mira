@@ -4,7 +4,6 @@ package {
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
   import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
-  import map_fla.Pad_1;
 
   public dynamic class Game extends MovieClip {
     // The loader resolves these classes by name through the game domain.
@@ -99,7 +98,7 @@ package {
         },
         getAvatarByUserName: function(name:String):Object { return name.toLowerCase() == "guest" ? guest : null; },
         moveRequest: function(move:Object):void { history.push(["move", move.tx, move.ty, move.sp]); },
-        moveToCell: record("jump"), cancelTarget: record("cancel"),
+        cancelTarget: record("cancel"),
         setTarget: function(target:Object):void { history.push(target.objData.MonMapID || target.npcType); },
         approachTarget: record("approach"),
         testAction: function(skill:Object):void { history.push(["cast", skill.index]); },
@@ -140,43 +139,16 @@ package {
     public function clearGlobalTimestamp():void { delete world.GCDTS; }
 
     public function enterMap():void {
-      world.map = addChild(new MapClip());
+      world.map = {stage: stage, isPlaying: false, numChildren: 0};
+      world.bitWalk = true;
       world.moveToCell = function(cell:String, pad:String, clientOnly:Boolean = false):void {
         history.push(["jump", cell, pad, clientOnly]);
-        world.strFrame = cell;
+        world.map.currentLabel = world.strFrame = cell;
         world.strPad = pad;
-        placePlayer();
-        world.bitWalk = false;
-        world.map.label = "Blank";
+        var destination:Object = world.map[pad];
+        world.myAvatar.pMC.x = destination ? destination.x : 480;
+        world.myAvatar.pMC.y = destination ? destination.y : 275;
       };
-    }
-
-    public function placePlayer(dx:int = 0, dy:int = 0):void {
-      var pad:Object = world.map[world.strPad];
-      world.myAvatar.pMC.x = pad ? int(pad.x + dx) : 480;
-      world.myAvatar.pMC.y = pad ? int(pad.y + dy) : 275;
-    }
-
-    public function land(names:String = "Left", bound:Boolean = true, plain:Boolean = false):void {
-      world.map.label = world.strFrame;
-      for each (var name:String in names.split(",")) {
-        var pad:MovieClip = plain ? new MovieClip() : new Pad_1();
-        pad.name = name;
-        pad.x = name == "Right" ? 813 : 147;
-        pad.y = 310;
-        if (bound) {
-          world.map[name] = pad;
-        }
-        world.map.addChild(pad);
-      }
-    }
-
-    public function replaceWorld():void {
-      var replacement:Object = {};
-      for (var key:String in world) {
-        replacement[key] = world[key];
-      }
-      world = replacement;
     }
 
     public function addDrop(name:String):void {

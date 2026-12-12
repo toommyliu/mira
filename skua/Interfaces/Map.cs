@@ -20,6 +20,8 @@ public interface IScriptMap
     void Join(string map, string cell = "Enter", string pad = "Spawn", bool ignoreCheck = false, bool autoCorrect = true);
     void JoinIgnore(string map) => Join(map, ignoreCheck: true);
     void JoinPacket(string map, string cell = "Enter", string pad = "Spawn");
+
+    /// <summary>AQW handles pad placement. <paramref name="autoCorrect"/> is ignored for compatibility.</summary>
     void Jump(string cell, string pad, bool autoCorrect = true, bool clientOnly = false);
 
     int PlayerCount { get; }
