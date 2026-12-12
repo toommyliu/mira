@@ -36,7 +36,9 @@ export default function* () {
 
 Each call overrides only the fields you pass. A helper can add a drop without changing the quests or settings above. `yield* Script.configure({})` leaves everything as it is.
 
-Registrations combine with those already in the session and those from earlier calls. Mira matches items by ID or by name, ignoring case and surrounding spaces in names. For the same quest ID, the latest registration wins. Pass `{ questId, rewardItemId }` to choose a reward or just the quest ID to clear a previous choice for this run.
+Registrations combine with those already in the session and those from earlier calls. For drops and boosts, an item's ID and name are separate keys. Registering both creates two entries. Mira ignores case and surrounding spaces when checking for duplicate names, so `"Tainted Gem"` and `" tainted gem "` count as one entry.
+
+For the same quest ID, the latest registration wins. Pass `{ questId, rewardItemId }` to choose a reward or just the quest ID to clear a previous choice for this run.
 
 ## Some changes outlast the run
 
@@ -45,6 +47,8 @@ Mira keeps changes you make in the app or through these calls, even if `Script.c
 - [`Settings.update`](/reference/settings/#update) changes game settings beyond the current run.
 - `register` and `configure` on [`Drops`](/reference/drops/#register), [`Quests`](/reference/quests/#register), and [`Player.boosts`](/reference/player/#boosts.register) apply until the session closes.
 - [`Script.options.update`](/reference/script/#options.update) saves the options in the **Scripts** window for the logged-in character.
+
+When one of these calls changes a field or registration set by `Script.configure`, the new value takes effect immediately and stays in place after the run ends. For example, calling `yield* Drops.configure({ rejectOthers: false })` after the setup above turns off automatic rejection for the session. The two drop registrations still end with the run.
 
 ## Clean up on stop
 
