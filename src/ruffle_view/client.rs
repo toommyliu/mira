@@ -44,7 +44,7 @@ use crate::{
     army::Armies,
     characters,
     file_panel::{self, Pick},
-    roster::{Roster, TabId},
+    roster::Roster,
     ruffle::extras,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     setups::SetupId,
@@ -914,9 +914,13 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
     };
     handle
         .update(cx, |client, window, cx| {
-            client
-                .wait_to_launch(account, Some(tab), Attention::Front, window, cx)
-                .explicit_login = true;
+            client.wait_to_launch(
+                account,
+                Some(launches::Login::Tab(tab)),
+                Attention::Front,
+                window,
+                cx,
+            );
         })
         .is_ok()
 }
@@ -1382,8 +1386,13 @@ impl Client {
             return;
         };
         if !self.holds(&account, cx) && !Self::held_elsewhere(&account, cx) {
-            self.wait_to_launch(account, None, Attention::Front, window, cx)
-                .explicit_login = true;
+            self.wait_to_launch(
+                account,
+                Some(launches::Login::Account),
+                Attention::Front,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1489,8 +1498,13 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if !self.closing_window && self.needs_login(&account.id(), cx) {
-            self.wait_to_launch(account.id(), None, attention, window, cx)
-                .explicit_login = true;
+            self.wait_to_launch(
+                account.id(),
+                Some(launches::Login::Account),
+                attention,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1566,7 +1580,7 @@ impl Client {
     fn wait_to_launch(
         &mut self,
         account: AccountId,
-        tab: Option<TabId>,
+        login: Option<launches::Login>,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1576,7 +1590,7 @@ impl Client {
         if self.pacing.is_none() {
             self.pace_launches(window, cx);
         }
-        self.launches.add(account, tab, attention)
+        self.launches.add(account, login, attention)
     }
 
     fn pace_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1616,10 +1630,10 @@ impl Client {
             return;
         };
         launches_changed(cx);
+        let tab = launch.target_tab();
         let Launch {
             account: id,
             asked,
-            tab,
             attention,
             ..
         } = launch;

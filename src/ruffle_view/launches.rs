@@ -13,12 +13,26 @@ use crate::{accounts::AccountId, roster::TabId};
 const GAP: Duration = Duration::from_secs(1);
 const JITTER: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy)]
+pub(super) enum Login {
+    Tab(TabId),
+    Account,
+}
+
 pub(super) struct Launch {
     pub(super) account: AccountId,
     pub(super) asked: Queue,
-    pub(super) explicit_login: bool,
-    pub(super) tab: Option<TabId>,
+    login: Option<Login>,
     pub(super) attention: Attention,
+}
+
+impl Launch {
+    pub(super) fn target_tab(&self) -> Option<TabId> {
+        match self.login {
+            Some(Login::Tab(tab)) if self.asked.next().is_none() => Some(tab),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -41,7 +55,7 @@ impl Launches {
     pub(super) fn add(
         &mut self,
         account: AccountId,
-        tab: Option<TabId>,
+        login: Option<Login>,
         attention: Attention,
     ) -> &mut Launch {
         let waiting = self
@@ -52,15 +66,14 @@ impl Launches {
             self.waiting.push_back(Launch {
                 account,
                 asked: Queue::default(),
-                explicit_login: false,
-                tab,
+                login,
                 attention,
             });
             self.waiting.len() - 1
         });
         let launch = &mut self.waiting[at];
-        if tab.is_none() {
-            launch.tab = None;
+        if login.is_some() && !matches!(launch.login, Some(Login::Account)) {
+            launch.login = login;
         }
         if attention == Attention::Front {
             launch.attention = Attention::Front;
@@ -73,7 +86,7 @@ impl Launches {
             return false;
         };
         launch.asked.withdraw(id);
-        if !launch.explicit_login && !needs_login && launch.asked.next().is_none() {
+        if launch.login.is_none() && !needs_login && launch.asked.next().is_none() {
             self.remove(account);
         }
         true
@@ -301,22 +314,24 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_for_one_tab_may_open_another_once_a_launch_that_may_joins_it() {
+    fn an_account_login_or_pending_script_can_open_another_tab() {
         let tab = crate::roster::Roster::default().seat().tab();
         let mut launches = Launches::default();
-        launches.add(id("main"), Some(tab), Attention::Front);
-        launches.add(id("main"), Some(tab), Attention::Front);
-        launches.add(id("alt1"), Some(tab), Attention::Front);
-        add(&mut launches, "alt1");
+        for name in ["main", "alt1", "alt2"] {
+            launches.add(id(name), Some(Login::Tab(tab)), Attention::Front);
+        }
+        launches.add(id("main"), Some(Login::Tab(tab)), Attention::Front);
+        launches.add(id("alt1"), Some(Login::Account), Attention::Front);
+        ask(&mut launches, "alt2", "daily.ts", false);
+
         let start = Instant::now();
-        assert_eq!(
-            launches.take_due(start, Duration::ZERO).unwrap().tab,
-            Some(tab)
-        );
-        assert_eq!(
-            launches.take_due(start + GAP, Duration::ZERO).unwrap().tab,
-            None
-        );
+        let targets = [0, 1, 2].map(|step| {
+            launches
+                .take_due(start + GAP * step, Duration::ZERO)
+                .unwrap()
+                .target_tab()
+        });
+        assert_eq!(targets, [Some(tab), None, None]);
     }
 
     #[test]
