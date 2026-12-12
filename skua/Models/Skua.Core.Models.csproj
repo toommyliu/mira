@@ -15,4 +15,7 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <ProjectReference Include="../Utils/Skua.Core.Utils.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Game/*.cs" />
+  </ItemGroup>
 </Project>
