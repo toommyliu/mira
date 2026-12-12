@@ -123,6 +123,7 @@ pub struct Client {
     pacing: Option<Task<()>>,
     ended: HashMap<AccountId, ScriptState>,
     closing: Option<Closing>,
+    closing_window: bool,
     replacing: Option<Replacing>,
     clock: Option<Task<()>>,
     customizing: Option<Customizing>,
@@ -193,8 +194,17 @@ impl Session {
         self.view.read(cx).title()
     }
 
+    fn account(&self, cx: &App) -> Option<AccountId> {
+        let view = self.view.read(cx);
+        if view.closing() {
+            return None;
+        }
+        view.account_id()
+    }
+
     fn running_script(&self, cx: &App) -> bool {
-        self.view.read(cx).script.status().live
+        let view = self.view.read(cx);
+        !view.closing() && view.script.status().live
     }
 }
 
@@ -740,12 +750,11 @@ pub(super) fn presences_across(
     for client in clients {
         let mut waiting = client.launches.waiting_scripts();
         for session in &client.sessions {
-            let view = session.view.read(cx);
-            if let Some(id) = view.account_id()
+            if let Some(id) = session.account(cx)
                 && let Some(presence) = presences.get_mut(&id)
                 && !presence.opened()
             {
-                let summary = view.summary(cx);
+                let summary = session.view.read(cx).summary(cx);
                 *presence = if waiting.remove(&id).is_some() {
                     Presence::Waiting(Waits::ToLogIn(summary))
                 } else {
@@ -810,6 +819,9 @@ pub(crate) fn holding(account: &AccountId, cx: &App) -> Option<WindowHandle<Clie
 }
 
 pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
+    if view.read(cx).closing() {
+        return false;
+    }
     let Some(account) = view.read(cx).account_id() else {
         return false;
     };
@@ -946,7 +958,7 @@ pub(crate) fn close(handle: WindowHandle<Client>, cx: &mut App) {
 
 pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
     live(cx)
-        .find(|(game, _)| game.home.setup() == home.setup())
+        .find(|(game, client)| game.home.setup() == home.setup() && !client.read(cx).closing_window)
         .map(|(game, _)| game.handle)
 }
 
@@ -1025,8 +1037,9 @@ fn open_new(
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
         let weak = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, Client::may_close_window).unwrap_or(true)
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |client, cx| client.may_close_window(window, cx))
+                .unwrap_or(true)
         });
         window.focus(&view.read(cx).focus_handle(cx), cx);
         view
@@ -1123,6 +1136,7 @@ impl Client {
                 pacing: None,
                 ended: HashMap::new(),
                 closing: None,
+                closing_window: false,
                 replacing: None,
                 clock: None,
                 customizing: None,
@@ -1191,6 +1205,7 @@ impl Client {
                 pacing: None,
                 ended: HashMap::new(),
                 closing: None,
+                closing_window: false,
                 replacing: None,
                 clock: None,
                 customizing: None,
@@ -1251,7 +1266,7 @@ impl Client {
                             {
                                 this.dismiss_replace(cx);
                             }
-                            if let Some(account) = view.read(cx).account_id() {
+                            if let Some(account) = this.sessions[index].account(cx) {
                                 this.cancel_launch(&account, cx);
                             }
                         }
@@ -1265,6 +1280,15 @@ impl Client {
             }),
             view,
         });
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking(cx) {
+            return;
+        }
+        if let Err(error) = self.open_session(None, Attention::Front, window, cx) {
+            tracing::error!(%error, "couldn't open a session");
+        }
     }
 
     fn open_session(
@@ -1316,7 +1340,8 @@ impl Client {
     fn link(&mut self, view: &Entity<RuffleView>, username: &str, cx: &mut Context<Self>) {
         let id = AccountId::of(username);
         let this = cx.entity_id();
-        if self.session_of(&id, cx).is_some()
+        if view.read(cx).closing()
+            || self.session_of(&id, cx).is_some()
             || clients(cx)
                 .iter()
                 .any(|client| client.entity_id() != this && client.read(cx).holds(&id, cx))
@@ -1344,7 +1369,7 @@ impl Client {
     fn session_of(&self, account: &AccountId, cx: &App) -> Option<usize> {
         self.sessions
             .iter()
-            .position(|session| session.view.read(cx).account_id().as_ref() == Some(account))
+            .position(|session| session.account(cx).as_ref() == Some(account))
     }
 
     pub(crate) fn holds(&self, account: &AccountId, cx: &App) -> bool {
@@ -1364,7 +1389,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.needs_login(&account.id(), cx) {
+        if !self.closing_window && self.needs_login(&account.id(), cx) {
             self.wait_to_launch(account.id(), None, attention, window, cx)
                 .explicit_login = true;
         }
@@ -1378,6 +1403,9 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.closing_window {
+            return;
+        }
         let id = account.id();
         let Some(index) = self.session_of(&id, cx) else {
             self.wait_to_launch(id, None, attention, window, cx)
@@ -1610,14 +1638,16 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_launch(account, cx);
         if let Some(index) = self.session_of(account, cx) {
-            self.close_session(index, window, cx);
+            self.close_tab(index, window, cx);
+        } else {
+            self.cancel_launch(account, cx);
         }
     }
 
     fn asking(&self, cx: &App) -> bool {
-        self.closing.as_ref().is_some_and(|closing| closing.open)
+        self.closing_window
+            || self.closing.as_ref().is_some_and(|closing| closing.open)
             || self
                 .customizing
                 .as_ref()
@@ -1739,23 +1769,77 @@ impl Client {
         )
     }
 
-    fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
-        if !settings::confirm_close(cx) {
-            return true;
+    fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing_window {
+            return false;
         }
-        let running = self
-            .sessions
-            .iter()
-            .filter(|session| session.running_script(cx))
-            .count();
-        if running == 0 {
-            return true;
+        if settings::confirm_close(cx) {
+            let running = self
+                .sessions
+                .iter()
+                .filter(|session| session.running_script(cx))
+                .count();
+            if running != 0 {
+                if !self.asking(cx) {
+                    self.closing = Some(Closing::window(running));
+                    cx.notify();
+                }
+                return false;
+            }
         }
-        if !self.asking(cx) {
-            self.closing = Some(Closing::window(running));
-            cx.notify();
+        !self.defer_window_close(window, cx)
+    }
+
+    fn defer_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut waiting = 0;
+        for session in &self.sessions {
+            if session.view.update(cx, RuffleView::defer_close) {
+                waiting += 1;
+            }
         }
-        false
+        if waiting == 0 {
+            return false;
+        }
+        self.closing_window = true;
+        self.pacing = None;
+        self.launches = Launches::default();
+        launches_changed(cx);
+        if waiting < self.sessions.len() {
+            self.sessions.retain(|session| {
+                if session.view.read(cx).closing() {
+                    return true;
+                }
+                session.view.update(cx, |tab, _| tab.shutdown());
+                false
+            });
+            self.active = 0;
+            self.show(window, cx);
+        }
+        true
+    }
+
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.sessions[index].view;
+        if view.read(cx).closing() {
+            return;
+        }
+        if view.update(cx, RuffleView::defer_close) {
+            self.release_account(index, cx);
+        } else {
+            self.close_session(index, window, cx);
+        }
+    }
+
+    fn release_account(&mut self, index: usize, cx: &mut Context<Self>) {
+        let view = self.sessions[index].view.read(cx);
+        let Some(account) = view.account_id() else {
+            return;
+        };
+        let last = view.closed(cx);
+        self.cancel_launch(&account, cx);
+        if let Some(last) = last {
+            self.ended.insert(account, last);
+        }
     }
 
     fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1772,16 +1856,20 @@ impl Client {
             });
             cx.notify();
         } else {
-            self.close_session(index, window, cx);
+            self.close_tab(index, window, cx);
         }
     }
 
     fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(closing) = self.closing.as_ref().filter(|closing| closing.open) else {
+        let Some(closing) = self.closing.as_mut().filter(|closing| closing.open) else {
             return;
         };
+        closing.open = false;
+        cx.notify();
         let CloseTarget::Tab { view, .. } = closing.target else {
-            window.remove_window();
+            if !self.defer_window_close(window, cx) {
+                window.remove_window();
+            }
             return;
         };
         if let Some(index) = self
@@ -1789,7 +1877,7 @@ impl Client {
             .iter()
             .position(|session| session.view.entity_id() == view)
         {
-            self.close_session(index, window, cx);
+            self.close_tab(index, window, cx);
         }
     }
 
@@ -1951,6 +2039,9 @@ impl Client {
         if index >= self.sessions.len() {
             return;
         }
+        if !self.sessions[index].view.read(cx).closing() {
+            self.release_account(index, cx);
+        }
         let session = self.sessions.remove(index);
         cx.emit(SessionsChanged);
         if let Some(Closing {
@@ -1968,20 +2059,15 @@ impl Client {
         {
             replacing.open = false;
         }
-        let account = session.view.read(cx).account_id();
-        if let Some(account) = &account {
-            self.cancel_launch(account, cx);
-        }
-        if let Some(account) = account
-            && let Some(last) = session.view.read(cx).closed(cx)
-        {
-            self.ended.insert(account, last);
-        }
         session.view.update(cx, |tab, _| tab.shutdown());
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.show(window, cx);
+        if self.closing_window && self.sessions.is_empty() {
+            window.remove_window();
+        } else {
+            self.show(window, cx);
+        }
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2389,15 +2475,8 @@ impl Client {
                     .pr(layout.space(2.0))
                     .child(drag_area().flex_1())
                     .child(
-                        bar_icon_button("new-session", Icon::Plus, "New tab").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                if let Err(error) =
-                                    this.open_session(None, Attention::Front, window, cx)
-                                {
-                                    tracing::error!(%error, "couldn't open a session");
-                                }
-                            }),
-                        ),
+                        bar_icon_button("new-session", Icon::Plus, "New tab")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                     )
                     .child(self.grid_toggle(cx)),
             )
@@ -2605,13 +2684,7 @@ impl Client {
                 Empty::new("No tabs open", "Open a tab to play.").action(
                     Button::new("open-session", "New tab")
                         .variant(Variant::Outline)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Err(error) =
-                                this.open_session(None, Attention::Front, window, cx)
-                            {
-                                tracing::error!(%error, "couldn't open a session");
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                 ),
             )
     }
@@ -2657,11 +2730,7 @@ fn tab_items(
     if !items.is_empty() {
         items.push(MenuItem::separator().pinned());
     }
-    let new_tab = on_client(client, |client, window, cx| {
-        if let Err(error) = client.open_session(None, Attention::Front, window, cx) {
-            tracing::error!(%error, "couldn't open a session");
-        }
-    });
+    let new_tab = on_client(client, Client::new_tab);
     items.push(shortcut(
         MenuItem::action("New tab", new_tab).pinned(),
         &NewSession,
@@ -2921,14 +2990,7 @@ impl Client {
             .size_full()
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                if this.asking(cx) {
-                    return;
-                }
-                if let Err(error) = this.open_session(None, Attention::Front, window, cx) {
-                    tracing::error!(%error, "couldn't open a session");
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 if this.sessions.is_empty() {
                     window.remove_window();
@@ -3843,6 +3905,37 @@ mod tests {
                 .try_iter()
                 .any(|msg| matches!(msg, crate::ruffle::Msg::SignIn { .. }))
         );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_cannot_cancel_a_new_run_for_the_same_account(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("run-during-close", cx);
+        let main = account("main");
+        let old = opened_by_hand(&client, cx);
+        old.update(cx, |tab, cx| {
+            tab.adopt(&main, Queue::default(), cx);
+            tab.signed_in(online_as("main"), cx);
+        });
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.close_account(&main.id(), window, cx);
+                assert!(!presences_across(&[client], [main.id()], cx)[&main.id()].opened());
+                client.launch(&main, Attention::Background, window, cx);
+                assert!(client.waiting(&main.id()).is_some());
+            })
+        });
+        assert!(old.read_with(cx, |tab, _| tab.player_running()));
+
+        let hunt = folder.join("hunt.ts");
+        run(&client, &main, &hunt, false, cx);
+        old.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx)
+        });
+        cx.run_until_parked();
+        assert!(!old.read_with(cx, |tab, _| tab.player_running()));
+        take_turn(&client, cx);
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(Values::new()))]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
@@ -30,6 +30,8 @@ use crate::{
     scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied},
 };
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(super) struct Finished;
 
 impl EventEmitter<Finished> for RuffleView {}
@@ -42,6 +44,7 @@ pub(super) struct Script {
     declares: Option<(PathBuf, bool)>,
     reads: u64,
     walk: Option<Walk>,
+    close_timeout: Option<Task<()>>,
 }
 
 struct Walk {
@@ -183,12 +186,39 @@ impl RuffleView {
         }
     }
 
+    pub(super) fn closing(&self) -> bool {
+        self.script.close_timeout.is_some()
+    }
+
+    pub(super) fn defer_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.closing() {
+            return true;
+        }
+        let tab = self.tab();
+        if !tab.online || !tab.safe || !self.ensure_player(cx) {
+            return false;
+        }
+        self.script.close_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLOSE_TIMEOUT).await;
+            let _ = this.update(cx, |_, cx| cx.emit(super::TabRequest::Close));
+        }));
+        self.script.forget_reads();
+        let effects = self.script.jobs.handle(Event::Close, &tab);
+        self.carry_out(effects, cx);
+        self.changed(cx);
+        true
+    }
+
     fn script_event(&mut self, event: Event<Run>, cx: &mut Context<Self>) {
         if !self.ensure_player(cx) && !matches!(event, Event::RunEnded(_)) {
             return;
         }
-        let effects = self.script.jobs.handle(event, &self.tab());
+        let tab = self.tab();
+        let effects = self.script.jobs.handle(event, &tab);
         self.carry_out(effects, cx);
+        if self.script.jobs.ready_to_close(&tab) {
+            cx.emit(super::TabRequest::Close);
+        }
     }
 
     fn carry_out(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -401,7 +431,14 @@ impl RuffleView {
                     Some(error.to_string())
                 }
                 Ok(Ok(_)) => None,
-                Err(_) => return,
+                Err(_) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.closing() {
+                            cx.emit(super::TabRequest::Close);
+                        }
+                    });
+                    return;
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 this.script_event(Event::Retreated { walk, failed }, cx);
@@ -911,13 +948,21 @@ export default function* () {
         &mut gpui::VisualTestContext,
     ) {
         let (tab, folder, cx) = running_tab(cx);
+        let player = observe_retreats(&tab, cx);
+        (tab, folder, player, cx)
+    }
+
+    fn observe_retreats(
+        tab: &Entity<RuffleView>,
+        cx: &mut impl gpui::AppContext,
+    ) -> std::sync::mpsc::Receiver<Msg> {
         let (session, player) = crate::ruffle::Runtime::observed();
         tab.update(cx, |tab, _| {
             tab.session = session;
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
         });
-        (tab, folder, player, cx)
+        player
     }
 
     fn walks(player: &std::sync::mpsc::Receiver<Msg>) -> Vec<Reply> {
@@ -2043,6 +2088,157 @@ export default function* () { yield* Player.getMap(); }"#,
         });
     }
 
+    fn confirm_close(window: &mut gpui::VisualTestContext) {
+        window.simulate_keystrokes("tab enter");
+        window.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    }
+
+    #[gpui::test]
+    async fn closing_a_tab_stops_the_run_before_returning_home(cx: &mut gpui::TestAppContext) {
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let player = observe_retreats(&tab, cx);
+        let script = folder.join("forever.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs(script.clone()), cx)
+        });
+        walks(&player).pop().unwrap().try_send(Ok(true)).unwrap();
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.status().live)
+        });
+        let mut window = gpui::VisualTestContext::from_window(game.into(), cx);
+        window.dispatch_action(client::CloseSession);
+        window.simulate_keystrokes("escape");
+        assert!(tab.read_with(cx, |tab, _| tab.watched_run().is_some()));
+        assert!(walks(&player).is_empty());
+
+        window.dispatch_action(client::CloseSession);
+        confirm_close(&mut window);
+        assert!(tab.read_with(cx, |tab, _| tab.watched_run().is_none()));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| !tab.script.status().live)
+        });
+        let [home] = walks(&player).try_into().unwrap();
+        assert!(tab.read_with(cx, |tab, _| tab.player_running()));
+        cx.dispatch_action(game.into(), client::CloseSession);
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
+        assert!(walks(&player).is_empty());
+        home.try_send(Ok(true)).unwrap();
+        cx.run_until_parked();
+        assert!(!tab.read_with(cx, |tab, _| tab.player_running()));
+        assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0);
+        assert!(cx.windows().contains(&game.into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn closing_a_window_without_confirmation_retreats_in_parallel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let mut window = gpui::VisualTestContext::from_window(game.into(), cx);
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        let other = held_tab(game, "other", online_as("other"), cx);
+        let offline = held_tab(game, "offline", Status::Offline, cx);
+        let running = observe_retreats(&main, cx);
+        let idle = observe_retreats(&alt, cx);
+        let disconnected = observe_retreats(&offline, cx);
+        let script = folder.join("forever.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        main.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
+        walks(&running).pop().unwrap().try_send(Ok(true)).unwrap();
+        until(cx, |cx| {
+            main.read_with(cx, |tab, _| tab.script.status().live)
+        });
+        cx.update(|cx| crate::settings::set_confirm_close(false, cx));
+        assert!(!window.simulate_close());
+        assert!(!window.simulate_close());
+        until(cx, |cx| {
+            main.read_with(cx, |tab, _| !tab.script.status().live)
+        });
+        let [first] = walks(&running).try_into().unwrap();
+        let [second] = walks(&idle).try_into().unwrap();
+        assert!(walks(&disconnected).is_empty());
+        assert!(!other.read_with(cx, |tab, _| tab.player_running()));
+        first.try_send(Ok(false)).unwrap();
+        cx.run_until_parked();
+        assert!(!main.read_with(cx, |tab, _| tab.player_running()));
+        assert!(cx.windows().contains(&game.into()));
+        assert!(
+            cx.update(|cx| client::holding(&AccountId::of("alt"), cx))
+                .is_none()
+        );
+        let home = client::Home::Shared;
+        let next = cx
+            .update(|cx| client::open(home, false, client::Attention::Background, cx))
+            .await
+            .unwrap();
+        assert_ne!(next, game);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert!(!cx.windows().contains(&game.into()));
+        assert!(second.is_closed());
+        assert!(cx.windows().contains(&next.into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn closing_an_account_finishes_an_existing_walk_without_launching(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let other = held_tab(game, "alt", online_as("alt"), cx);
+        let player = observe_retreats(&tab, cx);
+        tab.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs(folder.join("hunt.ts")), cx)
+        });
+        let [home] = walks(&player).try_into().unwrap();
+        game.update(cx, |client, window, cx| {
+            client.close_account(&AccountId::of("main"), window, cx);
+            client.close_account(&AccountId::of("alt"), window, cx);
+        })
+        .unwrap();
+        assert!(!other.read_with(cx, |tab, _| tab.player_running()));
+        assert!(walks(&player).is_empty());
+        home.try_send(Ok(true)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0);
+        assert!(!tab.read_with(cx, |tab, _| tab.player_running()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn closing_idle_accounts_finishes_when_the_player_cannot_return_home(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        for name in ["offline", "failed", "refused"] {
+            let tab = held_tab(game, name, online_as(name), cx);
+            let player = observe_retreats(&tab, cx);
+            game.update(cx, |client, window, cx| {
+                client.close_account(&AccountId::of(name), window, cx);
+            })
+            .unwrap();
+            let [home] = walks(&player).try_into().unwrap();
+            match name {
+                "offline" => tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx)),
+                "failed" => tab.update(cx, |tab, cx| {
+                    tab.player_failed("Renderer failed".into(), cx)
+                }),
+                _ => home.try_send(Err(CallError::Refused("busy"))).unwrap(),
+            }
+            cx.run_until_parked();
+            assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0, "{name}");
+            assert!(home.is_closed());
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[gpui::test]
     async fn closing_a_window_asks_once_for_scripts_in_background_tabs(
         cx: &mut gpui::TestAppContext,
@@ -2073,13 +2269,17 @@ export default function* () { yield* Player.getMap(); }"#,
         until(cx, |cx| {
             main.read_with(cx, |tab, _| tab.script.status().live)
         });
+        let idle = held_tab(game, "idle", online_as("idle"), cx);
+        let player = observe_retreats(&idle, cx);
         assert!(!window.simulate_close());
         assert!(!window.simulate_close());
         window.run_until_parked();
-        window.simulate_keystrokes("tab enter");
-        window.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        assert!(walks(&player).is_empty());
+        confirm_close(&mut window);
+        let [home] = walks(&player).try_into().unwrap();
+        assert!(cx.windows().contains(&game.into()));
+        drop(home);
+        cx.run_until_parked();
         assert!(!cx.windows().contains(&game.into()));
         std::fs::remove_dir_all(folder).unwrap();
     }
