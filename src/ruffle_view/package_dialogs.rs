@@ -105,7 +105,8 @@ impl PackageDialogs {
                 cx.subscribe(
                     &packages::packages(cx),
                     |this, _, _: &packages::Changed, cx| {
-                        if !matches!(this.installing, Some(Progress::Dialog { .. })) {
+                        // The initiating window refreshes when it receives the install result.
+                        if this.installing.is_none() {
                             cx.emit(PackageEvent::Changed);
                         }
                     },
@@ -256,6 +257,9 @@ impl PackageDialogs {
             };
             dialogs.update(cx, |this, cx| {
                 if let Some(Progress::Toast(loading)) = this.installing.take() {
+                    if result.is_ok() {
+                        cx.emit(PackageEvent::Changed);
+                    }
                     Toaster::replace(&this.toasts, loading, install_toast(result), cx);
                     return;
                 }

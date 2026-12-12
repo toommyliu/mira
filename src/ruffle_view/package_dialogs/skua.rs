@@ -256,6 +256,37 @@ fn dismissed_publication_leaves_the_next_dialog_open(cx: &mut TestAppContext) {
     late_escape(cx, true);
 }
 
+#[gpui::test]
+fn dismissing_after_the_package_change_refreshes_the_library_once(cx: &mut TestAppContext) {
+    for cancel in [false, true] {
+        let fixture = SkuaFixture::new();
+        fixture.scripts();
+        let (dialogs, cx) = open(&fixture, cx);
+        let mut events = cx.events::<PackageEvent, _>(&dialogs);
+        let (published, changed) = std::sync::mpsc::channel();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(
+                &packages::packages(cx),
+                move |_, _: &packages::Changed, _| {
+                    published.send(()).unwrap();
+                },
+            )
+        });
+        start_collection(&dialogs, cx);
+        while changed.try_recv().is_err() {
+            assert!(cx.executor().tick());
+        }
+        if cancel {
+            escape_before_delivery(cx);
+        } else {
+            dialogs.update(cx, |dialogs, cx| dialogs.close_install(false, cx));
+        }
+        cx.run_until_parked();
+        assert!(matches!(events.try_recv(), Ok(PackageEvent::Changed)));
+        assert!(events.try_recv().is_err());
+    }
+}
+
 fn focused_control(cx: &mut VisualTestContext) -> serde_json::Value {
     let tree = cx
         .update(|window, _| window.debug_a11y_tree_json())
