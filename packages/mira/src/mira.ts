@@ -899,9 +899,7 @@ export const Quests = {
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
   /**
-   * Turns in as many times as the quest and your items allow. Pass `{ turnIns: 1 }` to
-   * turn in once, or specify another exact count. If you can't turn in that many times,
-   * the call returns `false` without turning in the quest.
+   * Defaults to the maximum. Set `turnIns` for an exact count.
    * Item rewards may need pickup through {@link Drops.accept}.
    *
    * @example
