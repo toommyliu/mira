@@ -1,6 +1,5 @@
 import type { Effect } from "effect";
 import { Bank, Combat, Drops, Inventory, Player, Quests, Script, Wait } from "mira";
-import { dailyQuest } from "./quest.ts";
 
 export type EldersBloodResult =
   | { readonly status: "completed"; readonly quantity: number; readonly maxStack: number | null }
@@ -19,9 +18,13 @@ export function* eldersBlood(): Generator<
   EldersBloodResult,
   unknown
 > {
-  const { quest, canRun } = yield* dailyQuest(QUEST);
-  const need = quest.requirements.find(({ itemId }) => itemId === SLAIN_GORILLAPHANT.itemId);
-  if (need === undefined) {
+  const [loaded] = yield* Quests.loadBatch([QUEST], { silent: true });
+  if (!loaded) {
+    throw new Error(`Quest ${QUEST} didn't load.`);
+  }
+  const quest = yield* Quests.get(QUEST);
+  const need = quest?.requirements.find(({ itemId }) => itemId === SLAIN_GORILLAPHANT.itemId);
+  if (quest === null || need === undefined) {
     throw new Error(`Quest ${QUEST} no longer asks for Slain Gorillaphant.`);
   }
 
@@ -35,7 +38,7 @@ export function* eldersBlood(): Generator<
   if (owned !== null && maxStack !== null && owned.quantity >= maxStack) {
     return { status: "maxed", quantity: owned.quantity, maxStack };
   }
-  if (!canRun) {
+  if (!(yield* Quests.isAvailable(QUEST)) && !(yield* Quests.isInProgress(QUEST))) {
     return { status: "unavailable" };
   }
   if (banked !== null && !(yield* Bank.withdraw(ELDERS_BLOOD))) {

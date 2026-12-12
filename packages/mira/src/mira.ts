@@ -938,7 +938,7 @@ export const Quests = {
   configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
 };
 
-// Installed 0.4 scripts still call load. Keep it out of the public types and enumeration.
+// Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
 Object.defineProperty(Quests, "load", {
   value: (questId: number, options?: QuestLoadOptions) =>
     Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
