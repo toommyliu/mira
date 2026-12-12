@@ -95,6 +95,7 @@ fn main() -> anyhow::Result<()> {
                     scripting::init_skua_runner(
                         packages::runner::Source::new(packages::resources(), data.clone()),
                         files.join("skua"),
+                        installed_packages.clone(),
                         dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
                     );
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());

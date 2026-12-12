@@ -17,7 +17,7 @@ use super::{
     super::inputs::{Definition, Field, Kind},
     POLL, Runner,
 };
-use crate::packages::SKUA_FOLDER;
+use crate::packages::{SKUA_FOLDER, SkuaScripts};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const LISTED_DIAGNOSTICS: usize = 8;
@@ -61,9 +61,12 @@ impl Halt {
 pub(super) fn compile(
     entry: &Path,
     stopped: &dyn Fn() -> bool,
-) -> Result<(Runner, Compiled), Halt> {
+) -> Result<(Runner, Compiled, SkuaScripts), Halt> {
     let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
     let setup = super::setup().map_err(Halt::Failed)?;
+    // Even an external entry can read managed data through ClientFileSources at run time.
+    let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
+        .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, entry) = locate(entry, &scripts);
     let runner = setup.select(stopped)?;
@@ -92,7 +95,7 @@ pub(super) fn compile(
     if !status.success() {
         return Err(Halt::Failed(runner.quit(status, &stderr)));
     }
-    Ok((runner, parse(&stdout).map_err(Halt::Failed)?))
+    Ok((runner, parse(&stdout).map_err(Halt::Failed)?, files))
 }
 
 pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
@@ -170,7 +173,7 @@ pub(crate) fn describe(
     }
     let started = SystemTime::now();
     let selected = SourceStamp::read(entry)?.ok_or_else(Halt::changed)?;
-    let (_, mut compiled) = compile(entry, stopped)?;
+    let (_, mut compiled, _reservation) = compile(entry, stopped)?;
     if stopped() {
         return Err(Halt::Stopped);
     }
@@ -230,6 +233,8 @@ fn finish(
             }
             Ok(None) => thread::sleep(POLL),
             Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err(Halt::Failed(format!(
                     "Lost track of the Skua compiler: {error}."
                 )));

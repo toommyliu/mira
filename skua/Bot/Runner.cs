@@ -113,7 +113,6 @@ public sealed class Runner : IRunner
 
     private static void StopSkills(MiraBot bot, Game game)
     {
-        bot.Skills.Resume();
         try
         {
             bot.Skills.Stop();

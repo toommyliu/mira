@@ -86,6 +86,10 @@ pub(super) struct Support {
 }
 
 impl Support {
+    pub(super) fn managed(&self) -> bool {
+        self.runner.is_some()
+    }
+
     pub(super) fn result(support: &Result<Self, String>) -> Result<Installed, Failure> {
         match support {
             Ok(support) => support.installed(),

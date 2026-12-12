@@ -4,8 +4,38 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Combat(Game game, IFlashUtil flash, Paths paths, Func<IScriptMonster> monsters) : IScriptCombat
 {
+    private readonly object attackGate = new();
+    private volatile TaskCompletionSource? attackPause;
+
     public bool EnableCounterHandler { get; set; }
-    public bool StopAttacking { get; set; }
+
+    public bool StopAttacking
+    {
+        get => attackPause is not null;
+        set
+        {
+            if (!value)
+            {
+                ResumeAttacks();
+                return;
+            }
+            lock (attackGate)
+                attackPause ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    internal Task? AttackPause => attackPause?.Task;
+
+    internal void ResumeAttacks(Task? expected = null)
+    {
+        lock (attackGate)
+        {
+            if (attackPause is not { } pause || (expected is not null && pause.Task != expected))
+                return;
+            attackPause = null;
+            pause.SetResult();
+        }
+    }
 
     public void ApproachTarget() => paths.Call("world.approachTarget");
 

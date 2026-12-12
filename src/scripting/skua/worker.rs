@@ -27,7 +27,7 @@ use super::{
         limits::Clock,
         runtime::{Command, Level},
     },
-    Event, Halt, Program, REPAIR, Runner,
+    Event, Halt, Program, REPAIR, Runner, SkuaScripts,
 };
 
 const PROTOCOL: u32 = 1;
@@ -120,11 +120,16 @@ pub(super) struct Worker {
     state: Mutex<State>,
 }
 
+struct Stopping {
+    deadline: Instant,
+    _files: SkuaScripts,
+}
+
 #[derive(Default)]
 struct State {
     routes: HashMap<RunId, mpsc::Sender<Command>>,
     ended: HashSet<RunId>,
-    stopping: HashMap<RunId, Instant>,
+    stopping: HashMap<RunId, Stopping>,
     retired: bool,
     lost: bool,
 }
@@ -132,7 +137,7 @@ struct State {
 impl State {
     fn overdue(&self) -> bool {
         let now = Instant::now();
-        self.stopping.values().any(|deadline| now >= *deadline)
+        self.stopping.values().any(|run| now >= run.deadline)
     }
 
     fn retire(&mut self) {
@@ -424,7 +429,7 @@ impl Worker {
         self.settle(&mut state);
     }
 
-    pub(super) fn abandon(self: &Arc<Self>, run: RunId, deadline: Instant) {
+    pub(super) fn abandon(self: &Arc<Self>, run: RunId, deadline: Instant, files: SkuaScripts) {
         let ended = {
             let mut state = lock(&self.state);
             if state.routes.remove(&run).is_none() {
@@ -432,7 +437,13 @@ impl Worker {
             }
             let ended = state.ended.remove(&run);
             if !ended {
-                state.stopping.insert(run, deadline);
+                state.stopping.insert(
+                    run,
+                    Stopping {
+                        deadline,
+                        _files: files,
+                    },
+                );
             }
             ended
         };
