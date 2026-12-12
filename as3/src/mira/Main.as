@@ -12,101 +12,82 @@ package mira {
 	import flash.text.TextField;
 	import flash.utils.getQualifiedClassName;
 
-	import mira.Externalizer;
-	import mira.module.Modules;
 	import mira.ui.ChatRecall;
 	import mira.ui.CopyMenu;
 	import mira.ui.QuestTrackerWheel;
-	import mira.util.SFSEvent;
 
 	[BridgeNamespace("flash")]
 	public class Main extends MovieClip {
+		public static const EXTENSION_RESPONSE:String = "onExtensionResponse";
+		private static const GAME_URL:String = "https://game.aq.com/game/";
 		private static var _instance:Main;
-
-		private static var _gameClass:Class;
-		private static var _handler:*;
 		private static var _serverPacketLines:Boolean = false;
+		private static var packetHandler:Object;
 
+		private const external:Externalizer = new Externalizer();
+		private var version:Object;
 		private var game:*;
-		private var external:Externalizer;
-
-		private var sURL:String = 'https://game.aq.com/game/';
-		private var versionUrl:String = (sURL + 'api/data/gameversion');
-		private var loginURL:String = (sURL + 'api/login/now');
-
-		private var urlLoader:URLLoader;
-		private var loader:Loader;
-		private var vars:Object;
-
 		private var stg:Stage;
 		private var gameDomain:ApplicationDomain;
+		private var gameClass:Class;
 
 		public function Main() {
-			Main._instance = this;
-
-			addEventListener(Event.ADDED_TO_STAGE, this.onAddedToStage);
+			_instance = this;
+			addEventListener(Event.ADDED_TO_STAGE, requestVersion);
 		}
 
-		private function onAddedToStage(ev:Event = null):void {
-			removeEventListener(Event.ADDED_TO_STAGE, this.onAddedToStage);
-
-			Security.allowDomain('*');
-			this.urlLoader = new URLLoader();
-			this.urlLoader.addEventListener(Event.COMPLETE, this.onDataComplete);
-			this.urlLoader.load(new URLRequest(this.versionUrl));
+		private function requestVersion(event:Event):void {
+			removeEventListener(Event.ADDED_TO_STAGE, requestVersion);
+			Security.allowDomain("*");
+			var request:URLLoader = new URLLoader();
+			request.addEventListener(Event.COMPLETE, loadClient);
+			request.load(new URLRequest(GAME_URL + "api/data/gameversion"));
 		}
 
-		private function onDataComplete(ev:Event):void {
-			this.urlLoader.removeEventListener(Event.COMPLETE, this.onDataComplete);
-			this.vars = JSON.parse(ev.target.data);
-
-			this.external = new Externalizer();
-
-			this.loader = new Loader();
-			this.loader.contentLoaderInfo.addEventListener(ProgressEvent.PROGRESS, this.onProgress);
-			this.loader.contentLoaderInfo.addEventListener(Event.COMPLETE, this.onComplete);
-			this.loader.load(new URLRequest(this.sURL + 'gamefiles/' + ((this.vars.sFile + '?ver=') + Math.random())));
+		private function loadClient(event:Event):void {
+			version = JSON.parse(event.target.data);
+			var client:Loader = new Loader();
+			var info:LoaderInfo = client.contentLoaderInfo;
+			info.addEventListener(Event.COMPLETE, startClient);
+			info.addEventListener(ProgressEvent.PROGRESS, reportProgress);
+			client.load(new URLRequest(GAME_URL + "gamefiles/" + version.sFile + "?ver=" + Math.random()));
 		}
 
-		private function onProgress(event:ProgressEvent):void {
-			var percent:int = event.bytesLoaded / event.bytesTotal * 100;
-			this.emitProgress(Math.round(percent));
+		private function reportProgress(event:ProgressEvent):void {
+			emitProgress(int(100 * event.bytesLoaded / event.bytesTotal));
 		}
 
-		private function onComplete(ev:Event):void {
-			this.loader.contentLoaderInfo.removeEventListener(ProgressEvent.PROGRESS, this.onProgress);
-			this.loader.contentLoaderInfo.removeEventListener(Event.COMPLETE, this.onComplete);
-
-			this.stg = stage;
-			this.stg.removeChildAt(0);
-			this.game = this.stg.addChild(this.loader.content);
-
-			for (var param:String in root.loaderInfo.parameters) {
-				this.game.params[param] = root.loaderInfo.parameters[param];
+		private function startClient(event:Event):void {
+			var info:LoaderInfo = event.currentTarget as LoaderInfo;
+			info.removeEventListener(ProgressEvent.PROGRESS, reportProgress);
+			info.removeEventListener(Event.COMPLETE, startClient);
+			gameDomain = info.applicationDomain;
+			var parameters:Object = loaderInfo.parameters;
+			stg = stage;
+			stg.removeChild(this);
+			game = stg.addChild(info.content);
+			var config:Object = game.params;
+			for (var key:String in parameters) {
+				config[key] = parameters[key];
 			}
+			config.vars = version;
+			config.sURL = GAME_URL;
+			config.loginURL = GAME_URL + "api/login/now";
+			config.sTitle = version.sTitle;
+			config.sBG = version.sBG;
+			config.isEU = version.isEU;
 
-			this.game.params.vars = this.vars;
-			this.game.params.sURL = this.sURL;
-			this.game.params.sTitle = this.vars.sTitle;
-			this.game.params.sBG = this.vars.sBG;
-			this.game.params.isEU = this.vars.isEU;
-			this.game.params.loginURL = this.loginURL;
+			var connection:Object = game.sfc;
+			connection.addEventListener("onConnection", onConnection);
+			connection.addEventListener("onConnectionLost", onConnectionLost);
+			connection.addEventListener(EXTENSION_RESPONSE, onExtensionResponse);
+			connection.addEventListener("onDebugMessage", onDebugMessage);
+			connection.debug = true;
 
-			this.game.sfc.addEventListener(SFSEvent.onDebugMessage, this.onDebugMessage);
-			this.game.sfc.addEventListener(SFSEvent.onConnection, this.onConnection);
-			this.game.sfc.addEventListener(SFSEvent.onConnectionLost, this.onConnectionLost);
-			this.game.sfc.addEventListener(SFSEvent.onExtensionResponse, this.onExtensionResponse);
-			this.game.sfc.debug = true;
-			this.gameDomain = LoaderInfo(ev.target).applicationDomain;
-
-			this.external.init(this);
-
-			Modules.init();
-			this.stg.addEventListener(Event.ENTER_FRAME, Modules.handleFrame);
-			CopyMenu.init(this.gameDomain);
-			QuestTrackerWheel.init(this.stg);
-
-			this.emitLoaded();
+			external.init();
+			CopyMenu.init(gameDomain);
+			QuestTrackerWheel.init(stg);
+			emitLoaded();
 		}
 
 		private function onConnection(evt:*):void {
@@ -203,10 +184,6 @@ package mira {
 			return _instance == null ? null : _instance.game;
 		}
 
-		public function getGame():* {
-			return this.game;
-		}
-
 		public function getExternal():Externalizer {
 			return this.external;
 		}
@@ -221,84 +198,71 @@ package mira {
 
 		[BridgeExport]
 		public static function getGameObject(path:String):String {
-			var obj:* = _getObjectS(_instance.game, path);
-			return JSON.stringify(obj);
+			return JSON.stringify(resolvePath(Game, path.split(".")));
 		}
 
 		[BridgeExport]
 		public static function getGameObjectS(path:String):String {
-			if (_gameClass == null) {
-				_gameClass = _instance.gameDomain.getDefinition(getQualifiedClassName(_instance.game)) as Class;
+			if (!_instance.gameClass) {
+				var typeName:String = getQualifiedClassName(Game);
+				_instance.gameClass = _instance.gameDomain.getDefinition(typeName) as Class;
 			}
-			var obj:* = _getObjectS(_gameClass, path);
-			return JSON.stringify(obj);
+			return JSON.stringify(resolvePath(_instance.gameClass, path.split(".")));
 		}
 
 		[BridgeExport]
 		public static function getGameObjectKey(path:String, key:String):String {
-			var obj:* = _getObjectS(_instance.game, path);
-			var obj2:* = obj[key];
-			return (JSON.stringify(obj2));
+			return JSON.stringify(resolvePath(Game, path.split("."))[key]);
 		}
 
 		[BridgeExport]
 		public static function setGameObject(path:String, value:*):void {
-			var parts:Array = path.split('.');
-			var varName:String = parts.pop();
-			var obj:* = _getObjectA(_instance.game, parts);
-			obj[varName] = value;
+			var fields:Array = path.split(".");
+			var last:String = fields.pop();
+			resolvePath(Game, fields)[last] = value;
 		}
 
 		[BridgeExport]
 		public static function setGameObjectKey(path:String, key:String, value:*):void {
-			var parts:Array = path.split('.');
-			var obj:* = _getObjectA(_instance.game, parts);
-			obj[key] = value;
+			resolvePath(Game, path.split("."))[key] = value;
 		}
 
 		[BridgeExport]
 		public static function getArrayObject(path:String, index:int):String {
-			var obj:* = _getObjectS(_instance.game, path);
-			return JSON.stringify(obj[index]);
+			return JSON.stringify(resolvePath(Game, path.split("."))[index]);
 		}
 
 		[BridgeExport]
 		public static function setArrayObject(path:String, index:int, value:*):void {
-			var obj:* = _getObjectS(_instance.game, path);
-			obj[index] = value;
+			resolvePath(Game, path.split("."))[index] = value;
 		}
 
 		[BridgeExport]
 		public static function callGameFunction(path:String, ...args):String {
-			var parts:Array = path.split('.');
-			var funcName:String = parts.pop();
-			var obj:* = _getObjectA(_instance.game, parts);
-			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply(obj, args));
+			var fields:Array = path.split(".");
+			var method:String = fields.pop();
+			var receiver:* = resolvePath(Game, fields);
+			return JSON.stringify(receiver[method].apply(receiver, args));
 		}
 
 		[BridgeExport]
 		public static function callGameFunction0(path:String):String {
-			var parts:Array = path.split('.');
-			var funcName:String = parts.pop();
-			var obj:* = _getObjectA(_instance.game, parts);
-			var func:Function = obj[funcName] as Function;
-			return JSON.stringify(func.apply(obj));
+			return callGameFunction(path);
 		}
 
 		[BridgeExport]
 		public static function selectArrayObjects(path:String, selector:String):String {
-			var obj:* = _getObjectS(_instance.game, path);
-			if (!(obj is Array)) {
-				_instance.external.debug('selectArrayObjects target is not an array');
-				return '';
+			var source:Array = resolvePath(Game, path.split(".")) as Array;
+			if (!source) {
+				_instance.emitDebug("selectArrayObjects target is not an array");
+				return "";
 			}
-			var array:Array = obj as Array;
-			var narray:Array = new Array();
-			for (var j:int = 0; j < array.length; j++) {
-				narray.push(_getObjectS(array[j], selector));
+			var fields:Array = selector.split(".");
+			var values:Array = new Array(source.length);
+			for (var i:int = 0; i < source.length; ++i) {
+				values[i] = resolvePath(source[i], fields);
 			}
-			return JSON.stringify(narray);
+			return JSON.stringify(values);
 		}
 
 		[BridgeIgnore]
@@ -321,22 +285,9 @@ package mira {
 			}
 		}
 
-		private static function _getObjectS(root:*, path:String):* {
-			return _getObjectA(root, path.split('.'));
-		}
-
-		private static function _getObjectA(root:*, parts:Array):* {
-			return resolvePath(root, parts);
-		}
-
 		[BridgeExport]
 		public static function isNull(path:String):Boolean {
-			try {
-				return _getObjectS(_instance.game, path) == null;
-			}
-			catch (ex:Error) {
-			}
-			return true;
+			return resolvePath(Game, path.split("."), true) == null;
 		}
 
 		[BridgeExport]
@@ -346,23 +297,26 @@ package mira {
 
 		[BridgeExport]
 		public static function sendClientPacket(packet:String, type:String):void {
-			if (_handler == null) {
-				var cls:Class = Class(_instance.gameDomain.getDefinition('it.gotoandplay.smartfoxserver.handlers.ExtHandler'));
-				_handler = new cls(_instance.game.sfc);
-			}
+			var body:*;
 			switch (type) {
-				case 'xml':
-					xmlReceived(packet);
+				case "json":
+					body = JSON.parse(packet).b;
 					break;
-				case 'json':
-					jsonReceived(packet);
+				case "str":
+					body = packet.slice(1, -1).split("%").slice(1);
 					break;
-				case 'str':
-					strReceived(packet);
+				case "xml":
+					body = new XML(packet);
 					break;
 				default:
-					_instance.external.debug('Invalid packet type.');
+					_instance.emitDebug("Invalid packet type.");
+					return;
 			}
+			if (!packetHandler) {
+				var handlerType:Class = _instance.gameDomain.getDefinition("it.gotoandplay.smartfoxserver.handlers.ExtHandler") as Class;
+				packetHandler = new handlerType(Game.sfc);
+			}
+			packetHandler.handleMessage(body, type);
 		}
 
 		[BridgeExport]
@@ -392,19 +346,6 @@ package mira {
 			}
 
 			return false;
-		}
-
-		private static function xmlReceived(packet:String):void {
-			_handler.handleMessage(new XML(packet), 'xml');
-		}
-
-		private static function jsonReceived(packet:String):void {
-			_handler.handleMessage(JSON.parse(packet)['b'], 'json');
-		}
-
-		private static function strReceived(packet:String):void {
-			var array:Array = packet.substr(1, packet.length - 2).split('%');
-			_handler.handleMessage(array.splice(1, array.length - 1), 'str');
 		}
 	}
 }

@@ -13,30 +13,34 @@ package mira.game {
       return monster.dataLeaf.intState > 0 && monster.dataLeaf.intHP > 0;
     }
 
+    internal static function globalCooldown(world:Object, now:Number):Number {
+      var remaining:Number = world.GCD - (now - world.GCDTS);
+      return remaining > 0 ? remaining : 0;
+    }
+
     private static function getSkillCooldownRemainingValue(skill:*):int {
-      var game:* = Main.Game;
+      return cooldown(skill);
+    }
 
-      var actionCooldown:* = NaN;
-      var now:* = new Date().getTime();
-      var haste:* = 1 - Math.min(Math.max(game.world.myAvatar.dataLeaf.sta.$tha, -1), 0.5);
-      if (skill.OldCD != null) {
-        actionCooldown = Math.round(skill.OldCD * haste);
-      }
-      else {
-        actionCooldown = Math.round(skill.cd * haste);
-      }
-
-      var globalCooldown:* = game.world.GCD - (now - game.world.GCDTS);
-      if (globalCooldown < 0) {
-        globalCooldown = 0;
+    internal static function cooldown(skill:Object):Number {
+      var world:Object = Main.Game.world;
+      var now:Number = new Date().time;
+      var global:Number = globalCooldown(world, now);
+      if (!skill.ts) {
+        return global;
       }
 
-      var remaining:* = actionCooldown - (now - skill.ts);
-      if (remaining < 0) {
-        remaining = 0;
-      }
+      var me:Object = world.myAvatar;
+      var leaf:Object = me ? me.dataLeaf : null;
+      var stats:Object = leaf ? leaf.sta : null;
+      var haste:Number = (stats && Number(stats.$tha)) || 0;
+      var duration:Number = skill.OldCD != null ? skill.OldCD : skill.cd;
+      var remaining:Number = Math.round(duration * (1 - Math.min(Math.max(haste, -1), 0.5))) - (now - skill.ts);
+      return remaining > global ? remaining : global;
+    }
 
-      return Math.max(globalCooldown, remaining);
+    internal static function potionUnavailable(world:Object, skill:Object):Boolean {
+      return skill.ref == "i1" && (!skill.sArg1 || (world.lockdownPots && new Date().time - world.lockdownPotsTS <= 5000));
     }
 
     // Mirrors the hostility rule in the client's World.testAction.
@@ -205,7 +209,7 @@ package mira.game {
       return false;
     }
 
-    private static function isDisabled(world:Object, leaf:Object):Boolean {
+    internal static function isDisabled(world:Object, leaf:Object):Boolean {
       for each (var aura:Object in leaf.auras) {
         var category:String = world.auraCatOf(aura);
         if (category == "stun" || category == "stone" || category == "paralyze" || category == "disable" || category == "disabled") {
@@ -231,7 +235,7 @@ package mira.game {
         return false;
       }
 
-      if (skill.ref == "i1" && (skill.sArg1 == "" || (world.lockdownPots && new Date().getTime() - world.lockdownPotsTS <= 5000))) {
+      if (potionUnavailable(world, skill)) {
         return false;
       }
 

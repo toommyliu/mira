@@ -19,14 +19,22 @@ package mira.game {
       return null;
     }
 
+    internal static function isDropFrame(frame:*):Boolean {
+      return getQualifiedClassName(frame).indexOf(DROP_FRAME) != -1;
+    }
+
+    internal static function nameAndCount(label:String):Array {
+      return NAME_AND_COUNT.exec(label.replace(/^\s+|\s+$/g, ""));
+    }
+
     // DFrame2MC keeps its item in an internal field this package cannot read, so the frame's text is read instead.
     [BridgeIgnore]
     public static function frameEntry(frame:*):Object {
-      if (getQualifiedClassName(frame).indexOf(DROP_FRAME) == -1 || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
+      if (!isDropFrame(frame) || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
         return null;
       }
 
-      var shown:Array = NAME_AND_COUNT.exec(String(frame.cnt.strName.text).replace(/^\s+|\s+$/g, ""));
+      var shown:Array = nameAndCount(String(frame.cnt.strName.text));
       var item:Object = shown ? itemNamed(shown[1]) : null;
       return item ? {item: item, quantity: shown[2] ? int(shown[2]) : 1, frame: frame} : null;
     }

@@ -4,7 +4,6 @@ package mira.ui {
 
   import mira.Main;
   import mira.game.GearBoosts;
-  import mira.util.SFSEvent;
 
   public class BankSearch {
     private static const FRAME:String = "LPFFrameBankAQ";
@@ -103,7 +102,7 @@ package mira.ui {
         favorites.removeListener(LISTENER.notify);
       }
       if (sfc != null) {
-        sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+        sfc.removeEventListener(Main.EXTENSION_RESPONSE, onPacket);
       }
 
       shown = frame;
@@ -123,7 +122,7 @@ package mira.ui {
       if (favorites != null) {
         favorites.addListener(LISTENER.notify);
       }
-      sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
+      sfc.addEventListener(Main.EXTENSION_RESPONSE, onPacket);
     }
 
     private static function invalidate(event:Object = null):void {

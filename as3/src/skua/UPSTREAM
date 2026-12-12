@@ -1,2 +1,0 @@
-api/ is Skua.AS3/skua/src/skua/api from the frozen Skua revision in skua/vendor/Skua/COMMIT, except that Skills.useSkill also checks World.hasCellUserData.
-Main.as and module/ModalMC.as are Mira's stand-ins for the two things api/ uses outside itself.

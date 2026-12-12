@@ -26,7 +26,7 @@ package mira.game {
 
         var itemName:String = String(selector.name).toLowerCase();
         for each (itemObj in items) {
-          if (String(itemObj.sName).toLowerCase() === itemName)
+          if (itemObj && String(itemObj.sName).toLowerCase() === itemName)
             return itemObj;
         }
 
@@ -36,7 +36,7 @@ package mira.game {
       var itemId:Number = toItemId(selector);
       if (!isNaN(itemId)) {
         for each (itemObj in items) {
-          if (Number(itemObj.ItemID) === itemId)
+          if (itemObj && Number(itemObj.ItemID) === itemId)
             return itemObj;
         }
       }
