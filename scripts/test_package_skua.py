@@ -26,7 +26,7 @@ class PackageSkuaTest(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(work.name)
 
-    def publish(self, script, interrupt=None):
+    def publish(self, script, interrupt=None, *, failure=SystemExit):
         popen = subprocess.Popen
         reader, writer = os.pipe()
         self.addCleanup(os.close, reader)
@@ -42,14 +42,15 @@ class PackageSkuaTest(unittest.TestCase):
             return child
 
         with os.fdopen(writer, "wb") as output, patch.object(subprocess, "Popen", start):
-            with patch.object(sys, "argv", [PACKAGE, "1.0.0"]), self.assertRaises(SystemExit) as result:
+            with patch.object(sys, "argv", [PACKAGE, "1.0.0"]), self.assertRaises(failure) as result:
                 runpy.run_path(str(PACKAGE), run_name="__main__")
 
         # Both the publisher and its compiler hold the write end until they exit.
         self.assertTrue(select.select([reader], [], [], 1)[0], "publisher group survived")
         self.assertEqual(os.read(reader, 1), b"")
         self.assertEqual(list(Path("target/skua-runner").iterdir()), [])
-        return result.exception.code
+        if isinstance(result.exception, SystemExit):
+            return result.exception.code
 
     def stop(self, child):
         with suppress(ProcessLookupError):
@@ -73,6 +74,7 @@ class PackageSkuaTest(unittest.TestCase):
 
         with patch.object(shutil, "rmtree", interrupt_cleanup):
             self.assertEqual(self.publish("exit 42"), 42)
+            self.assertEqual(self.publish("exec sleep 10", signal.SIGTERM), 128 + signal.SIGTERM)
             with self.assertRaises(SystemExit) as result:
                 self.package()
             self.assertEqual(result.exception.code, 128 + signal.SIGINT)
@@ -91,6 +93,9 @@ class PackageSkuaTest(unittest.TestCase):
 
     def test_publisher_failed_with_compiler_running(self):
         self.assertEqual(self.publish("sleep 10 & exit 42"), 42)
+
+    def test_publisher_reported_success_without_finishing(self):
+        self.publish("sleep 10 & exit 0", failure=FileNotFoundError)
 
     def package(self):
         Path("LICENSE").touch()

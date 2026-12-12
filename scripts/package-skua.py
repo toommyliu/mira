@@ -32,7 +32,7 @@ def allow_interrupts():
         raise SystemExit(cancelled)
 
 
-def run(command, **options):
+def run(command, *, stop_workers=False, **options):
     global interruptible
     # Popen can be interrupted after fork, before it returns the child's process group.
     interruptible = False
@@ -42,7 +42,8 @@ def run(command, **options):
             output, _ = child.communicate()
             interruptible = False
         finally:
-            if child.returncode != 0:
+            # A terminated dotnet publish can exit zero while its MSBuild workers keep writing.
+            if stop_workers or child.returncode != 0:
                 # macOS can report EPERM when the group contains only zombies.
                 with suppress(ProcessLookupError, PermissionError):
                     os.killpg(child.pid, signal.SIGKILL)
@@ -61,7 +62,7 @@ def build(work, version):
         "--self-contained", "true", "--disable-build-servers",
         "--artifacts-path", work / "build", "-o", work / "runner",
         "-p:DebugType=None", f"-p:MiraVersion={version}", "-nologo", "-v", "q",
-    ], env=env)
+    ], env=env, stop_workers=True)
 
     runner = work / "runner"
     notices = runner / "notices"
