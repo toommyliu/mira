@@ -172,6 +172,25 @@ public class BotTests
         Assert.False(new Offline((_, _) => throw new MiraException("The game isn't loaded.")).Bot().Player.Loaded);
     }
 
+    [Theory]
+    [InlineData(true, "true")]
+    [InlineData(false, "false")]
+    public void Login_state_takes_one_request_and_the_flash_callback_still_returns_text(bool connected, string text)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.loggedIn"] = connected,
+            ["skua.isLoggedIn:"] = text,
+        });
+        var bot = game.Bot();
+
+        Assert.Equal(connected, bot.Player.LoggedIn);
+        var request = Assert.Single(game.Calls);
+        Assert.Equal("auth", (string?)request["domain"]);
+        Assert.Equal("loggedIn", (string?)request["op"]);
+        Assert.Equal(text, bot.Flash.Call("isLoggedIn"));
+    }
+
     [Fact]
     public void Drop_options_decide_what_mira_accepts_and_rejects()
     {
@@ -221,7 +240,7 @@ public class BotTests
             Item(4, "Class Boost! (60 min)", "cpboost::60"));
         var bot = new Offline((key, _) => key switch
         {
-            "skua.isLoggedIn:" => true,
+            "auth.loggedIn" => true,
             "flash.getGameObject:world.myAvatar.items" => items.ToJsonString(),
             _ => null,
         }).Bot();

@@ -1,13 +1,9 @@
 package mira.module {
-	public class HideAds extends Module {
+	public class HideAds extends FrameEffect {
 		private var newsInfo:*;
 		private var carousel:*;
 
-		public function HideAds() {
-			super("HideAds");
-		}
-
-		override public function onFrame(game:*):void {
+		override protected function onFrame(game:*):void {
 			if (!game) {
 				return;
 			}
