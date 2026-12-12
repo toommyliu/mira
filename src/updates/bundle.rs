@@ -104,14 +104,18 @@ impl Staged {
                 && info(&app, "CFBundleIdentifier")? == info(&staged.target, "CFBundleIdentifier")?
                 && release_version(&app)? == staged.version,
             "The download isn’t Mira {}",
-            staged.version
+            super::version_label(&staged.version)
         );
         Ok(staged)
     }
 
     pub(super) fn install(&self) -> Result<()> {
-        replace(&self.target, &self.dir.join(APP))
-            .with_context(|| format!("Couldn’t install Mira {}", self.version))?;
+        replace(&self.target, &self.dir.join(APP)).with_context(|| {
+            format!(
+                "Couldn’t install Mira {}",
+                super::version_label(&self.version)
+            )
+        })?;
         self.discard();
         Ok(())
     }

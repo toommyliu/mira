@@ -60,7 +60,8 @@ pub(crate) fn offer(cx: &AsyncApp) -> bool {
         }
         Existing::Current(version) => {
             let message = format!(
-                "Mira {version} is already in your Applications folder. Would you like to open it instead?"
+                "Mira {} is already in your Applications folder. Would you like to open it instead?",
+                super::version_label(version)
             );
             if !alert(
                 main,
