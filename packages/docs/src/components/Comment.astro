@@ -1,6 +1,7 @@
 ---
+import { icon, svgAttributes } from "../icons.ts";
 import { renderMarkdown } from "../markdown.ts";
-import { commentMarkdown } from "../reference/comment.ts";
+import { commentMarkdown, deprecationMarkdown } from "../reference/comment.ts";
 import type { Comment } from "../reference/model.ts";
 
 interface Props {
@@ -9,8 +10,25 @@ interface Props {
 }
 
 const { comment, links } = Astro.props;
-const markdown = comment === undefined ? "" : commentMarkdown(comment, links);
-const html = markdown === "" ? "" : await renderMarkdown(markdown);
+const html = async (markdown: string) => (markdown === "" ? "" : await renderMarkdown(markdown));
+const notice = await html(deprecationMarkdown(comment, links));
+const body = await html(comment === undefined ? "" : commentMarkdown(comment, links));
 ---
 
-{html !== "" && <div class="comment" set:html={html} />}
+{
+  (notice !== "" || body !== "") && (
+    <div class="comment">
+      {notice !== "" && (
+        <div class="deprecation">
+          <svg {...svgAttributes}>
+            {icon("triangle-alert").map(({ tag: Tag, attributes }) => (
+              <Tag {...attributes} />
+            ))}
+          </svg>
+          <Fragment set:html={notice} />
+        </div>
+      )}
+      <Fragment set:html={body} />
+    </div>
+  )
+}

@@ -68,7 +68,8 @@ function score(entry: Entry, query: string): { rank: number; snippet: string | u
   if (last.startsWith(query)) return found(1);
   if (title.startsWith(query)) return found(2);
   if (title.includes(query)) return found(3);
-  const meta = `${title} ${entry.context} ${entry.kind}`.toLowerCase();
+  const meta =
+    `${title} ${entry.context} ${entry.kind}${entry.deprecated ? " deprecated" : ""}`.toLowerCase();
   if (words.every((word) => meta.includes(word))) return found(4);
   const text = entry.text.toLowerCase();
   if (text !== "" && words.every((word) => text.includes(word))) {
@@ -99,10 +100,17 @@ function render() {
       link.tabIndex = -1;
       const title = document.createElement("span");
       title.className = entry.code ? "search-title code" : "search-title";
+      title.classList.toggle("deprecated", entry.deprecated);
       title.textContent = entry.title;
       const meta = document.createElement("span");
       meta.className = "search-meta";
-      meta.textContent = entry.context === "" ? entry.kind : `${entry.kind} · ${entry.context}`;
+      if (entry.deprecated) {
+        const status = document.createElement("span");
+        status.className = "search-deprecated";
+        status.textContent = "deprecated";
+        meta.append(status, " ");
+      }
+      meta.append(entry.context === "" ? entry.kind : `${entry.kind} · ${entry.context}`);
       link.append(title, meta);
       if (snippet !== undefined) {
         const excerpt = document.createElement("span");
@@ -160,7 +168,12 @@ async function search() {
       : pool
           .map((entry) => ({ entry, ...score(entry, query) }))
           .filter((match) => Number.isFinite(match.rank))
-          .sort((a, b) => a.rank - b.rank || a.entry.title.length - b.entry.title.length)
+          .sort(
+            (a, b) =>
+              a.rank - b.rank ||
+              Number(a.entry.deprecated) - Number(b.entry.deprecated) ||
+              a.entry.title.length - b.entry.title.length,
+          )
           .slice(0, LIMIT)
           .map(({ entry, snippet }) => ({ entry, snippet }));
   active = 0;

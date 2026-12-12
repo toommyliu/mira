@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro";
 import { getCollection, render } from "astro:content";
 
-import { commentText } from "../reference/comment.ts";
+import { commentText, isDeprecated } from "../reference/comment.ts";
 import { load } from "../reference/project.ts";
 import { plainText } from "../routes.ts";
 import { url } from "../version.ts";
@@ -15,6 +15,7 @@ export type Entry = {
   readonly href: string;
   readonly context: string;
   readonly code: boolean;
+  readonly deprecated: boolean;
   readonly text: string;
 };
 
@@ -29,6 +30,7 @@ export const GET: APIRoute = async () => {
       href,
       context: "",
       code: false,
+      deprecated: false,
       text: plainText(doc.body ?? ""),
     });
     const { headings } = await render(doc);
@@ -40,11 +42,12 @@ export const GET: APIRoute = async () => {
         href: `${href}#${heading.slug}`,
         context: doc.data.title,
         code: false,
+        deprecated: false,
         text: "",
       });
     }
   }
-  const { pages } = await load();
+  const { pages, links } = await load();
   for (const page of pages) {
     const href = url(page.slug === "" ? "/reference/" : `/reference/${page.slug}/`);
     const owner = page.binding?.name;
@@ -55,6 +58,7 @@ export const GET: APIRoute = async () => {
       href,
       context: page.binding?.kind === "named" ? page.specifier : "",
       code: true,
+      deprecated: isDeprecated(page.comment),
       text: commentText(page.comment),
     });
     for (const member of page.members) {
@@ -65,6 +69,7 @@ export const GET: APIRoute = async () => {
         href: `${href}#${member.anchor}`,
         context: page.specifier,
         code: true,
+        deprecated: isDeprecated(member.comment),
         text: commentText(member.comment),
       });
     }
@@ -76,8 +81,26 @@ export const GET: APIRoute = async () => {
         href: `${href}#${type.anchor}`,
         context: page.title,
         code: true,
+        deprecated: isDeprecated(type.comment),
         text: commentText(type.comment),
       });
+      if (type.body.kind === "shape") {
+        for (const member of [...type.body.properties, ...type.body.methods]) {
+          if (!isDeprecated(member.comment)) continue;
+          const target = links.get(member.id);
+          if (target === undefined) continue;
+          entries.push({
+            title: `${type.name}.${member.path}`,
+            kind: member.body.kind === "call" ? "method" : "field",
+            group: "type",
+            href: target,
+            context: page.title,
+            code: true,
+            deprecated: true,
+            text: commentText(member.comment),
+          });
+        }
+      }
       if (type.body.kind !== "variants") continue;
       for (const variant of type.body.variants) {
         entries.push({
@@ -87,6 +110,7 @@ export const GET: APIRoute = async () => {
           href: `${href}#${variant.anchor}`,
           context: type.name,
           code: true,
+          deprecated: isDeprecated(variant.comment),
           text: commentText(variant.comment),
         });
       }

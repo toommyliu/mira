@@ -15,6 +15,7 @@ export type Signature = {
 };
 
 export type Member = {
+  readonly id: number;
   readonly anchor: string;
   readonly path: string;
   readonly comment: Comment | undefined;
@@ -168,6 +169,7 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
       if (signatures !== undefined) {
         return [
           {
+            id: child.id,
             anchor,
             path: anchor,
             comment: child.comment ?? signatures[0]?.comment,
@@ -180,6 +182,7 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
       }
       return [
         {
+          id: child.id,
           anchor,
           path: anchor,
           comment: child.comment,
@@ -372,16 +375,20 @@ export function reference(project: J.ProjectReflection, modules: readonly Module
       links.set(namespace.id, url(`/reference/${slug}/`));
     }
 
-    const pageOf = (child: J.DeclarationReflection) => {
-      const owner = owned.get(child.id);
-      return owner === undefined ? moduleSlug : namespaceSlug(owner);
-    };
-    for (const type of types) links.set(type.id, href(pageOf(type), type.name));
-    for (const value of values) links.set(value.id, href(moduleSlug, value.name));
+    for (const { id, declaration: type } of declared) {
+      const owner = owned.get(id);
+      const slug = owner === undefined ? moduleSlug : namespaceSlug(owner);
+      links.set(id, href(slug, type.anchor));
+      if (type.body.kind !== "shape") continue;
+      for (const member of [...type.body.properties, ...type.body.methods]) {
+        links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
+      }
+    }
   }
 
   const slugs = new Set<string>();
   for (const page of pages) {
+    for (const member of page.members) links.set(member.id, href(page.slug, member.anchor));
     if (slugs.has(page.slug)) throw new Error(`Two reference pages share the slug "${page.slug}"`);
     slugs.add(page.slug);
     const anchors = new Set<string>();
