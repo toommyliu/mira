@@ -23,7 +23,7 @@ pub(crate) use service::{Failure, Installed, SkuaInstall, Updated};
 pub(crate) use skua::{FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, listed as skua_listed};
 #[cfg(test)]
 pub(crate) use state::init_against;
-pub(crate) use state::{Activity, Status, init, packages, start};
+pub(crate) use state::{Activity, SkuaChanged, Status, init, packages, start};
 pub(crate) use store::Edits;
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";

@@ -25,9 +25,9 @@ const SKUA_LIMITS: Limits = Limits {
 const MANIFEST_LIMIT: u64 = 256 * 1024;
 const NO_SCRIPTS: &str =
     "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/.";
-const NOT_SKUA: &str = "This isn't Skua's script repository. It has no CoreBots.cs.";
+const NOT_SKUA: &str = "CoreBots.cs is missing, empty or unreadable.";
 const NO_SKUA_LIST: &str =
-    "This version of Skua's scripts has no readable scripts.json, so Mira can't list its scripts.";
+    "Mira needs a readable scripts.json that lists at least one usable C# script.";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Failure {
@@ -213,7 +213,6 @@ pub(crate) async fn install(
         tree: head.tree,
         files,
     };
-    tokio::task::yield_now().await;
     let root = store
         .publish(staged, &dir, &receipt)
         .map_err(|error| match error {
@@ -267,6 +266,25 @@ async fn latest(
     Ok((head.tree != receipt.tree).then_some((source, head)))
 }
 
+pub(super) struct Update {
+    pub(super) support: Option<Result<Support, String>>,
+    pub(super) scripts: Result<Updated, String>,
+}
+
+impl Update {
+    pub(super) fn result(self) -> Result<Updated, String> {
+        match (self.support, self.scripts) {
+            (Some(Err(message)), Ok(Updated::Replaced)) => {
+                Err(format!("Updated the Skua scripts. {message}"))
+            }
+            (Some(Err(message)), Ok(Updated::Current)) => Err(message),
+            (Some(Err(message)), Err(scripts)) => Err(format!("{scripts} {message}")),
+            (_, scripts) => scripts,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn update(
     github: &GitHub,
     store: &Store,
@@ -274,6 +292,18 @@ pub(crate) async fn update(
     overwrite_edits: bool,
     support: Option<runner::Source>,
 ) -> Result<Updated, String> {
+    update_components(github, store, dir, overwrite_edits, support)
+        .await?
+        .result()
+}
+
+pub(super) async fn update_components(
+    github: &GitHub,
+    store: &Store,
+    dir: &str,
+    overwrite_edits: bool,
+    support: Option<runner::Source>,
+) -> Result<Update, String> {
     if store.kind() == Kind::Skua && dir != skua::FOLDER {
         return Err("Mira can only update Skua in its Scripts folder.".into());
     }
@@ -284,9 +314,23 @@ pub(crate) async fn update(
         Kind::Mira => Receipt::read(&package)?,
     }
     .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
-    if let Some(support) = support {
-        ensure_support(github, support).await?;
-    }
+    let support = match support {
+        Some(source) => Some(ensure_support(github, source).await),
+        None => None,
+    };
+    let scripts = update_scripts(github, store, dir, original, receipt, overwrite_edits).await;
+    Ok(Update { support, scripts })
+}
+
+async fn update_scripts(
+    github: &GitHub,
+    store: &Store,
+    dir: &str,
+    original: Directory,
+    receipt: Receipt,
+    overwrite_edits: bool,
+) -> Result<Updated, String> {
+    let package = store.package(dir);
     let Some((source, head)) = latest(github, store, &receipt).await? else {
         original.check(&package).map_err(|e| e.to_string())?;
         verify_collection(store, &receipt)?;
@@ -295,7 +339,6 @@ pub(crate) async fn update(
     let (staged, files, _) = fetch(github, store, &source, &head)
         .await
         .map_err(|failure| failure.to_string())?;
-    tokio::task::yield_now().await;
     let next = Receipt {
         owner: source.owner,
         repo: source.repo,
@@ -381,6 +424,7 @@ async fn fetch(
         limits,
     )
     .map_err(|error| Failure::Other(format!("Couldn't install it: {error}.")))?;
+    tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
     let name = match manifest {
         Some((manifest, parsed)) => {

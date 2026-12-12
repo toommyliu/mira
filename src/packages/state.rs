@@ -31,9 +31,10 @@ struct SkuaSetup {
 
 impl SkuaSetup {
     fn subscribe(&self, target: SkuaInstall) -> Installation {
-        let mut result = match target {
-            SkuaInstall::Support => self.support.subscribe(),
-            SkuaInstall::Collection => self.collection.subscribe(),
+        let mut result = if target == SkuaInstall::Support {
+            self.support.subscribe()
+        } else {
+            self.collection.subscribe()
         };
         Box::pin(async move {
             result
@@ -88,8 +89,14 @@ pub(crate) struct Packages {
     activity: Option<Activity>,
     skua_install: Option<Arc<SkuaSetup>>,
     status: HashMap<PathBuf, Status>,
+    support_error: Option<Status>,
     queued_check: Option<bool>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct SkuaChanged;
+
+impl gpui::EventEmitter<SkuaChanged> for Packages {}
 
 struct Shared(Entity<Packages>);
 
@@ -170,6 +177,7 @@ impl Packages {
             activity: None,
             skua_install: None,
             status: HashMap::new(),
+            support_error: None,
             queued_check: None,
         }
     }
@@ -206,7 +214,29 @@ impl Packages {
     }
 
     pub(crate) fn status(&self, root: &Path) -> Option<&Status> {
+        if let Some(error) = &self.support_error
+            && root.parent() == Some(self.skua.root())
+            && root.file_name().is_some_and(|name| name == skua::FOLDER)
+        {
+            return Some(error);
+        }
         self.status.get(root)
+    }
+
+    fn record_support(
+        &mut self,
+        result: &Result<service::Support, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let was_failed = self.support_error.is_some();
+        self.support_error = result.as_ref().err().cloned().map(Status::Failed);
+        if result
+            .as_ref()
+            .is_ok_and(|support| support.changed || was_failed)
+        {
+            cx.emit(SkuaChanged);
+        }
+        cx.notify();
     }
 
     #[cfg(any(test, feature = "storyboard"))]
@@ -303,6 +333,9 @@ impl Packages {
                     result = service::ensure_support(&github, source) => result,
                 }
             })).await;
+            if !setup.support.is_closed() || !setup.collection.is_closed() {
+                let _ = this.update(cx, |this, cx| this.record_support(&support, cx));
+            }
             let support_result = match &support {
                 Ok(support) => support.installed(),
                 Err(message) => Err(Failure::Other(message.clone())),
@@ -412,22 +445,29 @@ impl Packages {
         };
         let source = (store.kind() == Kind::Skua).then(|| self.runner());
         let work = self.start(Activity::Updating(root.clone()), cx, async move |github| {
-            service::update(&github, &store, &dir, overwrite_edits, source).await
+            service::update_components(&github, &store, &dir, overwrite_edits, source).await
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let status = match &result {
-                Ok(Updated::Edited(_)) => None,
-                Ok(Updated::Replaced | Updated::Current) => Some(Status::Current),
-                Err(message) => Some(Status::Failed(message.clone())),
-            };
-            if let Some(status) = status {
-                let _ = this.update(cx, |this, cx| {
-                    this.status.insert(root, status);
-                    cx.notify();
-                });
-            }
-            result
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(update) = &result
+                    && let Some(support) = &update.support
+                {
+                    this.record_support(support, cx);
+                    if support.is_err() && matches!(update.scripts, Ok(Updated::Replaced)) {
+                        cx.emit(SkuaChanged);
+                    }
+                }
+                let scripts = result.as_ref().and_then(|update| update.scripts.as_ref());
+                let status = match scripts {
+                    Ok(Updated::Edited(_)) => return,
+                    Ok(Updated::Replaced | Updated::Current) => Status::Current,
+                    Err(message) => Status::Failed(message.clone()),
+                };
+                this.status.insert(root, status);
+                cx.notify();
+            });
+            result?.result()
         })
     }
 
@@ -448,6 +488,9 @@ impl Packages {
             let result = work.await;
             if result.is_ok() {
                 let _ = this.update(cx, |this, cx| {
+                    if root == this.skua_scripts() {
+                        this.support_error = None;
+                    }
                     this.status.remove(&root);
                     cx.notify();
                 });

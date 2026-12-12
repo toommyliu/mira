@@ -796,3 +796,83 @@ async fn mixed_requests_share_errors_and_drain_checks_after_the_last_stage(
         1
     );
 }
+
+#[gpui::test]
+async fn script_updates_survive_support_failure_and_repair_keeps_upstream_status(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let runner = fixture.runner();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    fixture.newer_scripts();
+    fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
+    fixture.api.route(ASSET, Reply::status(503));
+    let error = packages
+        .update(cx, |p, cx| p.update(root.clone(), false, cx))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Updated") && error.contains("503"));
+    assert_eq!(
+        Receipt::read(&root).unwrap().unwrap().commit.as_str(),
+        "b".repeat(40)
+    );
+    assert!(runner.ready().unwrap().is_none());
+    fixture.api.route("/repositories/42", Reply::status(404));
+    assert_eq!(
+        packages
+            .update(cx, |p, cx| p.check(false, cx))
+            .await
+            .unwrap()
+            .failed,
+        1
+    );
+    packages.read_with(cx, |p, _| {
+        assert!(
+            matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("503"))
+        );
+    });
+    fixture.runner();
+    packages
+        .update(cx, |p, cx| p.install_skua(SkuaInstall::Support, cx))
+        .await
+        .unwrap();
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("auqw/Scripts")));
+    });
+}
+
+#[gpui::test]
+async fn repairing_support_reports_a_change_even_when_scripts_are_current(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let runner = fixture.runner();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    let mut changes = cx.events(&packages);
+    fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
+    fixture.api.route(ASSET, Reply::status(503));
+    let update =
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.update(root.clone(), false, cx));
+    let error = update(cx).await.unwrap_err();
+    packages.read_with(cx, |p, _| {
+        assert_eq!(p.status(&root), Some(&Status::Failed(error)))
+    });
+    fixture.runner();
+    assert_eq!(update(cx).await, Ok(Updated::Current));
+    assert!(changes.try_recv().is_ok());
+    assert_eq!(update(cx).await, Ok(Updated::Current));
+    assert!(changes.try_recv().is_err());
+    packages.read_with(cx, |p, _| {
+        assert_eq!(p.status(&root), Some(&Status::Current))
+    });
+}
