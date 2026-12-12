@@ -3,10 +3,6 @@ using Skua.Core.Utils;
 
 namespace Mira.Skua.Tests;
 
-[CollectionDefinition(DisableParallelization = true)]
-public sealed class ScriptEnvironment;
-
-[Collection<ScriptEnvironment>]
 public class ApiTests
 {
     [Fact]
@@ -114,7 +110,14 @@ public class ApiTests
     {
         public int Value { get; } = 42;
     }
+}
 
+[CollectionDefinition(DisableParallelization = true)]
+public sealed class ScriptEnvironment;
+
+[Collection<ScriptEnvironment>]
+public class ScriptFilesTests
+{
     [Fact]
     public void Compiled_scripts_resolve_files_from_the_home_of_each_run()
     {
