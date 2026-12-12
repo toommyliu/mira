@@ -12,8 +12,8 @@
   <ItemGroup>
     <Compile Include="Option.cs" />
     <Compile Include="InputDialogViewModel.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Messaging/ScriptableEventMessages.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Messaging/MessageChannels.cs" />
+    <Compile Include="ScriptMessages.cs" />
+    <Compile Include="ItemMessages.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptWait.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
