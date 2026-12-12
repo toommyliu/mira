@@ -515,7 +515,7 @@ pub(crate) async fn start_as_saved(
         match step {
             Step::Read(script) => {
                 let inputs = cx
-                    .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
+                    .update(|cx| ruffle_view::read_inputs_for_start(script.clone(), cx))
                     .await;
                 read = Some((script, inputs));
             }

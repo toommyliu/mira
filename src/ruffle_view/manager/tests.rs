@@ -3542,6 +3542,27 @@ fn saving_refuses_a_setup_with_no_script(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-skua", None, cx);
+    let script = dir.join("Farm.cs");
+    std::fs::write(&script, "public class Farm {}").unwrap();
+    let farm = manager.update(cx, |manager, cx| {
+        let farm = manager.id_of("Warlord farm");
+        manager.set_setup_script(farm, Some(script), cx);
+        manager.edit_schedule(farm, cx);
+        farm
+    });
+    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_some()));
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx).as_deref(), Some(super::SCRIPT_BROKEN));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_refuses_a_setup_whose_script_has_an_error(cx: &mut gpui::TestAppContext) {
     let shown = refused_saving("schedule-broken", "Warlord farm", with_script(BROKEN), cx);
     assert_eq!(

@@ -27,7 +27,7 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied},
+    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, is_skua},
 };
 
 pub(super) struct Finished;
@@ -97,6 +97,10 @@ impl Script {
 
     pub(super) fn entry_ids(&self) -> impl Iterator<Item = EntryId> {
         self.jobs.ids()
+    }
+
+    pub(super) fn skua_selected(&self) -> bool {
+        self.jobs.upcoming().is_some_and(|path| is_skua(path))
     }
 
     pub(super) fn has_inputs(&self) -> bool {
@@ -258,7 +262,7 @@ impl RuffleView {
             .iter()
             .any(|effect| matches!(effect, Effect::Check { .. }));
         self.carry_out(effects, cx);
-        if !checks {
+        if !checks && !is_skua(&entry) {
             self.check_inputs(entry, Purpose::Fill, cx);
         }
         self.changed(cx);

@@ -49,7 +49,7 @@ pub(super) fn read_for_tab(
     cx: &mut App,
 ) -> impl Future<Output = Option<Read>> + use<> {
     if !scripting::is_skua(&script) {
-        return read(script, cx).map(Some).left_future();
+        return read_static(script, cx).map(Some).left_future();
     }
     let (send, result) = tokio::sync::oneshot::channel();
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
@@ -68,18 +68,32 @@ pub(super) fn read_for_tab(
     .right_future()
 }
 
-pub(crate) fn read(script: PathBuf, cx: &App) -> Task<Read> {
+pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<Read> {
+    if !scripting::is_skua(&script) {
+        return read_static(script, cx);
+    }
+    cx.background_spawn(
+        async move { read_skua(&script, &|| false).expect("nothing stops this read") },
+    )
+}
+
+pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
     cx.background_spawn(async move {
-        if scripting::is_skua(&script) {
-            return read_skua(&script, &|| false).expect("nothing stops this read");
-        }
         let display = file_name(&script);
-        let text = fs::read_to_string(&script).map_err(|error| {
+        let unreadable = |error| {
             (
                 "This script can't be read",
                 format!("Couldn't read {display}: {error}"),
             )
-        })?;
+        };
+        if scripting::is_skua(&script) {
+            fs::File::open(&script).map_err(unreadable)?;
+            return Ok(Declared {
+                meta: Meta::default(),
+                inputs: Ok(None),
+            });
+        }
+        let text = fs::read_to_string(&script).map_err(unreadable)?;
         scripting::extract(&display, &script, &text).map_err(|error| match error {
             ExtractError::Syntax(message) => ("This script has a syntax error", message),
             ExtractError::Meta(message) => ("This script's meta is invalid", message),
@@ -748,7 +762,7 @@ pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
             Tone::Warning,
             "Couldn't read this script's options",
         )
-        .body(format!("It runs with its defaults. {reason}"))
+        .body(format!("It runs with saved values and defaults. {reason}"))
         .into_any_element(),
     }
 }

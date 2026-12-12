@@ -1004,7 +1004,15 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                 .size(Size::Small)
                 .joined(Joined::Previous)
                 .hide_tooltip(),
-            move |_, cx| script_menu(has_inputs, cx),
+            {
+                let this = this.clone();
+                move |_, cx| {
+                    let skua = this
+                        .read_with(cx, |view, _| view.script.skua_selected())
+                        .unwrap_or(false);
+                    script_menu(has_inputs, skua, cx)
+                }
+            },
         )
         .child(super::client::drag_area().flex_1())
         .popover(
@@ -1077,7 +1085,7 @@ fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button 
     }
 }
 
-fn script_menu(has_inputs: bool, cx: &App) -> Vec<MenuItem> {
+fn script_menu(has_inputs: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
@@ -1085,13 +1093,14 @@ fn script_menu(has_inputs: bool, cx: &App) -> Vec<MenuItem> {
         Some(keys) => load.shortcut(keys),
         None => load,
     };
-    vec![
-        load,
-        MenuItem::action("Edit inputs…", |window, cx| {
-            window.dispatch_action(Box::new(EditScriptInputs), cx)
-        })
-        .disabled(!has_inputs),
-    ]
+    let edit =
+        |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
+    let inputs = if skua {
+        MenuItem::action("Load options…", edit).description("Runs C# with your permissions.")
+    } else {
+        MenuItem::action("Edit inputs…", edit)
+    };
+    vec![load, inputs.disabled(!has_inputs)]
 }
 
 fn windows_menu(cx: &App) -> Vec<MenuItem> {
@@ -2429,9 +2438,12 @@ mod tests {
         );
     }
 
-    struct WindowsMenu;
+    enum TestMenu {
+        Windows,
+        Skua,
+    }
 
-    impl gpui::Render for WindowsMenu {
+    impl gpui::Render for TestMenu {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let layout = theme.layout;
@@ -2446,12 +2458,36 @@ mod tests {
                     Menubar::new("bar", "Game")
                         .h(cx.theme().layout.chrome)
                         .px(layout.space(1.5))
-                        .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
-                            windows_menu(cx)
+                        .map(|menu| match self {
+                            Self::Skua => menu
+                                .menu(Button::new("script", "Script options"), |_, cx| {
+                                    script_menu(true, true, cx)
+                                }),
+                            Self::Windows => menu
+                                .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
+                                    windows_menu(cx)
+                                }),
                         })
                         .default_open(0),
                 )
         }
+    }
+
+    #[test]
+    fn snapshot_skua_menu() {
+        mira_ui::snapshot(
+            "game-skua-menu",
+            gpui::size(px(320.0), px(160.0)),
+            |_, cx| {
+                crate::settings::init(
+                    std::env::temp_dir().join("mira-skua-menu-settings.json"),
+                    |_| {},
+                    cx,
+                );
+                shortcuts::apply(cx);
+                cx.new(|_| TestMenu::Skua)
+            },
+        );
     }
 
     #[test]
@@ -2463,7 +2499,7 @@ mod tests {
             move |_, cx| {
                 crate::settings::init(settings.clone(), |_| {}, cx);
                 shortcuts::apply(cx);
-                cx.new(|_| WindowsMenu)
+                cx.new(|_| TestMenu::Windows)
             },
         ) {
             assert!(path.exists(), "{} was not written", path.display());

@@ -274,7 +274,7 @@ impl Manager {
         if let Some(shared) = self.sharing_a_start(setup, trigger, cx) {
             return self.refuse_schedule(Part::When, shared, cx);
         }
-        let read = ruffle_view::read_inputs(script.clone(), cx);
+        let read = ruffle_view::inputs_form::read_static(script.clone(), cx);
         let checking = cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {

@@ -9,7 +9,9 @@ Run Skua scripts from the Skua package or from your own folders. Both need [.NET
 
 Select the script in **Scripts**, then click **Run** or **Add to queue**.
 
-Mira compiles the Skua scripts in view to read their options. A script's options appear in the inspector as [script inputs](/docs/scripting/inputs/). If Mira can't read them, the script runs with its defaults. A compile that runs longer than two minutes stops.
+To edit [script inputs](/docs/scripting/inputs/), choose **Load options** in the inspector or in the menu beside **Start**. Loading options runs C# code with your permissions. Only load options or run scripts from sources you trust.
+
+You can browse and queue scripts without loading options. When you run a script, Mira uses its saved values and defaults. Each queue entry keeps its own values. A compile that runs longer than two minutes stops.
 
 Mira shows a script's message boxes as dialogs. When a run ends, Mira undoes the changes the run made to drops, quests, boosts, and game settings.
 
