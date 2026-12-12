@@ -61,7 +61,7 @@ impl NavigatorBackend for Offline {
     }
 }
 
-fn game_fixture() -> PathBuf {
+fn game_fixture(categorized: bool) -> PathBuf {
     let sdk = std::env::var_os("AS3_SDK")
         .or_else(|| std::env::var_os("FLEX_HOME"))
         .unwrap();
@@ -92,8 +92,12 @@ fn game_fixture() -> PathBuf {
         )
         .unwrap();
     }
+    let mut compiler = Command::new(Path::new(&sdk).join("bin/mxmlc"));
+    if categorized {
+        compiler.arg("-includes=InvCat");
+    }
     assert!(
-        Command::new(Path::new(&sdk).join("bin/mxmlc"))
+        compiler
             .arg(format!("-source-path=as3/tests,{}", ui.display()))
             .args([
                 "-target-player=32.0",
@@ -114,15 +118,21 @@ fn game_fixture() -> PathBuf {
 #[test]
 #[ignore = "requires AS3_SDK to compile the offline game"]
 fn loader_callbacks() {
-    let root = game_fixture();
-    verify_callbacks(&root, include_bytes!("../../assets/loader.swf"));
-    if let Some(path) = std::env::var_os("MIRA_TEST_BASELINE_LOADER") {
-        verify_callbacks(&root, &fs::read(path).unwrap());
+    for categorized in [true, false] {
+        let root = game_fixture(categorized);
+        verify_callbacks(
+            &root,
+            include_bytes!("../../assets/loader.swf"),
+            categorized,
+        );
+        if let Some(path) = std::env::var_os("MIRA_TEST_BASELINE_LOADER") {
+            verify_callbacks(&root, &fs::read(path).unwrap(), categorized);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
-fn verify_callbacks(root: &Path, loader: &[u8]) {
+fn verify_callbacks(root: &Path, loader: &[u8], categorized: bool) {
     let mut executor = NullExecutor::new();
     let bridge = Bridge::default();
     let movie = SwfMovie::from_data(loader, "file:///mira/loader.swf".into(), None, None).unwrap();
@@ -161,6 +171,10 @@ fn verify_callbacks(root: &Path, loader: &[u8]) {
     };
 
     let game = Callbacks(&bridge);
+    if !categorized {
+        game.check_uncategorized_inventory();
+        return;
+    }
     game.check_packets();
     game.check_player();
     game.check_inventory();
@@ -289,15 +303,43 @@ impl Callbacks<'_> {
         );
     }
 
+    fn check_uncategorized_inventory(&self) {
+        assert_eq!(self.call("skua.hasInventoryCategories", json!([])), "false");
+        assert_eq!(self.call("skua.inventoryMiscSlots", json!([])), 0.0);
+        self.set("world.myAvatar.objData.iBagSlots", json!(1));
+        self.set(
+            "world.myAvatar.items",
+            json!([{"ItemID":1,"iQty":3,"iStk":3}]),
+        );
+        let item = r#"{"ItemID":1,"iStk":3}"#;
+        assert_eq!(
+            self.call("skua.inventoryHasSpaceFor", json!([item])),
+            "false"
+        );
+        assert_eq!(
+            self.call("skua.inventoryHasSpaceFor", json!([item, 1, false, item])),
+            "true"
+        );
+        self.set("world.myAvatar.items.0.iQty", json!(2));
+        assert_eq!(
+            self.call("skua.inventoryHasSpaceFor", json!([item])),
+            "true"
+        );
+    }
+
     fn check_inventory(&self) {
         assert_eq!(self.call("skua.rejectExcept", json!(["gem"])), "true");
         assert_eq!(self.history(), json!(["click Ore x3"]));
         self.set("litePreference.data.bCustomDrops", json!(true));
-        assert_eq!(self.call("skua.rejectExcept", json!(["ore"])), "true");
-        assert_eq!(self.history(), json!(["decline Gem"]));
+        assert_eq!(self.call("skua.rejectExcept", json!(["key"])), "true");
+        assert_eq!(self.history(), json!(["decline Gem", "decline Ore"]));
+        assert_eq!(self.get("cDropsUI.invTree"), json!([{"sName":"Key"}]));
+        self.set("cDropsUI", Json::Null);
+        assert_eq!(self.call("skua.rejectExcept", json!([""])), "false");
+        assert_eq!(self.history(), json!([]));
         assert_eq!(self.call("skua.hasInventoryCategories", json!([])), "true");
         assert_eq!(self.call("skua.inventoryBagUsedSlots", json!([])), 2.0);
-        assert_eq!(self.call("skua.inventoryMiscSlots", json!([])), 2.0);
+        assert_eq!(self.call("skua.inventoryMiscSlots", json!([])), 7.0);
         assert_eq!(self.call("skua.inventoryMiscUsedSlots", json!([])), 3.0);
         assert_eq!(self.call("skua.isFavoriteItem", json!([1])), "true");
         let item = r#"{"sType":"Item"}"#;

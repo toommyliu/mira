@@ -1,5 +1,6 @@
 package {
   public class InvCat {
+    public static const MISC_SLOTS:int = 7;
     public static function isHouse(item:Object):Boolean { return item.sType == "House"; }
     public static function poolOf(item:Object):String { return item.sType == "Item" ? "misc" : "bag"; }
     public static function countBag(items:Array):int { return 2; }

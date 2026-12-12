@@ -10,7 +10,7 @@ package {
     private static const LINKED:Array = [
       ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
       MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
-      LPFPanelListShopInvA, InvCat, FavStore
+      LPFPanelListShopInvA, FavStore
     ];
 
     public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
@@ -41,8 +41,11 @@ package {
       addDrop("Gem");
       addDrop("Ore x3");
       cDropsUI = {
-        invTree: [{sName: "Gem"}, {sName: "Ore"}],
-        onBtNo: function(item:Object):void { history.push("decline " + item.sName); }
+        invTree: [{sName: "Gem"}, {sName: "Ore"}, {sName: "Key"}],
+        onBtNo: function(item:Object):void {
+          history.push("decline " + item.sName);
+          cDropsUI.invTree.splice(cDropsUI.invTree.indexOf(item), 1);
+        }
       };
 
       var leaf:Object = {

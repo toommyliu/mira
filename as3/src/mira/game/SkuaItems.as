@@ -19,7 +19,11 @@ package mira.game {
 
     [BridgeExport]
     public static function inventoryMiscSlots():int {
-      return categorized ? Inventory.getSlots() : 0;
+      if (!categorized) {
+        return 0;
+      }
+      var pools:Object = Inventory.categories();
+      return "MISC_SLOTS" in pools ? pools.MISC_SLOTS : Inventory.getSlots();
     }
 
     [BridgeExport]
@@ -42,7 +46,11 @@ package mira.game {
       var item:Object = JSON.parse(itemJson);
       var me:Object = Main.Game.world.myAvatar;
       if (!categorized) {
-        return String(outgoingJson != null || me.items.length < Inventory.getSlots() || me.isItemInInventory(item.ItemID));
+        if (outgoingJson != null || me.items.length < Inventory.getSlots()) {
+          return "true";
+        }
+        var owned:Object = ItemLookup.find(me.items, {itemId: int(item.ItemID)});
+        return String(owned != null && int(owned.iQty) < int(owned.iStk));
       }
       var pools:Object = Inventory.categories();
       if (pools.isHouse(item)) {

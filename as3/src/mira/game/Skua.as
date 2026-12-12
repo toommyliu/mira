@@ -104,9 +104,13 @@ package mira.game {
     [BridgeExport]
     public static function rejectExcept(whitelist:String):String {
       var keep:Array = whitelist.split(",");
-      if (DropList.isUsingCustomDrops()) {
+      if (Main.Game.litePreference.data.bCustomDrops) {
         var drops:Object = Main.Game.cDropsUI;
-        for each (var item:Object in drops.invTree) {
+        if (!drops || !(drops.invTree is Array)) {
+          return "false";
+        }
+        // onBtNo removes matching entries from invTree synchronously.
+        for each (var item:Object in drops.invTree.slice()) {
           if (keep.indexOf(item.sName.toLowerCase()) < 0) {
             drops.onBtNo(item);
           }
