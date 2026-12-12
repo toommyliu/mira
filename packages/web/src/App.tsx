@@ -29,6 +29,7 @@ import {
   savedSession,
 } from "./api.ts";
 import { character, clock, login, place, progress, queue, script, tone } from "./format.ts";
+import { createLogScroll } from "./log-scroll.ts";
 import { follow } from "./stream.ts";
 
 const Controls = lazy(() => import("./controls.tsx"), { export: "Controls" });
@@ -365,11 +366,11 @@ function Detail(props: {
   controls: JSX.Element;
 }) {
   let log: HTMLOListElement | undefined;
-  let stick = true;
+  const scroll = createLogScroll();
   createEffect(
     () => props.items,
     () => {
-      if (stick && log !== undefined) log.scrollTop = log.scrollHeight;
+      if (log !== undefined) scroll.follow(props.row.id, log);
     },
   );
   const facts = () =>
@@ -413,10 +414,7 @@ function Detail(props: {
       <ol
         class="log"
         ref={(element) => (log = element)}
-        onScroll={(event) => {
-          const target = event.currentTarget;
-          stick = target.scrollHeight - target.scrollTop - target.clientHeight < 24;
-        }}
+        onScroll={(event) => scroll.onScroll(props.row.id, event.currentTarget)}
       >
         <For
           each={props.items}
