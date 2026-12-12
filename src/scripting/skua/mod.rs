@@ -552,14 +552,25 @@ impl Session {
                 Err(error) => self.refuse(id, &format!("Mira can't serve that request: {error}")),
             },
             Inbound::Ask { id, request, .. } => {
-                match serde_json::from_value::<dialog::Request>(request) {
-                    Ok(request) => (self.link.dialogs)(ToDialogs::Open(Dialog::new(
-                        CallId(id),
-                        request,
-                        Replier::new(CallId(id), self.link.commands.clone()),
-                    ))),
-                    Err(error) => self.refuse(id, &format!("Mira can't show that dialog: {error}")),
+                let request = match serde_json::from_value(request) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.refuse(id, &format!("Mira can't show that dialog: {error}"));
+                        return None;
+                    }
+                };
+                if let dialog::Request::Alert { message, title } = &request {
+                    match title {
+                        Some(title) => (self.log)(Level::Info, &format!("{title}\n{message}")),
+                        None => (self.log)(Level::Info, message),
+                    }
                 }
+                let id = CallId(id);
+                (self.link.dialogs)(ToDialogs::Open(Dialog::new(
+                    id,
+                    request,
+                    Replier::new(id, self.link.commands.clone()),
+                )));
             }
             Inbound::Cancel { id, .. } => {
                 (self.link.player)(ToPlayer::Cancel {
