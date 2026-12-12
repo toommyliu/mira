@@ -18,7 +18,8 @@ export function* eldersBlood(): Generator<
   EldersBloodResult,
   unknown
 > {
-  if (!(yield* Quests.load(QUEST, { silent: true }))) {
+  const [loaded] = yield* Quests.loadBatch([QUEST], { silent: true });
+  if (!loaded) {
     throw new Error(`Quest ${QUEST} didn't load.`);
   }
   const quest = yield* Quests.get(QUEST);

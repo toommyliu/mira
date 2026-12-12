@@ -32,7 +32,8 @@ function* spin(
   quest: number,
   bankRewards: boolean,
 ): Generator<Effect.Effect<unknown, unknown>, Spin, unknown> {
-  if (!(yield* Quests.load(quest, { silent: true }))) {
+  const [loaded] = yield* Quests.loadBatch([quest], { silent: true });
+  if (!loaded) {
     throw new Error(`Quest ${quest} didn't load.`);
   }
   if (!(yield* Quests.isAvailable(quest)) && !(yield* Quests.isInProgress(quest))) {

@@ -840,6 +840,11 @@ export const Items = {
 };
 
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";
+/**
+ * `done` means a one-time quest is complete. `waitingForReset` lasts until the next daily,
+ * weekly or monthly reset. `locked` means you don't meet the quest's requirements.
+ */
+export type QuestStatus = "available" | "inProgress" | "done" | "waitingForReset" | "locked";
 export type ItemCount = {
   readonly itemId: number;
   readonly name: string;
@@ -856,6 +861,7 @@ export type QuestReward = ItemCount & {
 export type Quest = {
   readonly id: number;
   readonly name: string;
+  readonly status: QuestStatus;
   readonly cadence: QuestCadence;
   readonly once: boolean;
   readonly slot: number | null;
@@ -863,9 +869,13 @@ export type Quest = {
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
-/** Quests load through the quest log unless `silent`. */
+/**
+ * `silent: true` loads missing quests without opening the quest log, which a modal can block.
+ * It defaults to `true` for `Quests.get`, `Quests.hasCompleted` and `Quests.isOnCooldown`, and
+ * `false` for actions and batch loads.
+ */
 export type QuestLoadOptions = { readonly silent?: boolean };
-export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
+export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
@@ -886,13 +896,15 @@ const questHistory = (questId: number, options: QuestLoadOptions) =>
 
 /** Manage quests and automate turn-ins. */
 export const Quests = {
-  load: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("load", { questId, ...options }),
+  /**
+   * Reads a cached quest or loads it silently. Pass `{ silent: false }` to open the quest log
+   * when loading a missing quest. Returns `null` if the quest can't be loaded.
+   */
+  get: (questId: number, options: QuestLoadOptions = {}) =>
+    quests<Quest | null>("get", { questId, ...options }),
   /** One result per quest, in order. Missing quests load together, up to 30 per request. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("loadBatch", { questIds, ...options }),
-  /** Reads see only loaded quests. */
-  get: (questId: number) => quests<Quest | null>("get", { questId }),
   getAccepted: () => quests<readonly Quest[]>("accepted"),
   isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
@@ -903,14 +915,23 @@ export const Quests = {
   /** Loads the quests together, then accepts each in turn. One result per quest, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
-  /** Item rewards land in the drop list. */
+  /**
+   * Turns in once by default. Set `turnIns` to `"max"` for as many turn-ins as the quest and
+   * your items allow. Item rewards land in the drop list.
+   */
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
-  /** Always false for a quest with no `slot`. */
+  /**
+   * Loads a missing quest silently by default. Returns false if the quest has no `slot` or
+   * can't be loaded.
+   */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
-  /** True when a daily, weekly or monthly quest is done for now. */
+  /**
+   * True when a daily, weekly or monthly quest is done for now. Loads missing quests silently
+   * by default and returns false if the quest can't be loaded.
+   */
   isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks the quest done in this client only. False for a quest with no `slot`. */
@@ -940,6 +961,12 @@ export const Quests = {
   configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
     questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
+
+// Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
+Object.defineProperty(Quests, "load", {
+  value: (questId: number, options?: QuestLoadOptions) =>
+    Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
+});
 
 /** Rules for drops that aren't registered. `Ac` matches an `Item`'s `coins`, `MemberOnly` its `member`. */
 export type DropConfig = {
@@ -982,6 +1009,10 @@ export const Drops = {
     dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
 
+/**
+ * Pass a `ShopItem` directly to select its listing by `shopItemId`, even when several listings
+ * share an `itemId`. `canBuy` and `buy` default to one purchase. Use `{ quantity }` for more.
+ */
 export type ShopItemQuery = ItemQuery | { readonly shopItemId: number };
 export type ShopItem = {
   readonly shopItemId: number;
@@ -1012,22 +1043,32 @@ export type Shop = {
 };
 export type QuantityOptions = { readonly quantity?: number };
 
+const wireItemQuery = (query: ItemQuery) =>
+  typeof query === "string" ? query : { itemId: query.itemId };
+
+const wireShopItemQuery = (query: ShopItemQuery) =>
+  typeof query !== "string" && "shopItemId" in query
+    ? { shopItemId: query.shopItemId }
+    : wireItemQuery(query);
+
 /** Buy, sell, and enhance items. */
 export const Shops = {
   load: (shopId: number) => shops<boolean>("load", { shopId }),
   getCurrent: () => shops<Shop | null>("current"),
   getItems: () => shops<readonly ShopItem[]>("items"),
-  getItem: (query: ShopItemQuery) => shops<ShopItem | null>("item", { query }),
+  getItem: (query: ShopItemQuery) =>
+    shops<ShopItem | null>("item", { query: wireShopItemQuery(query) }),
   isOpen: (shopId?: number) => shops<boolean>("isOpen", { shopId }),
   close: (shopId?: number) => shops<boolean>("close", { shopId }),
   canBuy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("canBuy", { query, ...options }),
-  getMaxBuyQuantity: (query: ShopItemQuery) => shops<number>("maxBuyQuantity", { query }),
+    shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
+  getMaxBuyQuantity: (query: ShopItemQuery) =>
+    shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("buy", { query, ...options }),
+    shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
   /** Sells the whole stack unless `quantity` is given. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("sell", { query, ...options }),
+    shops<boolean>("sell", { query: wireItemQuery(query), ...options }),
   /**
    * Opens the shop that sells the enhancement, joining /forge or /museum first when the shop is
    * there, and applies the highest level the player can buy, skipping listings locked by level,
@@ -1035,7 +1076,7 @@ export const Shops = {
    * that enhancement at the best level on offer.
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
-    shops<boolean>("enhanceItem", { query, ...selector }),
+    shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
 };
 
 /**
@@ -1231,8 +1272,9 @@ export const Script = {
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
   /** Plays Mira's chime `times` times and waits for the last one to finish. Interrupting the effect cuts it off. */
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
-  /** The values this run started with. Pass `typeof inputs` to type them; Mira checks the values, not the type. */
-  inputs: <D extends Inputs = Inputs>(): InputValues<D> => inputs.values as InputValues<D>,
+  /** The values Mira validated before this run. Pass the exported `inputs` to infer their types. */
+  inputs: <const D extends Inputs = Inputs>(_definition?: D): InputValues<D> =>
+    inputs.values as InputValues<D>,
   sleep: (duration: Duration) => Effect.sleep(duration),
   /** Aborts when the script is stopped or exits, before cleanup runs, or when it ends. */
   signal: stopping.signal,

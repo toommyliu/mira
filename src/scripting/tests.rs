@@ -3734,16 +3734,51 @@ export default function* () {
 }
 
 #[test]
-fn quest_requests_reach_the_player_typed() {
+fn installed_scripts_can_still_load_a_single_quest() {
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Quests } from "mira";
 
 export default function* () {
-  yield* Quests.load(6552);
-  yield* Quests.load(6553, { silent: true });
+  const loaded = yield* Quests.load(802, { silent: true });
+  const missing = yield* Quests.load(3075);
+  console.log(loaded === true, missing === false);
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| {
+            let Request::Quests(Q::LoadBatch { quest_ids, silent }) = request else {
+                panic!("unexpected {request:?}");
+            };
+            Some(Ok(match (quest_ids.as_slice(), silent) {
+                ([802], Some(true)) => json!([true]),
+                ([3075], None) => json!([false]),
+                _ => panic!("unexpected {request:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true true"]);
+}
+
+#[test]
+fn quest_requests_reach_the_player_typed() {
+    use crate::domain::quests::TurnIns;
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Quests } from "mira";
+
+export default function* () {
+  const quest = yield* Quests.get(6552);
+  const missing = yield* Quests.get(6553, { silent: false });
+  console.log(`${quest?.status} ${missing === null}`);
   yield* Quests.loadBatch([8152, 8153], { silent: true });
-  yield* Quests.get(6552);
   yield* Quests.getAccepted();
   yield* Quests.isInProgress(6552);
   yield* Quests.isAvailable(6552);
@@ -3754,6 +3789,7 @@ export default function* () {
   yield* Quests.acceptBatch([8152, 8153]);
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
+  yield* Quests.complete(6552, { turnIns: "max", rewardItemId: 45230 });
   yield* Quests.abandon(6552);
   const done = yield* Quests.hasCompleted(6552);
   const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
@@ -3769,6 +3805,9 @@ export default function* () {
         Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
+                Request::Quests(Q::Get { quest_id: 6552, .. }) => {
+                    json!({ "id": 6552, "status": "waitingForReset" })
+                }
                 Request::Quests(Q::History { quest_id: 6552, .. }) => {
                     json!({ "completed": true, "onCooldown": false })
                 }
@@ -3778,7 +3817,7 @@ export default function* () {
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["true false false"]);
+    assert_eq!(finished.logs, ["waitingForReset true", "true false false"]);
     let requests: Vec<Request> = player
         .seen()
         .into_iter()
@@ -3790,19 +3829,18 @@ export default function* () {
     assert_eq!(
         requests,
         [
-            Q::Load {
+            Q::Get {
                 quest_id: 6552,
                 silent: None,
             },
-            Q::Load {
+            Q::Get {
                 quest_id: 6553,
-                silent: Some(true),
+                silent: Some(false),
             },
             Q::LoadBatch {
                 quest_ids: vec![8152, 8153],
                 silent: Some(true),
             },
-            Q::Get { quest_id: 6552 },
             Q::Accepted,
             Q::InProgress { quest_id: 6552 },
             Q::Available { quest_id: 6552 },
@@ -3827,7 +3865,12 @@ export default function* () {
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(3),
+                turn_ins: Some(TurnIns::Exact(3)),
+                reward_item_id: Some(45230),
+            },
+            Q::Complete {
+                quest_id: 6552,
+                turn_ins: Some(TurnIns::Maximum),
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
@@ -4756,8 +4799,7 @@ fn read_tree(
     }
 }
 
-#[test]
-fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
+fn vendored_scripts() -> (Folder, Vec<String>) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("script-packages");
     let mut files = Vec::new();
     read_tree(&root, &root, "packages", &mut files);
@@ -4765,19 +4807,83 @@ fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    let scripts: Vec<&str> = files
+    let scripts = files
         .iter()
         .map(|(path, _)| *path)
         .filter(|path| path.split('/').nth(2) == Some("scripts") && super::runnable(path))
+        .map(str::to_owned)
         .collect();
-    assert!(!scripts.is_empty());
     for (path, text) in &files {
         if path.ends_with("/package.json") {
             crate::packages::Manifest::parse(text.as_bytes()).unwrap();
         }
     }
-    let folder = Folder::new(&files);
-    for script in scripts {
+    (Folder::new(&files), scripts)
+}
+
+#[test]
+fn dailies_report_load_failures_maxed_rewards_and_each_spin_separately() {
+    let (folder, _) = vendored_scripts();
+    let run = |script: &str, loaded: bool| {
+        let player = FakePlayer::default().answering(move |request, _| match request {
+            Request::Player(P::Ready | P::Member | P::JoinMap { .. }) => Some(Ok(json!(true))),
+            Request::Quests(Q::LoadBatch {
+                silent: Some(true), ..
+            }) => Some(Ok(json!([loaded]))),
+            Request::Quests(Q::Get { quest_id: 802, .. }) => Some(Ok(json!({
+                "id": 802,
+                "status": "waitingForReset",
+                "requirements": [{ "itemId": 5574, "quantity": 12 }],
+                "rewards": [{ "itemId": 5586, "maxStack": 5 }]
+            }))),
+            Request::Inventory(I::Item { .. }) => Some(Ok(json!({ "quantity": 5 }))),
+            Request::Inventory(I::Contains { .. }) => Some(Ok(json!(true))),
+            Request::Quests(Q::Available {
+                quest_id: 3075 | 3076,
+            }) => Some(Ok(json!(false))),
+            Request::Quests(Q::InProgress { quest_id }) => Some(Ok(json!(*quest_id == 3076))),
+            Request::Quests(
+                Q::Accept { quest_id: 3076, .. }
+                | Q::CanComplete { quest_id: 3076 }
+                | Q::Complete { quest_id: 3076, .. },
+            ) => Some(Ok(json!(true))),
+            Request::Packets(PK::Subscribe { .. }) | Request::Feeds(F::Close { .. }) => {
+                Some(Ok(json!(null)))
+            }
+            Request::Feeds(F::Next { .. }) => batch(json!([server(json!({
+                "type": "json", "dataObj": { "cmd": "Wheel", "Item": { "sName": "Prize" } }
+            }))])),
+            _ => panic!("unexpected {request:?}"),
+        });
+        let entry = format!("packages/dailies/scripts/{script}.ts");
+        start(&folder, &entry, Limits::default(), player).finish()
+    };
+
+    for (script, id) in [("elders-blood", 802), ("wheel-of-doom", 3075)] {
+        let failed = run(script, false);
+        assert_eq!(
+            failure(&failed.outcome).0,
+            format!("Quest {id} didn't load.")
+        );
+    }
+
+    let elders = run("elders-blood", true);
+    assert_eq!(elders.outcome, Outcome::Completed);
+    assert_eq!(elders.logs, ["You already have 5/5 Elders' Blood."]);
+
+    let wheel = run("wheel-of-doom", true);
+    assert_eq!(wheel.outcome, Outcome::Completed);
+    assert_eq!(
+        wheel.logs,
+        ["Daily spin: already spun.", "Weekly spin: won Prize."]
+    );
+}
+
+#[test]
+fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
+    let (folder, scripts) = vendored_scripts();
+    assert!(!scripts.is_empty());
+    for script in &scripts {
         let player = FakePlayer::default();
         let finished = start(
             &folder,

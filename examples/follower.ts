@@ -44,7 +44,7 @@ export const inputs = {
 } as const satisfies Inputs;
 
 export default function* () {
-  const { leader, fight, profile, settings } = Script.inputs<typeof inputs>();
+  const { leader, fight, profile, settings } = Script.inputs(inputs);
   if (settings) {
     yield* Settings.update(
       {
