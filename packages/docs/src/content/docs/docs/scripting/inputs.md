@@ -7,7 +7,7 @@ Set values in **Scripts** without editing the script. Mira saves the last valid 
 
 ## Save and reuse inputs
 
-Choose **Save as preset** in the script header to save all its input values together. Point at a preset or move to it with the arrow keys to preview the values. Select it to load them.
+Choose **Save as preset** in the script header to save all its input values together. Preset names can be up to 32 characters long. Point at a preset or move to it with the arrow keys to preview the values. Select it to load them.
 
 For example, save a farming goal of 500 as **Daily restock**, then change the goal to 750. **Edited** appears next to the preset name. Running from Scripts uses 750. The preset still holds 500.
 
@@ -22,6 +22,8 @@ In **Manager**, edit a setup and choose a default script and preset. Each accoun
 **Current inputs** uses whatever values the script has when the setup starts. Choose a named preset to keep a scheduled run independent of one-off edits. Updating that preset affects future starts. Jobs already queued or running keep their inputs.
 
 ## Upgrading
+
+Mira shortens existing preset names longer than 32 characters and adds a number if two names would match. The next time you save inputs for that script, Mira saves the shorter names. Your setups keep using the same presets.
 
 Mira imports older saved inputs into `~/Mira/inputs/` once and leaves the original `script-inputs.json` untouched. Existing setups keep using current inputs until you choose a preset or assign a different script to an account.
 
