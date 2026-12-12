@@ -502,7 +502,10 @@ export const Combat = {
   cancelAutoAttack: () => combat<void>("cancelAutoAttack"),
   /** May change cells. Gives up after 10 seconds. */
   exit: () => combat<boolean>("exit"),
-  /** Waits for respawns. Returns `false` if interrupted or your cell has no match. */
+  /**
+   * Waits for respawns. Returns `false` if interrupted, your cell has no match,
+   * or another monster replaces the target during a phase change.
+   */
   kill: (query: MonsterQuery, { skillInterval, profile, ...options }: KillOptions = {}) =>
     combat<boolean>("kill", {
       query,
