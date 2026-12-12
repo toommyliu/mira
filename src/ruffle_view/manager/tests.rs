@@ -1445,6 +1445,32 @@ fn a_manual_run_still_checking_inputs_is_cancelled_when_the_manager_closes(
 }
 
 #[gpui::test]
+fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("manual-close-account", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        unfake(cx);
+        cx.set_global(client::DetachedTabs);
+        crate::characters::init(dir.join("characters"), cx);
+        manager.launch(accounts(manager, &["main"]), cx);
+    });
+    cx.run_until_parked();
+
+    let hunt = dir.join("hunt.ts");
+    manager.update(cx, |manager, cx| {
+        assert!(manager.presences(cx)[&id("main")].live().is_some());
+        manager.run(accounts(manager, &["main", "alt2"]), hunt.clone(), cx);
+        manager.close(accounts(manager, &["main"]), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| client::holding(&id("main"), cx).is_none()));
+    assert_eq!(queued("alt2", &mut cx.cx).unwrap().1, hunt);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_later_manual_run_supersedes_an_unfinished_check_for_the_same_account(
     cx: &mut gpui::TestAppContext,
 ) {

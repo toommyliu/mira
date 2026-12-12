@@ -1409,6 +1409,9 @@ impl Manager {
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
+        for account in &targets {
+            self.checking.remove(&account.id());
+        }
         self.act(
             targets,
             None,
