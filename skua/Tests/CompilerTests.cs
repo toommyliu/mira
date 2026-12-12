@@ -3,6 +3,66 @@ namespace Mira.Skua.Tests;
 public class CompilerTests
 {
     [Fact]
+    public void Cyclic_includes_cache_each_selected_class_and_its_options_separately()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
+        try
+        {
+            var scripts = root.CreateSubdirectory("Scripts").FullName;
+            var cache = Path.Combine(root.FullName, "cache");
+            var described = Path.Combine(root.FullName, "described");
+            void Write(string name, string other) => File.WriteAllText(Path.Combine(scripts, name + ".cs"), $$"""
+                //cs_include Scripts/{{other}}.cs
+                public class {{name}}
+                {
+                    public {{name}}() => File.AppendAllText(@"{{described}}", "{{name}}");
+                    public List<IOption> Options = [new Option<bool>("Keep{{name}}", "Keep", "", true)];
+                    public void ScriptMain(IScriptInterface bot) { }
+                }
+                """);
+            Write("A", "B");
+            Write("B", "A");
+
+            string Compile(string name)
+            {
+                var result = Compiler.Compile(scripts, cache, name + ".cs");
+                Assert.Equal(name, result["class"]!.ToString());
+                Assert.Equal("Keep" + name, result["options"]!["fields"]![0]!["key"]!.ToString());
+                return result["assembly"]!.ToString();
+            }
+
+            var first = Compile("A");
+            Assert.NotEqual(first, Compile("B"));
+            Assert.Equal(first, Compile("A"));
+            Assert.Equal("AB", File.ReadAllText(described));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Selecting_a_shared_helper_returns_a_compile_failure()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "CoreFarms.cs"),
+                "public class Farm { public void ScriptMain(IScriptInterface bot) { } }");
+            var failure = Assert.Throws<Compiler.Failure>(() =>
+                Compiler.Compile(root.FullName, Path.Combine(root.FullName, "cache"), "CoreFarms.cs"));
+
+            Assert.Equal("CoreFarms.cs is a shared helper.", failure.Json()["message"]!.ToString());
+            Assert.Empty(failure.Diagnostics);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Options_that_could_not_be_read_are_read_again_next_time()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
