@@ -26,13 +26,13 @@ const RELEASE: &str = concat!(
 const ASSET: &str = "/repos/toommyliu/mira/releases/assets/17";
 const IDENTITY: &str = r#"{"name":"Mira.Skua","build":"0.6.0+test","protocol":1,"rid":"osx-arm64","runtime":"10.0.16"}"#;
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: PathBuf,
     api: Fake,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = scratch("runner");
         fs::create_dir_all(root.join("Resources/skua")).unwrap();
         Self {
@@ -56,7 +56,12 @@ impl Fixture {
         })
     }
 
-    fn scripts(&self) {
+    pub(crate) fn init(&self, cx: &mut TestAppContext) {
+        let state = self.packages(cx);
+        cx.update(|cx| cx.set_global(Shared(state)));
+    }
+
+    pub(crate) fn scripts(&self) {
         let repo = r#"{"id":42,"name":"Scripts","owner":{"login":"auqw"},"default_branch":"main"}"#;
         self.api.route("/repos/auqw/Scripts", Reply::json(repo));
         self.api.route("/repositories/42", Reply::json(repo));
@@ -88,7 +93,7 @@ impl Fixture {
         );
     }
 
-    fn newer_scripts(&self) {
+    pub(crate) fn newer_scripts(&self) {
         let commit = "b".repeat(40);
         self.api.route(
             "/repos/auqw/Scripts/branches/Skua",
@@ -148,7 +153,11 @@ impl Fixture {
         self.source().load().unwrap().unwrap()
     }
 
-    fn runner(&self) -> runner::Runner {
+    pub(crate) fn break_manifest(&self) {
+        fs::write(self.root.join("Resources/skua/manifest.json"), b"{").unwrap();
+    }
+
+    pub(crate) fn runner(&self) -> runner::Runner {
         self.release(
             &format!("echo '{IDENTITY}'"),
             Item::File("notices/Mira.txt", b"Mira"),
@@ -162,7 +171,7 @@ impl Fixture {
         saved
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         self.api
             .requests()
             .iter()
@@ -185,15 +194,33 @@ async fn recommended_and_root_links_join_one_install_and_repair_offline_scripts(
     fixture.scripts();
     let runner = fixture.runner();
     let packages = fixture.packages(cx);
+    let choices = packages
+        .read_with(cx, |state, cx| state.recommended(cx))
+        .await;
+    assert!(!choices.scripts_installed);
     let (link, recommended) = packages.update(cx, |state, cx| {
-        let locator = state.recommended().pop().unwrap().locator;
         (
             state.install_link("github.com/AUQW/scripts", "", cx),
-            state.install(locator, cx),
+            state.install_skua(SkuaInstall::Collection, cx),
         )
     });
+    let progress = packages.read_with(cx, |state, _| state.progress().unwrap());
     let installed = link.await.unwrap();
     assert_eq!(recommended.await.unwrap(), installed);
+    let transfer = *progress.borrow();
+    assert!(transfer.scripts && transfer.verifying);
+    assert_eq!(
+        transfer.support_bytes,
+        fs::metadata(fixture.root.join("runner.zip")).unwrap().len()
+    );
+    assert_eq!(
+        transfer.total,
+        Some(
+            fs::metadata(fixture.root.join("scripts.zip"))
+                .unwrap()
+                .len()
+        )
+    );
     let root = installed.root;
     let record = fs::read(root.join(RECEIPT)).unwrap();
     assert_eq!(Receipt::read(&root).unwrap().unwrap().branch, "Skua");
@@ -388,10 +415,12 @@ async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut Te
             Status::Available(Sha::parse(&"a".repeat(40)).unwrap()),
         )
     });
-    let dir = runner.directory();
+    let mut dir = Some(runner.directory());
     let listener = cx.update(|cx| {
         cx.subscribe(&packages, move |_, _: &SkuaChanged, _| {
-            fs::rename(&dir, dir.with_file_name("backup")).unwrap();
+            if let Some(dir) = dir.take() {
+                fs::rename(&dir, dir.with_file_name("backup")).unwrap();
+            }
         })
     });
     let install = |cx: &mut TestAppContext| {
@@ -401,7 +430,11 @@ async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut Te
     drop(listener);
     let receipt = fs::read(root.join(RECEIPT)).unwrap();
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("C# support changed")));
+        assert_eq!(p.status(&root), None);
+        assert!(
+            p.support_error()
+                .is_some_and(|message| message.contains("C# support changed"))
+        );
     });
     let before = fixture.requests().len();
     assert_eq!(install(cx).await.unwrap().root, root);
@@ -740,6 +773,7 @@ async fn intact_files_cannot_replace_a_missing_or_invalid_runner_record() {
     assert!(error.contains(record.to_str().unwrap()));
     fs::remove_file(&record).unwrap();
     assert!(runner.ready().unwrap().is_none());
+    assert!(SupportStatus::inspect(fixture.source()).is_err());
     assert!(runner.ensure(&github).await.is_err());
     fs::write(&record, "{}").unwrap();
     assert!(runner.ready().unwrap().is_none());
@@ -985,9 +1019,12 @@ async fn only_a_recognized_receipt_at_scripts_counts_as_installed(cx: &mut TestA
     let backup = root.with_file_name("Backup");
     fs::rename(&root, &backup).unwrap();
     fs::write(backup.join("Example.cs"), "keep me").unwrap();
-    packages.read_with(cx, |p, _| {
-        assert!(p.recommended().iter().any(|r| skua::is(&r.locator)))
-    });
+    assert!(
+        !packages
+            .read_with(cx, |p, cx| p.recommended(cx))
+            .await
+            .scripts_installed
+    );
     assert_eq!(install(cx).await.unwrap().root, root);
     assert!(
         packages
@@ -1134,7 +1171,11 @@ async fn script_updates_survive_support_failure_and_repair_keeps_upstream_status
         1
     );
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+        assert!(matches!(p.status(&root), Some(Status::Available(_))));
+        assert!(
+            p.support_error()
+                .is_some_and(|message| message.contains("503"))
+        );
     });
     let error = packages
         .update(cx, |p, cx| p.update(root.clone(), false, cx))
@@ -1156,9 +1197,8 @@ async fn script_updates_survive_support_failure_and_repair_keeps_upstream_status
         1
     );
     packages.read_with(cx, |p, _| {
-        assert!(
-            matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("503"))
-        );
+        assert!(p.support_error().is_some_and(|error| error.contains("503")));
+        assert!(matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("auqw/Scripts")));
     });
     fixture.runner();
     packages
@@ -1181,14 +1221,15 @@ async fn repairing_support_reports_a_change_even_when_scripts_are_current(cx: &m
         .await
         .unwrap()
         .root;
-    let mut changes = cx.events(&packages);
+    let mut changes = cx.events::<SkuaChanged, _>(&packages);
     fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
     fixture.api.route(ASSET, Reply::status(503));
     let update =
         |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.update(root.clone(), false, cx));
     let error = update(cx).await.unwrap_err();
     packages.read_with(cx, |p, _| {
-        assert_eq!(p.status(&root), Some(&Status::Failed(error)))
+        assert_eq!(p.support_error(), Some(error.as_str()));
+        assert_eq!(p.status(&root), Some(&Status::Current));
     });
     fixture.runner();
     assert_eq!(update(cx).await, Ok(Updated::Current));
@@ -1517,11 +1558,44 @@ async fn cancelling_the_scripts_update_preserves_requested_support(cx: &mut Test
             p.install_skua(SkuaInstall::Support, cx),
         )
     });
+    let activity = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _observer = cx.update(|cx| {
+        let activity = activity.clone();
+        cx.observe(&packages, move |entity, cx| {
+            activity
+                .borrow_mut()
+                .push(entity.read(cx).activity().cloned());
+        })
+    });
     drop(update);
     assert_eq!(support.await.unwrap().root, runner.directory());
+    assert!(activity.borrow().contains(&Some(Activity::Installing)));
     cx.run_until_parked();
     assert_eq!(&fixture.requests()[3..], [RELEASE, ASSET]);
     assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), original);
+    assert!(runner.ready().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_file_added_after_runner_verification_prevents_launch() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    let staged = fixture.root.join("data/runners/skua/.staging/unpacked");
+    let mut install = std::pin::pin!(runner.ensure(&github));
+    std::future::poll_fn(|cx| {
+        let poll = install.as_mut().poll(cx);
+        if poll.is_pending() && staged.join(".mira-runner.json").is_file() {
+            fs::write(staged.join("extra.dll"), "extra").unwrap();
+        }
+        poll
+    })
+    .await
+    .unwrap();
+    let extra = runner.directory().join("extra.dll");
+    assert!(extra.exists());
+    assert!(runner.ready().unwrap().is_none());
+    fs::remove_file(extra).unwrap();
     assert!(runner.ready().unwrap().is_some());
 }
 
