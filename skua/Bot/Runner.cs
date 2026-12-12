@@ -13,6 +13,7 @@ public sealed class Runner : IRunner
 
     public byte[] Describe(Start start)
     {
+        using var reflection = AssemblyLoadContext.EnterContextualReflection(typeof(Runner).Assembly);
         var options = Options(start);
         options.Initialize(Activator.CreateInstance(Load(start).Type)!);
         return Json.Bytes(options.Describe());
@@ -20,6 +21,7 @@ public sealed class Runner : IRunner
 
     public Outcome Run(Start start, IConnection connection)
     {
+        using var reflection = AssemblyLoadContext.EnterContextualReflection(typeof(Runner).Assembly);
         using var run = CancellationTokenSource.CreateLinkedTokenSource(connection.Stopping);
         var game = new Game(connection, run.Token);
         var dialogs = Dialogs.Current = new Dialogs(game);
@@ -135,7 +137,8 @@ public sealed class Runner : IRunner
             {
                 Faults.Report(error);
             }
-        }) { IsBackground = true };
+        })
+        { IsBackground = true };
         thread.Start();
         return thread;
     }
