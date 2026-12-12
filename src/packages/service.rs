@@ -47,6 +47,8 @@ impl From<String> for Failure {
 pub(crate) struct Installed {
     pub(crate) root: PathBuf,
     pub(crate) name: String,
+    pub(crate) repository: u64,
+    pub(crate) path: PackagePath,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,7 +109,12 @@ pub(crate) async fn install(
             )),
             StoreError::Io(error) => Failure::Other(format!("Couldn't install it: {error}.")),
         })?;
-    Ok(Installed { root, name })
+    Ok(Installed {
+        root,
+        name,
+        repository: receipt.repository,
+        path: receipt.path,
+    })
 }
 
 pub(crate) async fn check(github: &GitHub, receipt: &Receipt) -> Result<Option<Head>, String> {
@@ -527,7 +534,9 @@ mod tests {
             install(&github, &world.store, &dailies()).await,
             Ok(Installed {
                 root: world.store.package("o-r-dailies"),
-                name: "Dailies".into()
+                name: "Dailies".into(),
+                repository: 42,
+                path: dailies().path,
             })
         );
         let installed = world.store.package("o-r-dailies");
@@ -802,6 +811,7 @@ mod tests {
         let Installed {
             root: installed,
             name,
+            ..
         } = install(&github, &world.store, &root).await.unwrap();
         assert_eq!(installed, world.store.package("Scripts"));
         assert_eq!(name, "Skua");

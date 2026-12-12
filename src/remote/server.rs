@@ -572,7 +572,9 @@ async fn setup(
             accepted,
         ),
         Some(Err(setups::Refusal::Broken)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "broken"),
-        Some(Err(setups::Refusal::Inputs)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs"),
+        Some(Err(setups::Refusal::Inputs | setups::Refusal::InputsUnreadable)) => {
+            problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs")
+        }
         Some(Err(setups::Refusal::Window)) => problem(StatusCode::INTERNAL_SERVER_ERROR, "window"),
         Some(Err(setups::Refusal::Unreadable)) => {
             problem(StatusCode::INTERNAL_SERVER_ERROR, "accounts")
