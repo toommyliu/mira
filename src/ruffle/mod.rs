@@ -723,9 +723,8 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
-    let mut waiting_for_frame = first_frame;
+    let mut waiting_for_frame = first_frame.map(FrameRequest::new);
     pacing.shown = false;
-    let mut retrying = false;
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -873,8 +872,7 @@ fn run(
         if let Some((next, request)) = resize {
             pacing.shown = false;
             pacing.resized = false;
-            retrying = false;
-            waiting_for_frame = request;
+            waiting_for_frame = request.map(FrameRequest::new);
             if viewport != next {
                 let mut player = player.lock().unwrap();
                 if !pacing.minimal
@@ -901,12 +899,10 @@ fn run(
                 let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
-        let preparing = waiting_for_frame
-            .as_ref()
-            .is_some_and(|reply| !reply.is_closed())
-            && pacing.visible
-            && !pacing.minimal;
-        if pacing.refresh_interface(now, rendering.mode(), preparing) && automation.online() {
+        let request = waiting_for_frame
+            .take_if(|frame| !frame.reply.is_closed() && pacing.visible && !pacing.minimal);
+        if pacing.refresh_interface(now, rendering.mode(), request.is_some()) && automation.online()
+        {
             world.refresh_interface();
         }
         let mut player = player.lock().unwrap();
@@ -922,7 +918,7 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        if preparing
+        if request.is_some()
             || pacing.draw(
                 now,
                 player.needs_render(),
@@ -934,20 +930,13 @@ fn run(
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if surface.render(&mut player, preparing) {
-                if let Some(reply) = waiting_for_frame.take() {
-                    let _ = reply.send(surface.clone());
+            if let Some(frame) = request {
+                match frame.render(&mut surface, &mut player) {
+                    Ok(next) => waiting_for_frame = next,
+                    Err(error) => break Err(error),
                 }
-            } else if !preparing {
+            } else if !surface.render(&mut player, false) {
                 pacing.resized = true;
-            } else if retrying {
-                // A second acquisition timeout leaves the game running behind a retry button.
-                waiting_for_frame = None;
-            } else {
-                retrying = true;
-                if let Err(error) = surface.resize(&mut player, viewport) {
-                    break Err(error);
-                }
             }
         }
         stats.sample(&mut player, viewport.dimensions());
@@ -956,6 +945,36 @@ fn run(
     calls.finish(&result);
     cancel_player_tasks(signing_in, &tasks, rx);
     result
+}
+
+struct FrameRequest {
+    reply: oneshot::Sender<Surface>,
+    retrying: bool,
+}
+
+impl FrameRequest {
+    fn new(reply: oneshot::Sender<Surface>) -> Self {
+        Self {
+            reply,
+            retrying: false,
+        }
+    }
+
+    fn render(
+        mut self,
+        surface: &mut Surface,
+        player: &mut Player,
+    ) -> anyhow::Result<Option<Self>> {
+        if surface.render(player, true) {
+            let _ = self.reply.send(surface.clone());
+        } else if !self.retrying && !self.reply.is_closed() {
+            surface.resize(player, surface.viewport)?;
+            self.retrying = true;
+            return Ok(Some(self));
+        }
+        // Dropping the unanswered request lets the UI offer a retry.
+        Ok(None)
+    }
 }
 
 fn cancel_player_tasks(

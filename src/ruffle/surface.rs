@@ -14,10 +14,17 @@ use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::SwapChainTarget, wg
 
 use super::view::Viewport;
 
+#[derive(Default)]
+struct Drawables {
+    acquired: AtomicBool,
+    #[cfg(test)]
+    unavailable: AtomicBool,
+}
+
 define_class!(
     #[unsafe(super(CAMetalLayer))]
     #[name = "MiraPlayerLayer"]
-    #[ivars = AtomicBool]
+    #[ivars = Drawables]
     struct PlayerLayer;
 
     impl PlayerLayer {
@@ -27,13 +34,22 @@ define_class!(
             if !self.allowsNextDrawableTimeout() {
                 self.setAllowsNextDrawableTimeout(true);
             }
-            let drawable: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> =
-                unsafe { msg_send![super(self), nextDrawable] };
-            self.ivars().store(drawable.is_some(), Ordering::Relaxed);
+            let drawable = self.acquire();
+            self.ivars().acquired.store(drawable.is_some(), Ordering::Relaxed);
             drawable
         }
     }
 );
+
+impl PlayerLayer {
+    fn acquire(&self) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
+        #[cfg(test)]
+        if self.ivars().unavailable.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        unsafe { msg_send![super(self), nextDrawable] }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Surface {
@@ -49,7 +65,7 @@ impl Surface {
     pub(crate) fn new(viewport: Viewport) -> Self {
         let layer: Retained<PlayerLayer> = unsafe {
             msg_send![
-                super(PlayerLayer::alloc().set_ivars(AtomicBool::new(false))),
+                super(PlayerLayer::alloc().set_ivars(Drawables::default())),
                 init
             ]
         };
@@ -103,7 +119,7 @@ impl Surface {
     }
 
     pub(super) fn render(&self, player: &mut Player, first: bool) -> bool {
-        self.layer.ivars().store(false, Ordering::Relaxed);
+        self.layer.ivars().acquired.store(false, Ordering::Relaxed);
         if first {
             // wgpu schedules the first drawable synchronously in this transaction.
             CATransaction::begin();
@@ -116,14 +132,63 @@ impl Surface {
             CATransaction::commit();
             CATransaction::flush();
         }
-        self.layer.ivars().load(Ordering::Relaxed)
+        self.layer.ivars().acquired.load(Ordering::Relaxed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ruffle::FrameRequest;
     use ruffle_core::PlayerBuilder;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn two_failed_drawable_acquisitions_release_the_request_and_allow_a_fresh_frame() {
+        let viewport = Viewport::new(64., 36., 1.).unwrap();
+        let mut surface = Surface::new(viewport);
+        let player = PlayerBuilder::new()
+            .with_boxed_renderer(surface.renderer().unwrap())
+            .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
+            .build();
+        let mut player = player.lock().unwrap();
+        let (reply, mut receiver) = oneshot::channel();
+        let mut request = Some(FrameRequest::new(reply));
+        for attempt in 0..2 {
+            let original = surface.clone();
+            let layer = original.layer();
+            original
+                .layer
+                .ivars()
+                .unavailable
+                .store(true, Ordering::Relaxed);
+            request = request
+                .take()
+                .unwrap()
+                .render(&mut surface, &mut player)
+                .unwrap();
+            if attempt == 0 {
+                assert!(!std::ptr::eq(layer, surface.layer()));
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+            }
+        }
+        assert!(request.is_none());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (reply, mut receiver) = oneshot::channel();
+        assert!(
+            FrameRequest::new(reply)
+                .render(&mut surface, &mut player)
+                .unwrap()
+                .is_none()
+        );
+        assert!(receiver.try_recv().is_ok());
+    }
 
     #[test]
     fn preparing_another_size_never_reconfigures_the_visible_layer() {
