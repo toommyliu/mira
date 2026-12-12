@@ -1,14 +1,15 @@
 package {
   import flash.display.MovieClip;
+  import flash.events.Event;
   import flash.events.MouseEvent;
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
   import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
 
-  public dynamic class Game extends MovieClip {
+  public class Game extends MovieClip {
     // The loader resolves these classes by name through the game domain.
     private static const LINKED:Array = [
-      ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
+      ExtHandler, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
       MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
       LPFPanelListShopInvA, FavStore
     ];
@@ -16,9 +17,13 @@ package {
     public static var loginReads:int;
     private static var login:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
+    public var versionAtAttach:String;
     public var sfc:* = new MovieClip();
     public var world:Object;
     public var mcLogin:Object;
+    public var mcGameMenu:Object;
+    public var serialCmdMode:Boolean;
+    public var objServerInfo:Object;
     public var litePreference:Object = {data: {}};
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
     public var mcExtSWF:MovieClip = new MovieClip();
@@ -28,6 +33,9 @@ package {
     private var history:Array = [];
 
     public function Game() {
+      addEventListener(Event.ADDED_TO_STAGE, function(event:Event):void {
+        versionAtAttach = params.vars ? params.vars.sVersion : null;
+      });
       sfc.record = record("packet");
       sfc.isConnected = true;
       sfc.myUserName = "Hero";
@@ -63,11 +71,13 @@ package {
         uid: 3, pnm: "Hero", isMyAvatar: true, dataLeaf: leaf,
         objData: {strGender: "F", iBagSlots: 2},
         items: [{ItemID: 1, sName: "Gem"}],
-        rootClass: {spFX: "original"},
-        pMC: {x: 12, y: 20, spFX: {}, walkTo: record("walk"), artLoaded: function():Boolean { return true; }}
+        pMC: {
+          x: 12, y: 20,
+          walkTo: record("walk"), artLoaded: function():Boolean { return true; }
+        }
       };
       var guest:Object = {
-        pnm: "Guest", npcType: "player", strFrame: "Enter", rootClass: {}, pMC: {},
+        pnm: "Guest", npcType: "player", strFrame: "Enter", pMC: {},
         dataLeaf: {strFrame: "Enter"}, objData: {strUsername: "Guest"},
         hideMC: record("hide"), showMC: record("show")
       };

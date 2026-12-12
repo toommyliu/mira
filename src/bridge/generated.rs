@@ -174,7 +174,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.clickServer",
     "skua.connectToServer",
     "skua.disableDeathAd",
-    "skua.disableFX",
     "skua.findItemsById",
     "skua.findItemsByName",
     "skua.gender",
@@ -243,6 +242,7 @@ pub(crate) enum Event {
     Debug { message: String },
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
+    LoadFailed { message: String },
     Progress { percent: i32 },
     SmartFoxDebug { line: String },
 }
@@ -260,6 +260,9 @@ impl Event {
                 packet: decode("onExtensionResponse", arg(args, 0))?,
             },
             "onLoaded" => Self::Loaded,
+            "onLoadFailed" => Self::LoadFailed {
+                message: decode("onLoadFailed", arg(args, 0))?,
+            },
             "onProgress" => Self::Progress {
                 percent: decode("onProgress", arg(args, 0))?,
             },
@@ -1637,12 +1640,6 @@ pub(crate) mod skua {
         let call_args = vec![Value::Bool(enable)];
         let reply = loader.call("skua.disableDeathAd", call_args)?;
         Ok(decode("skua.disableDeathAd", reply)?)
-    }
-
-    pub(crate) fn disable_fx(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
-        let call_args = vec![Value::Bool(enabled)];
-        let reply = loader.call("skua.disableFX", call_args)?;
-        Ok(decode("skua.disableFX", reply)?)
     }
 
     pub(crate) fn find_items_by_id(

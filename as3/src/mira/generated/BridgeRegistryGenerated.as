@@ -197,7 +197,6 @@ package mira.generated
       external.externalize("skua.clickServer", Skua.clickServer);
       external.externalize("skua.connectToServer", Skua.connectToServer);
       external.externalize("skua.disableDeathAd", Skua.disableDeathAd);
-      external.externalize("skua.disableFX", Skua.disableFX);
       external.externalize("skua.findItemsById", SkuaItems.findItemsById);
       external.externalize("skua.findItemsByName", SkuaItems.findItemsByName);
       external.externalize("skua.gender", Skua.gender);

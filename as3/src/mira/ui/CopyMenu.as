@@ -24,20 +24,25 @@ package mira.ui {
     private static const GAME_WIDTH:int = 960;
     private static const GAME_HEIGHT:int = 500;
 
-    private static const MENUS:Array = [QuestCopyMenu, ItemCopyMenu, MonsterCopyMenu, ShopCopyMenu];
+    private static const menus:Array = [];
 
     private static var options:Array = [];
     private static var attached:Dictionary = new Dictionary(true);
 
     public static function init(domain:ApplicationDomain):void {
-      for each (var menu:Object in MENUS) {
-        menu.init(domain);
+      for each (var menu:Object in [QuestCopyMenu, ItemCopyMenu, MonsterCopyMenu, ShopCopyMenu]) {
+        try {
+          menu.init(domain);
+          menus.push(menu);
+        } catch (error:Error) {
+          Main.getInstance().emitDebug("Skipping " + menu + ": " + error.message);
+        }
       }
     }
 
     public static function setEnabled(enabled:Boolean):void {
       var stage:Stage = Main.getInstance().getStage();
-      if (enabled) {
+      if (enabled && menus.length) {
         stage.addEventListener(Event.ADDED, onAdded);
         attachWithin(stage);
         return;
@@ -66,7 +71,7 @@ package mira.ui {
     }
 
     private static function attach(target:Object):void {
-      for each (var menu:Object in MENUS) {
+      for each (var menu:Object in menus) {
         var listener:Object = menu.listenerFor(target);
         if (listener) {
           listener.addEventListener(MouseEvent.RIGHT_MOUSE_DOWN, onRightMouseDown);

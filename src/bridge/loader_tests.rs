@@ -1,7 +1,8 @@
 use super::{Bridge, CallError, EXPORTS, Loader, Value, from_json, to_json};
 use async_channel::{Receiver, Sender};
+use futures::FutureExt;
 use ruffle_core::{
-    PlayerBuilder,
+    Player, PlayerBuilder,
     backend::navigator::{
         ErrorResponse, NavigationMethod, NavigatorBackend, NullExecutor, NullSpawner, OwnedFuture,
         Request, SuccessResponse, fetch_path,
@@ -16,11 +17,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use url::{ParseError, Url};
 
-struct Offline(NullSpawner, PathBuf);
+struct Offline {
+    spawner: NullSpawner,
+    root: PathBuf,
+    bridge: Bridge,
+}
 
 impl NavigatorBackend for Offline {
     fn resolve_url(&self, url: &str) -> Result<Url, ParseError> {
@@ -32,11 +38,11 @@ impl NavigatorBackend for Offline {
     }
 
     fn fetch(&self, request: Request) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {
-        fetch_path(self, "fixture", request.url(), Some(&self.1))
+        fetch_path(self, "fixture", request.url(), Some(&self.root))
     }
 
     fn spawn_future(&mut self, future: OwnedFuture<(), Error>) {
-        self.0.spawn_local(future);
+        self.spawner.spawn_local(self.bridge.watch_download(future));
     }
 
     fn navigate_to_url(
@@ -61,7 +67,7 @@ impl NavigatorBackend for Offline {
     }
 }
 
-fn game_fixture(categorized: bool) -> PathBuf {
+fn game_fixture(includes: &str) -> PathBuf {
     let sdk = std::env::var_os("AS3_SDK")
         .or_else(|| std::env::var_os("FLEX_HOME"))
         .unwrap();
@@ -69,7 +75,11 @@ fn game_fixture(categorized: bool) -> PathBuf {
     let game = root.join("game.aq.com/game");
     fs::create_dir_all(game.join("api/data")).unwrap();
     fs::create_dir_all(game.join("gamefiles")).unwrap();
-    fs::write(game.join("api/data/gameversion"), r#"{"sFile":"Game.swf"}"#).unwrap();
+    fs::write(
+        game.join("api/data/gameversion"),
+        r#"{"sFile":"Game.swf","sVersion":"42"}"#,
+    )
+    .unwrap();
     let ui = root.join("ui");
     for class in [
         "QFrameMC",
@@ -93,8 +103,8 @@ fn game_fixture(categorized: bool) -> PathBuf {
         .unwrap();
     }
     let mut compiler = Command::new(Path::new(&sdk).join("bin/mxmlc"));
-    if categorized {
-        compiler.arg("-includes=InvCat");
+    if !includes.is_empty() {
+        compiler.arg(format!("-includes={includes}"));
     }
     assert!(
         compiler
@@ -121,8 +131,10 @@ fn loader_callbacks() {
     let loader = include_bytes!("../../assets/loader.swf").as_slice();
     let baseline =
         std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
-    let root = game_fixture(true);
+    let root = game_fixture("InvCat,QFrameMC");
+    check_unrelated_swf_failure(&root, loader);
     with_game(&root, loader, |game, advance| {
+        assert_eq!(game.get("versionAtAttach"), "42");
         verify_callbacks(game, advance);
         game.check_failed_cutscene("settings.skipCutscenes");
         game.check_classic_drop_names();
@@ -133,33 +145,114 @@ fn loader_callbacks() {
         game.check_sparse_monsters();
         game.check_sparse_drops();
     });
+    with_game(&root, loader, |game, advance| {
+        game.check_frame_effects(advance);
+    });
     if let Some(bytes) = &baseline {
         with_game(&root, bytes, verify_callbacks);
     }
 
-    let root = game_fixture(false);
+    let root = game_fixture("QFrameMC");
     for bytes in std::iter::once(loader).chain(baseline.as_deref()) {
         with_game(&root, bytes, |game, _| {
             game.check_uncategorized_inventory();
             game.check_disconnect();
         });
     }
+    let root = game_fixture("");
+    with_game(&root, loader, |game, _| {
+        game.call("extras.setCopyMenusEnabled", json!([true]));
+        assert_eq!(game.call("auth.isLoggedIn", json!([])), true);
+    });
     fs::remove_dir_all(root).unwrap();
 }
 
 const TICK_MS: u32 = 50;
 
-fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
-    let mut executor = NullExecutor::new();
+fn offline_player(root: &Path, loader: &[u8]) -> (Arc<Mutex<Player>>, Bridge, NullExecutor) {
+    let executor = NullExecutor::new();
     let bridge = Bridge::default();
     let movie = SwfMovie::from_data(loader, "file:///mira/loader.swf".into(), None, None).unwrap();
     let player = PlayerBuilder::new()
         .with_movie(movie)
-        .with_navigator(Offline(executor.spawner(), root.to_owned()))
+        .with_navigator(Offline {
+            spawner: executor.spawner(),
+            root: root.to_owned(),
+            bridge: bridge.clone(),
+        })
         .with_external_interface(Box::new(bridge.clone()))
         .build();
     bridge.attach(&player);
     player.lock().unwrap().set_is_playing(true);
+    (player, bridge, executor)
+}
+
+#[test]
+fn loader_startup_errors_reach_waiting_and_late_callers() {
+    let root = PathBuf::from(format!("target/loader-errors-{}", std::process::id()));
+    let version = root.join("game.aq.com/game/api/data/gameversion");
+    fs::create_dir_all(version.parent().unwrap()).unwrap();
+    let files = root.join("game.aq.com/game/gamefiles");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("plain.swf"), b"FWS\x0a\x40\0\0\0").unwrap();
+    fs::write(files.join("compressed.swf"), b"CWS\x0a\x40\0\0\0\x78\x9c").unwrap();
+    for (body, reason) in [
+        (None, "game version"),
+        (Some("invalid json"), "game version"),
+        (Some("null"), "sFile"),
+        (Some("{}"), "sFile"),
+        (Some(r#"{"sFile":"../game.swf"}"#), "sFile"),
+        (Some(r#"{"sFile":42}"#), "sFile"),
+        (Some(r#"{"sFile":"  "}"#), "sFile"),
+        (Some(r#"{"sFile":"missing.swf"}"#), "missing.swf"),
+        (Some(r#"{"sFile":"plain.swf"}"#), "Invalid SWF"),
+        (Some(r#"{"sFile":"compressed.swf"}"#), "Invalid SWF"),
+    ] {
+        if let Some(body) = body {
+            fs::write(&version, body).unwrap();
+        }
+        let (player, bridge, mut executor) =
+            offline_player(&root, include_bytes!("../../assets/loader.swf"));
+        let mut waiting = std::pin::pin!(bridge.ready());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        player.lock().unwrap().run_frame();
+        executor.run();
+        let result = waiting.now_or_never();
+        assert!(
+            matches!(&result, Some(Err(message)) if message.contains(reason)),
+            "{body:?}: {result:?}"
+        );
+        assert_eq!(bridge.ready().now_or_never(), result);
+        assert!(!bridge.loaded());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn check_unrelated_swf_failure(root: &Path, loader: &[u8]) {
+    let (player, bridge, mut executor) = offline_player(root, loader);
+    let progress = bridge.subscribe(|event| matches!(event, super::Event::Progress { .. }));
+    player.lock().unwrap().run_frame();
+    executor.run();
+    assert!(progress.next().now_or_never().is_some());
+
+    let error = Error::InvalidSwf(swf::error::Error::invalid_data("unrelated asset"));
+    player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            context
+                .navigator
+                .spawn_future(Box::pin(async move { Err(error) }));
+        });
+    executor.run();
+    assert!(bridge.ready().now_or_never().is_none());
+    player.lock().unwrap().run_frame();
+    executor.run();
+    assert_eq!(bridge.ready().now_or_never(), Some(Ok(())));
+}
+
+fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
+    let (player, bridge, mut executor) = offline_player(root, loader);
     for _ in 0..12 {
         player.lock().unwrap().run_frame();
         executor.run();
@@ -798,6 +891,44 @@ impl Callbacks<'_> {
         assert!((29_000.0..=30_000.0).contains(&ms), "{ms}");
     }
 
+    fn check_frame_effects(&self, advance: &mut dyn FnMut(u32)) {
+        self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
+        for _ in 0..2 {
+            self.call("settings.setAdsVisible", json!([false]));
+            advance(2);
+            assert_eq!(self.get("mcGameMenu.mcImages.visible"), false);
+            assert_eq!(self.get("world.objInfo.firstNews"), true);
+            self.call("settings.setAdsVisible", json!([true]));
+            self.set("mcGameMenu.mcImages.visible", json!(true));
+            self.set("world.objInfo.firstNews", json!(false));
+        }
+
+        let collisions = "settings.setCollisionsEnabled";
+        let players = "settings.setOtherPlayersVisible";
+        self.set("world", Json::Null);
+        for enabled in [false, true, false] {
+            self.call(collisions, json!([enabled]));
+            self.call(players, json!([enabled]));
+            advance(2);
+        }
+        self.set(
+            "world",
+            json!({
+                "arrSolid":[4], "arrSolidR":[5],
+                "avatars":[{"pMC":{"mcChar":{"visible":true}}}]
+            }),
+        );
+        advance(2);
+        assert_eq!(self.get("world.arrSolid"), json!([]));
+        assert_eq!(self.get("world.arrSolidR"), json!([]));
+        assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), false);
+        self.call(collisions, json!([true]));
+        self.call(players, json!([true]));
+        assert_eq!(self.get("world.arrSolid"), json!([4]));
+        assert_eq!(self.get("world.arrSolidR"), json!([5]));
+        assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), true);
+    }
+
     fn check_disconnect(&self) {
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
         for field in [
@@ -866,9 +997,5 @@ impl Callbacks<'_> {
         self.call("skua.hidePlayers", json!([true]));
         self.call("skua.hidePlayers", json!([false]));
         assert_eq!(self.history(), json!([["hide"], ["show"]]));
-        self.call("skua.disableFX", json!([true]));
-        assert!(self.get("world.myAvatar.rootClass.spFX").is_null());
-        self.call("skua.disableFX", json!([false]));
-        assert_eq!(self.get("world.myAvatar.rootClass.spFX"), "original");
     }
 }

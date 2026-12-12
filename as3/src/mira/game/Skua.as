@@ -1,6 +1,5 @@
 package mira.game {
   import flash.events.MouseEvent;
-  import flash.utils.Dictionary;
   import mira.Main;
 
   [BridgeNamespace("skua")]
@@ -144,23 +143,6 @@ package mira.game {
           avatar.hideMC();
         } else if (avatar.strFrame == world.strFrame) {
           avatar.showMC();
-        }
-      }
-    }
-
-    private static const effects:Dictionary = new Dictionary(true);
-
-    [BridgeExport]
-    public static function disableFX(enabled:Boolean):void {
-      for each (var avatar:Object in Main.Game.world.avatars) {
-        var root:Object = avatar.rootClass;
-        if (enabled) {
-          if (avatar.pMC.spFX) {
-            effects[avatar] = root.spFX;
-          }
-          root.spFX = null;
-        } else {
-          root.spFX = effects[avatar];
         }
       }
     }

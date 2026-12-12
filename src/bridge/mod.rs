@@ -9,7 +9,7 @@ pub(crate) mod packet_bench;
 pub(crate) mod packets;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     future::poll_fn,
     rc::{Rc, Weak},
@@ -17,10 +17,13 @@ use std::{
     task::{Poll, Waker},
 };
 
+use futures::TryFutureExt;
 use ruffle_core::{
     Player,
+    backend::navigator::OwnedFuture,
     context::UpdateContext,
     external::{CallbackError, ExternalInterfaceProvider},
+    loader::Error as LoadError,
 };
 
 pub(crate) use decode::DecodeError;
@@ -74,6 +77,8 @@ pub(crate) enum CallError {
     NotExposed(String),
     #[error("{0} ran before the loader was ready")]
     NotReady(&'static str),
+    #[error("{0}")]
+    LoadFailed(String),
     #[error("{callback} threw: {message}")]
     Threw {
         callback: &'static str,
@@ -117,9 +122,14 @@ pub(crate) struct Bridge(Rc<Shared>);
 #[derive(Default)]
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
-    loaded: Cell<bool>,
+    startup: OnceCell<Result<(), String>>,
     events: Events,
     moves: Moves,
+}
+
+// Ruffle reports SWF decode failures on the task that delivered progress, without an IOErrorEvent.
+tokio::task_local! {
+    static GAME_DOWNLOAD: Cell<bool>;
 }
 
 impl Bridge {
@@ -132,16 +142,39 @@ impl Bridge {
     }
 
     pub(crate) fn loaded(&self) -> bool {
-        self.0.loaded.get()
+        matches!(self.0.startup.get(), Some(Ok(())))
     }
 
-    pub(crate) async fn ready(&self) {
-        if self.loaded() {
-            return;
-        }
-        let loads = self.subscribe(|event| *event == Event::Loaded);
-        while !self.loaded() {
+    pub(crate) async fn ready(&self) -> Result<(), String> {
+        if self.0.startup.get().is_none() {
+            let loads =
+                self.subscribe(|event| matches!(event, Event::Loaded | Event::LoadFailed { .. }));
             let _ = loads.next().await;
+        }
+        self.0.startup.get().unwrap().clone()
+    }
+
+    pub(crate) fn watch_download(
+        &self,
+        future: OwnedFuture<(), LoadError>,
+    ) -> OwnedFuture<(), LoadError> {
+        if self.0.startup.get().is_some() {
+            return future;
+        }
+        let bridge = self.clone();
+        Box::pin(GAME_DOWNLOAD.scope(
+            Cell::new(false),
+            future.inspect_err(move |error| {
+                if matches!(error, LoadError::InvalidSwf(_)) && GAME_DOWNLOAD.with(Cell::get) {
+                    bridge.fail_startup(format!("Could not decode the game: {error}"));
+                }
+            }),
+        ))
+    }
+
+    fn fail_startup(&self, message: String) {
+        if self.0.startup.set(Err(message.clone())).is_ok() {
+            self.0.events.publish(&Event::LoadFailed { message });
         }
     }
 
@@ -233,9 +266,16 @@ impl Loader for Bridge {
 impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match Event::parse(name, args) {
+            Ok(Some(Event::LoadFailed { message })) => self.fail_startup(message),
             Ok(Some(event)) => {
-                if event == Event::Loaded {
-                    self.0.loaded.set(true);
+                match &event {
+                    Event::Loaded => {
+                        let _ = self.0.startup.set(Ok(()));
+                    }
+                    Event::Progress { .. } => {
+                        let _ = GAME_DOWNLOAD.try_with(|download| download.set(true));
+                    }
+                    _ => {}
                 }
                 self.0.events.publish(&event);
             }
@@ -716,12 +756,12 @@ pub(crate) mod tests {
         assert!(waiting.as_mut().poll(&mut context).is_pending());
 
         player.lock().unwrap().run_frame();
-        assert!(waiting.poll(&mut context).is_ready());
+        assert_eq!(waiting.poll(&mut context), Poll::Ready(Ok(())));
         assert_eq!(
             bridge.call("probe.echo", vec!["hello".into()]),
             Ok("hello".into())
         );
-        assert_eq!(ready(bridge.ready()), Some(()));
+        assert_eq!(ready(bridge.ready()), Some(Ok(())));
     }
 
     #[test]
