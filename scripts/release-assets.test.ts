@@ -264,13 +264,30 @@ test("a same-commit nightly retry validates published assets without changing th
   const retry = f.run();
   assert.equal(retry.status, 0, retry.stderr);
   assert.match(f.read("summary"), /Already published/);
-  f.edit(".assets[0].digest = null");
-  for (const mode of ["check", "publish"]) {
-    const result = f.run("", mode);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /published but incomplete/);
+  const published = f.read("release");
+  for (const date of ["2024-01-01T00:00:00Z", new Date().toISOString()]) {
+    for (const damage of [".assets[0].digest = null", ".assets[0].size = 0"]) {
+      f.write("release", published);
+      f.edit(`.published_at = "${date}" | ${damage}`);
+      for (const mode of ["check", "publish"]) {
+        const result = f.run("", mode);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /published but incomplete/);
+      }
+    }
   }
   assert.equal(f.read("writes"), writes);
+});
+
+test("direct nightly publication refuses a private runner before changing the build", (t) => {
+  const f = fixture(t, nightly);
+  f.write("skua/runner-notice.txt", "Private test build. Do not distribute.");
+  const result = f.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not been cleared for distribution/);
+  assert.match(f.read("Cargo.toml"), /version = "0.5.0"/);
+  assert.throws(() => f.read("packaged"), { code: "ENOENT" });
+  assert.equal(f.read("writes"), "");
 });
 
 test("private runner notices block stable planning and CI before packaging", (t) => {

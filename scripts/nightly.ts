@@ -1,6 +1,7 @@
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import {
   changelog,
+  checkRunnerNotice,
   parseChanges,
   manifestVersion,
   findRelease,
@@ -137,6 +138,19 @@ async function prepare(slug: string, sha: string) {
     return { skip: `Push CI for ${tested.slice(0, 8)} is ${ci.conclusion || ci.status}.` };
   }
 
+  const prior = releases(slug, sha);
+  if (prior.nightly?.target_commitish === sha) {
+    const tag = prior.nightly.tag_name;
+    const published = findRelease({
+      slug,
+      sha,
+      version: tag.slice(1),
+      remote: "origin",
+      nightly: true,
+    });
+    if (!published || published.draft) throw new Error(`${tag} is no longer published`);
+    return { skip: `Already published as ${tag}.` };
+  }
   const manifest = await readFile("Cargo.toml", "utf8");
   const base = manifestVersion(manifest);
   const created = run("gh", [
@@ -145,13 +159,7 @@ async function prepare(slug: string, sha: string) {
     "--jq",
     ".created_at",
   ]).trim();
-  const plan = planNightly(
-    base,
-    created,
-    process.env["GITHUB_RUN_NUMBER"]!,
-    releases(slug, sha),
-    Date.now(),
-  );
+  const plan = planNightly(base, created, process.env["GITHUB_RUN_NUMBER"]!, prior, Date.now());
   if ("skip" in plan) return plan;
   const { version, previous } = plan;
   // A rerun can pick up a release published after this checkout fetched its tags.
@@ -163,14 +171,7 @@ async function prepare(slug: string, sha: string) {
     }
     if (ancestor === sha) {
       if (nightlyTag.test(previous)) {
-        const published = findRelease({
-          slug,
-          sha,
-          version: previous.slice(1),
-          remote: "origin",
-          nightly: true,
-        });
-        if (!published || published.draft) throw new Error(`${previous} is no longer published`);
+        throw new Error(`${previous} does not match its release target`);
       }
       return { skip: `Already published as ${previous}.` };
     }
@@ -193,8 +194,10 @@ async function main() {
   if (!slug || !sha || (event !== "schedule" && event !== "workflow_run")) {
     throw new Error("Nightlies require a scheduled or CI workflow run");
   }
+  const notice = await readFile("skua/runner-notice.txt", "utf8");
+  if (mode === "publish") checkRunnerNotice(notice);
   const plan =
-    mode === "check" && privateRunner(await readFile("skua/runner-notice.txt", "utf8"))
+    mode === "check" && privateRunner(notice)
       ? { skip: "The Skua runner has not been cleared for distribution." }
       : await prepare(slug, sha);
   if ("skip" in plan) {

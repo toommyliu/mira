@@ -523,7 +523,7 @@ export function privateRunner(notices: string) {
   return !notices.trim() || /private test build|do not distribute/i.test(notices);
 }
 
-function checkRunnerNotice(notices: string) {
+export function checkRunnerNotice(notices: string) {
   if (privateRunner(notices)) {
     throw new Error("The Skua runner has not been cleared for distribution");
   }
