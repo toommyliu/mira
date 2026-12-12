@@ -254,6 +254,7 @@ pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
 
 impl Projector {
     fn new(cx: &mut App) -> Self {
+        SetupRuns::refresh_finished(cx);
         let path = cx
             .try_global::<Remote>()
             .map(|remote| remote.accounts.clone());

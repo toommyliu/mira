@@ -33,7 +33,7 @@ fn next_revision() -> u64 {
 }
 
 #[derive(Debug)]
-pub(super) struct Claim(Weak<Request>);
+pub(super) struct Claim(Weak<Request>, pub(super) Option<uuid::Uuid>);
 
 #[derive(Clone, Debug)]
 pub(super) struct Target {
@@ -52,9 +52,14 @@ impl Receipt {
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn new() -> (Self, Rc<Claim>) {
+        Self::with_preset(None)
+    }
+
+    pub(super) fn with_preset(preset: Option<uuid::Uuid>) -> (Self, Rc<Claim>) {
         let receipt = Self::at(Progress::Opening);
-        let claim = Rc::new(Claim(Rc::downgrade(&receipt.0)));
+        let claim = Rc::new(Claim(Rc::downgrade(&receipt.0), preset));
         (receipt, claim)
     }
 
