@@ -6,32 +6,51 @@ import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
+cancelled = None
+interruptible = False
+
+
 def interrupt(signum, frame):
-    raise SystemExit(128 + signum)
+    global cancelled
+    if cancelled is None:
+        cancelled = 128 + signum
+        if interruptible:
+            raise SystemExit(cancelled)
+
+
+def allow_interrupts():
+    global interruptible
+    interruptible = True
+    if cancelled is not None:
+        raise SystemExit(cancelled)
 
 
 def run(command, **options):
-    # Stop the whole publish or smoke test before its working directory disappears.
+    global interruptible
+    # Popen can be interrupted after fork, before it returns the child's process group.
+    interruptible = False
     with subprocess.Popen(command, start_new_session=True, **options) as child:
         try:
+            allow_interrupts()
             output, _ = child.communicate()
-        except BaseException:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise
-        if child.returncode:
-            raise SystemExit(child.returncode)
-        return output
+            interruptible = False
+        finally:
+            if child.returncode != 0:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+    allow_interrupts()
+    if child.returncode:
+        raise SystemExit(child.returncode)
+    return output
 
 
 def build(work, version):
-    sdk = subprocess.check_output(["dotnet", "--version"], text=True).strip()
+    sdk = run(["dotnet", "--version"], stdout=subprocess.PIPE, text=True).strip()
     run([
         "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release", "-r", "osx-arm64",
         "--self-contained", "true", "--disable-build-servers",
@@ -102,4 +121,8 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
 output = Path("target/skua-runner")
 output.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=output, prefix=".build-") as directory:
-    build(Path(directory), sys.argv[1])
+    try:
+        build(Path(directory), sys.argv[1])
+    finally:
+        interruptible = False
+allow_interrupts()
