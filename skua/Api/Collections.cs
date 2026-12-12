@@ -4,7 +4,7 @@ public delegate void Consumer<T>(T arg);
 
 public static class EnumerableExtensions
 {
-    public static bool Contains<T>(this IEnumerable<T>? enumerable, Predicate<T> pred)
+    public static bool Contains<T>(this IEnumerable<T> enumerable, Predicate<T> pred)
     {
         foreach (var item in enumerable ?? [])
             if (item is not null && pred(item))
@@ -17,14 +17,20 @@ public static class EnumerableExtensions
         foreach (var item in enumerable)
             func(item);
     }
-}
 
-public static class StringUtils
-{
-    public static string JoinWithPipeCharacter(this IEnumerable<string> items) => items.Join('|');
+    public static IList<T> Swap<T>(this IList<T> list, int indexA, int indexB)
+    {
+        (list[indexB], list[indexA]) = (list[indexA], list[indexB]);
+        return list;
+    }
 
-    public static string Join(this IEnumerable<string> items, char separator) => string.Join(separator, items);
-    public static string Join(this IEnumerable<string> items, string? separator) => string.Join(separator, items);
-    public static string Join(this string[] items, char separator) => string.Join(separator, items);
-    public static string Join(this string[] items, string? separator) => string.Join(separator, items);
+    public static IEnumerable<Tuple<T, T>> PairUp<T>(this IEnumerable<T> list)
+    {
+        using var items = list.GetEnumerator();
+        while (items.MoveNext())
+        {
+            var first = items.Current;
+            yield return new(first, items.MoveNext() ? items.Current : default!);
+        }
+    }
 }

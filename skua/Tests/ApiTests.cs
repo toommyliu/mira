@@ -51,6 +51,71 @@ public class ApiTests
     }
 
     [Fact]
+    public void Numeric_text_uses_ASCII_digits_and_allows_an_empty_result()
+    {
+        Assert.Equal("012", "ID 0-1.2!９".RemoveLetters());
+        Assert.True("012".IsNumber());
+        Assert.True("".IsNumber());
+        Assert.False("-1".IsNumber());
+        Assert.False("１２".IsNumber());
+        Assert.Equal("4__2", StringUtils.RemoveLetter.Replace("4ab2", "_"));
+        Assert.Throws<ArgumentNullException>(() => StringUtils.IsNumber(text: null!));
+    }
+
+    [Fact]
+    public void Alphabetical_text_matches_a_whole_ASCII_word_before_an_optional_final_newline()
+    {
+        Assert.True("Az".IsAlphabetical());
+        Assert.True("abc\n".IsAlphabetical());
+        Assert.False("".IsAlphabetical());
+        Assert.False("two words".IsAlphabetical());
+        Assert.False("café".IsAlphabetical());
+        Assert.Equal("abc", StringUtils.Alphabetical.Match("abc\n").Value);
+    }
+
+    [Fact]
+    public void Swap_returns_the_same_list_and_respects_index_and_write_restrictions()
+    {
+        IList<int> items = [4, 5, 6];
+        Assert.Same(items, items.Swap(indexA: 0, indexB: 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => items.Swap(1, 3));
+        Assert.Equal([6, 5, 4], items);
+        Assert.Throws<NotSupportedException>(() => items.AsReadOnly().Swap(1, 1));
+    }
+
+    [Fact]
+    public void PairUp_streams_non_overlapping_pairs_and_pads_a_missing_partner()
+    {
+        static IEnumerable<int> Items()
+        {
+            yield return 7;
+            yield return 8;
+            throw new InvalidOperationException("Read past the first pair.");
+        }
+
+        Assert.Equal(Tuple.Create(7, 8), Items().PairUp().First());
+        Assert.Empty(Array.Empty<int>().PairUp());
+        Assert.Equal([Tuple.Create(1, 2), Tuple.Create(3, 0)], Enumerable.Range(1, 3).PairUp());
+        Assert.Null(Assert.Single(new[] { "solo" }.PairUp()).Item2);
+    }
+
+    [Fact]
+    public void Type_defaults_construct_value_types_and_leave_missing_values_null()
+    {
+        Assert.Equal(0, typeof(int).GetDefaultValue());
+        Assert.Equal(42, Assert.IsType<Counter>(typeof(Counter).GetDefaultValue()).Value);
+        Assert.Null(typeof(int?).GetDefaultValue());
+        Assert.Null(typeof(string).GetDefaultValue());
+        Assert.Null(typeof(void).GetDefaultValue());
+        Assert.Null(ReflectUtils.GetDefaultValue(type: null!));
+    }
+
+    private readonly struct Counter()
+    {
+        public int Value { get; } = 42;
+    }
+
+    [Fact]
     public void Compiled_scripts_resolve_files_from_the_home_of_each_run()
     {
         const string variable = "MIRA_SKUA_DIR";
