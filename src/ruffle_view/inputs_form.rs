@@ -170,8 +170,15 @@ impl InputsForm {
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        // A form owns the inputs of the file whose definition it displays.
-        let script = script_inputs::canonical(&script);
+        Self::for_file(script_inputs::canonical(&script), read, unread, cx)
+    }
+
+    pub(super) fn for_file(
+        script: PathBuf,
+        read: Read,
+        unread: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = saved_values(&script, cx);
         let shown = saved.clone().unwrap_or_default();
         let mut form = Self::new(read, unread, &shown, cx);
@@ -503,7 +510,9 @@ impl InputsForm {
         })
     }
 
-    pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut App) {
+    pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut Context<Self>) {
+        let recovered =
+            unfinished.saved.is_none() && self.saved.as_ref().is_some_and(Values::is_empty);
         if let FormState::Fields {
             definition,
             drafts,
@@ -512,11 +521,14 @@ impl InputsForm {
         } = &mut self.state
             && self.script == unfinished.script
             && *definition == unfinished.definition
-            && self.saved == unfinished.saved
+            && (self.saved == unfinished.saved || recovered)
         {
             *drafts = unfinished.drafts;
             self.touched = true;
             show_drafts(definition, drafts, texts, cx);
+            if recovered {
+                self.store(cx);
+            }
         }
     }
 
@@ -560,7 +572,7 @@ impl InputsForm {
             return;
         };
         let own = values(definition, shown);
-        if !readable_before {
+        if !readable_before && saved.is_empty() {
             if let Some(own) = own {
                 script_inputs::save(script, own, cx);
             }

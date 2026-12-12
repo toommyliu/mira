@@ -71,9 +71,60 @@ public class CompilerTests
 
             Assert.Equal("Gold", compiled["class"]!.ToString());
             Assert.Equal(
-                [Path.Combine(scripts, "Helper.cs"), Path.Combine(scripts, "Other.cs"), mine, entry],
-                compiled["sources"]!.AsArray().Select(path => path!.ToString()));
+                [entry, mine, Path.Combine(scripts, "Helper.cs"), Path.Combine(scripts, "Other.cs")],
+                compiled["sources"]!.AsObject().Select(pair => pair.Key).Order(StringComparer.Ordinal));
             Assert.True(File.Exists(compiled["assembly"]!.ToString()));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Discovery_tracks_the_core_files_it_read_and_the_ones_it_could_not_find()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            var cache = Path.Combine(root.FullName, "cache");
+            var helpers = root.CreateSubdirectory("Helpers");
+            var linked = Directory.CreateSymbolicLink(Path.Combine(root.FullName, "Linked"), helpers.FullName);
+            var original = Path.Combine(helpers.FullName, "Original.cs");
+            var core = Path.Combine(scripts, "CoreBots.cs");
+            var farms = Path.Combine(scripts, "CoreFarms.cs");
+            File.WriteAllText(original, """
+                public partial class CoreBots
+                {
+                    void AprilFools() {} void UserSpecificMessages() {} void CollectData() {}
+                    void SkuaVersionCheckerAsync() {} void AutoReport() {}
+                    public int Count { get; private set; } = 1;
+                    partial void Configure();
+                    public CoreBots() { Configure(); }
+                }
+                """);
+            File.CreateSymbolicLink(core, Path.Combine(linked.FullName, "Original.cs"));
+            File.WriteAllText(Path.Combine(scripts, "Quest.cs"), """
+                //cs_include CoreBots.cs
+                public class Quest
+                {
+                    public List<IOption> Options = [new Option<int>("Count", "Count", "", new CoreBots().Count)];
+                    public void ScriptMain(IScriptInterface bot) {}
+                }
+                """);
+
+            var first = Compiler.Compile(scripts, cache, "Quest.cs");
+            Assert.Equal(1, first["options"]!["fields"]![0]!["default"]!.GetValue<int>());
+            var sources = first["sources"]!.AsObject();
+            Assert.EndsWith($"/{root.Name}/Helpers/Original.cs", sources[core]!.ToString(), StringComparison.Ordinal);
+            Assert.True(sources.ContainsKey(farms));
+            Assert.Null(sources[farms]);
+
+            File.WriteAllText(farms, "public partial class CoreBots { partial void Configure() { Count = 9; } }");
+            var second = Compiler.Compile(scripts, cache, "Quest.cs");
+            Assert.Equal(9, second["options"]!["fields"]![0]!["default"]!.GetValue<int>());
+            Assert.EndsWith($"/{root.Name}/Scripts/CoreFarms.cs", second["sources"]![farms]!.ToString(), StringComparison.Ordinal);
         }
         finally
         {

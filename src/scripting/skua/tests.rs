@@ -27,7 +27,7 @@ fn compiled() -> Compiled {
         assembly: PathBuf::from("/cache/entry.dll"),
         core: None,
         class: "FreeDailyBoost".into(),
-        sources: Vec::new(),
+        sources: Default::default(),
         definition: Definition::new(Vec::new()),
         unread: None,
     }

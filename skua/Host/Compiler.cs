@@ -10,7 +10,7 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
 
-static class Compiler
+static partial class Compiler
 {
     private const string Version = "mira-skua-compile-5";
     private const string Include = "//cs_include ";
@@ -54,10 +54,9 @@ static class Compiler
         var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
         var references = new Lazy<List<MetadataReference>>(References);
         Built? core = null;
-        List<Source> coreSources = [];
         if (closure.Any(file => CoreFiles.Contains(file.Path)))
         {
-            coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
+            var coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
             core = Build(cache, RunContext.Core, coreSources, references, "the Skua core scripts");
             closure = closure.Where(file => !coreSources.Any(shared => shared.Path == file.Path)).ToList();
         }
@@ -71,8 +70,7 @@ static class Compiler
             ["assembly"] = built.Assembly,
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
-            ["sources"] = new JsonArray(closure.Concat(coreSources)
-                .Select(source => JsonValue.Create(Path.Combine(scripts, source.Path))).ToArray()),
+            ["sources"] = files.Sources,
             ["options"] = Describe(built, core),
         };
     }
@@ -255,12 +253,18 @@ static class Compiler
 
     private sealed record Built(string Key, string Assembly, string? Class, string Folder);
 
-    public sealed record Source(string Path, string Text);
+    [LibraryImport("libc", EntryPoint = "realpath", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial string? RealPath(string path, nint buffer);
+
+    private sealed record Source(string Path, string Text);
 
     private sealed class Files
     {
         private readonly string root;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Dictionary<string, Source> read = new();
+        public JsonObject Sources { get; } = new();
 
         public Files(string root)
         {
@@ -277,13 +281,26 @@ static class Compiler
             if (normalized.StartsWith("Scripts/", StringComparison.OrdinalIgnoreCase))
                 normalized = normalized["Scripts/".Length..];
             if (paths.TryGetValue(normalized, out var actual))
-                return new Source(actual, File.ReadAllText(Path.Combine(root, actual)));
+                return Read(actual);
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))
+            {
+                Sources[Path.Combine(root, normalized)] = null;
                 return null;
+            }
             if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
-                return new Source(inside, File.ReadAllText(Path.Combine(root, inside)));
-            return File.Exists(outside) ? new Source(outside, File.ReadAllText(outside)) : null;
+                return Read(inside);
+            return File.Exists(outside) ? Read(outside) : null;
+        }
+
+        private Source Read(string name)
+        {
+            if (read.TryGetValue(name, out var source))
+                return source;
+            var path = Path.Combine(root, name);
+            var target = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
+            Sources[path] = target;
+            return read[name] = new Source(name, File.ReadAllText(target));
         }
 
         public List<Source> Closure(IEnumerable<Source> starts)

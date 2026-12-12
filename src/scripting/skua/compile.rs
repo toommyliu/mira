@@ -1,10 +1,13 @@
 use std::{
-    io::Read,
+    collections::HashMap,
+    fs,
+    io::{self, Read},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
     sync::Mutex,
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::Deserialize;
@@ -26,7 +29,7 @@ pub(crate) struct Compiled {
     pub(super) assembly: PathBuf,
     pub(super) core: Option<PathBuf>,
     pub(super) class: String,
-    pub(super) sources: Vec<PathBuf>,
+    pub(super) sources: HashMap<PathBuf, Option<PathBuf>>,
     pub(crate) definition: Definition,
     pub(super) unread: Option<String>,
 }
@@ -47,6 +50,12 @@ pub(crate) enum Described {
 pub(crate) enum Halt {
     Stopped,
     Failed(String),
+}
+
+impl Halt {
+    pub(crate) fn changed() -> Self {
+        Self::Failed("The script changed. Load its options again.".into())
+    }
 }
 
 pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
@@ -91,16 +100,107 @@ pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a P
     (root, entry.strip_prefix(root).unwrap_or(entry))
 }
 
+#[derive(PartialEq, Eq)]
+struct SourceStamp {
+    target: PathBuf,
+    identity: (u64, u64),
+    changed: SystemTime,
+}
+
+impl SourceStamp {
+    fn read(path: &Path) -> Result<Option<Self>, Halt> {
+        let target = match fs::canonicalize(path) {
+            Ok(target) => target,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Halt::changed()),
+        };
+        let file = fs::metadata(&target).map_err(|_| Halt::changed())?;
+        let changed = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::new(
+                file.ctime().try_into().map_err(|_| Halt::changed())?,
+                file.ctime_nsec().try_into().map_err(|_| Halt::changed())?,
+            ))
+            .ok_or_else(Halt::changed)?;
+        Ok(Some(Self {
+            target,
+            identity: (file.dev(), file.ino()),
+            changed,
+        }))
+    }
+}
+
+pub(crate) struct Sources {
+    pub(crate) selected: PathBuf,
+    files: Vec<(PathBuf, Option<SourceStamp>)>,
+}
+
+#[derive(Default)]
+pub(crate) struct SourceScan<'a>(HashMap<&'a Path, Result<Option<SourceStamp>, Halt>>);
+
+impl Sources {
+    pub(crate) fn unchanged<'a>(&'a self, scan: &mut SourceScan<'a>) -> bool {
+        self.files.iter().all(|(path, stamp)| {
+            scan.0
+                .entry(path)
+                .or_insert_with(|| SourceStamp::read(path))
+                .as_ref()
+                .is_ok_and(|current| current == stamp)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single(path: &Path) -> Self {
+        Self {
+            selected: fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()),
+            files: vec![(path.to_owned(), SourceStamp::read(path).unwrap())],
+        }
+    }
+}
+
 pub(crate) fn describe(
     entry: &Path,
     stopped: &dyn Fn() -> bool,
-) -> Result<(Described, Vec<PathBuf>), Halt> {
-    let compiled = compile(entry, stopped)?;
+) -> Result<(Described, Sources), Halt> {
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
+    let started = SystemTime::now();
+    let selected = SourceStamp::read(entry)?.ok_or_else(Halt::changed)?;
+    let mut compiled = compile(entry, stopped)?;
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
+    if let Some(target) = compiled.sources.remove(entry)
+        && target.as_ref() != Some(&selected.target)
+    {
+        return Err(Halt::changed());
+    }
     let described = match compiled.unread {
         Some(reason) => Described::Unread(reason),
         None => Described::Inputs(compiled.has_inputs().then_some(compiled.definition)),
     };
-    Ok((described, compiled.sources))
+    let mut files = Vec::with_capacity(compiled.sources.len() + 1);
+    for (path, target) in compiled.sources {
+        let current = SourceStamp::read(&path)?;
+        if current.as_ref().map(|file| &file.target) != target.as_ref()
+            || current.as_ref().is_some_and(|file| file.changed > started)
+        {
+            return Err(Halt::changed());
+        }
+        files.push((path, current));
+    }
+    if SourceStamp::read(entry)?.as_ref() != Some(&selected) {
+        return Err(Halt::changed());
+    }
+    let target = selected.target.clone();
+    files.push((entry.to_owned(), Some(selected)));
+    Ok((
+        described,
+        Sources {
+            selected: target,
+            files,
+        },
+    ))
 }
 
 fn finish(
@@ -157,7 +257,7 @@ struct Raw {
     core: Option<PathBuf>,
     class: String,
     #[serde(default)]
-    sources: Vec<PathBuf>,
+    sources: HashMap<PathBuf, Option<PathBuf>>,
     options: RawOptions,
 }
 
