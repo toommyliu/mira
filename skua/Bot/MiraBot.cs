@@ -2,7 +2,6 @@ using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Models;
 using Skua.Core.Scripts;
-using Skua.Core.Skills;
 
 namespace Mira.Skua.Bot;
 
@@ -54,8 +53,7 @@ public sealed class MiraBot : IScriptInterface
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), Services.Logs, new(() => Monsters));
         Hunt = new Members.Hunt(game, () => this, new(() => Options), new(() => Combat), new(() => Player), new(() => Monsters), new(() => Drops),
             new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), new(() => Kill), Services.Logs);
-        Skills = new ScriptSkill(AdvancedSkills.FromScripts(), new(() => Flash), new(() => Player), new(() => Self), new(() => Target),
-            new(() => Combat), new(() => Options), new(() => Inventory), new(() => Wait));
+        Skills = new Members.Skills(this, AdvancedSkills.FromScripts(), game);
         Auto = new UnsupportedAuto();
         Stats = new UnsupportedStats();
         AuraMonitor = new UnsupportedAuraMonitor();
