@@ -367,6 +367,11 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
             |enabled| settings::set_infinite_range(loader, *enabled),
         );
     }
+    if in_game || desired.animations {
+        sync(&desired.animations, &mut applied.animations, false, |on| {
+            settings::set_animations_enabled(loader, *on)
+        });
+    }
     if !in_game {
         return;
     }
@@ -377,9 +382,6 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
         false,
         |hide| settings::set_other_players_visible(loader, !hide),
     );
-    sync(&desired.animations, &mut applied.animations, false, |on| {
-        settings::set_animations_enabled(loader, *on)
-    });
     sync(&desired.collisions, &mut applied.collisions, false, |on| {
         settings::set_collisions_enabled(loader, *on)
     });
@@ -588,6 +590,27 @@ mod tests {
                 ticks(3).await;
                 assert_eq!(drain(&sent), [range(false)]);
                 assert_eq!(loader.count("player.getReadiness"), 4);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_animation_limiter_stops_after_logout_without_waiting_for_reconnect() {
+        LocalSet::new()
+            .run_until(async {
+                let in_game = Rc::new(RefCell::new(true));
+                let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
+                tokio::task::yield_now().await;
+                let animations = |on| ("settings.setAnimationsEnabled", vec![Value::Bool(on)]);
+                settings.send_modify(|game| game.animations = false);
+                ticks(2).await;
+                assert_eq!(drain(&sent), [animations(false)]);
+
+                *in_game.borrow_mut() = false;
+                settings.send_modify(|game| game.animations = true);
+                ticks(2).await;
+                assert_eq!(drain(&sent), [animations(true)]);
+                assert_eq!(loader.count("player.getReadiness"), 2);
             })
             .await;
     }
