@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     ffi::CString,
     fs::{self, File},
     io::{self, Write as _},
@@ -70,11 +71,12 @@ impl Edits {
 
     pub(crate) fn find(package: &Path, baseline: &Files, kind: Kind) -> io::Result<Self> {
         let mut edits = Self::default();
-        let mut seen = Vec::new();
+        let mut seen = HashSet::with_capacity(baseline.len());
+        let mut unreadable = Vec::new();
         let tracked = |path: &PackagePath| {
             path.as_str() != RECEIPT && !kind.rewritten().contains(&path.as_str())
         };
-        visit(package, package, &mut |path, file| {
+        visit(package, package, &mut unreadable, &mut |path, file| {
             if !tracked(&path) {
                 return Ok(());
             }
@@ -87,13 +89,26 @@ impl Edits {
                         }
                         _ => edits.changed.push(path.clone()),
                     }
-                    seen.push(path);
+                    seen.insert(path);
                 }
                 None if kind.generated().contains(&path.as_str()) => {}
                 None => edits.added.push(path),
             }
             Ok(())
         })?;
+        for folder in unreadable {
+            let mut known = false;
+            for path in baseline.keys() {
+                if tracked(path) && Path::new(path.as_str()).starts_with(folder.as_str()) {
+                    edits.changed.push(path.clone());
+                    seen.insert(path.clone());
+                    known = true;
+                }
+            }
+            if !known {
+                edits.added.push(folder);
+            }
+        }
         edits.removed = baseline
             .keys()
             .filter(|path| tracked(path) && !seen.contains(path))
@@ -108,9 +123,21 @@ impl Edits {
 fn visit(
     root: &Path,
     dir: &Path,
+    unreadable: &mut Vec<PackagePath>,
     found: &mut impl FnMut(PackagePath, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    for item in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && dir != root => {
+            let relative = dir.strip_prefix(root).unwrap_or(dir);
+            let Some(folder) = relative.to_str().and_then(PackagePath::parse) else {
+                return Err(error);
+            };
+            unreadable.push(folder);
+            return Ok(());
+        }
+        entries => entries?,
+    };
+    for item in entries {
         let item = item?;
         let name = item.file_name();
         if IGNORED.iter().any(|ignored| name == *ignored) {
@@ -118,7 +145,7 @@ fn visit(
         }
         let path = item.path();
         if item.file_type()?.is_dir() {
-            visit(root, &path, found)?;
+            visit(root, &path, unreadable, found)?;
             continue;
         }
         let relative = path.strip_prefix(root).unwrap_or(&path);
@@ -495,7 +522,7 @@ pub(crate) mod tests {
             let mut found = Vec::new();
             for item in fs::read_dir(&self.dir).unwrap() {
                 let root = item.unwrap().path();
-                visit(&root, &root, &mut |path, file| {
+                visit(&root, &root, &mut Vec::new(), &mut |path, file| {
                     if !path.as_str().ends_with(RECEIPT) && path.as_str() != MARKER {
                         found.push(fs::read(file)?);
                     }

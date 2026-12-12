@@ -77,6 +77,7 @@ impl Fixture {
                     br#"[{"name":"Example","path":"Example.cs"}]"#,
                 ),
                 Item::File("repo/Example.cs", b"class Example {}"),
+                Item::File("repo/Army/Example.cs", b"class ArmyExample {}"),
                 Item::File("repo/manifest.json", b"not the app manifest"),
                 Item::File("repo/Mira.Skua", b"not the app runner"),
             ],
@@ -1397,6 +1398,57 @@ async fn unreadable_tracked_files_require_confirmation_and_are_kept_in_trash(
     let saved = fixture.trashed("CoreBots.cs");
     fs::set_permissions(&saved, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fs::read(saved).unwrap(), b"my edits");
+}
+
+#[gpui::test]
+async fn unreadable_script_folders_are_preserved_until_replacement_is_confirmed(
+    cx: &mut TestAppContext,
+) {
+    for mode in [0o000, 0o300] {
+        let fixture = Fixture::new();
+        fixture.scripts();
+        let packages = fixture.packages(cx);
+        let root = packages
+            .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+            .await
+            .unwrap()
+            .root;
+        let folder = root.join("Army");
+        fs::write(folder.join("Example.cs"), "my edits").unwrap();
+        fs::create_dir(root.join("Personal")).unwrap();
+        fs::write(root.join("Personal/Mine.cs"), "my script").unwrap();
+        for dir in [&folder, &root.join("Personal")] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        fixture.newer_scripts();
+        let update = |overwrite, cx: &mut TestAppContext| {
+            packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
+        };
+        let result = update(false, cx).await;
+        let restore = |dir| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if !matches!(result, Ok(Updated::Edited(_))) {
+            restore(folder.clone());
+            restore(root.join("Personal"));
+        }
+        let Updated::Edited(edits) = result.unwrap() else {
+            panic!("expected an edit confirmation");
+        };
+        assert_eq!(edits.changed[0].as_str(), "Army/Example.cs");
+        assert_eq!(edits.added[0].as_str(), "Personal");
+        assert!(edits.removed.is_empty());
+        assert!(Bin::new(&fixture.root).0.contents().is_empty());
+        assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+        assert_eq!(
+            fs::read(folder.join("Example.cs")).unwrap(),
+            b"class ArmyExample {}"
+        );
+        let saved = fixture.trashed("Army");
+        let personal = fixture.trashed("Personal");
+        restore(saved.clone());
+        restore(personal.clone());
+        assert_eq!(fs::read(saved.join("Example.cs")).unwrap(), b"my edits");
+        assert_eq!(fs::read(personal.join("Mine.cs")).unwrap(), b"my script");
+    }
 }
 
 #[gpui::test]
