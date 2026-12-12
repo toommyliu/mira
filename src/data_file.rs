@@ -38,36 +38,86 @@ pub(crate) fn set_aside(path: &Path, problem: &dyn fmt::Display) {
 }
 
 pub(crate) fn move_aside(path: &Path) -> io::Result<PathBuf> {
-    let backup = backup_of(path);
-    fs::rename(path, &backup)?;
-    Ok(backup)
+    backup_at(path, Backup::Move, SystemTime::now())
 }
 
 pub(crate) fn copy_aside(path: &Path) -> io::Result<PathBuf> {
-    let backup = backup_of(path);
-    fs::copy(path, &backup)?;
-    Ok(backup)
+    backup_at(path, Backup::Copy, SystemTime::now())
 }
 
-fn backup_of(path: &Path) -> PathBuf {
-    let seconds = SystemTime::now()
+enum Backup {
+    Copy,
+    Move,
+}
+
+fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<PathBuf> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
+
+    let source = CString::new(path.as_os_str().as_bytes())?;
+    let seconds = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let extension = path
         .extension()
         .map_or_else(String::new, |extension| format!(".{}", extension.display()));
-    (0..)
-        .map(|attempt| {
-            let suffix = if attempt == 0 {
-                String::new()
-            } else {
-                format!("-{attempt}")
-            };
-            path.with_file_name(format!("{stem}-{seconds}{suffix}{extension}.bad"))
-        })
-        .find(|backup| !backup.exists())
-        .expect("some backup name is free")
+    let mut attempt = 0;
+    loop {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let backup = path.with_file_name(format!("{stem}-{seconds}{suffix}{extension}.bad"));
+        let destination = CString::new(backup.as_os_str().as_bytes())?;
+        // SAFETY: both NUL-terminated paths live through the call. copyfile accepts null state.
+        let result = unsafe {
+            match operation {
+                Backup::Move => {
+                    libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL)
+                }
+                Backup::Copy => libc::copyfile(
+                    source.as_ptr(),
+                    destination.as_ptr(),
+                    std::ptr::null_mut(),
+                    libc::COPYFILE_DATA | libc::COPYFILE_METADATA | libc::COPYFILE_EXCL,
+                ),
+            }
+        };
+        if result == 0 {
+            return Ok(backup);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        attempt += 1;
+    }
+}
+
+#[test]
+fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
+    let folder = crate::storyboard::scratch("backup-versions");
+    let path = folder.join("schedules.json");
+    let link = folder.join("schedules-0.json.bad");
+    let target = folder.join("missing");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    fs::write(&path, "first").unwrap();
+    let first = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
+    fs::write(&path, "second").unwrap();
+    let second = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"second");
+    fs::write(&path, "third").unwrap();
+    let third = backup_at(&path, Backup::Move, UNIX_EPOCH).unwrap();
+
+    assert!(!path.exists());
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert!(!target.exists());
+    assert_eq!(fs::read(first).unwrap(), b"first");
+    assert_eq!(fs::read(second).unwrap(), b"second");
+    assert_eq!(fs::read(third).unwrap(), b"third");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
