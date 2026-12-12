@@ -69,7 +69,14 @@ impl Halt {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Discovery {
+    Installed([u8; 32]),
+    Explicit,
+}
+
 struct Pending {
+    discovery: Discovery,
     request: cache::Request,
     callers: Weak<()>,
     replies: Vec<mpsc::Sender<Result<Compiled, Halt>>>,
@@ -79,6 +86,7 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
 pub(super) fn compile(
     entry: &Path,
+    discovery: Discovery,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Runner, Compiled, Arc<SkuaScripts>), Halt> {
     if stopped() {
@@ -90,9 +98,12 @@ pub(super) fn compile(
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
     let files = Arc::new(files);
     let request = request(entry, stopped)?;
+    if discovery != Discovery::Explicit && request.root != setup.home.join(SKUA_FOLDER) {
+        return Err(Halt::changed());
+    }
     let compiled = match request.load() {
         Some(compiled) => compiled,
-        None => shared(&request, &files, stopped)?,
+        None => shared(&request, discovery, &files, stopped)?,
     };
     if stopped() {
         return Err(Halt::Stopped);
@@ -119,6 +130,7 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
 
 fn shared(
     job: &cache::Request,
+    discovery: Discovery,
     files: &Arc<SkuaScripts>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Compiled, Halt> {
@@ -128,7 +140,7 @@ fn shared(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _caller = if let Some((caller, flight)) = pending
         .iter_mut()
-        .filter(|flight| flight.request == *job)
+        .filter(|flight| flight.request == *job && flight.discovery == discovery)
         .find_map(|flight| Some((flight.callers.upgrade()?, flight)))
     {
         flight.replies.push(send);
@@ -142,7 +154,7 @@ fn shared(
         thread::Builder::new()
             .spawn(move || {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    build(&request, &|| callers.strong_count() == 0)
+                    build(&request, discovery, &|| callers.strong_count() == 0)
                 }));
                 drop(reservation);
                 let mut pending = PENDING
@@ -162,6 +174,7 @@ fn shared(
             })
             .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
         pending.push(Pending {
+            discovery,
             request: job.clone(),
             callers: Arc::downgrade(&caller),
             replies: vec![send],
@@ -183,7 +196,11 @@ fn shared(
     Err(Halt::Stopped)
 }
 
-fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
+fn build(
+    job: &cache::Request,
+    discovery: Discovery,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Compiled, Halt> {
     let _turn = loop {
         if stopped() {
             return Err(Halt::Stopped);
@@ -201,9 +218,14 @@ fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, H
     let runner = &job.runner;
     let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
+    match discovery {
+        Discovery::Explicit => process.arg("compile"),
+        Discovery::Installed(hash) => {
+            process.args(["compile-installed", "--receipt", &hex::encode(hash)])
+        }
+    };
     process
         .env("MIRA_SKUA_COMPILER_ID", &runner.identity)
-        .arg("compile")
         .arg("--scripts")
         .arg(&job.root)
         .arg("--cache")
@@ -321,6 +343,7 @@ impl Sources {
 
 pub(crate) fn describe(
     entry: &Path,
+    discovery: Discovery,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Described, Sources), Halt> {
     if stopped() {
@@ -328,7 +351,7 @@ pub(crate) fn describe(
     }
     let started = SystemTime::now();
     let selected = SourceStamp::read(entry)?.ok_or_else(Halt::changed)?;
-    let (_, mut compiled, _reservation) = compile(entry, stopped)?;
+    let (_, mut compiled, _reservation) = compile(entry, discovery, stopped)?;
     if stopped() {
         return Err(Halt::Stopped);
     }
@@ -751,7 +774,9 @@ JSON
         let (queued, queue) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(|| {
-                let _ = done.send(compile(&entry, &|| cancelled.load(Ordering::Acquire)));
+                let _ = done.send(compile(&entry, Discovery::Explicit, &|| {
+                    cancelled.load(Ordering::Acquire)
+                }));
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             while starts() == 0 {
@@ -759,12 +784,12 @@ JSON
                 thread::sleep(Duration::from_millis(5));
             }
             scope.spawn(|| {
-                let _ = queued.send(shared(&other, &reserve(), &|| {
+                let _ = queued.send(shared(&other, Discovery::Explicit, &reserve(), &|| {
                     cancelled.load(Ordering::Acquire)
                 }));
             });
             let second = scope.spawn(|| {
-                shared(&job, &reserve(), &|| {
+                shared(&job, Discovery::Explicit, &reserve(), &|| {
                     let _ = ready.try_send(());
                     false
                 })
@@ -779,7 +804,8 @@ JSON
             assert_eq!(second.join().unwrap().unwrap().class, "Probe");
         });
         let check = |expected: usize, count: i32| {
-            let (runner, compiled, _files) = compile(&entry, &|| false).unwrap();
+            let (runner, compiled, _files) =
+                compile(&entry, Discovery::Explicit, &|| false).unwrap();
             let values = compiled
                 .definition
                 .resolve(&serde_json::Map::new())
@@ -790,7 +816,7 @@ JSON
         };
         check(1, 1);
         let home = fs::File::open(&root).unwrap();
-        let (_, _, reservation) = compile(&entry, &|| false).unwrap();
+        let (_, _, reservation) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
         assert!(matches!(home.try_lock(), Err(fs::TryLockError::WouldBlock)));
         drop(reservation);
         home.try_lock().unwrap();
@@ -837,7 +863,9 @@ JSON
         let replace = root.join("replace");
         fs::write(&replace, "").unwrap();
         fs::write(&target, "7\n").unwrap();
-        assert!(matches!(compile(&entry, &|| false), Err(error) if error == Halt::changed()));
+        assert!(
+            matches!(compile(&entry, Discovery::Explicit, &|| false), Err(error) if error == Halt::changed())
+        );
         fs::remove_file(replace).unwrap();
         check(15, 7);
         check(15, 7);
@@ -867,7 +895,9 @@ JSON
         fs::create_dir(scripts.join("Next")).unwrap();
         fs::write(scripts.join("Next/Helper.cs"), "8\n").unwrap();
         fs::write(&entry, "//edit").unwrap();
-        assert!(matches!(compile(&entry, &|| false), Err(error) if error == Halt::changed()));
+        assert!(
+            matches!(compile(&entry, Discovery::Explicit, &|| false), Err(error) if error == Halt::changed())
+        );
         check(20, 8);
         check(20, 8);
         let host = bundle.join("Mira.Skua");
