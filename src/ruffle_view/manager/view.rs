@@ -465,7 +465,6 @@ fn preset_picker(
     let theme = cx.theme();
     Some(
         DropdownMenu::new("setup-preset")
-            .width(px(220.0))
             .trigger(
                 Button::new("setup-preset-trigger", label.clone())
                     .tooltip(label)

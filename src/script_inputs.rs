@@ -63,6 +63,15 @@ pub(crate) struct Preset {
     pub(crate) values: Values,
 }
 
+pub(crate) const MAX_PRESET_NAME: usize = 32;
+
+fn preset_name(name: &str) -> &str {
+    let name = name.trim();
+    name.char_indices()
+        .nth(MAX_PRESET_NAME)
+        .map_or(name, |(end, _)| name[..end].trim_end())
+}
+
 impl Inputs {
     pub(crate) fn preset(&self, id: Uuid) -> Option<&Preset> {
         self.presets.iter().find(|preset| preset.id == id)
@@ -73,11 +82,32 @@ impl Inputs {
     }
 
     pub(crate) fn name_available(&self, name: &str, except: Option<Uuid>) -> bool {
-        !name.trim().is_empty()
+        let name = preset_name(name);
+        !name.is_empty()
             && !self
                 .presets
                 .iter()
-                .any(|p| Some(p.id) != except && p.name.eq_ignore_ascii_case(name.trim()))
+                .any(|p| Some(p.id) != except && p.name.eq_ignore_ascii_case(name))
+    }
+
+    fn shorten_preset_names(&mut self) {
+        let mut next_suffix = HashMap::new();
+        for index in 0..self.presets.len() {
+            let preset = &self.presets[index];
+            let base = preset_name(&preset.name);
+            if base == preset.name {
+                continue;
+            }
+            let mut name = base.to_owned();
+            let number = next_suffix.entry(base.to_ascii_lowercase()).or_insert(2);
+            while !self.name_available(&name, Some(preset.id)) {
+                let suffix = format!(" {number}");
+                let prefix: String = base.chars().take(MAX_PRESET_NAME - suffix.len()).collect();
+                name = format!("{}{suffix}", prefix.trim_end());
+                *number += 1;
+            }
+            self.presets[index].name = name;
+        }
     }
 
     pub(crate) fn create(&mut self, name: &str, values: Values) {
@@ -85,10 +115,16 @@ impl Inputs {
         self.current = values.clone();
         self.presets.push(Preset {
             id,
-            name: name.trim().to_owned(),
+            name: preset_name(name).to_owned(),
             values,
         });
         self.selected_preset_id = Some(id);
+    }
+
+    pub(crate) fn rename(&mut self, id: Uuid, name: &str) {
+        if let Some(preset) = self.presets.iter_mut().find(|p| p.id == id) {
+            preset_name(name).clone_into(&mut preset.name);
+        }
     }
 
     pub(crate) fn delete(&mut self, id: Uuid) {
@@ -121,6 +157,7 @@ impl File {
         {
             return Err(io::Error::other("invalid script input file"));
         }
+        file.inputs.shorten_preset_names();
         file.inputs.selected_preset_id =
             file.inputs.selected_preset_id.filter(|id| ids.contains(id));
         Ok(file)
@@ -612,6 +649,39 @@ mod tests {
 
     fn values(value: serde_json::Value) -> Values {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn long_preset_names_stay_distinct_when_reopened() {
+        let dir = scratch();
+        let script = Identity::Loose {
+            path: dir.join("farm.ts"),
+        };
+        let path = dir.join(script.filename().unwrap());
+        let prefix = "a".repeat(32);
+        let selected = Uuid::new_v4();
+        data_file::write_json(
+            &path,
+            &json!({
+                "version": 1, "script": script, "current": {}, "selectedPresetId": selected,
+                "presets": [
+                    {"id": Uuid::new_v4(), "name": format!("{prefix} one"), "values": {}},
+                    {"id": selected, "name": format!("{prefix} two"), "values": {"quantity": 500}},
+                    {"id": Uuid::new_v4(), "name": prefix.to_uppercase(), "values": {}}
+                ]
+            }),
+        )
+        .unwrap();
+
+        let saved = File::read(&path).unwrap().inputs;
+        assert_eq!(saved.presets[0].name, format!("{} 2", "a".repeat(30)));
+        assert_eq!(
+            saved.selected().unwrap().name,
+            format!("{} 3", "a".repeat(30))
+        );
+        assert_eq!(saved.selected().unwrap().values["quantity"], 500);
+        assert_eq!(saved.presets[2].name, prefix.to_uppercase());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
