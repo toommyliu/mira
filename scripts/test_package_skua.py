@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import runpy
 import select
@@ -74,6 +76,56 @@ class PackageSkuaTest(unittest.TestCase):
 
     def test_publisher_failed_with_compiler_running(self):
         self.assertEqual(self.publish("sleep 10 & exit 42"), 42)
+
+    def package(self):
+        Path("LICENSE").touch()
+        Path("skua/vendor/Skua").mkdir(parents=True, exist_ok=True)
+        Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        popen = subprocess.Popen
+
+        def start(command, **options):
+            if command[:2] == ["dotnet", "publish"]:
+                runner = command[command.index("-o") + 1]
+                (runner / "notices").mkdir(parents=True)
+                (runner / "Mira.Skua.deps.json").write_text('{"libraries":{}}')
+                project = command[command.index("--artifacts-path") + 1] / "obj/Mira.Skua"
+                project.mkdir(parents=True)
+                (project / "project.assets.json").write_text("{}")
+                return popen(["/usr/bin/true"], **options)
+            value = "10.0.404" if command[0] == "dotnet" else '{"build":"1.0.0"}'
+            return popen(["/bin/echo", value], **options)
+
+        with patch.object(subprocess, "Popen", start), patch.object(sys, "argv", [PACKAGE, "1.0.0"]):
+            runpy.run_path(str(PACKAGE), run_name="__main__")
+
+    def test_interrupt_on_publication_never_exposes_a_partial_package(self):
+        replace = Path.replace
+
+        def interrupt_after_rename(source, target):
+            replace(source, target)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        with patch.object(Path, "replace", interrupt_after_rename), self.assertRaises(SystemExit) as result:
+            self.package()
+        self.assertEqual(result.exception.code, 130)
+        destination, = Path("target/skua-runner").iterdir()
+        manifest = json.loads((destination / "manifest.json").read_text())
+        archive = destination / manifest["asset"]
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), destination.name)
+        self.assertEqual(manifest["sha256"], destination.name)
+        self.package()
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+    def test_conflicting_output_is_preserved_and_reported(self):
+        self.package()
+        destination, = Path("target/skua-runner").iterdir()
+        metadata = destination / "manifest.json"
+        metadata.write_text("unrelated")
+        with self.assertRaises(SystemExit) as result:
+            self.package()
+        self.assertNotEqual(result.exception.code, 0)
+        self.assertEqual(metadata.read_text(), "unrelated")
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
 
 
 if __name__ == "__main__":

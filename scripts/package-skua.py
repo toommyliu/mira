@@ -1,3 +1,5 @@
+import errno
+import filecmp
 import hashlib
 import json
 import os
@@ -51,13 +53,15 @@ def run(command, **options):
 
 
 def build(work, version):
-    sdk = run(["dotnet", "--version"], stdout=subprocess.PIPE, text=True).strip()
+    # Killed SDK processes cannot remove their diagnostic sockets and pipes.
+    env = {**os.environ, "DOTNET_EnableDiagnostics": "0", "TMPDIR": str(work.resolve())}
+    sdk = run(["dotnet", "--version"], stdout=subprocess.PIPE, text=True, env=env).strip()
     run([
         "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release", "-r", "osx-arm64",
         "--self-contained", "true", "--disable-build-servers",
         "--artifacts-path", work / "build", "-o", work / "runner",
         "-p:DebugType=None", f"-p:MiraVersion={version}", "-nologo", "-v", "q",
-    ])
+    ], env=env)
 
     runner = work / "runner"
     notices = runner / "notices"
@@ -92,7 +96,9 @@ Microsoft.CodeAnalysis.CSharp, © Microsoft Corporation) share the MIT license
 in dotnet/LICENSE.TXT. Each package's third-party notices accompany it here.
 """)
 
-    archive = work / "Mira.Skua-osx-arm64.zip"
+    staged = work / "package"
+    staged.mkdir()
+    archive = staged / "Mira.Skua-osx-arm64.zip"
     with ZipFile(archive, "w") as output:
         for path in sorted(runner.rglob("*")):
             if path.is_file():
@@ -100,20 +106,23 @@ in dotnet/LICENSE.TXT. Each package's third-party notices accompany it here.
                 entry.external_attr = (0o100755 if entry.filename in ("Mira.Skua", "createdump") else 0o100644) << 16
                 output.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
-    identity = json.loads(run(
-        ["scripts/smoke-skua", archive], stdout=subprocess.PIPE,
-        env={**os.environ, "TMPDIR": str(work.resolve())},
-    ))
+    identity = json.loads(run(["scripts/smoke-skua", archive], stdout=subprocess.PIPE, env=env))
     if identity["build"].partition("+")[0] != version:
         sys.exit(f"Expected Mira {version}, got {identity['build']}.")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest = dict(identity, sdk=sdk, asset=archive.name, bytes=archive.stat().st_size, sha256=digest)
-    metadata = work / "manifest.json"
-    metadata.write_text(json.dumps(manifest, indent=2) + "\n")
+    (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     destination = work.parent / digest
-    destination.mkdir(exist_ok=True)
-    archive.replace(destination / archive.name)
-    metadata.replace(destination / metadata.name)
+    try:
+        staged.replace(destination)
+    except OSError as error:
+        if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+            raise
+        # Another build may have published the same archive first.
+        for source in staged.iterdir():
+            existing = destination / source.name
+            if not existing.is_file() or not filecmp.cmp(source, existing, shallow=False):
+                sys.exit(f"Conflicting runner output at {destination}. Move it aside and rebuild.")
     print(f"Verified private runner in {destination}")
 
 
