@@ -32,10 +32,7 @@ pub(crate) struct Options {
 
 impl Options {
     pub(crate) fn apply_to(&self, automation: &Automation) {
-        automation.update_game_settings(|settings| *settings = self.game.clone());
-        if let Some(fps) = self.frame_rate {
-            automation.request_frame_rate(fps);
-        }
+        automation.load_game_settings(self.game.clone(), self.frame_rate);
         automation.update_auto_attack(|settings| {
             settings.profile.clone_from(&self.auto_attack_profile);
         });
@@ -200,10 +197,13 @@ pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &mut Ap
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{from_value, json};
+
     use super::*;
     use crate::{
         automation::game_settings::RenderingMode,
         domain::rooms::{PrivateRoom, Rooms},
+        scripting::RunId,
     };
 
     fn temporary_folder() -> PathBuf {
@@ -397,6 +397,91 @@ mod tests {
         assert_eq!(reopened.get(&bob).options.frame_rate, Some(12));
         assert_eq!(reopened.get(&alice).options.frame_rate, Some(30));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn signing_in_keeps_run_settings_and_restores_the_edited_character_preferences() {
+        let tab = Automation::default();
+        let run = RunId(1);
+        let configure =
+            |settings| tab.update_game_settings_for_run(run, from_value(settings).unwrap());
+        configure(json!({ "hidePlayers": false, "customName": null }));
+        configure(json!({ "walkSpeed": 20, "rendering": "minimal", "frameRate": 48 }));
+        tab.settle_frame_rate(48);
+
+        let mut options: Options = from_value(json!({
+            "game": {
+                "hidePlayers": true, "customName": "Alice", "walkSpeed": 14,
+                "rendering": "interface-only", "skipCutscenes": true
+            },
+            "frameRate": 30
+        }))
+        .unwrap();
+        let folder = temporary_folder();
+        let alice = AccountId::of("Alice");
+        let mut store = Store::open(folder.clone());
+        store
+            .change(&alice, |account| account.options = options.clone())
+            .unwrap();
+        store.get(&alice).options.apply_to(&tab);
+        let live = tab.game_settings();
+        assert!(!live.hide_players);
+        assert_eq!(live.custom_name, None);
+        assert_eq!(live.walk_speed, 20);
+        assert!(live.rendering.minimal());
+        assert!(live.skip_cutscenes);
+        assert_eq!(live.run_frame_rate, Some(48));
+        assert_eq!(tab.frame_rate(), Some(48));
+        assert_eq!(*tab.watch_frame_rate_requests().borrow(), Some(30));
+
+        let saved = tab.update_game_settings(|game| {
+            game.anti_afk = true;
+            game.walk_speed = 18;
+        });
+        options.game.anti_afk = true;
+        options.game.walk_speed = 18;
+        assert_eq!(saved, options.game);
+        store
+            .change(&alice, |account| account.options.game = saved)
+            .unwrap();
+        assert_eq!(Store::open(folder.clone()).get(&alice).options, options);
+        configure(json!({ "ads": false }));
+        assert_eq!(tab.game_settings().walk_speed, 18);
+        assert!(tab.game_settings().anti_afk);
+        assert!(!tab.game_settings().hide_players);
+        tab.update_game_settings(|game| game.rendering.resume());
+        assert_eq!(
+            tab.game_settings().rendering.mode(),
+            RenderingMode::InterfaceOnly
+        );
+        tab.end_run(run);
+        assert_eq!(tab.game_settings(), options.game);
+        assert_eq!(Store::open(folder.clone()).get(&alice).options, options);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn signing_in_does_not_revive_run_settings_replaced_by_session_edits() {
+        let tab = Automation::default();
+        let run = RunId(1);
+        tab.update_game_settings_for_run(
+            run,
+            from_value(json!({ "walkSpeed": 20, "frameRate": 48, "antiAfk": true })).unwrap(),
+        );
+        tab.update_game_settings(|settings| settings.walk_speed = 12);
+        tab.set_frame_rate(40);
+        let options: Options = from_value(json!({
+            "game": { "walkSpeed": 16 }, "frameRate": 30
+        }))
+        .unwrap();
+        options.apply_to(&tab);
+        let live = tab.game_settings();
+        assert_eq!(live.walk_speed, 16);
+        assert_eq!(live.run_frame_rate, None);
+        assert_eq!(tab.frame_rate(), Some(30));
+        assert!(live.anti_afk);
+        tab.end_run(run);
+        assert_eq!(tab.game_settings(), options.game);
     }
 
     #[test]

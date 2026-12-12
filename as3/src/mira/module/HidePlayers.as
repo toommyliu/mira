@@ -1,38 +1,33 @@
 package mira.module {
 	public class HidePlayers extends FrameEffect {
 		override protected function onToggle(game:*):void {
-			applyNativePreference(game);
 			reconcilePlayers(game);
 		}
 
 		override protected function onFrame(game:*):void {
-			applyNativePreference(game);
 			reconcilePlayers(game);
 		}
 
-		private function applyNativePreference(game:*):void {
-			if (game.litePreference.data.bHidePlayers != enabled) {
-				game.litePreference.data.bHidePlayers = enabled;
-			}
-		}
-
 		private function reconcilePlayers(game:*):void {
+			// The game's Hide Players option can change while Mira is hiding everyone.
+			var data:Object = enabled ? null : game.litePreference.data;
+			var visible:Boolean = !enabled && !data.bHidePlayers;
+			var options:Object = data && data.bHidePlayers ? data.dOptions : null;
 			for (var id:* in game.world.avatars) {
 				var player:* = game.world.avatars[id];
-				reconcilePlayer(player);
+				reconcilePlayer(player, visible, options);
 			}
 		}
 
-		private function reconcilePlayer(player:*):void {
+		private function reconcilePlayer(player:*, visible:Boolean, options:Object):void {
 			if (!player || player.isMyAvatar || !player.pMC) {
 				return;
 			}
 
-			var visible:Boolean = !enabled;
 			setVisible(player.pMC.mcChar, visible);
-			setVisible(player.pMC.pname, visible);
-			setVisible(player.pMC.shadow, visible);
-			setVisible(player.petMC, visible && player.pMC.visible);
+			setVisible(player.pMC.pname, visible || (options && options.showNames));
+			setVisible(player.pMC.shadow, visible || (options && options.showShadows));
+			setVisible(player.petMC, !enabled && player.pMC.visible);
 			setVisible(player.pMC.cShadow, visible);
 			setAlpha(player.pMC.shadow, enabled ? 0 : 1);
 		}

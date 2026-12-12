@@ -13,10 +13,11 @@ const ITEMS = [
 const QUESTS = [609, 2857];
 
 export default function* () {
-  yield* Drops.register(ITEMS);
-  yield* Quests.register(QUESTS);
-  yield* Quests.configure({ acceptRequirements: true });
-  yield* Drops.configure({ rejectOthers: true });
+  const temporary = { temporary: true };
+  yield* Drops.register(ITEMS, temporary);
+  yield* Quests.configure({ acceptRequirements: true }, temporary);
+  yield* Quests.register(QUESTS, temporary);
+  yield* Drops.configure({ rejectOthers: true }, temporary);
 
   if (!(yield* Player.joinMap("evilmarsh-100000", { cell: "End", pad: "Left" }))) {
     console.log("Couldn't join evilmarsh. Log in first.");

@@ -619,19 +619,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fixture() -> (Arc<Mutex<Player>>, Bridge) {
-        let (player, bridge) = unloaded_fixture();
+        let (player, bridge) = unloaded_fixture(&fixture_swf());
         player.lock().unwrap().run_frame();
         (player, bridge)
     }
 
-    fn unloaded_fixture() -> (Arc<Mutex<Player>>, Bridge) {
-        let movie = SwfMovie::from_data(
-            &fixture_swf(),
-            "file:///mira/fixture.swf".into(),
-            None,
-            None,
-        )
-        .unwrap();
+    fn unloaded_fixture(bytes: &[u8]) -> (Arc<Mutex<Player>>, Bridge) {
+        let movie =
+            SwfMovie::from_data(bytes, "file:///mira/fixture.swf".into(), None, None).unwrap();
         let bridge = Bridge::default();
         let player = PlayerBuilder::new()
             .with_movie(movie)
@@ -652,6 +647,40 @@ pub(crate) mod tests {
         Event::Connection {
             status: status.into(),
         }
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn animation_limiter_suppresses_combat_between_enter_frame_and_render() {
+        let sdk = std::env::var_os("AS3_SDK")
+            .or_else(|| std::env::var_os("FLEX_HOME"))
+            .unwrap();
+        let output = "target/animation-limiter.swf";
+        let status = std::process::Command::new(std::path::Path::new(&sdk).join("bin/mxmlc"))
+            .args([
+                "-source-path=as3/tests,as3/src",
+                "-target-player=32.0",
+                "-static-link-runtime-shared-libraries=true",
+                "-default-frame-rate=1",
+                &format!("-output={output}"),
+                "as3/tests/mira/Main.as",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (player, bridge) = unloaded_fixture(&std::fs::read(output).unwrap());
+        player.lock().unwrap().run_frame();
+
+        let attack = |command: &'static str| {
+            bridge.call("attack", vec![command.into()]).unwrap();
+            player.lock().unwrap().render();
+            to_json(bridge.call("effects", vec![]).unwrap())
+        };
+        player.lock().unwrap().run_frame();
+        assert_eq!(attack("ct"), serde_json::json!(["Idle", false, false]));
+        assert_eq!(attack("cb"), serde_json::json!(["Idle", false, false]));
+        bridge.call("resume", vec![]).unwrap();
+        assert_eq!(attack("ct"), serde_json::json!(["Attack", true, true]));
     }
 
     #[test]
@@ -677,7 +706,7 @@ pub(crate) mod tests {
 
     #[test]
     fn waiting_for_the_loader_ends_once_its_callbacks_are_registered() {
-        let (player, bridge) = unloaded_fixture();
+        let (player, bridge) = unloaded_fixture(&fixture_swf());
         let mut waiting = pin!(bridge.ready());
         let mut context = Context::from_waker(Waker::noop());
         assert_eq!(

@@ -500,13 +500,9 @@ async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, 
         }
         Source::Quests => {
             let mut loaded = quests::loaded_quests(loader)?;
-            loaded.sort_by_key(|(quest, _)| quest.id);
+            loaded.sort_by_key(|quest| quest.id);
             let held = holdings(loader).await?;
-            listing(
-                loaded
-                    .iter()
-                    .map(|(quest, status)| quest_entry(quest, *status, &held)),
-            )
+            listing(loaded.iter().map(|quest| quest_entry(quest, &held)))
         }
         Source::Inventory => {
             let patterns = Patterns::read(loader)?;
@@ -922,11 +918,13 @@ fn status_name(status: QuestStatus) -> &'static str {
         QuestStatus::Available => "Available",
         QuestStatus::InProgress => "In progress",
         QuestStatus::Done => "Done",
+        QuestStatus::WaitingForReset => "Waiting for reset",
         QuestStatus::Locked => "Locked",
     }
 }
 
-fn quest_entry(quest: &Quest, status: QuestStatus, held: &Holdings) -> Entry {
+fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
+    let status = quest.status;
     let mut badges = Vec::new();
     match quest.cadence {
         Cadence::None => {}

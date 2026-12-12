@@ -186,6 +186,8 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     game.check_packets();
     game.check_player();
     game.check_inventory();
+    game.check_quest_status();
+    game.check_settings_restore();
     game.check_combat();
     game.check_effects();
     game.call("settings.setCollisionsEnabled", json!([false]));
@@ -495,6 +497,46 @@ impl Callbacks<'_> {
         self.call("skua.buyItemByID", json!([14, 21]));
         self.call("skua.buyItemByName", json!(["ring", 3]));
         assert_eq!(self.history(), json!([["buy", 21], ["buy", 21, 3, 1]]));
+    }
+
+    fn check_quest_status(&self) {
+        let daily = self.call("quests.get", json!([42]));
+        assert_eq!(daily["status"], "waitingForReset");
+        assert_eq!(
+            self.call("quests.getHistory", json!([42]))["onCooldown"],
+            true
+        );
+        self.set("world.questTree.42.status", json!(1));
+        assert_eq!(
+            self.call("quests.getAccepted", json!([]))[0]["status"],
+            "inProgress"
+        );
+    }
+
+    fn check_settings_restore(&self) {
+        self.call("settings.setInfiniteRange", json!([true]));
+        assert_eq!(self.get("world.actions.active.1.range"), 20000);
+        self.set("world.actions.active.2.range", json!(30));
+        self.call("settings.setInfiniteRange", json!([false]));
+        assert_eq!(self.get("world.actions.active.1.range"), 15);
+        assert_eq!(self.get("world.actions.active.2.range"), 30);
+
+        self.set(
+            "world.avatars.4.pMC",
+            json!({"mcChar":{"visible":true}, "pname":{"visible":true}}),
+        );
+        self.set("litePreference.data.bHidePlayers", json!(false));
+        self.call("settings.setOtherPlayersVisible", json!([false]));
+        assert_eq!(self.get("world.avatars.4.pMC.pname.visible"), false);
+        assert_eq!(self.get("litePreference.data.bHidePlayers"), false);
+        self.set(
+            "litePreference.data",
+            json!({"bHidePlayers":true,"dOptions":{"showNames":true}}),
+        );
+        self.call("settings.setOtherPlayersVisible", json!([true]));
+        assert_eq!(self.get("world.avatars.4.pMC.pname.visible"), true);
+        assert_eq!(self.get("world.avatars.4.pMC.mcChar.visible"), false);
+        assert_eq!(self.get("litePreference.data.bHidePlayers"), true);
     }
 
     fn check_combat(&self) {

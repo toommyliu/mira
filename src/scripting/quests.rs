@@ -15,16 +15,13 @@ use crate::{
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    Load {
+    Get {
         quest_id: i32,
         silent: Option<bool>,
     },
     LoadBatch {
         quest_ids: Vec<i32>,
         silent: Option<bool>,
-    },
-    Get {
-        quest_id: i32,
     },
     Accepted,
     InProgress {
@@ -49,7 +46,7 @@ pub(crate) enum Request {
     },
     Complete {
         quest_id: i32,
-        turn_ins: Option<i32>,
+        turn_ins: Option<quests::TurnIns>,
         reward_item_id: Option<i32>,
     },
     Abandon {
@@ -68,7 +65,6 @@ pub(crate) enum Request {
 impl Request {
     fn without_avatar(&self) -> serde_json::Value {
         match self {
-            Request::Get { .. } => serde_json::Value::Null,
             Request::Accepted => json!([]),
             Request::MaxTurnIns { .. } => json!(0),
             _ => json!(false),
@@ -82,8 +78,8 @@ pub(super) async fn serve(
     request: Request,
 ) -> Reply {
     Ok(match request {
-        Request::Load { quest_id, silent } => {
-            json!(quests::load(loader, quest_id, silent.unwrap_or(false)).await?)
+        Request::Get { quest_id, silent } => {
+            json!(quests::get(loader, quest_id, silent.unwrap_or(true)).await?)
         }
         Request::LoadBatch { quest_ids, silent } => {
             json!(quests::load_batch(loader, &quest_ids, silent.unwrap_or(false)).await?)
@@ -103,20 +99,19 @@ pub(super) async fn serve(
                 loader,
                 subscribe,
                 quest_id,
-                quests::TurnIns::Exact(turn_ins.unwrap_or(1)),
+                turn_ins.unwrap_or(quests::TurnIns::Exact(1)),
                 reward_item_id
             )
             .await?
                 == quests::Completion::Succeeded
         ),
         Request::History { quest_id, silent } => {
-            json!(quests::history(loader, quest_id, silent.unwrap_or(false)).await?)
+            json!(quests::history(loader, quest_id, silent.unwrap_or(true)).await?)
         }
         Request::FakeComplete { quest_id, silent } => {
             json!(quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?)
         }
         request if !domain::has_avatar(loader)? => request.without_avatar(),
-        Request::Get { quest_id } => json!(quests::quest(loader, quest_id)?),
         Request::Accepted => json!(quests::accepted(loader)?),
         Request::InProgress { quest_id } => {
             json!(bridge::quests::is_in_progress(loader, quest_id)?)
@@ -135,8 +130,116 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn get_loads_silently_unless_the_quest_log_is_requested() {
+        for (silent, expected) in [(None, true), (Some(false), false)] {
+            let mut loaded = false;
+            let loader = FakeLoader::new(move |callback, args| {
+                Ok(match callback {
+                    "player.hasAvatar" => Value::Bool(true),
+                    "player.getReadiness" => readiness(true, true, true),
+                    "quests.get" if loaded => value(json!({ "id": 7, "status": "available" })),
+                    "quests.get" => Value::Null,
+                    "quests.getPresence" => Value::List(vec![Value::Bool(loaded)]),
+                    "quests.load" => {
+                        assert_eq!(args, [Value::String("7".into()), Value::Bool(expected)]);
+                        loaded = true;
+                        Value::String("sent".into())
+                    }
+                    other => panic!("unexpected {other}"),
+                })
+            });
+            let request = Request::Get {
+                quest_id: 7,
+                silent,
+            };
+            let reply = serve(&loader, |_| unreachable!(), request).await.unwrap();
+            assert_eq!(reply["status"], "available");
+            assert_eq!(loader.count("quests.load"), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn history_loads_silently_when_a_modal_blocks_the_quest_log() {
+        let mut loaded = false;
+        let loader = FakeLoader::new(move |callback, args| {
+            Ok(match callback {
+                "player.hasAvatar" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "quests.getHistory" if loaded => {
+                    value(json!({ "completed": true, "onCooldown": true }))
+                }
+                "quests.getHistory" => Value::Null,
+                "quests.getPresence" => Value::List(vec![Value::Bool(loaded)]),
+                "quests.load" if args[1] == Value::Bool(false) => Value::String("blocked".into()),
+                "quests.load" => {
+                    loaded = true;
+                    Value::String("sent".into())
+                }
+                other => panic!("unexpected {other}"),
+            })
+        });
+        for (silent, expected) in [
+            (Some(false), json!(null)),
+            (None, json!({ "completed": true, "onCooldown": true })),
+        ] {
+            let request = Request::History {
+                quest_id: 7,
+                silent,
+            };
+            assert_eq!(
+                serve(&loader, |_| unreachable!(), request).await,
+                Ok(expected)
+            );
+        }
+        assert_eq!(loader.count("quests.load"), 2);
+    }
+
+    #[test]
+    fn only_the_literal_max_opts_in_to_maximum_turn_ins() {
+        for invalid in [json!("all"), json!({"max": null}), json!(1.5)] {
+            let request = json!({ "op": "complete", "questId": 7, "turnIns": invalid });
+            assert!(serde_json::from_value::<Request>(request).is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_completion_defaults_to_one_and_forwards_a_reward_choice_with_max() {
+        for (turn_ins, method) in [
+            (None, "quests.complete"),
+            (Some(quests::TurnIns::Maximum), "quests.completeMax"),
+        ] {
+            let loader = FakeLoader::new(move |callback, actual| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "world.isActionAvailable" => Value::Bool(true),
+                    "quests.complete" => {
+                        assert_eq!(value(json!([7, 1, 42])), Value::List(actual.to_vec()));
+                        Value::Bool(false)
+                    }
+                    "quests.completeMax" => {
+                        assert_eq!(value(json!([7, 42])), Value::List(actual.to_vec()));
+                        Value::String("ineligible".into())
+                    }
+                    other => panic!("unexpected {other}"),
+                })
+            });
+            let events = Events::default();
+            let request = Request::Complete {
+                quest_id: 7,
+                turn_ins,
+                reward_item_id: Some(42),
+            };
+            assert_eq!(
+                serve(&loader, |wants| events.subscribe(wants), request).await,
+                Ok(json!(false))
+            );
+            assert_eq!(loader.count(method), 1);
+        }
+    }
 
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
@@ -148,11 +251,11 @@ mod tests {
         let events = Events::default();
         for (request, expected) in [
             (
-                Request::Load {
+                Request::Get {
                     quest_id: 1,
                     silent: None,
                 },
-                json!(false),
+                json!(null),
             ),
             (
                 Request::LoadBatch {
@@ -168,7 +271,6 @@ mod tests {
                 },
                 json!([false, false]),
             ),
-            (Request::Get { quest_id: 1 }, json!(null)),
             (Request::Accepted, json!([])),
             (Request::InProgress { quest_id: 1 }, json!(false)),
             (Request::Available { quest_id: 1 }, json!(false)),

@@ -376,7 +376,7 @@ package mira.game {
 
     [BridgeExport]
     public static function infiniteRange():void {
-      Settings.infiniteRange();
+      Settings.setInfiniteRange(true);
     }
 
     [BridgeExport]
