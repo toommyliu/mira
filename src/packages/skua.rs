@@ -8,8 +8,7 @@ use super::{
 
 pub(crate) const FOLDER: &str = "Scripts";
 pub(crate) const NAME: &str = "Skua";
-pub(crate) const DESCRIPTION: &str =
-    "Scripts by auqw. C# scripts run with your account’s permissions.";
+pub(crate) const DESCRIPTION: &str = "Scripts by auqw. Selecting a script can run C#.";
 const OWNER: &str = "auqw";
 const REPO: &str = "Scripts";
 pub(crate) const BRANCH: &str = "Skua";
@@ -105,6 +104,15 @@ pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
         .filter(recognizes)
         .ok_or_else(invalid)?;
     Ok(Some(receipt))
+}
+
+impl Receipt {
+    pub(crate) fn installed_skua(&self, root: &Path) -> bool {
+        recognizes(self)
+            && !root.is_symlink()
+            && !root.join(RECEIPT).is_symlink()
+            && root.parent().is_some_and(|home| !home.is_symlink())
+    }
 }
 
 pub(super) fn recognizes(receipt: &Receipt) -> bool {

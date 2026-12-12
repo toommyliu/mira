@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
-pub(crate) use compile::{Described, Halt, SourceScan, Sources, describe, locate};
+pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};
@@ -216,7 +216,9 @@ pub(super) fn execute(
         || launch.entry.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let (runner, compiled, files) = match compile(&launch.entry, &|| clock.stop_requested()) {
+    let (runner, compiled, files) = match compile(&launch.entry, Discovery::Explicit, &|| {
+        clock.stop_requested()
+    }) {
         Ok(compiled) => compiled,
         Err(Halt::Stopped) => return Outcome::Stopped,
         Err(Halt::Failed(message)) => {

@@ -45,9 +45,9 @@ pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run};
 #[cfg(test)]
 pub(crate) use skua::fake_runner as fake_skua_runner;
 pub(crate) use skua::{
-    Described as SkuaDescribed, Halt as SkuaHalt, SourceScan as SkuaSourceScan,
-    Sources as SkuaSources, describe as describe_skua, init as init_skua_runner,
-    is_entry as is_skua, locate as locate_skua,
+    Described as SkuaDescribed, Discovery as SkuaDiscovery, Halt as SkuaHalt,
+    SourceScan as SkuaSourceScan, Sources as SkuaSources, describe as describe_skua,
+    init as init_skua_runner, is_entry as is_skua, locate as locate_skua,
 };
 pub(crate) use typings::{install_types, link_packages, link_types};
 #[cfg(test)]

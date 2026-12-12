@@ -1144,7 +1144,7 @@ fn script_menu(can_edit: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     let edit =
         |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
     let inputs = if skua {
-        MenuItem::action("Load options…", edit).description("Runs C# with your permissions.")
+        MenuItem::action("Load options…", edit).description("Runs C#.")
     } else {
         MenuItem::action("Edit inputs…", edit)
     };
