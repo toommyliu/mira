@@ -102,6 +102,21 @@ public class InventoryContractTests
     }
 
     [Fact]
+    public void A_wildcard_matches_any_drop_in_a_single_read()
+    {
+        var game = new Offline(answers: new()
+        {
+            ["drops.items"] = JsonNode.Parse("""[{"itemId":2,"name":"Gem"}]"""),
+        });
+        Assert.True(game.Bot().Drops.Exists("*"));
+        Assert.Single(game.Calls);
+
+        var empty = new Offline(answers: new() { ["drops.items"] = new JsonArray() });
+        Assert.False(empty.Bot().Drops.Exists("*"));
+        Assert.Single(empty.Calls);
+    }
+
+    [Fact]
     public void Coin_pickup_uses_the_drop_names_and_fast_pickup_keeps_duplicates()
     {
         var game = new Offline(answers: new()

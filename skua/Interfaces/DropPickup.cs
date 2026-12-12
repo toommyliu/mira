@@ -8,7 +8,7 @@ public interface IScriptDrop : INotifyPropertyChanged
     IEnumerable<ItemBase> CurrentDropInfos { get; }
     IEnumerable<string> CurrentDrops { get; }
     bool Exists(int id) => CurrentDropInfos?.Any(item => item?.ID == id) == true;
-    bool Exists(string name) => CurrentDrops.Any(drop => drop == name);
+    bool Exists(string name) => name == "*" ? CurrentDrops.Any() : CurrentDrops.Contains(name, StringComparer.OrdinalIgnoreCase);
 
     void Pickup(int id);
     void Pickup(string name);
