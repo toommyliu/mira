@@ -28,7 +28,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
-            .cargo Cargo.toml Cargo.lock 'crates/*/Cargo.toml' rust-toolchain.toml; then
+            Cargo.toml Cargo.lock rust-toolchain.toml ':(exclude)skua/README.md'; then
             echo "check=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
