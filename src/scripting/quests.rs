@@ -106,7 +106,7 @@ pub(super) async fn serve(
                 == quests::Completion::Succeeded
         ),
         Request::History { quest_id, silent } => {
-            json!(quests::history(loader, quest_id, silent.unwrap_or(false)).await?)
+            json!(quests::history(loader, quest_id, silent.unwrap_or(true)).await?)
         }
         Request::FakeComplete { quest_id, silent } => {
             json!(quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?)
@@ -160,6 +160,42 @@ mod tests {
             assert_eq!(reply["status"], "available");
             assert_eq!(loader.count("quests.load"), 1);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn history_loads_silently_when_a_modal_blocks_the_quest_log() {
+        let mut loaded = false;
+        let loader = FakeLoader::new(move |callback, args| {
+            Ok(match callback {
+                "player.hasAvatar" => Value::Bool(true),
+                "player.getReadiness" => readiness(true, true, true),
+                "quests.getHistory" if loaded => {
+                    value(json!({ "completed": true, "onCooldown": true }))
+                }
+                "quests.getHistory" => Value::Null,
+                "quests.getPresence" => Value::List(vec![Value::Bool(loaded)]),
+                "quests.load" if args[1] == Value::Bool(false) => Value::String("blocked".into()),
+                "quests.load" => {
+                    loaded = true;
+                    Value::String("sent".into())
+                }
+                other => panic!("unexpected {other}"),
+            })
+        });
+        for (silent, expected) in [
+            (Some(false), json!(null)),
+            (None, json!({ "completed": true, "onCooldown": true })),
+        ] {
+            let request = Request::History {
+                quest_id: 7,
+                silent,
+            };
+            assert_eq!(
+                serve(&loader, |_| unreachable!(), request).await,
+                Ok(expected)
+            );
+        }
+        assert_eq!(loader.count("quests.load"), 2);
     }
 
     #[test]

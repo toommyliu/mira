@@ -827,7 +827,11 @@ export type Quest = {
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
-/** Missing quests load through the quest log unless `silent`. Only `Quests.get` defaults to silent. */
+/**
+ * `silent: true` loads missing quests without opening the quest log, which a modal can block.
+ * It defaults to `true` for `Quests.get`, `Quests.hasCompleted` and `Quests.isOnCooldown`, and
+ * `false` for actions and batch loads.
+ */
 export type QuestLoadOptions = { readonly silent?: boolean };
 export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
 export type QuestRegistration =
@@ -876,10 +880,16 @@ export const Quests = {
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
-  /** Always false for a quest with no `slot`. */
+  /**
+   * Loads a missing quest silently by default. Returns false if the quest has no `slot` or
+   * can't be loaded.
+   */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
-  /** True when a daily, weekly or monthly quest is done for now. */
+  /**
+   * True when a daily, weekly or monthly quest is done for now. Loads missing quests silently
+   * by default and returns false if the quest can't be loaded.
+   */
   isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks the quest done in this client only. False for a quest with no `slot`. */
