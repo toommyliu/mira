@@ -495,7 +495,11 @@ impl Render for PackageDialogs {
                                         .child(
                                             Button::new(
                                                 ("install-recommended", index),
-                                                if skua { "Install Skua" } else { "Install" },
+                                                if skua {
+                                                    "Install Skua scripts"
+                                                } else {
+                                                    "Install"
+                                                },
                                             )
                                             .when(skua, |button| {
                                                 button.description(packages::SKUA_DESCRIPTION)
@@ -600,7 +604,7 @@ impl Render for PackageDialogs {
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(true, cx))),
                     )
                     .when(!installing, |dialog| dialog.action(
-                        Button::new("confirm-install", if skua_link { "Install Skua" } else { "Install" })
+                        Button::new("confirm-install", if skua_link { "Install Skua scripts" } else { "Install" })
                             .variant(Variant::Primary)
                             .when(skua_link, |button| button.description(packages::SKUA_DESCRIPTION))
                             .disabled(busy || !has_link)

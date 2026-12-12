@@ -279,7 +279,7 @@ fn install_controls_describe_the_download_and_permissions(cx: &mut TestAppContex
         assert!(detail.contains("auqw"));
     };
     press(cx, "tab tab");
-    check(cx, "Install Skua");
+    check(cx, "Install Skua scripts");
     press(cx, "shift-tab shift-tab");
     cx.simulate_input("github.com/auqw/Scripts");
     cx.run_until_parked();
@@ -287,7 +287,7 @@ fn install_controls_describe_the_download_and_permissions(cx: &mut TestAppContex
     press(cx, "tab");
     check(cx, "Branch");
     press(cx, "tab tab");
-    check(cx, "Install Skua");
+    check(cx, "Install Skua scripts");
     press(cx, "shift-tab shift-tab");
     check(cx, "Branch");
     cx.simulate_input("main");
