@@ -108,7 +108,7 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
     if stopped() {
         return Err(Halt::Stopped);
     }
-    let cache = setup.cache.join(&identity);
+    let cache = setup.cache.join("compiled");
     let runner = Runner {
         bundle: &setup.bundle,
         home: &setup.home,
