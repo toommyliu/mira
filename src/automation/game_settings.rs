@@ -103,6 +103,8 @@ pub(crate) struct Settings {
     pub(crate) skip_cutscenes: bool,
     pub(crate) hide_players: bool,
     pub(crate) rendering: Rendering,
+    #[serde(skip)]
+    pub(crate) run_frame_rate: Option<u32>,
     pub(crate) animations: bool,
     pub(crate) collisions: bool,
     pub(crate) ads: bool,
@@ -147,6 +149,7 @@ impl Default for Settings {
             skip_cutscenes: false,
             hide_players: false,
             rendering: Rendering::default(),
+            run_frame_rate: None,
             animations: true,
             collisions: true,
             ads: true,
@@ -170,6 +173,9 @@ impl Settings {
                 .filter(|value| !value.is_empty())
         };
         Self {
+            run_frame_rate: self
+                .run_frame_rate
+                .map(|fps| fps.clamp(FrameRate::RANGE.0, FrameRate::RANGE.1)),
             walk_speed: self
                 .walk_speed
                 .clamp(Self::WALK_SPEEDS.0, Self::WALK_SPEEDS.1),
@@ -205,7 +211,10 @@ pub(crate) async fn run(
 ) {
     let mut desired = settings.borrow_and_update().clone();
     let mut applied = Settings::default();
-    let mut stage = Stage::default();
+    let mut stage = Stage {
+        run_frame_rate: desired.run_frame_rate.take(),
+        ..Stage::default()
+    };
     frame_rate_requests.mark_changed();
     let mut request = None;
     let mut next_tick = None;
@@ -237,7 +246,10 @@ pub(crate) async fn run(
                     return;
                 }
                 desired = settings.borrow_and_update().clone();
-                step(&loader, &desired, &mut applied, false);
+                stage.run_frame_rate = desired.run_frame_rate.take();
+                if desired != applied {
+                    step(&loader, &desired, &mut applied, false);
+                }
             }
             changed = stage_frame_rate_changes.changed() => {
                 if changed.is_err() {
@@ -267,6 +279,7 @@ pub(crate) async fn run(
 struct Stage {
     own: Option<u32>,
     requested: bool,
+    run_frame_rate: Option<u32>,
     limit: Option<u32>,
     current: Option<u32>,
 }
@@ -289,7 +302,8 @@ impl Stage {
 
     fn target(&self) -> Option<u32> {
         let own = self.own?;
-        Some(self.limit.map_or(own, |limit| own.min(limit)))
+        let fps = self.run_frame_rate.unwrap_or(own);
+        Some(self.limit.map_or(fps, |limit| fps.min(limit)))
     }
 
     fn pending(&self) -> bool {
@@ -309,7 +323,7 @@ impl Stage {
             }
             self.current = sent;
         }
-        if self.current == self.own {
+        if self.run_frame_rate.is_none() && self.current == self.own {
             self.requested = false;
         }
     }
@@ -650,6 +664,83 @@ mod tests {
                 assert_eq!(drain(&sent), [set(15.0)]);
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_frame_rate_restores_the_stage_without_polling_the_game() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, loader, settings, rates) = start(
+                    Rc::new(RefCell::new(true)),
+                    Settings {
+                        run_frame_rate: Some(12),
+                        ..Settings::default()
+                    },
+                );
+                rates.stage.send_replace(Some(24));
+                ticks(3).await;
+                assert_eq!(drain(&sent), [set(12.0)]);
+                settings.send_modify(|settings| settings.run_frame_rate = Some(48));
+                ticks(3).await;
+                assert_eq!(drain(&sent), [set(48.0)]);
+                settings.send_modify(|settings| settings.run_frame_rate = None);
+                ticks(3).await;
+                assert_eq!(drain(&sent), [set(24.0)]);
+                assert_eq!(loader.count("player.getReadiness"), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_frame_rate_respects_limits_and_preserves_later_requests() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, automation) = frame_rates(|| true);
+                automation.observe_frame_rate(24.0);
+                automation.update_game_settings(|settings| settings.run_frame_rate = Some(48));
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(48.0)]);
+                automation.set_frame_rate(30);
+                tokio::task::yield_now().await;
+                assert_eq!(automation.frame_rate(), Some(48));
+                assert!(drain(&sent).is_empty());
+
+                automation.set_unfocused(true);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(8.0)]);
+                automation.update_game_settings(|settings| {
+                    settings.rendering.set(RenderingMode::Minimal)
+                });
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(2.0)]);
+                automation.update_game_settings(|settings| settings.run_frame_rate = None);
+                tokio::task::yield_now().await;
+                assert!(drain(&sent).is_empty());
+                automation.update_game_settings(|settings| settings.rendering.resume());
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(8.0)]);
+                automation.set_unfocused(false);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [set(30.0)]);
+            })
+            .await;
+    }
+
+    #[test]
+    fn run_frame_rates_are_clamped_and_never_persisted() {
+        for (fps, expected) in [(0, 1), (100, 60)] {
+            let settings = Settings {
+                run_frame_rate: Some(fps),
+                ..Settings::default()
+            }
+            .normalized();
+            assert_eq!(settings.run_frame_rate, Some(expected));
+            let saved = serde_json::to_value(settings).unwrap();
+            assert!(saved.get("runFrameRate").is_none());
+        }
+        let loaded: Settings =
+            serde_json::from_value(serde_json::json!({"runFrameRate": 12})).unwrap();
+        assert_eq!(loaded.run_frame_rate, None);
     }
 
     #[tokio::test(start_paused = true)]
