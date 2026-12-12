@@ -1,6 +1,7 @@
 import type { Effect } from "effect";
 import { Bank, Inventory, Player, Quests, Wait } from "mira";
 import * as S from "mira/schema";
+import { dailyQuest } from "./quest.ts";
 
 export type Spin =
   | { readonly status: "spun"; readonly won: readonly string[]; readonly banked: boolean }
@@ -32,10 +33,8 @@ function* spin(
   quest: number,
   bankRewards: boolean,
 ): Generator<Effect.Effect<unknown, unknown>, Spin, unknown> {
-  if (!(yield* Quests.load(quest, { silent: true }))) {
-    throw new Error(`Quest ${quest} didn't load.`);
-  }
-  if (!(yield* Quests.isAvailable(quest)) && !(yield* Quests.isInProgress(quest))) {
+  const { canRun } = yield* dailyQuest(quest);
+  if (!canRun) {
     return { status: "already-spun" };
   }
   if (!(yield* Player.joinMap("doom"))) throw new Error("Couldn't join doom.");

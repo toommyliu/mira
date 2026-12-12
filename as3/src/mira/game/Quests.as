@@ -86,6 +86,7 @@ package mira.game {
       return {
         id: quest.QuestID,
         name: quest.sName,
+        status: status(quest),
         cadence: cadence(quest),
         once: quest.bOnce == 1,
         slot: kept ? kept.slot : null,
@@ -244,9 +245,7 @@ package mira.game {
       var rows:Array = [];
       for each (var quest:Object in Main.Game.world.questTree) {
         if (quest) {
-          var loaded:Object = row(quest);
-          loaded.status = status(quest);
-          rows.push(loaded);
+          rows.push(row(quest));
         }
       }
 
@@ -263,7 +262,15 @@ package mira.game {
         return "done";
       }
 
+      if (waitingForReset(quest)) {
+        return "waitingForReset";
+      }
+
       return canAccept(quest) ? "available" : "locked";
+    }
+
+    private static function waitingForReset(quest:Object):Boolean {
+      return quest.sField != null && Main.Game.world.getAchievement(quest.sField, quest.iIndex) == 1;
     }
 
     [BridgeExport]
@@ -277,7 +284,7 @@ package mira.game {
       var kept:Object = record(quest);
       return {
         completed: kept != null && world.getQuestValue(kept.slot) >= kept.value,
-        onCooldown: quest.sField != null && world.getAchievement(quest.sField, quest.iIndex) == 1
+        onCooldown: waitingForReset(quest)
       };
     }
 
@@ -382,7 +389,7 @@ package mira.game {
       return submit(questId, rewardItemId, turnIns) == "sent";
     }
 
-    // A previous registered quest may have consumed some of the same items.
+    // A previous turn-in may have consumed some of the same items.
     [BridgeExport]
     public static function completeMax(questId:int, rewardItemId:int):String {
       return submit(questId, rewardItemId);

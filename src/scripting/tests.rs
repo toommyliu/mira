@@ -3610,16 +3610,75 @@ export default function* () {
 }
 
 #[test]
+fn quest_loading_supports_both_installed_and_current_dailies() {
+    let folder = Folder::new(&[
+        (
+            "quest.ts",
+            include_str!("../../script-packages/dailies/lib/quest.ts"),
+        ),
+        (
+            "main.ts",
+            r#"import { Quests } from "mira";
+import { dailyQuest } from "./quest.ts";
+
+export default function* () {
+  const QUEST = 802;
+  const loaded = yield* Quests.load(QUEST, { silent: true });
+  if (loaded !== true) throw new Error(`Quest ${QUEST} didn't load.`);
+  const quest = yield* Quests.get(QUEST);
+  const missing = yield* Quests.load(3075);
+  const daily = yield* dailyQuest(3076);
+  console.log(quest.id, missing === false, daily.quest.id, daily.canRun);
+}
+"#,
+        ),
+    ]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Quests(Q::LoadBatch { quest_ids, silent }) => {
+                    match (quest_ids.as_slice(), silent) {
+                        ([802], Some(true)) => json!([true]),
+                        ([3075], None) => json!([false]),
+                        _ => panic!("unexpected {request:?}"),
+                    }
+                }
+                Request::Quests(Q::Get {
+                    quest_id,
+                    silent: None,
+                }) => json!({ "id": quest_id, "status": "available" }),
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["802 true 3076 true"]);
+    let calls = player
+        .seen()
+        .into_iter()
+        .filter(|seen| matches!(seen, Seen::Call(..)))
+        .count();
+    assert_eq!(calls, 4);
+}
+
+#[test]
 fn quest_requests_reach_the_player_typed() {
+    use crate::domain::quests::TurnIns;
+
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Quests } from "mira";
 
 export default function* () {
-  yield* Quests.load(6552);
-  yield* Quests.load(6553, { silent: true });
+  const quest = yield* Quests.get(6552);
+  const missing = yield* Quests.get(6553, { silent: false });
+  console.log(`${quest?.status} ${missing === null}`);
   yield* Quests.loadBatch([8152, 8153], { silent: true });
-  yield* Quests.get(6552);
   yield* Quests.getAccepted();
   yield* Quests.isInProgress(6552);
   yield* Quests.isAvailable(6552);
@@ -3630,6 +3689,7 @@ export default function* () {
   yield* Quests.acceptBatch([8152, 8153]);
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
+  yield* Quests.complete(6552, { turnIns: "max", rewardItemId: 45230 });
   yield* Quests.abandon(6552);
   const done = yield* Quests.hasCompleted(6552);
   const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
@@ -3645,6 +3705,9 @@ export default function* () {
         Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
+                Request::Quests(Q::Get { quest_id: 6552, .. }) => {
+                    json!({ "id": 6552, "status": "waitingForReset" })
+                }
                 Request::Quests(Q::History { quest_id: 6552, .. }) => {
                     json!({ "completed": true, "onCooldown": false })
                 }
@@ -3654,7 +3717,7 @@ export default function* () {
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["true false false"]);
+    assert_eq!(finished.logs, ["waitingForReset true", "true false false"]);
     let requests: Vec<Request> = player
         .seen()
         .into_iter()
@@ -3666,19 +3729,18 @@ export default function* () {
     assert_eq!(
         requests,
         [
-            Q::Load {
+            Q::Get {
                 quest_id: 6552,
                 silent: None,
             },
-            Q::Load {
+            Q::Get {
                 quest_id: 6553,
-                silent: Some(true),
+                silent: Some(false),
             },
             Q::LoadBatch {
                 quest_ids: vec![8152, 8153],
                 silent: Some(true),
             },
-            Q::Get { quest_id: 6552 },
             Q::Accepted,
             Q::InProgress { quest_id: 6552 },
             Q::Available { quest_id: 6552 },
@@ -3703,7 +3765,12 @@ export default function* () {
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(3),
+                turn_ins: Some(TurnIns::Exact(3)),
+                reward_item_id: Some(45230),
+            },
+            Q::Complete {
+                quest_id: 6552,
+                turn_ins: Some(TurnIns::Maximum),
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
