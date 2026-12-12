@@ -1,4 +1,4 @@
-import { Combat, Player, Script } from "mira";
+import { Combat, Drops, Player, Quests, Script } from "mira";
 
 const ITEMS = [
   "Unidentified 13",
@@ -13,10 +13,11 @@ const ITEMS = [
 const QUESTS = [609, 2857];
 
 export default function* () {
-  yield* Script.configure({
-    drops: { register: ITEMS, rejectOthers: true },
-    quests: { register: QUESTS, acceptRequirements: true },
-  });
+  const temporary = { temporary: true };
+  yield* Drops.register(ITEMS, temporary);
+  yield* Quests.configure({ acceptRequirements: true }, temporary);
+  yield* Quests.register(QUESTS, temporary);
+  yield* Drops.configure({ rejectOthers: true }, temporary);
 
   if (!(yield* Player.joinMap("evilmarsh-100000", { cell: "End", pad: "Left" }))) {
     console.log("Couldn't join evilmarsh. Log in first.");

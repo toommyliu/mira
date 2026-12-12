@@ -15,18 +15,19 @@ Mira creates a new engine for each run and discards it when the run ends. Global
 
 ## Configure one run
 
-Use [`Script.configure`](/reference/script/#configure) for settings and registrations that should last only for this run. Mira removes them even on a forced stop, so you don't need a `finally` block.
+Pass `{ temporary: true }` as the last argument to [`Settings.update`](/reference/settings/#update) or to `register` and `configure` on [`Drops`](/reference/drops/#register), [`Quests`](/reference/quests/#register), and [`Player.boosts`](/reference/player/#boosts.register). Mira undoes these changes when the run ends, even on an error or a forced stop. You don't need a `finally` block.
 
 ```ts
-import { Combat, Script } from "mira";
+import { Combat, Drops, Player, Quests, Script, Settings } from "mira";
 
 export default function* () {
-  yield* Script.configure({
-    settings: { skipCutscenes: true },
-    drops: { register: ["Tainted Gem", "Dark Crystal Shard"], rejectOthers: true },
-    quests: { register: [609, 2857], acceptRequirements: true },
-    boosts: { register: ["Gold Boost"] },
-  });
+  const temporary = { temporary: true };
+  yield* Settings.update({ skipCutscenes: true }, temporary);
+  yield* Drops.register(["Tainted Gem", "Dark Crystal Shard"], temporary);
+  yield* Quests.configure({ acceptRequirements: true }, temporary);
+  yield* Quests.register([609, 2857], temporary);
+  yield* Drops.configure({ rejectOthers: true }, temporary);
+  yield* Player.boosts.register(["Gold Boost"], temporary);
 
   while (!Script.signal.aborted) {
     if (!(yield* Combat.kill("Tainted Elemental"))) return;
@@ -34,21 +35,21 @@ export default function* () {
 }
 ```
 
-Each call overrides only the fields you pass. A helper can add a drop without changing the quests or settings above. `yield* Script.configure({})` leaves everything as it is.
+`Settings.update` and `configure` change only the fields you pass. They return the settings or configuration now in effect, including temporary changes.
 
-Registrations combine with those already in the session and those from earlier calls. For drops and boosts, an item's ID and name are separate keys. Registering both creates two entries. Mira ignores case and surrounding spaces when checking for duplicate names, so `"Tainted Gem"` and `" tainted gem "` count as one entry.
+`register` returns `void` and adds to existing registrations. For example, `yield* Drops.register(["Unidentified 13"], { temporary: true })` keeps both drops above and any already registered in the session.
+
+For drops and boosts, registering an item by both ID and name creates two entries. Mira ignores case and surrounding spaces when checking for duplicate names, so `"Tainted Gem"` and `" tainted gem "` count as one entry.
 
 For the same quest ID, the latest registration wins. Pass `{ questId, rewardItemId }` to choose a reward or just the quest ID to clear a previous choice for this run.
 
 ## Some changes outlast the run
 
-Mira keeps changes you make in the app or through these calls, even if `Script.configure` temporarily overrides them.
+If you omit `temporary` or set it to `false`, Mira leaves game settings in place when the run ends. Drop, quest, and boost registrations and configuration last until the session closes.
 
-- [`Settings.update`](/reference/settings/#update) changes game settings beyond the current run.
-- `register` and `configure` on [`Drops`](/reference/drops/#register), [`Quests`](/reference/quests/#register), and [`Player.boosts`](/reference/player/#boosts.register) apply until the session closes.
-- [`Script.options.update`](/reference/script/#options.update) saves the options in the **Scripts** window for the logged-in character.
+Edits you make in the app or without `temporary: true` take effect immediately and survive cleanup, even if they replace a temporary change. For example, `yield* Drops.configure({ rejectOthers: false })` turns off automatic rejection for the session. The temporary registrations still end with the run.
 
-When one of these calls changes a field or registration set by `Script.configure`, the new value takes effect immediately and stays in place after the run ends. For example, calling `yield* Drops.configure({ rejectOthers: false })` after the setup above turns off automatic rejection for the session. The two drop registrations still end with the run.
+[`Script.options.update`](/reference/script/#options.update) saves the options in the **Scripts** window for the logged-in character.
 
 ## Clean up on stop
 

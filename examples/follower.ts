@@ -4,6 +4,7 @@ import {
   Player,
   Script,
   Session,
+  Settings,
   type Inputs,
   type KillOptions,
   type Meta,
@@ -45,8 +46,8 @@ export const inputs = {
 export default function* () {
   const { leader, fight, profile, settings } = Script.inputs(inputs);
   if (settings) {
-    yield* Script.configure({
-      settings: {
+    yield* Settings.update(
+      {
         infiniteRange: true,
         skipCutscenes: true,
         antiCounter: true,
@@ -54,7 +55,8 @@ export default function* () {
         autoZone: true,
         rendering: "minimal",
       },
-    });
+      { temporary: true },
+    );
   }
 
   yield* Player.follow(leader);
