@@ -5450,12 +5450,27 @@ export default function* () {}"#,
             "Alt 1",
             &[("scripts/hunt.ts", include_str!("../../examples/hunt.ts"))],
             |_| {},
-            pointer(
-                gpui::point(px(703.0), px(62.0)),
-                Some(gpui::MouseButton::Left),
-            ),
+            |cx, window| {
+                pointer(
+                    gpui::point(px(703.0), px(62.0)),
+                    Some(gpui::MouseButton::Left),
+                )(cx, window);
+                cx.update_window(window, |_, window, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string("W".repeat(40)));
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-v").unwrap(), cx);
+                })
+                .unwrap();
+            },
         );
-        for (name, long) in [("scripts-presets", false), ("scripts-presets-long", true)] {
+        for (name, long, label) in [
+            ("scripts-presets", false, "Daily restock"),
+            (
+                "scripts-presets-long",
+                true,
+                "Weekly restock for daily quests",
+            ),
+            ("scripts-presets-wide", true, &"M".repeat(32)),
+        ] {
             let mut source = include_str!("../../examples/farm.ts").to_owned();
             if long {
                 source = source.replace(
@@ -5486,15 +5501,8 @@ export default function* () {}"#,
                                 .unwrap()
                                 .clone()
                             };
-                            i.create("Full stack", values(1000));
-                            i.create(
-                                if long {
-                                    "Weekly restock for all crafting materials and quests"
-                                } else {
-                                    "Daily restock"
-                                },
-                                values(500),
-                            );
+                            i.create(&"W".repeat(32), values(1000));
+                            i.create(label, values(500));
                             i.current = values(750);
                         });
                         cx.notify();
@@ -7075,6 +7083,37 @@ Cells visited: Enter, r1, r2, r3, r4.";
             assert_eq!(scripts.launch(cx), Some((alias.clone(), Values::new())));
             assert_eq!(script_inputs::values(&a, cx).unwrap()["Count"], 17);
             assert!(script_inputs::values(&b, cx).unwrap().is_empty());
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Save as preset", cx);
+        press_enter(cx);
+        cx.simulate_input(&"雪".repeat(40));
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("!");
+        press_enter(cx);
+        let name = format!("{}!", "雪".repeat(31));
+        tab_to(&scripts, &name, cx);
+        press_enter(cx);
+        cx.simulate_keystrokes("r");
+        press_enter(cx);
+        cx.simulate_input(&"é".repeat(40));
+        press_enter(cx);
+        cx.update(|_, cx| {
+            let inputs = script_inputs::inputs(&path, cx).unwrap();
+            assert_eq!(inputs.presets.len(), 1);
+            assert_eq!(inputs.selected().unwrap().name, "é".repeat(32));
         });
         fs::remove_dir_all(temp).unwrap();
     }

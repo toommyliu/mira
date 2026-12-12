@@ -1,5 +1,5 @@
 use super::*;
-use crate::{accounts::Accounts, ruffle_view::script_form::shown};
+use crate::{accounts::Accounts, ruffle_view::script_form::shown, script_inputs::MAX_PRESET_NAME};
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -122,7 +122,13 @@ impl InputsForm {
                     _ => None,
                 };
                 let input = cx.new(|cx| {
-                    let mut input = Input::new("Preset name", cx).placeholder("Preset name");
+                    let mut input = Input::new("Preset name", cx)
+                        .placeholder("Preset name")
+                        .max_length(MAX_PRESET_NAME);
+                    input.set_description(
+                        Some(format!("Up to {MAX_PRESET_NAME} characters").into()),
+                        cx,
+                    );
                     if let Some(name) = name {
                         input.set_text(name, cx);
                         input.select_all(cx);
@@ -228,7 +234,7 @@ impl InputsForm {
         let name = prompt
             .name
             .as_ref()
-            .map(|input| input.read(cx).text().trim().to_owned())
+            .map(|input| input.read(cx).text().to_owned())
             .unwrap_or_default();
         let values = self.ready_values(cx);
         script_inputs::edit(script, cx, |inputs| match action {
@@ -237,11 +243,7 @@ impl InputsForm {
                     inputs.create(&name, values)
                 }
             }
-            Action::Rename(id) => {
-                if let Some(p) = inputs.presets.iter_mut().find(|p| p.id == id) {
-                    p.name = name
-                }
-            }
+            Action::Rename(id) => inputs.rename(id, &name),
             Action::Delete(id) => inputs.delete(id),
             Action::Update(id) => {
                 if let Some(values) = values
@@ -302,8 +304,13 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
         })
         .when_some(prompt.and_then(|p| p.message.clone()), Dialog::description)
         .when_some(prompt.and_then(|p| p.name.clone()), |d, name| {
-            let duplicate = !valid && !name.read(cx).text().trim().is_empty();
+            let text = name.read(cx).text();
+            let duplicate = !valid && !text.trim().is_empty();
+            let count = format!("{} / {MAX_PRESET_NAME}", text.chars().count());
             d.body(name)
+                .footer_start_slot(
+                    note(count, true, cx.theme()).font_features(mira_ui::theme::tabular()),
+                )
                 .when(duplicate, |d| d.body("That preset name is taken."))
         })
         .action(Button::new("cancel-preset", "Cancel").on_click(move |_, w, cx| cancel(w, cx)))
@@ -440,6 +447,8 @@ pub(in crate::ruffle_view) fn control(
         |p| p.name.as_str(),
     );
     let trigger = Button::new("presets-trigger", label.to_owned())
+        .min_w_0()
+        .max_w_full()
         .size(Size::Small)
         .variant(Variant::Ghost)
         .when(!manage, |button| button.tooltip(label.to_owned()))
@@ -467,7 +476,12 @@ pub(in crate::ruffle_view) fn control(
         h_flex()
             .min_w_0()
             .gap(theme.space(1.0))
-            .child(div().min_w_0().max_w(px(184.0)).child(button))
+            .child(
+                div()
+                    .min_w_0()
+                    .when(!manage, |d| d.max_w(px(184.0)))
+                    .child(button),
+            )
             .when(
                 saved.selected().is_some_and(|p| edited(inputs, p, cx)),
                 |row| row.child(note("Edited", true, theme).flex_none()),
