@@ -18,12 +18,12 @@ package mira.module {
 		override protected function onToggle(game:*):void {
 			if (enabled) {
 				game.stage.addEventListener(Event.RENDER, onRender);
-				game.sfc.addEventListener(Main.EXTENSION_RESPONSE, onPacket);
+				game.sfc.addEventListener("onExtensionResponse", onPacket);
 				reconcileAnimations(game);
 			}
 			else {
 				game.stage.removeEventListener(Event.RENDER, onRender);
-				game.sfc.removeEventListener(Main.EXTENSION_RESPONSE, onPacket);
+				game.sfc.removeEventListener("onExtensionResponse", onPacket);
 				combatPending = false;
 				restoreStoppedClips(game.litePreference.data);
 				stoppedClips = new Dictionary(true);

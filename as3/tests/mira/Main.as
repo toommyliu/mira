@@ -7,7 +7,6 @@ package mira {
 	import mira.module.AnimationLimiter;
 
 	public class Main extends MovieClip {
-		public static const EXTENSION_RESPONSE:String = "onExtensionResponse";
 		public static var Game:*;
 		private static var instance:Main;
 
@@ -38,7 +37,7 @@ package mira {
 				monster.fx.addChild(new MovieClip());
 				avatar.pMC.fx.addChild(new MovieClip());
 				var combat:Object = {cmd:command, anims:[{cInf:"m:1"}], a:[{cmd:"aura+"}]};
-				Game.sfc.dispatchEvent(new CombatPacket(EXTENSION_RESPONSE, combat));
+				Game.sfc.dispatchEvent(new CombatPacket("onExtensionResponse", combat));
 			});
 			ExternalInterface.addCallback("effects", function():Array {
 				return [body.currentLabel, monster.fx.numChildren > 0, avatar.pMC.fx.numChildren > 0];

@@ -63,35 +63,7 @@ package mira.game {
       return String(!pools.isFullFor(me.items, item, Inventory.getSlots(), freed));
     }
 
-    [BridgeExport]
-    public static function buyItemByName(name:String, quantity:int = -1):void {
-      purchase(getShopItem(name), quantity);
-    }
-
-    [BridgeExport]
-    public static function buyItemByID(id:int, shopItemID:int, quantity:int = -1):void {
-      purchase(getShopItemByID(id, shopItemID), quantity);
-    }
-
-    private static function purchase(item:Object, quantity:int):void {
-      if (!item) {
-        return;
-      }
-      var world:Object = Main.Game.world;
-      if (quantity == -1) {
-        world.sendBuyItemRequest(item);
-      } else {
-        world.sendBuyItemRequestWithQuantity({accept: 1, iSel: item, iQty: quantity});
-      }
-    }
-
-    [BridgeExport]
-    public static function getShopItem(name:String):* {
-      return ItemLookup.find(Main.Game.world.shopinfo.items, {name: name});
-    }
-
-    [BridgeExport]
-    public static function getShopItemByID(itemID:int, shopItemID:int):* {
+    private static function getShopItemByID(itemID:int, shopItemID:int):* {
       for each (var item:Object in Main.Game.world.shopinfo.items) {
         if (item && item.ItemID == itemID && (shopItemID == -1 || item.ShopItemID == shopItemID)) {
           return item;

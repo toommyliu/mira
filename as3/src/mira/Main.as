@@ -21,7 +21,6 @@ package mira {
 
 	[BridgeNamespace("flash")]
 	public class Main extends MovieClip {
-		public static const EXTENSION_RESPONSE:String = "onExtensionResponse";
 		private static const GAME_URL:String = "https://game.aq.com/game/";
 		private static var _instance:Main;
 		private static var _serverPacketLines:Boolean = false;
@@ -116,7 +115,7 @@ package mira {
 			var connection:Object = game.sfc;
 			connection.addEventListener("onConnection", onConnection);
 			connection.addEventListener("onConnectionLost", onConnectionLost);
-			connection.addEventListener(EXTENSION_RESPONSE, onExtensionResponse);
+			connection.addEventListener("onExtensionResponse", onExtensionResponse);
 			connection.addEventListener("onDebugMessage", onDebugMessage);
 			connection.debug = true;
 
