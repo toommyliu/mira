@@ -860,7 +860,7 @@ export type Quest = {
  * Only `get`, `hasCompleted`, and `isOnCooldown` default to silent.
  */
 export type QuestLoadOptions = { readonly silent?: boolean };
-export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
+export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
@@ -899,7 +899,10 @@ export const Quests = {
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
   /**
-   * Defaults to one turn-in. Item rewards may need pickup through {@link Drops.accept}.
+   * Turns in as many times as the quest and your items allow. Pass `{ turnIns: 1 }` to
+   * turn in once, or specify another exact count. If you can't turn in that many times,
+   * the call returns `false` without turning in the quest.
+   * Item rewards may need pickup through {@link Drops.accept}.
    *
    * @example
    * ```ts
@@ -908,7 +911,7 @@ export const Quests = {
    * export function* turnIn(quest: Quest, name: string) {
    *   const pick = quest.rewards.find((r) => r.kind === "choice" && r.name === name);
    *   if (!pick) return false;
-   *   return yield* Quests.complete(quest.id, { rewardItemId: pick.itemId, turnIns: "max" });
+   *   return yield* Quests.complete(quest.id, { rewardItemId: pick.itemId });
    * }
    * ```
    */
