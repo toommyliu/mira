@@ -131,15 +131,19 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
                 break;
             case "dropItem" when data["items"] is JObject items:
                 foreach (var item in items.Properties())
-                    Dropped(item.Value.ToObject<InventoryItem>()!, false, 0);
+                    if (ReadDrop(item.Value) is { ID: > 0 } drop)
+                        Dropped(drop, false, 0);
                 break;
             case "addItems" when data["items"] is JObject added:
-                foreach (var item in added.Properties())
-                    Added(item);
+                Added(added);
                 break;
-            case "getDrop" when data.Value<bool>("bBank") && data.Value<int>("bSuccess") == 1
-                && bot().Bank.GetItem(data.Value<int>("ItemID")) is { } toBank:
-                Raise(nameof(ItemAddedToBank), toBank, data.Value<int>("iQtyNow"));
+            case "getDrop" when Flag(data["bBank"]) is bool bank
+                && (bank ? Subscribed(nameof(ItemAddedToBank)) : PickedUp is not null)
+                && Flag(data["bSuccess"]) == true && int.TryParse(data["ItemID"]?.ToString(), out var itemId) && itemId > 0:
+                if (!bank)
+                    PickedUp?.Invoke(itemId);
+                else if (bot().Bank.GetItem(itemId) is { } banked)
+                    Raise(nameof(ItemAddedToBank), banked, data.Value<int>("iQtyNow"));
                 break;
             case "addGoldExp" when data.Value<string>("typ") == "m":
                 Raise(nameof(MonsterKilled), data.Value<int>("id"));
@@ -154,6 +158,13 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         }
     }
 
+    private static bool? Flag(JToken? value) => value?.ToString() switch
+    {
+        null or "0" => false,
+        "1" => true,
+        var text => bool.TryParse(text, out var flag) ? flag : null,
+    };
+
     private void Text(JArray data)
     {
         switch (data[0].ToString())
@@ -165,24 +176,58 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         }
     }
 
-    private void Added(JProperty item)
+    private static InventoryItem? ReadDrop(JToken row)
     {
-        if (!int.TryParse(item.Name, out var id))
-            return;
-        if (((ItemBase?)bot().Inventory.GetItem(id) ?? bot().TempInv.GetItem(id)) is { } held)
-            Dropped(held, true, item.Value.Value<int>("iQtyNow"));
-        else if (bot().Bank.GetItem(id) is { } banked)
-            Raise(nameof(ItemAddedToBank), banked, banked.Quantity);
+        try
+        {
+            return row.ToObject<InventoryItem>();
+        }
+        catch (Exception error) when (error is JsonException or InvalidCastException)
+        {
+            Faults.Failed("dropItem", error);
+            return null;
+        }
     }
+
+    private void Added(JObject items)
+    {
+        var unresolved = false;
+        foreach (var item in items.Properties())
+        {
+            if (!int.TryParse(item.Name, out var id))
+                continue;
+            if (((ItemBase?)bot().Inventory.GetItem(id) ?? bot().TempInv.GetItem(id)) is { } held)
+            {
+                if (item.Value is JObject row && row["iQtyNow"] is { Type: JTokenType.Integer or JTokenType.String } quantity
+                    && int.TryParse(quantity.ToString(), out var count) && count >= 0)
+                    Dropped(held, true, count);
+                else
+                    unresolved = true;
+            }
+            else if (bot().Bank.GetItem(id) is { } banked)
+                Raise(nameof(ItemAddedToBank), banked, banked.Quantity);
+            else
+                unresolved = true;
+        }
+        if (unresolved)
+            UnresolvedAdditions?.Invoke();
+    }
+
+    internal event CellChangedEventHandler? Movement;
+    internal event ItemDroppedHandler? Loot;
+    internal event Action<int>? PickedUp;
+    internal event Action? UnresolvedAdditions;
 
     private void CellMoved(string map, string cell, string pad)
     {
+        Movement?.Invoke(map, cell, pad);
         Messenger.Send(new CellChangedMessage(map, cell, pad), GameEvents);
         Raise(nameof(CellChanged), map, cell, pad);
     }
 
     private void Dropped(ItemBase item, bool addedToInventory, int quantityNow)
     {
+        Loot?.Invoke(item, addedToInventory, quantityNow);
         Messenger.Send(new ItemDroppedMessage(item, addedToInventory, quantityNow), GameEvents);
         Raise(nameof(ItemDropped), item, addedToInventory, quantityNow);
     }

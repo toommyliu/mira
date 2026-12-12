@@ -185,6 +185,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.globalCooldownRemaining",
     "skua.HasAnyActiveAura",
     "skua.hasInventoryCategories",
+    "skua.hasItem",
     "skua.hasTarget",
     "skua.inventoryBagUsedSlots",
     "skua.inventoryHasSpaceFor",
@@ -1721,6 +1722,21 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.hasInventoryCategories", call_args)?;
         Ok(decode("skua.hasInventoryCategories", reply)?)
+    }
+
+    pub(crate) fn has_item(
+        loader: &impl Loader,
+        name: &str,
+        quantity: i32,
+        temporary: bool,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![
+            Value::String(name.to_owned()),
+            Value::Number(f64::from(quantity)),
+            Value::Bool(temporary),
+        ];
+        let reply = loader.call("skua.hasItem", call_args)?;
+        Ok(decode("skua.hasItem", reply)?)
     }
 
     pub(crate) fn has_target(loader: &impl Loader) -> Result<bool, CallError> {

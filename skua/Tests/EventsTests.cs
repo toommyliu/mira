@@ -52,6 +52,25 @@ public class EventsTests
     }
 
     [Fact]
+    public void Only_successful_bank_pickups_reach_bank_listeners()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["skua.findItemsById:world.bankinfo.items"] = """[{"ItemID":2,"sName":"Gem","iQty":4}]""",
+        });
+        var bot = game.Bot();
+        var banked = new List<(string, int)>();
+        bot.Events.ItemAddedToBank += (item, count) => banked.Add((item.Name, count));
+
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"getDrop","ItemID":2,"bSuccess":0,"bBank":true}}}"""));
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"getDrop","ItemID":2,"bSuccess":1}}}"""));
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"getDrop","ItemID":"2","bSuccess":1,"bBank":"1","iQtyNow":4}}}"""));
+
+        Assert.Equal([("Gem", 4)], banked);
+        Assert.Single(game.Calls);
+    }
+
+    [Fact]
     public void A_sent_packet_reaches_scripts_without_the_debug_length()
     {
         var bot = Offline.Bot();

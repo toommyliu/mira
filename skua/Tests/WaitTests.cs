@@ -405,6 +405,9 @@ public class WaitTests
     [InlineData("dropRegistry.unregister", 2)]
     [InlineData("questRegistry.unregister", 3)]
     [InlineData("combat.hunt", 2)]
+    [InlineData("combat.attack", 1)]
+    [InlineData("combat.cancelAutoAttack", 1)]
+    [InlineData("combat.cancelTarget", 1)]
     public async Task Script_shutdown_interrupts_a_pending_call_after_its_parent_wait_returns(string operation, int calls)
     {
         using var stop = new CancellationTokenSource();
@@ -429,6 +432,9 @@ public class WaitTests
             "dropRegistry.unregister" => () => { bot.Drops.Add(1); bot.Drops.Clear(); },
             "questRegistry.unregister" => () => { bot.Quests.RegisterQuests(1); bot.Quests.UnregisterAllQuests(); },
             "combat.hunt" => () => bot.Hunt.Monster(1),
+            "combat.attack" => () => bot.Combat.Attack("Bat"),
+            "combat.cancelAutoAttack" => bot.Combat.CancelAutoAttack,
+            "combat.cancelTarget" => bot.Combat.CancelTarget,
             _ => throw new ArgumentOutOfRangeException(nameof(operation)),
         };
         Task? child = null;
@@ -443,6 +449,32 @@ public class WaitTests
         bot.Stop();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => child.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
         Assert.Equal(calls, game.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Script_shutdown_interrupts_a_jump_delay_after_its_parent_wait_returns()
+    {
+        using var wait = new CancellationTokenSource();
+        Thread? jumping = null;
+        var bot = new Offline((key, _) =>
+        {
+            if (key == "skua.jumpCorrectRoom:Den")
+                Volatile.Write(ref jumping, Thread.CurrentThread);
+            return null;
+        }).Bot();
+        bot.Options.ActionDelay = 60_000;
+        Task? child = null;
+        Assert.True(bot.Wait.ForTrue(() =>
+        {
+            child = Task.Run(() => bot.Map.Jump("Den", "Left"), TestContext.Current.CancellationToken);
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref jumping)?.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin) == true,
+                TimeSpan.FromSeconds(3)));
+            return true;
+        }, null, 0, wait.Token));
+
+        Assert.NotNull(child);
+        bot.Stop();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => child.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
     }
 
     [Fact]

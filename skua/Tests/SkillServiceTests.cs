@@ -892,15 +892,18 @@ public class SkillServiceTests
         public void Log(string level, string text) { }
     }
 
-    [Fact]
-    public void Stopping_skills_cancels_the_providers_pending_combat_wait()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stopping_skills_cancels_the_providers_pending_combat_call(bool farm)
     {
+        var pending = farm ? "combat.attack" : "player.waitForCombatExit";
         var fight = new Fight();
         using var started = new ManualResetEventSlim();
         using var cancelled = new ManualResetEventSlim();
         var game = new Offline((key, request, token) =>
         {
-            if (key != "player.waitForCombatExit")
+            if (key != pending)
                 return fight.Answer(key, request);
             started.Set();
             if (token.WaitHandle.WaitOne(Limit))
@@ -909,13 +912,23 @@ public class SkillServiceTests
             return false;
         });
         var bot = game.Bot();
-        bot.Skills.SetProvider(new Rotation { Decide = _ => bot.Wait.ForCombatExit(0) });
+        bot.Skills.SetProvider(new Rotation
+        {
+            Decide = _ =>
+            {
+                if (!farm)
+                    return bot.Wait.ForCombatExit(0);
+                bot.Hunt.ForItem("Frogzard", "Gem", 1);
+                return true;
+            },
+        });
         bot.Skills.Start();
         try
         {
             Assert.True(started.Wait(Limit, TestContext.Current.CancellationToken));
             bot.Skills.Stop();
             Assert.True(cancelled.IsSet);
+            Assert.DoesNotContain(game.Calls, c => (string?)c["op"] is "cancelAutoAttack" or "cancelTarget");
             Assert.True(bot.Player.Playing);
             Assert.Empty(fight.Used);
         }
