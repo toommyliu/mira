@@ -11,7 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core.Interfaces/**/*.cs" Exclude="../vendor/Skua/Skua.Core.Interfaces/bin/**;../vendor/Skua/Skua.Core.Interfaces/obj/**" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <ProjectReference Include="../Models/Skua.Core.Models.csproj" />
     <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
