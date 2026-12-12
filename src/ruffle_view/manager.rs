@@ -329,6 +329,7 @@ fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2
 
 pub(crate) enum Unstartable {
     NoScript,
+    PlayersFailed,
     Conflicts(Vec<Account>),
     InputsUnreadable,
 }
@@ -476,6 +477,9 @@ pub(crate) fn prepare_saved_setup(
 ) -> Result<Work, Unstartable> {
     let script = setup.script.clone().ok_or(Unstartable::NoScript)?;
     let presences = presences_of(setup.members.iter().map(Member::id), cx);
+    if !presences.is_empty() && presences.values().all(Presence::broken) {
+        return Err(Unstartable::PlayersFailed);
+    }
     let plan = plan(setup, &presences, &done_with_saved_script(setup, cx), start);
     let replaced = match conflicts {
         Conflicts::Ask if !plan.conflicts.is_empty() => {
@@ -975,9 +979,11 @@ impl Manager {
         let mut logins = Vec::new();
         let mut conflicts = Vec::new();
         for account in targets {
-            let reach = presences
-                .get(&account.id())
-                .map_or(Reach::Start, |presence| reach(presence, &script));
+            let presence = presences.get(&account.id());
+            if presence.is_some_and(Presence::broken) {
+                continue;
+            }
+            let reach = presence.map_or(Reach::Start, |presence| reach(presence, &script));
             match reach {
                 Reach::Start => plan.push(account),
                 Reach::Replace(kept) => {
@@ -1523,6 +1529,10 @@ impl Manager {
                 Err(Unstarted::Unready(Unready::Broken)) => this.refuse(SCRIPT_BROKEN, cx),
                 Err(Unstarted::Unready(Unready::Inputs)) => this.refuse(INPUTS_UNREADY, cx),
                 Err(Unstarted::NoScript) => this.refuse(NO_SCRIPT, cx),
+                Err(Unstarted::PlayersFailed) => this.refuse(
+                    "Every player in this setup stopped. Reopen the affected tabs and try again.",
+                    cx,
+                ),
                 Err(Unstarted::Withdrawn) => {}
             })
         })

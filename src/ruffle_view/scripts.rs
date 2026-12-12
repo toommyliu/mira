@@ -846,7 +846,10 @@ enum Stop {
         cancelled: Arc<AtomicBool>,
         urgent: Arc<AtomicUsize>,
     },
-    Removed(Arc<AtomicBool>),
+    Queued {
+        removed: Arc<AtomicBool>,
+        exit: crate::ruffle::PlayerExit,
+    },
 }
 
 impl Stop {
@@ -856,7 +859,7 @@ impl Stop {
             Stop::Ahead { cancelled, urgent } => {
                 cancelled.load(Ordering::SeqCst) || urgent.load(Ordering::SeqCst) > 0
             }
-            Stop::Removed(removed) => removed.load(Ordering::SeqCst),
+            Stop::Queued { removed, exit } => removed.load(Ordering::SeqCst) || exit.stopped(),
         }
     }
 }
@@ -1038,7 +1041,7 @@ impl ScriptsWindow {
     fn refresh_core_bots(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::CoreBots {
             let account = self.account(cx);
-            let view = self.view();
+            let view = self.shown.as_ref().and_then(ShownTab::player);
             self.core_bots
                 .update(cx, |page, cx| page.refresh(account, view, cx));
         }
@@ -1046,7 +1049,7 @@ impl ScriptsWindow {
 
     fn show_core_bots(&mut self, cx: &mut Context<Self>) {
         let account = self.account(cx);
-        let view = self.view();
+        let view = self.shown.as_ref().and_then(ShownTab::player);
         self.core_bots
             .update(cx, |page, cx| page.show(account, view, cx));
     }
@@ -1057,6 +1060,10 @@ impl ScriptsWindow {
 
     fn view(&self) -> Option<Entity<RuffleView>> {
         self.shown.as_ref()?.view.upgrade()
+    }
+
+    fn available(&self) -> bool {
+        self.shown.as_ref().is_some_and(ShownTab::available)
     }
 
     fn can_run(&self, cx: &App) -> bool {
@@ -2168,9 +2175,15 @@ impl ScriptsWindow {
                 }
             }
             (FormKey::Entry(id), _) => {
+                let Some(tab) = &self.shown else {
+                    return;
+                };
                 let removed = Arc::new(AtomicBool::new(false));
                 self.probes.insert(*id, removed.clone());
-                Stop::Removed(removed)
+                Stop::Queued {
+                    removed,
+                    exit: tab.exit.clone(),
+                }
             }
         };
         let urgent = !matches!(stop, Stop::Ahead { .. });
@@ -2555,8 +2568,12 @@ impl ScriptsWindow {
         let key = FormKey::Entry(queued.id);
         let about = self.about(&queued.script, &key, cx);
         let form = self.inputs_form(&key).map(|form| form.read(cx));
+        let available = self.available();
         let body = match form.map(|form| &form.state) {
-            _ if queued.waiting() => self.inputs(theme, &key, cx),
+            _ if queued.waiting() && available => self.inputs(theme, &key, cx),
+            None if !available => {
+                vec![muted(theme, "Inputs unavailable").into_any_element()]
+            }
             None => vec![muted(theme, "Reading inputs…").into_any_element()],
             Some(FormState::Broken { title, message }) => vec![
                 Alert::new("queued-broken", Tone::Danger, *title)
@@ -2586,7 +2603,7 @@ impl ScriptsWindow {
                     Button::new("queued-remove", "Remove")
                         .size(Size::Small)
                         .variant(Variant::Ghost)
-                        .disabled(queued.underway())
+                        .disabled(queued.underway() || !available)
                         .on_click(cx.listener(|this, _, _, cx| this.remove_queued(cx)))
                         .into_any_element(),
                 ),
@@ -2697,8 +2714,10 @@ impl ScriptsWindow {
                 }
             });
         })
-        .on_reorder(move |from, to, _, cx| {
-            let _ = that.update(cx, |this, cx| this.move_queued(from, to, cx));
+        .when(self.available(), |list| {
+            list.on_reorder(move |from, to, _, cx| {
+                let _ = that.update(cx, |this, cx| this.move_queued(from, to, cx));
+            })
         })
         .pin_first(pinned)
         .into_any_element()
@@ -2931,6 +2950,7 @@ impl Render for ScriptsWindow {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let has_tab = self.shown.is_some();
+        let available = self.available();
         let page = self.shown_page(cx);
         let (rows, chosen, target) = if let Page::Library(source) = &page {
             let rows = self.rows(cx);
@@ -2970,7 +2990,7 @@ impl Render for ScriptsWindow {
             }
             kept
         });
-        if page == Page::Queue {
+        if page == Page::Queue && available {
             for entry in &queue {
                 self.load_form(FormKey::Entry(entry.id), &entry.script, Load::Shown, cx);
             }
@@ -3183,14 +3203,14 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue", "Add to queue")
                             .end_slot(mira_ui::primitives::Kbd::hint("⌘⏎"))
-                            .disabled(!has_tab || !valid)
+                            .disabled(!available || !valid)
                             .on_click(cx.listener(|this, _, _, cx| this.add_to_queue(cx))),
                     )
                     .child(
                         Button::new("run", "Run")
                             .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
                             .variant(Variant::Primary)
-                            .disabled(!has_tab || !valid || !can_run)
+                            .disabled(!available || !valid || !can_run)
                             .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
                     ),
             ),
@@ -3199,7 +3219,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear-finished", "Clear finished")
                             .variant(Variant::Ghost)
-                            .disabled(!finished)
+                            .disabled(!available || !finished)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear_finished);
                             })),
@@ -3207,7 +3227,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear", "Clear queue")
                             .variant(Variant::Ghost)
-                            .disabled(queue.len() == usize::from(underway))
+                            .disabled(!available || queue.len() == usize::from(underway))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear);
                             })),
@@ -3229,7 +3249,7 @@ impl Render for ScriptsWindow {
                             } else {
                                 Button::new("queue-start", "Start queue")
                                     .variant(Variant::Primary)
-                                    .disabled(!has_tab || !waiting || !startable)
+                                    .disabled(!available || !waiting || !startable)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.edit_queue(cx, Queue::play)
                                     }))

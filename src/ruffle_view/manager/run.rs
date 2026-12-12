@@ -111,7 +111,7 @@ pub(super) fn plan(
         let Some(presence) = presences.get(&id) else {
             continue;
         };
-        if start == Start::Continue && done.contains(&id) {
+        if presence.broken() || (start == Start::Continue && done.contains(&id)) {
             continue;
         }
         match reach(presence, script) {
@@ -410,6 +410,25 @@ mod tests {
 
         runs.begin(daily, Path::new("/s/hunt.ts"), true, first);
         assert_eq!(runs.started(daily), Some(first));
+    }
+
+    #[test]
+    fn player_failure_leaves_the_broken_tab_out_of_a_setup_start() {
+        let setup = setup(&["main", "alt"]);
+        let presences = HashMap::from([
+            (
+                id("main"),
+                signing_in(Login::Broken("Renderer failed".into())),
+            ),
+            (id("alt"), Presence::Closed(None)),
+        ]);
+        assert_eq!(
+            plan(&setup, &presences, &HashSet::new(), Start::Fresh),
+            Plan {
+                start: vec![id("alt")],
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]

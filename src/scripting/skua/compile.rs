@@ -387,10 +387,19 @@ mod tests {
         let _busy = COMPILING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (session, _) = crate::ruffle::Runtime::observed();
+        let exit = session.exit.clone();
+        let (waiting, started) = std::sync::mpsc::sync_channel(1);
         let (done, finished) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            let _ = done.send(compile(Path::new("/x.cs"), &|| true));
+            let _ = done.send(compile(Path::new("/x.cs"), &|| {
+                let stopped = exit.stopped();
+                let _ = waiting.try_send(());
+                stopped
+            }));
         });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        session.exit.fail("Player stopped");
         assert_eq!(
             finished.recv_timeout(Duration::from_secs(2)),
             Ok(Err(Halt::Stopped))

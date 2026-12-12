@@ -45,7 +45,7 @@ fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Read> {
 
 pub(super) fn read_for_tab(
     script: PathBuf,
-    running: tokio::sync::watch::Receiver<()>,
+    exit: crate::ruffle::PlayerExit,
     cx: &mut App,
 ) -> impl Future<Output = Option<Read>> + use<> {
     if !scripting::is_skua(&script) {
@@ -53,7 +53,7 @@ pub(super) fn read_for_tab(
     }
     let (send, result) = tokio::sync::oneshot::channel();
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
-        let _ = send.send(read_skua(&script, &|| running.has_changed().is_err()));
+        let _ = send.send(read_skua(&script, &|| exit.stopped()));
     })
     .map(|worker| worker.track((), None, cx));
     async move {

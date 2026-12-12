@@ -294,6 +294,8 @@ function setupReport(sent: SetupSent): string {
       return "This setup's script inputs aren't ready. Set or recover them in Mira's Scripts window.";
     case "window":
       return "Mira couldn't open a game window for some accounts.";
+    case "players":
+      return "Every player in this setup stopped. Reopen the affected tabs in Mira and try again.";
     case "accounts":
       return "Mira couldn't read its saved setups.";
     case "failed":

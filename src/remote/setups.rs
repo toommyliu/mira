@@ -46,6 +46,7 @@ pub(super) enum Refusal {
     Revoked,
     Gone,
     NoScript,
+    PlayersFailed,
     Conflicts(Vec<String>),
     Broken,
     Inputs,
@@ -114,6 +115,7 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Unstarted::Unreadable => Refusal::Unreadable,
         Unstarted::Gone => Refusal::Gone,
         Unstarted::NoScript => Refusal::NoScript,
+        Unstarted::PlayersFailed => Refusal::PlayersFailed,
         Unstarted::Unready(unready) => unready.into(),
         Unstarted::Conflicts(accounts) => {
             Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())

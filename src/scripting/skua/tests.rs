@@ -974,13 +974,13 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
     std::fs::write(&hung, "#!/bin/sh\n: > \"$0.started\"\nexec sleep 30\n").unwrap();
     for login_shell in [false, true] {
         let (session, _) = crate::ruffle::Runtime::observed();
-        let running = session.until_stop().unwrap();
+        let exit = session.exit.clone();
         let session = RefCell::new(session);
         let stopped = || {
             if started.exists() {
                 session.borrow_mut().stop();
             }
-            running.has_changed().is_err()
+            exit.stopped()
         };
         let probing = Instant::now();
         if login_shell {
@@ -988,7 +988,7 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
         } else {
             assert!(usable([hung.clone(), temp.join("current/dotnet")], &stopped).is_none());
         }
-        assert!(session.borrow().stopped());
+        assert!(session.borrow().closing());
         assert!(probing.elapsed() < Duration::from_secs(2));
         std::fs::remove_file(&started).unwrap();
     }

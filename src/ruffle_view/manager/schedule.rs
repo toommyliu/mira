@@ -166,7 +166,7 @@ fn result_word(result: RunResult) -> &'static str {
         RunResult::ScriptBroken => "Script broken",
         RunResult::NeedsInputs => "Needs inputs",
         RunResult::InputsUnreadable => "Inputs unreadable",
-        RunResult::Unavailable => "Couldn't open",
+        RunResult::Unavailable => "Unavailable",
     }
 }
 
