@@ -1,7 +1,11 @@
 package mira.module {
 	import flash.display.MovieClip;
+	import flash.events.Event;
 	import flash.utils.Dictionary;
 	import flash.utils.getQualifiedClassName;
+
+	import mira.Main;
+	import mira.util.SFSEvent;
 
 	public class AnimationLimiter extends Module {
 		private static const CATEGORY_COSMETIC:String = "cosmetic";
@@ -9,6 +13,7 @@ package mira.module {
 		private static const CATEGORY_WEAPON:String = "weapon";
 		private static const CATEGORY_SELF_WEAPON:String = "selfWeapon";
 
+		private var combatPending:Boolean;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
 		public function AnimationLimiter() {
@@ -17,9 +22,14 @@ package mira.module {
 
 		override public function onToggle(game:*):void {
 			if (enabled) {
+				game.stage.addEventListener(Event.RENDER, onRender);
+				game.sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
 				reconcileAnimations(game);
 			}
 			else {
+				game.stage.removeEventListener(Event.RENDER, onRender);
+				game.sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+				combatPending = false;
 				restoreStoppedClips(game.litePreference.data);
 				stoppedClips = new Dictionary(true);
 			}
@@ -29,9 +39,32 @@ package mira.module {
 			reconcileAnimations(game);
 		}
 
+		// Ruffle can deliver several combat packets after ENTER_FRAME and before the next draw.
+		private function onPacket(event:*):void {
+			if (combatPending || event.params.type != "json") {
+				return;
+			}
+
+			var data:* = event.params.dataObj;
+			var cmd:String = data ? data.cmd : null;
+			var batch:Boolean = (cmd == "ct" || cmd == "cb") &&
+				((data.anims && data.anims.length) || (data.a && data.a.length));
+			if (batch || cmd == "anim" || cmd == "aura+" || cmd == "aura++") {
+				combatPending = true;
+				Main.Game.stage.invalidate();
+			}
+		}
+
+		private function onRender(event:Event):void {
+			if (combatPending) {
+				reconcileAnimations(Main.Game, true);
+			}
+		}
+
 		// AQW can flush its preferences at any time, including while the limiter is active.
 		// Suppress effects on the live clips so the shared object always holds the user's options.
-		private function reconcileAnimations(game:*):void {
+		private function reconcileAnimations(game:*, combatOnly:Boolean = false):void {
+			combatPending = false;
 			var world:* = game.world;
 			if (!world || !world.myAvatar) {
 				return;
@@ -41,7 +74,7 @@ package mira.module {
 			}
 
 			for each (var avatar:* in world.avatars) {
-				stopAvatar(avatar, world);
+				stopAvatar(avatar, world, combatOnly);
 			}
 		}
 
@@ -79,7 +112,7 @@ package mira.module {
 			}
 		}
 
-		private function stopAvatar(avatar:*, world:*):void {
+		private function stopAvatar(avatar:*, world:*, combatOnly:Boolean):void {
 			if (!avatar || !avatar.objData || !avatar.pMC || !avatar.pMC.mcChar) {
 				return;
 			}
@@ -92,6 +125,9 @@ package mira.module {
 				spell.strl = "";
 				spell.avts = null;
 				mc.clearSpFXQueue();
+			}
+			if (combatOnly) {
+				return;
 			}
 
 			var weaponCategory:String = avatar.isMyAvatar ? CATEGORY_SELF_WEAPON : CATEGORY_WEAPON;
