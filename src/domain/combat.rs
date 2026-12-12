@@ -680,7 +680,7 @@ pub(crate) async fn farm(
             loader,
             item: goal.item,
             wanted: goal.quantity,
-            held: 0,
+            held: items::Held::default(),
         };
         let progress = match initial {
             Some(held) => tally.count(held),
@@ -738,14 +738,21 @@ struct Tally<'a, L> {
     loader: &'a L,
     item: &'a ItemQuery,
     wanted: i32,
-    held: i32,
+    held: items::Held,
 }
 
 impl<L: Loader> Tally<'_, L> {
     fn ours(&self, item_id: Option<i32>, name: &str) -> bool {
+        let item_id = item_id.filter(|id| *id > 0);
         match self.item {
             ItemQuery::ItemId { .. } => item_id.is_none() || self.item.picks(item_id, name),
-            ItemQuery::Name(_) => name.is_empty() || self.item.picks(item_id, name),
+            // Different stacks can share a name. Only use the current ID for nameless updates.
+            ItemQuery::Name(_) if name.is_empty() => self
+                .held
+                .item_id
+                .zip(item_id)
+                .is_none_or(|(held, id)| held == id),
+            ItemQuery::Name(_) => self.item.picks(item_id, name),
         }
     }
 
@@ -757,7 +764,7 @@ impl<L: Loader> Tally<'_, L> {
     }
 
     fn count(&mut self, held: items::Held) -> Option<Farmed> {
-        self.held = held.quantity;
+        self.held = held;
         if held.quantity >= self.wanted {
             Some(Farmed::Held)
         } else if held.max_stack.is_some_and(|max| max < self.wanted) {
@@ -774,11 +781,12 @@ impl<L: Loader> Tally<'_, L> {
         if drops::accept(self.loader, subscribe, self.item).await? {
             return Ok(None);
         }
-        let before = self.held;
+        let before = self.held.quantity;
         if let Some(done) = self.recount()? {
             return Ok(Some(done));
         }
-        let refused = self.held <= before && drops::item(self.loader, self.item)?.is_some();
+        let refused =
+            self.held.quantity <= before && drops::item(self.loader, self.item)?.is_some();
         Ok(refused.then_some(Farmed::NoRoom))
     }
 
@@ -1241,10 +1249,12 @@ mod tests {
                     ("inventory", number(f64::from(fight.held))),
                     ("house", number(0.0)),
                     ("bank", number(0.0)),
+                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
                     ("quantity", number(f64::from(fight.held))),
                     ("maxStack", number(f64::from(fight.max_stack))),
                 ]),
                 "items.held" => row(&[
+                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
                     ("quantity", number(f64::from(fight.held))),
                     ("maxStack", number(f64::from(fight.max_stack))),
                 ]),
@@ -2572,7 +2582,7 @@ mod tests {
             loader: &loader,
             item: &item,
             wanted: 3,
-            held: 1,
+            held: items::Held::default(),
         };
         let unrelated = json_packet(
             serde_json::json!({"cmd":"getDrop","ItemID":19,"bSuccess":1,"sName":"Gem"}),
@@ -2581,6 +2591,38 @@ mod tests {
             tally.hear(Ok(unrelated), |_| unreachable!()).await,
             Ok(None)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn named_farms_filter_nameless_updates_against_the_held_stack() {
+        let (loader, fight, events) = fighting(Fight {
+            cell: "r2",
+            monsters: sturdy_frogzard(),
+            held: 1,
+            ..Fight::default()
+        });
+        let farm = farm_teeth(&loader, &events, 3, TargetSearch::Cell);
+        pin!(farm);
+        assert!(timeout(TICK / 4, &mut farm).await.is_err());
+        events.publish(&json_packet(serde_json::json!({
+            "cmd":"getDrop","ItemID":19,"bSuccess":1
+        })));
+        events.publish(&json_packet(serde_json::json!({
+            "cmd":"addItems","items":{"19":{"iQty":1}}
+        })));
+        assert!(timeout(TICK / 4, &mut farm).await.is_err());
+        assert_eq!(loader.count("items.held"), 0);
+
+        fight.borrow_mut().held = 2;
+        events.publish(&another_tooth());
+        assert!(timeout(TICK / 4, &mut farm).await.is_err());
+        assert_eq!(loader.count("items.held"), 1);
+        fight.borrow_mut().held = 3;
+        events.publish(&json_packet(serde_json::json!({
+            "cmd":"addItems","items":{"23":{"sName":"Frog Tooth","iQty":3}}
+        })));
+        assert_eq!(timeout(TICK, farm).await, Ok(Ok(Farmed::Held)));
+        assert_eq!(loader.count("items.held"), 2);
     }
 
     #[tokio::test(start_paused = true)]

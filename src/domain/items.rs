@@ -60,8 +60,9 @@ async fn find(
     Ok(locate(loader, query, wanted, for_farm)?.unwrap_or(Found::Missing(None)))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Held {
+    pub(crate) item_id: Option<i32>,
     pub(crate) quantity: i32,
     pub(crate) max_stack: Option<i32>,
 }
@@ -69,6 +70,7 @@ pub(crate) struct Held {
 impl Held {
     fn from_row(row: &Row) -> Option<Self> {
         Some(Self {
+            item_id: row.positive("itemId"),
             quantity: row.integer("quantity")?,
             max_stack: row.positive("maxStack"),
         })
@@ -234,6 +236,7 @@ mod tests {
             Ok(true)
         );
         let expected = Held {
+            item_id: Some(7),
             quantity: 2,
             max_stack: Some(5),
         };
@@ -269,6 +272,7 @@ mod tests {
                     "inventory": account.inventory,
                     "house": account.house,
                     "bank": if account.bank_loaded { account.bank } else { -1 },
+                    "itemId": (args[1] == Value::Bool(true) && account.inventory > 0).then_some(5),
                     "quantity": (args[1] == Value::Bool(true)).then_some(account.inventory),
                 })),
                 "player.getReadiness" => readiness(true, true, true),
@@ -386,6 +390,7 @@ mod tests {
                 Ok((
                     Ensured::Missing,
                     Some(Held {
+                        item_id: Some(5),
                         quantity: 2,
                         max_stack: None
                     })
