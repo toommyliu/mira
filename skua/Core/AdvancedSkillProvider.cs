@@ -9,6 +9,9 @@ public class AdvancedSkillProvider(IScriptPlayer player, IScriptSelfAuras self, 
 {
     private readonly record struct TargetKey(int MapId, int Id, string Cell, string Name);
 
+    [ThreadStatic] internal static (CancellationToken Stopping, ManualResetEventSlim? Resumed) Worker;
+    internal IScriptCombat Combat => combat;
+
     private RotationStep[] steps = [];
     private TargetKey? lastTarget;
     private int next;
@@ -73,9 +76,16 @@ public class AdvancedSkillProvider(IScriptPlayer player, IScriptSelfAuras self, 
 
     public void Stop()
     {
-        combat.CancelAutoAttack();
-        combat.CancelTarget();
+        CancelAttacks(CancellationToken.None);
         OnPlayerDeath();
+    }
+
+    internal void CancelAttacks(CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        combat.CancelAutoAttack();
+        cancel.ThrowIfCancellationRequested();
+        combat.CancelTarget();
     }
 
     public bool? ShouldUseSkill(int skillIndex, bool canUse)
@@ -89,11 +99,13 @@ public class AdvancedSkillProvider(IScriptPlayer player, IScriptSelfAuras self, 
         bool? matched = null;
         foreach (var rule in step.Rules)
         {
+            Worker.Resumed?.Wait(Worker.Stopping);
             if (!player.Alive)
                 return false;
             if (rule is Wait wait)
             {
-                Thread.Sleep(wait.Milliseconds);
+                if (Worker.Stopping.WaitHandle.WaitOne(wait.Milliseconds))
+                    return false;
                 continue;
             }
 

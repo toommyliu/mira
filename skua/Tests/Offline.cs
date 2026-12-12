@@ -5,8 +5,13 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua.Tests;
 
-sealed class Offline(Func<string, JsonObject, JsonNode?> answer) : IConnection
+sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answer) : IConnection
 {
+    public Offline(Func<string, JsonObject, JsonNode?> answer)
+        : this((key, request, _) => answer(key, request))
+    {
+    }
+
     public Offline(Dictionary<string, JsonNode?>? answers = null)
         : this((key, _) => answers?.GetValueOrDefault(key)?.DeepClone())
     {
@@ -28,7 +33,7 @@ sealed class Offline(Func<string, JsonObject, JsonNode?> answer) : IConnection
         var key = request["function"] is { } function
             ? $"{function}:{request["args"]?.AsArray().FirstOrDefault()}"
             : $"{request["domain"]}.{request["op"]}";
-        return Encode(answer(key, request));
+        return Encode(answer(key, request, cancel));
     }
 
     public byte[]? Ask(byte[] json, CancellationToken cancel)
