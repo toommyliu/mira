@@ -823,6 +823,11 @@ export const Items = {
 };
 
 export type QuestCadence = "none" | "daily" | "weekly" | "monthly";
+/**
+ * `done` means a one-time quest is complete. `waitingForReset` lasts until the next daily,
+ * weekly or monthly reset. `locked` means you don't meet the quest's requirements.
+ */
+export type QuestStatus = "available" | "inProgress" | "done" | "waitingForReset" | "locked";
 export type ItemCount = {
   readonly itemId: number;
   readonly name: string;
@@ -839,6 +844,7 @@ export type QuestReward = ItemCount & {
 export type Quest = {
   readonly id: number;
   readonly name: string;
+  readonly status: QuestStatus;
   readonly cadence: QuestCadence;
   readonly once: boolean;
   readonly slot: number | null;
@@ -846,9 +852,13 @@ export type Quest = {
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
-/** Quests load through the quest log unless `silent`. */
+/**
+ * `silent: true` loads missing quests without opening the quest log, which a modal can block.
+ * It defaults to `true` for `Quests.get`, `Quests.hasCompleted` and `Quests.isOnCooldown`, and
+ * `false` for actions and batch loads.
+ */
 export type QuestLoadOptions = { readonly silent?: boolean };
-export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
+export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
@@ -869,13 +879,15 @@ const questHistory = (questId: number, options: QuestLoadOptions) =>
 
 /** Manage quests and automate turn-ins. */
 export const Quests = {
-  load: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("load", { questId, ...options }),
+  /**
+   * Reads a cached quest or loads it silently. Pass `{ silent: false }` to open the quest log
+   * when loading a missing quest. Returns `null` if the quest can't be loaded.
+   */
+  get: (questId: number, options: QuestLoadOptions = {}) =>
+    quests<Quest | null>("get", { questId, ...options }),
   /** One result per quest, in order. Missing quests load together, up to 30 per request. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("loadBatch", { questIds, ...options }),
-  /** Reads see only loaded quests. */
-  get: (questId: number) => quests<Quest | null>("get", { questId }),
   getAccepted: () => quests<readonly Quest[]>("accepted"),
   isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
@@ -886,14 +898,23 @@ export const Quests = {
   /** Loads the quests together, then accepts each in turn. One result per quest, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
-  /** Item rewards land in the drop list. */
+  /**
+   * Turns in once by default. Set `turnIns` to `"max"` for as many turn-ins as the quest and
+   * your items allow. Item rewards land in the drop list.
+   */
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
-  /** Always false for a quest with no `slot`. */
+  /**
+   * Loads a missing quest silently by default. Returns false if the quest has no `slot` or
+   * can't be loaded.
+   */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
-  /** True when a daily, weekly or monthly quest is done for now. */
+  /**
+   * True when a daily, weekly or monthly quest is done for now. Loads missing quests silently
+   * by default and returns false if the quest can't be loaded.
+   */
   isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks the quest done in this client only. False for a quest with no `slot`. */
@@ -916,6 +937,12 @@ export const Quests = {
   /** Changes only the given fields and returns the config as stored. */
   configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
 };
+
+// Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
+Object.defineProperty(Quests, "load", {
+  value: (questId: number, options?: QuestLoadOptions) =>
+    Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
+});
 
 /** Rules for drops that aren't registered. `Ac` matches an `Item`'s `coins`, `MemberOnly` its `member`. */
 export type DropConfig = {
