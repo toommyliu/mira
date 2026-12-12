@@ -12,6 +12,7 @@ import {
   isNewer,
   manifestRepository,
   manifestVersion,
+  nightlyTitle,
   parseChanges,
   parseVersion,
   plan,
@@ -176,6 +177,10 @@ test("a publish bumps a newer version, resumes its own release commit, and refus
   assert.throws(() => plan(v("0.1.7"), v("0.1.7"), "chore: release 0.1.7", "v0.1.9"));
   assert.throws(() => plan(v("0.1.8"), v("0.1.7"), "fix: something", "v0.2.0"));
   assert.throws(() => plan(v("0.1.7"), v("0.1.6"), "fix: something", "v0.1.7"));
+});
+
+test("the nightly title uses the build number and UTC date from its version", () => {
+  assert.equal(nightlyTitle("0.4.1-nightly.20261205.96"), "Mira Nightly #96 · Dec 5, 2026");
 });
 
 test("a nightly diffs from the newest release and waits six hours unless a stable came out since", () => {

@@ -8,10 +8,10 @@ import {
   formatVersion,
   isNewer,
   manifestVersion,
+  nightlyTag,
   parseVersion,
   releaseSubject,
 } from "../../scripts/release.ts";
-import { nightlyTag } from "../../scripts/nightly.ts";
 import {
   BUILD_ENV,
   type Build,
