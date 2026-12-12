@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readFile, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -264,46 +266,103 @@ function latestTag(repository: Repository): string | null {
   }
 }
 
-type Published = {
-  readonly draft: boolean;
-  readonly prerelease: boolean;
-  readonly target: string;
-  readonly assets: readonly string[];
+const runnerName = "Mira.Skua-osx-arm64.zip";
+const dmgName = "Mira.dmg";
+const zipName = "Mira.zip";
+const assetNames = [dmgName, zipName, runnerName];
+
+type Release = {
+  slug: string;
+  version: string;
+  sha: string;
+  remote: string;
+  nightly: boolean;
 };
 
-export function published(slug: string, name: string): Published | null {
-  try {
-    const view = execFileSync(
-      "gh",
-      [
-        "release",
-        "view",
-        name,
-        "--repo",
-        slug,
-        "--json",
-        "isDraft,isPrerelease,targetCommitish,assets",
-      ],
-      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const release = JSON.parse(view) as {
-      isDraft: boolean;
-      isPrerelease: boolean;
-      targetCommitish: string;
-      assets: readonly { name: string; state: string }[];
-    };
-    const uploaded = release.assets.filter((asset) => asset.state === "uploaded");
-    return {
-      draft: release.isDraft,
-      prerelease: release.isPrerelease,
-      target: release.targetCommitish,
-      assets: uploaded.map((asset) => asset.name),
-    };
-  } catch (error) {
-    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
-    if (stderr.includes("release not found")) return null;
-    throw new Error(`Couldn't read release ${name}: ${stderr.trim() || String(error)}`);
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkTag(remote: string, tag: string, sha: string | null) {
+  const ref = run("git", ["ls-remote", "--refs", remote, `refs/tags/${tag}`]).trim();
+  if (ref && ref.split("\t")[0] !== sha) throw new Error(`${tag} points to another commit`);
+  return Boolean(ref);
+}
+
+function parseRelease(value: unknown, release: Release) {
+  const tag = `v${release.version}`;
+  if (
+    !isObject(value) ||
+    typeof value.id !== "number" ||
+    value.tag_name !== tag ||
+    value.target_commitish !== release.sha ||
+    value.prerelease !== release.nightly ||
+    typeof value.draft !== "boolean" ||
+    !Array.isArray(value.assets)
+  ) {
+    throw new Error(`${tag} does not match this release`);
   }
+  const assets = value.assets.map((asset: unknown) => {
+    if (
+      !isObject(asset) ||
+      typeof asset.id !== "number" ||
+      typeof asset.name !== "string" ||
+      !assetNames.includes(asset.name)
+    ) {
+      throw new Error(`Unexpected asset on ${tag}`);
+    }
+    return {
+      id: asset.id,
+      name: asset.name,
+      state: asset.state,
+      digest: asset.digest,
+      size: asset.size,
+    };
+  });
+  if (new Set(assets.map((asset) => asset.name)).size !== assets.length) {
+    throw new Error(`Duplicate assets on ${tag}`);
+  }
+  if (
+    !value.draft &&
+    (assets.length !== assetNames.length ||
+      assets.some(
+        ({ state, digest, size }) =>
+          state !== "uploaded" ||
+          typeof size !== "number" ||
+          !Number.isSafeInteger(size) ||
+          size <= 0 ||
+          typeof digest !== "string" ||
+          !/^sha256:[0-9a-f]{64}$/.test(digest),
+      ))
+  ) {
+    throw new Error(`${tag} is already published but incomplete`);
+  }
+  return { id: value.id, draft: value.draft, assets };
+}
+
+export function findRelease(release: Release, step: Plan = "resume") {
+  const tag = `v${release.version}`;
+  const tagged = checkTag(release.remote, tag, step === "bump" ? null : release.sha);
+  const matches: unknown[] = [];
+  // GitHub's get-by-tag endpoint omits drafts.
+  for (let page = 1; ; page++) {
+    const results: unknown = JSON.parse(
+      run("gh", [
+        "api",
+        `repos/${release.slug}/releases?per_page=100&page=${page}`,
+        "--jq",
+        `map(if .tag_name == "${tag}" then . else null end)`,
+      ]),
+    );
+    if (!Array.isArray(results)) throw new Error("Invalid GitHub release list");
+    matches.push(...results.filter((entry) => entry !== null));
+    if (results.length < 100) break;
+  }
+  if (!matches.length) return null;
+  if (step === "bump" || matches.length !== 1) throw new Error(`${tag} already exists`);
+  const existing = parseRelease(matches[0], release);
+  if (!existing.draft && !tagged) throw new Error(`${tag} is published without a tag`);
+  return existing;
 }
 
 function fetchCommit(remote: string, ref: string): string {
@@ -353,15 +412,17 @@ async function prepare(versionText: string, notesPath: string) {
   const version = parseVersion(versionText);
   const name = `v${formatVersion(version)}`;
   const step = plan(version, manifestVersion(manifest), head, tag);
-  const existing = published(slug, name);
-  if (existing && step === "bump") {
-    throw new Error(
-      `${name} already has a release. Resume from its release commit or delete it first`,
-    );
+  const existing = findRelease(
+    { slug, version: formatVersion(version), sha: tip, remote, nightly: false },
+    step,
+  );
+  if (!existing || existing.draft) {
+    checkRunnerNotice(await readFile(join(root, "skua/runner-notice.txt"), "utf8"));
   }
   const notes = checkNotes(await readFile(notesPath, "utf8"));
   const body = releaseBody(notes, current.changes);
-  const action = step === "resume" ? "Resume" : "Release";
+  const action =
+    existing && !existing.draft ? "Already published" : step === "resume" ? "Resume" : "Release";
   const at = `${remote}/${branch} at ${tip.slice(0, 8)}`;
   console.log(`${action} ${name} to ${slug} (${at}), previous ${tag ?? "none"}\n`);
   if (!existing) console.log(body);
@@ -369,7 +430,8 @@ async function prepare(versionText: string, notesPath: string) {
 }
 
 async function publish(versionText: string, notesPath: string, dryRun: boolean): Promise<void> {
-  const { slug, branch, version, notes } = await prepare(versionText, notesPath);
+  const { slug, branch, version, notes, existing } = await prepare(versionText, notesPath);
+  if (existing && !existing.draft) return;
   if (dryRun) {
     console.log("\nThe notes pass. Run the same command without --dry-run to start the release.");
     return;
@@ -400,6 +462,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   }
   const { manifest, slug, remote, branch, tip, version, step, existing, notes, body } =
     await prepare(versionText, notesPath);
+  if (existing && !existing.draft) return;
   if (run("git", ["rev-parse", "HEAD"]).trim() !== tip) {
     throw new Error(`HEAD isn't the tip of ${remote}/${branch}`);
   }
@@ -424,9 +487,16 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
-  run("scripts/package-app", [], true);
-  run("git", ["push", "--quiet", remote, `HEAD:refs/heads/${branch}`], true);
-  await publishAssets(slug, sha, formatVersion(version), body, existing, false);
+  await publishAssets({
+    slug,
+    sha,
+    version: formatVersion(version),
+    remote,
+    nightly: false,
+    step,
+    branch,
+    body,
+  });
 }
 
 export function nightlyTitle(version: string): string {
@@ -434,55 +504,191 @@ export function nightlyTitle(version: string): string {
   return `Mira Nightly #${run} · ${date}`;
 }
 
-export async function publishAssets(
-  slug: string,
-  sha: string,
-  version: string,
-  body: string,
-  existing: Published | null,
-  nightly: boolean,
-): Promise<void> {
-  const name = `v${version}`;
-  const flags = nightly ? ["--prerelease", "--latest=false"] : ["--latest"];
-  if (nightly || !existing) {
-    flags.push("--title", nightly ? nightlyTitle(version) : `Mira ${version}`);
+async function fingerprint(file: string) {
+  const hash = createHash("sha256");
+  const stream = createReadStream(file);
+  for await (const chunk of stream) hash.update(chunk);
+  return { file, size: stream.bytesRead, sha256: hash.digest("hex") };
+}
+
+function checkAppVersion(plist: string, version: string) {
+  const actual = execFileSync("plutil", ["-extract", "MiraReleaseVersion", "raw", "-o", "-", "-"], {
+    input: plist,
+    encoding: "utf8",
+  }).trim();
+  if (actual !== version) throw new Error(`Expected Mira ${version}, got ${actual}`);
+}
+
+export function privateRunner(notices: string) {
+  return !notices.trim() || /private test build|do not distribute/i.test(notices);
+}
+
+function checkRunnerNotice(notices: string) {
+  if (privateRunner(notices)) {
+    throw new Error("The Skua runner has not been cleared for distribution");
   }
+}
+
+async function verifyAssets({ version, sha }: Release) {
   const out = join(root, "target", "releases", version);
-  const assets = ["Mira.dmg", "Mira.zip"];
-  if (existing) {
-    const missing = assets.filter((asset) => !existing.assets.includes(asset));
-    if (missing.length > 0) {
-      const files = missing.map((asset) => join(out, asset));
-      run("gh", ["release", "upload", name, "--repo", slug, "--clobber", ...files], true);
-    }
-    if (existing.draft) {
-      run("gh", ["release", "edit", name, "--repo", slug, "--draft=false", ...flags], true);
-    }
-    return;
-  }
-  const scratch = await mkdtemp(join(tmpdir(), "mira-release-"));
+  const runner = join(out, runnerName);
+  const zip = join(out, zipName);
+  const dmg = join(out, dmgName);
+  const notices = run("unzip", ["-p", runner, "notices/README.txt"]);
+  checkRunnerNotice(notices);
+  const contents = "Mira.app/Contents";
+  const manifest = `${contents}/Resources/skua/manifest.json`;
+  const info = `${contents}/Info.plist`;
+  const embedded = run("unzip", ["-p", zip, manifest]);
+  checkAppVersion(run("unzip", ["-p", zip, info]), version);
+  const mount = await mkdtemp(join(tmpdir(), "mira-dmg-"));
   try {
-    const notes = join(scratch, "notes.md");
-    await writeFile(notes, body);
+    run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg]);
+    try {
+      checkAppVersion(await readFile(join(mount, info), "utf8"), version);
+      if ((await readFile(join(mount, manifest), "utf8")) !== embedded) {
+        throw new Error("Mira.dmg and Mira.zip contain different Skua manifests");
+      }
+    } finally {
+      run("hdiutil", ["detach", mount]);
+    }
+  } finally {
+    await rmdir(mount);
+  }
+  const archive = await fingerprint(runner);
+  const metadata: unknown = JSON.parse(embedded);
+  if (
+    !isObject(metadata) ||
+    metadata.asset !== runnerName ||
+    metadata.bytes !== archive.size ||
+    metadata.sha256 !== archive.sha256 ||
+    metadata.name !== "Mira.Skua" ||
+    metadata.build !== `${version}+${sha}` ||
+    metadata.rid !== "osx-arm64" ||
+    metadata.protocol !== 1 ||
+    typeof metadata.sdk !== "string" ||
+    !/^10\.0\.\d+$/.test(metadata.sdk) ||
+    typeof metadata.runtime !== "string" ||
+    !/^10\.0\.\d+$/.test(metadata.runtime)
+  ) {
+    throw new Error(`Embedded manifest does not match ${runnerName} for ${version}+${sha}`);
+  }
+  const identity: unknown = JSON.parse(run("scripts/smoke-skua", [runner]));
+  if (
+    !isObject(identity) ||
+    ["name", "build", "rid", "protocol", "runtime"].some((key) => identity[key] !== metadata[key])
+  ) {
+    throw new Error("Packaged runner identity does not match the embedded manifest");
+  }
+  return new Map([
+    [runnerName, archive],
+    [zipName, await fingerprint(zip)],
+    [dmgName, await fingerprint(dmg)],
+  ]);
+}
+
+export type Publication = Release & { body: string } & (
+    | { nightly: true }
+    | { nightly: false; branch: string; step: Plan }
+  );
+
+function createDraft(release: Publication) {
+  const { slug, version, sha, body, nightly } = release;
+  const input = JSON.stringify({
+    tag_name: `v${version}`,
+    target_commitish: sha,
+    name: nightly ? nightlyTitle(version) : `Mira ${version}`,
+    body,
+    draft: true,
+    prerelease: nightly,
+  });
+  const response = execFileSync(
+    "gh",
+    ["api", `repos/${slug}/releases`, "--method", "POST", "--input", "-"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      input,
+    },
+  );
+  return parseRelease(JSON.parse(response), release);
+}
+
+export async function publishAssets(release: Publication) {
+  const { slug, remote, sha, version, nightly } = release;
+  const tag = `v${version}`;
+  const endpoint = `repos/${slug}/releases`;
+  run("scripts/package-app", [], true);
+  const files = await verifyAssets(release);
+  const existing = findRelease(release, nightly ? "resume" : release.step);
+  if (existing && !existing.draft) return;
+  if (!nightly && release.step === "bump") {
+    run("git", ["push", "--quiet", remote, `${sha}:refs/heads/${release.branch}`], true);
+  }
+
+  const draft = existing ?? createDraft(release);
+  const url = `${endpoint}/${draft.id}`;
+  function readDraft() {
+    const current = parseRelease(JSON.parse(run("gh", ["api", url])), release);
+    if (!current.draft || current.id !== draft.id) {
+      throw new Error(`${tag} is no longer this draft`);
+    }
+    return current;
+  }
+
+  function matches(asset: (typeof draft.assets)[number]) {
+    const file = files.get(asset.name);
+    return (
+      file &&
+      asset.state === "uploaded" &&
+      asset.size === file.size &&
+      asset.digest === `sha256:${file.sha256}`
+    );
+  }
+
+  const missing = new Map(files);
+  for (const asset of draft.assets) {
+    if (matches(asset)) missing.delete(asset.name);
+    else {
+      readDraft();
+      run("gh", ["api", `${endpoint}/assets/${asset.id}`, "--method", "DELETE"]);
+    }
+  }
+  if (missing.size) {
+    readDraft();
     run(
       "gh",
       [
         "release",
-        "create",
-        name,
+        "upload",
+        tag,
         "--repo",
         slug,
-        "--target",
-        sha,
-        "--notes-file",
-        notes,
-        ...flags,
-        ...assets.map((asset) => join(out, asset)),
+        ...Array.from(missing.values(), (file) => file.file),
       ],
       true,
     );
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+  }
+
+  checkTag(remote, tag, sha);
+  const uploaded = readDraft();
+  if (uploaded.assets.length !== files.size || !uploaded.assets.every(matches)) {
+    throw new Error(`Could not verify the complete draft for ${tag}`);
+  }
+  const response = run("gh", [
+    "api",
+    url,
+    "--method",
+    "PATCH",
+    "-F",
+    "draft=false",
+    "-f",
+    `make_latest=${!nightly}`,
+    ...(nightly ? ["-f", `name=${nightlyTitle(version)}`] : []),
+  ]);
+  const published = parseRelease(JSON.parse(response), release);
+  if (published.draft || published.id !== draft.id || !published.assets.every(matches)) {
+    throw new Error(`Could not verify the published release for ${tag}`);
   }
 }
 

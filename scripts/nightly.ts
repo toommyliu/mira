@@ -3,23 +3,19 @@ import {
   changelog,
   parseChanges,
   manifestVersion,
+  findRelease,
   nightlyTag,
-  published,
+  privateRunner,
   publishAssets,
   releaseCommit,
   run,
   withVersion,
+  type Publication,
   type Version,
 } from "./release.ts";
 
 const stableTag = /^v\d+\.\d+\.\d+$/;
 const sixHours = 6 * 60 * 60 * 1000;
-
-function nightlyVersion(base: Version, createdAt: string, runNumber: string): string {
-  const date = new Date(createdAt).toISOString().slice(0, 10).replaceAll("-", "");
-  if (!/^[1-9]\d*$/.test(runNumber)) throw new Error("Missing workflow run number");
-  return `${base.major}.${base.minor}.${base.patch + 1}-nightly.${date}.${runNumber}`;
-}
 
 type Release = {
   tag_name: string;
@@ -61,8 +57,14 @@ export function planNightly(
   if (now < next && publishedAt(stable) <= publishedAt(nightly)) {
     return { skip: `Nightly cooldown until ${new Date(next).toISOString()}.` };
   }
+  const prefix = `${base.major}.${base.minor}.${base.patch + 1}-nightly.`;
+  if (draft && !draft.tag_name.startsWith(`v${prefix}`)) {
+    throw new Error(`${draft.tag_name} does not match the nightly base version`);
+  }
+  const date = new Date(createdAt).toISOString().slice(0, 10).replaceAll("-", "");
+  if (!/^[1-9]\d*$/.test(runNumber)) throw new Error("Missing workflow run number");
   return {
-    version: draft?.tag_name.slice(1) ?? nightlyVersion(base, createdAt, runNumber),
+    version: draft?.tag_name.slice(1) ?? `${prefix}${date}.${runNumber}`,
     previous: (nightly ?? stable)?.tag_name,
   };
 }
@@ -90,7 +92,15 @@ function testedCommit(sha: string): string {
   const files = run("git", ["diff", "--name-only", `${sha}^`, sha])
     .trim()
     .split("\n");
-  if (!files.every((file) => file === "Cargo.toml" || file === "Cargo.lock")) return sha;
+  if (
+    !files.every(
+      (file) =>
+        file === "Cargo.toml" ||
+        file === "Cargo.lock" ||
+        file === "packages/docs/src/content/docs/changelog.md",
+    )
+  )
+    return sha;
   return run("git", ["rev-parse", `${sha}^`]).trim();
 }
 
@@ -151,7 +161,19 @@ async function prepare(slug: string, sha: string) {
     if (ancestor !== run("git", ["rev-parse", `${previous}^{commit}`]).trim()) {
       return { skip: `${previous} is outside the history of ${branch}.` };
     }
-    if (ancestor === sha) return { skip: `Already published as ${previous}.` };
+    if (ancestor === sha) {
+      if (nightlyTag.test(previous)) {
+        const published = findRelease({
+          slug,
+          sha,
+          version: previous.slice(1),
+          remote: "origin",
+          nightly: true,
+        });
+        if (!published || published.draft) throw new Error(`${previous} is no longer published`);
+      }
+      return { skip: `Already published as ${previous}.` };
+    }
   }
   const range = previous ? `${previous}..${sha}` : sha;
   const changes = parseChanges(
@@ -171,7 +193,10 @@ async function main() {
   if (!slug || !sha || (event !== "schedule" && event !== "workflow_run")) {
     throw new Error("Nightlies require a scheduled or CI workflow run");
   }
-  const plan = await prepare(slug, sha);
+  const plan =
+    mode === "check" && privateRunner(await readFile("skua/runner-notice.txt", "utf8"))
+      ? { skip: "The Skua runner has not been cleared for distribution." }
+      : await prepare(slug, sha);
   if ("skip" in plan) {
     await appendFile(
       process.env["GITHUB_STEP_SUMMARY"]!,
@@ -184,17 +209,19 @@ async function main() {
     await appendFile(process.env["GITHUB_OUTPUT"]!, `ready=true\nlicense_run=${plan.licenseRun}\n`);
     return;
   }
-  const tag = `v${plan.version}`;
-  const ref = run("git", ["ls-remote", "origin", `refs/tags/${tag}`]).trim();
-  if (ref && ref.split("\t")[0] !== sha) throw new Error(`${tag} points to another commit`);
-  const existing = published(slug, tag);
-  if (existing && (!existing.draft || existing.target !== sha || !existing.prerelease)) {
-    throw new Error(`${tag} already exists outside this nightly build`);
-  }
+  const release = {
+    slug,
+    sha,
+    version: plan.version,
+    body: plan.body,
+    remote: "origin",
+    nightly: true,
+  } satisfies Publication;
+  const existing = findRelease(release);
+  if (existing && !existing.draft) return;
   await writeFile("Cargo.toml", withVersion(plan.manifest, plan.version));
   run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
-  run("scripts/package-app", [], true);
-  await publishAssets(slug, sha, plan.version, plan.body, existing, true);
+  await publishAssets(release);
 }
 
 if (import.meta.main) await main();

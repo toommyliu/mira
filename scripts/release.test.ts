@@ -222,6 +222,7 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
     version,
     previous: "v0.2.9",
   });
+  assert.throws(() => plan([release("v0.2.9-nightly.20261128.41", null), stable]));
   assert.throws(() => plan([], "042"));
 });
 
@@ -292,8 +293,20 @@ esac
     return readFileSync(output, "utf8");
   }
 
+  mkdirSync(join(repo, "skua"));
+  const notice = join(repo, "skua/runner-notice.txt");
+  copyFileSync(new URL("../skua/runner-notice.txt", import.meta.url), notice);
+  for (const event of ["workflow_run", "schedule"]) {
+    assert.equal(check(event, green), "ready=false\n");
+    assert.match(readFileSync(summary, "utf8"), /Skua runner/);
+  }
+  writeFileSync(notice, "Test notices");
   assert.equal(check("workflow_run", green), "ready=true\nlicense_run=17\n");
   writeFileSync(join(repo, "Cargo.toml"), withVersion(manifest, "0.1.3"));
+  const changelog = "packages/docs/src/content/docs/changelog.md";
+  mkdirSync(join(repo, "packages/docs/src/content/docs"), { recursive: true });
+  writeFileSync(join(repo, changelog), "## 0.1.3");
+  git("add", changelog);
   git("commit", "--quiet", "-am", "chore: release 0.1.3");
   assert.equal(check("workflow_run", green), "ready=false\n");
   assert.match(
