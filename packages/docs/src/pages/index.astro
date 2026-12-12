@@ -8,21 +8,19 @@ import { home } from "../nav.ts";
 const docsHome = await home("docs");
 const download = "https://github.com/toommyliu/mira/releases/latest/download/Mira.dmg";
 
-
 const questions = [
   {
     question: "Does Mira run on Windows or Linux?",
-    answer:
-      "No. Mira's Ruffle fork is optimized for Apple silicon Macs. On other systems, use any of the Skua or Grimlite series.",
+    answer: "No. Mira requires an Apple silicon Mac with macOS 26 or later.",
   },
   {
     question: "Do I need Flash Player?",
-    answer: "No. Mira includes its own Ruffle player.",
+    answer: "No. Mira includes Ruffle.",
   },
   {
     question: "Why does macOS block Mira the first time?",
     answer:
-      "Releases aren't notarized. Open Mira once. In System Settings, open Privacy & Security and select Open Anyway. After that, Mira updates itself.",
+      "Mira isn't notarized. After the first launch attempt, go to System Settings → Privacy & Security and select Open Anyway.",
   },
 ];
 ---
