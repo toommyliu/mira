@@ -166,12 +166,23 @@ pub(crate) enum Unready {
     Inputs,
 }
 
-pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<(), Unready> {
-    match read {
-        Err(_) | Ok(Declared { inputs: Err(_), .. }) => Err(Unready::Broken),
-        Ok(_) if preflight(read, saved) == Preflight::Ask => Err(Unready::Inputs),
-        Ok(_) => Ok(()),
-    }
+pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<Supplied, Unready> {
+    let definition = read
+        .as_ref()
+        .map_err(|_| Unready::Broken)?
+        .inputs
+        .as_ref()
+        .map_err(|_| Unready::Broken)?;
+    let Some(definition) = definition else {
+        return Ok(saved.clone());
+    };
+    let Supplied::Values(values) = saved else {
+        return Err(Unready::Inputs);
+    };
+    definition
+        .resolve(values)
+        .map(Supplied::Values)
+        .map_err(|_| Unready::Inputs)
 }
 
 impl RuffleView {
@@ -294,8 +305,11 @@ impl RuffleView {
     fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
         self.read_inputs(entry, cx, move |this, entry, read, _, cx| {
             let saved = script_inputs::saved(&entry, cx);
-            let ask = preflight(&read, &saved) == Preflight::Ask;
-            let inputs = (!ask).then_some(saved);
+            let inputs = match ready_to_run(&read, &saved) {
+                Ok(inputs) => Some(inputs),
+                Err(Unready::Inputs) => None,
+                Err(Unready::Broken) => Some(saved),
+            };
             this.script_event(Event::Checked { id, inputs }, cx);
             if this.script.jobs.asking(id) {
                 this.ask_inputs(entry, read, Purpose::Start, cx);
@@ -367,7 +381,16 @@ impl RuffleView {
             }
         }
         let running = self.script.status().running;
-        let view = cx.new(|cx| InputsDialog::new(entry, read, purpose, running, cx));
+        let view = cx.new(|cx| {
+            let preset = self.script.jobs.preset();
+            let mut dialog = InputsDialog::new(entry, read, purpose, running, cx);
+            if running && let Some(id) = preset {
+                dialog.running_preset = script_inputs::inputs(dialog.script(), cx)
+                    .and_then(|i| i.preset(id))
+                    .map(|p| p.name.clone());
+            }
+            dialog
+        });
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
             let entry = view.read(cx).script().clone();
             match event {
@@ -721,10 +744,13 @@ mod tests {
             ready_to_run(&read(kills), &Supplied::StoreUnreadable),
             Err(Unready::Inputs)
         );
-        assert_eq!(ready_to_run(&read(kills), &saved(Some(5))), Ok(()));
+        assert_eq!(
+            ready_to_run(&read(kills), &saved(Some(5))),
+            Ok(saved(Some(5)))
+        );
         assert_eq!(
             ready_to_run(&read("export default function* () {}"), &saved(None)),
-            Ok(())
+            Ok(saved(None))
         );
     }
 
@@ -777,6 +803,8 @@ mod tests {
 
     pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";
 
+    const DEFAULT_KILLS: &str =
+        r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#;
     const KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
     const FOREVER: &str = r#"import { Effect } from "effect";

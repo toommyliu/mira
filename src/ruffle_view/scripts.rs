@@ -2581,7 +2581,7 @@ impl ScriptsWindow {
         let form = self.inputs_form(&key).map(|form| form.read(cx));
         let available = self.available();
         let body = match form.map(|form| &form.state) {
-            _ if queued.waiting() && available => self.inputs(theme, &key, cx),
+            _ if queued.waiting() && !queued.frozen && available => self.inputs(theme, &key, cx),
             None if !available => {
                 vec![muted(theme, "Inputs unavailable").into_any_element()]
             }
@@ -5731,6 +5731,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     #[test]
     fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
         let waiting = |script: &str| queue::Entry {
+            frozen: false,
             id: EntryId::next(),
             script: script.into(),
             values: Some(Values::new()),
@@ -5788,6 +5789,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, contents).unwrap();
             entries.push(queue::Entry {
+                frozen: false,
                 id: EntryId::next(),
                 script: path,
                 values: Some(Values::new()),
