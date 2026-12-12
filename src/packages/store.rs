@@ -286,7 +286,7 @@ impl ScriptLock {
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
-    pub(super) trash: Trash,
+    trash: Trash,
     kind: Kind,
 }
 

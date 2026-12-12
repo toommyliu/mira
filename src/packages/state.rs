@@ -5,15 +5,13 @@ use std::{
     sync::Arc,
 };
 
-use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 use super::{
-    Kind, Sha, SkuaInstall,
+    Kind, Sha,
     bundled::{self, Recommended},
-    github::{API, GitHub, Locator, Transfer},
-    runner,
+    github::{API, GitHub, Locator},
     service::{self, Failure, Installed, Updated},
     skua,
     store::{self, Store},
@@ -22,44 +20,9 @@ use super::{
 
 const BUSY: &str = "Wait for the current package action to finish.";
 type InstallResult = Result<Installed, Failure>;
-type SkuaRequest = watch::Receiver<Option<InstallResult>>;
-type Installation = LocalBoxFuture<'static, InstallResult>;
 
-struct ScriptUpdate {
-    overwrite_edits: bool,
-    result: oneshot::Sender<Result<Updated, String>>,
-}
-
-enum SkuaDialog {
-    Active(gpui::AnyWeakEntity, SkuaRequest),
-    Cancelled(SkuaInstall),
-}
-
-struct SkuaSetup {
-    progress: watch::Sender<Transfer>,
-    update: watch::Sender<()>,
-    support: watch::Sender<Option<InstallResult>>,
-    collection: watch::Sender<Option<InstallResult>>,
-}
-
-impl SkuaSetup {
-    fn explicit(&self) -> bool {
-        !self.collection.is_closed() || !self.support.is_closed()
-    }
-
-    async fn cancelled(&self, managed: bool) {
-        loop {
-            self.collection.closed().await;
-            self.support.closed().await;
-            if managed {
-                self.update.closed().await;
-            }
-            if !self.explicit() && (!managed || self.update.is_closed()) {
-                return;
-            }
-        }
-    }
-}
+pub(crate) struct Changed;
+impl gpui::EventEmitter<Changed> for Packages {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -83,49 +46,6 @@ pub(crate) struct Checked {
     pub(crate) failed: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SupportStatus {
-    Checking,
-    Legacy,
-    Missing(u64),
-    Damaged(u64),
-    Ready,
-    Unavailable(String),
-}
-
-impl SupportStatus {
-    fn inspect(source: runner::Source) -> anyhow::Result<Self> {
-        let Some(runner) = source.load()? else {
-            return Ok(Self::Legacy);
-        };
-        Ok(if runner.ready()?.is_some() {
-            Self::Ready
-        } else if runner.repairable()? {
-            Self::Damaged(runner.download_size())
-        } else {
-            Self::Missing(runner.download_size())
-        })
-    }
-
-    pub(crate) fn can_install(&self) -> bool {
-        !matches!(self, Self::Checking | Self::Unavailable(_))
-    }
-
-    pub(crate) fn action(&self) -> Option<&'static str> {
-        match self {
-            Self::Missing(_) => Some("Finish Skua setup"),
-            Self::Damaged(_) => Some("Repair C# support"),
-            Self::Checking | Self::Ready | Self::Legacy | Self::Unavailable(_) => None,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Recommendations {
-    pub(crate) bundled: Vec<Recommended>,
-    pub(crate) scripts_installed: bool,
-}
-
 pub(crate) struct Packages {
     api: String,
     resources: Option<PathBuf>,
@@ -134,38 +54,10 @@ pub(crate) struct Packages {
     token_path: PathBuf,
     token: Option<String>,
     activity: Option<Activity>,
-    skua_install: Option<Arc<SkuaSetup>>,
-    skua_update: Option<ScriptUpdate>,
-    skua_dialog: Option<SkuaDialog>,
-    skua_notice: Option<(InstallResult, bool)>,
+    pub(crate) install_notice: Option<InstallResult>,
     status: HashMap<PathBuf, Status>,
-    support: SupportStatus,
-    support_check: Option<Task<()>>,
-    support_error: Option<String>,
     queued_check: Option<bool>,
 }
-
-#[derive(Clone, Copy)]
-pub(crate) struct SkuaChanged;
-
-impl gpui::EventEmitter<SkuaChanged> for Packages {}
-
-pub(crate) struct SkuaFinished {
-    support: Option<InstallResult>,
-    pub(crate) collection: Option<InstallResult>,
-    pub(crate) scripts: bool,
-}
-
-impl SkuaFinished {
-    pub(crate) fn result(&self, target: SkuaInstall) -> Option<&InstallResult> {
-        match target {
-            SkuaInstall::Collection => self.collection.as_ref(),
-            SkuaInstall::Support => self.support.as_ref(),
-        }
-    }
-}
-
-impl gpui::EventEmitter<SkuaFinished> for Packages {}
 
 struct Shared(Entity<Packages>);
 
@@ -244,27 +136,9 @@ impl Packages {
             token_path,
             token,
             activity: None,
-            skua_install: None,
-            skua_update: None,
-            skua_dialog: None,
-            skua_notice: None,
+            install_notice: None,
             status: HashMap::new(),
-            support: SupportStatus::Checking,
-            support_check: None,
-            support_error: None,
             queued_check: None,
-        }
-    }
-
-    pub(crate) fn runner(&self) -> runner::Source {
-        runner::Source {
-            resources: self.resources.clone(),
-            trash: self.skua.trash.clone(),
-            data: self
-                .token_path
-                .parent()
-                .map(Path::to_owned)
-                .unwrap_or_default(),
         }
     }
 
@@ -285,110 +159,11 @@ impl Packages {
     }
 
     pub(crate) fn activity(&self) -> Option<&Activity> {
-        if matches!(self.activity, Some(Activity::Updating(_)))
-            && self
-                .skua_install
-                .as_ref()
-                .is_some_and(|setup| setup.update.is_closed())
-        {
-            return Some(&Activity::Installing);
-        }
         self.activity.as_ref()
     }
 
     pub(crate) fn status(&self, root: &Path) -> Option<&Status> {
         self.status.get(root)
-    }
-
-    pub(crate) fn support(&self) -> &SupportStatus {
-        &self.support
-    }
-
-    pub(crate) fn support_error(&self) -> Option<&str> {
-        match &self.support {
-            SupportStatus::Unavailable(message) => Some(message),
-            _ => self.support_error.as_deref(),
-        }
-    }
-
-    pub(crate) fn refresh_support(&mut self, cx: &mut Context<Self>) {
-        if self.skua_install.is_some() || self.support_check.is_some() {
-            return;
-        }
-        let source = self.runner();
-        let check = cx.background_spawn(async move {
-            SupportStatus::inspect(source)
-                .unwrap_or_else(|error| SupportStatus::Unavailable(format!("{error:#}")))
-        });
-        self.support_check = Some(cx.spawn(async move |this, cx| {
-            let status = check.await;
-            let _ = this.update(cx, |this, cx| {
-                this.support_check = None;
-                if status == SupportStatus::Ready {
-                    this.support_error = None;
-                }
-                this.support = status;
-                cx.notify();
-            });
-        }));
-    }
-
-    fn progress(&self) -> Option<watch::Receiver<Transfer>> {
-        self.skua_install
-            .as_ref()
-            .map(|setup| setup.progress.subscribe())
-    }
-
-    pub(crate) fn start_skua(
-        &mut self,
-        target: SkuaInstall,
-        owner: gpui::AnyWeakEntity,
-        cx: &mut Context<Self>,
-    ) -> Option<watch::Receiver<Transfer>> {
-        if self.activity.is_some() || !self.support.can_install() {
-            return None;
-        }
-        let request = self.request_skua(target, cx)?;
-        self.skua_dialog = Some(SkuaDialog::Active(owner, request));
-        self.progress()
-    }
-
-    pub(crate) fn cancel_skua(&mut self, target: SkuaInstall) {
-        self.skua_dialog = Some(SkuaDialog::Cancelled(target));
-    }
-
-    pub(crate) fn take_skua_notice(&mut self) -> Option<(InstallResult, bool)> {
-        self.skua_notice.take()
-    }
-
-    fn record_support(
-        &mut self,
-        result: &Result<service::Support, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let was_failed = self.support_error.is_some();
-        self.support_error = result.as_ref().err().cloned();
-        if let Ok(support) = result {
-            self.support = if support.managed() {
-                SupportStatus::Ready
-            } else {
-                SupportStatus::Legacy
-            };
-        }
-        if result
-            .as_ref()
-            .is_ok_and(|support| support.changed || was_failed)
-        {
-            cx.emit(SkuaChanged);
-        }
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mark_support(&mut self, status: SupportStatus, error: Option<String>) {
-        self.support_check = None;
-        self.support = status;
-        self.support_error = error;
     }
 
     #[cfg(any(test, feature = "storyboard"))]
@@ -407,235 +182,53 @@ impl Packages {
         Ok(())
     }
 
-    pub(crate) fn recommended(&self, cx: &App) -> Task<Recommendations> {
+    pub(crate) fn recommended(&self, cx: &App) -> Task<Vec<Recommended>> {
         let resources = self.resources.clone();
         let (mira, skua) = (self.mira.clone(), self.skua.clone());
         cx.background_spawn(async move {
-            Recommendations {
-                bundled: resources
-                    .map(|resources| bundled::recommended(&resources, &mira))
-                    .unwrap_or_default(),
-                scripts_installed: matches!(skua::receipt(&skua), Ok(Some(_))),
+            let mut packages = Vec::new();
+            if !matches!(skua::receipt(&skua), Ok(Some(_))) {
+                packages.push(skua::recommended());
             }
+            if let Some(resources) = resources {
+                packages.extend(bundled::recommended(&resources, &mira));
+            }
+            packages
         })
     }
 
-    pub(crate) fn install_link(
+    pub(crate) fn install(
         &mut self,
-        link: &str,
-        branch: &str,
+        locator: Locator,
         cx: &mut Context<Self>,
-    ) -> Installation {
-        match Locator::parse(link, branch) {
-            Ok(locator) => self.install(locator, cx),
-            Err(message) => Box::pin(std::future::ready(Err(Failure::Other(message)))),
-        }
-    }
-
-    pub(crate) fn install(&mut self, locator: Locator, cx: &mut Context<Self>) -> Installation {
-        if skua::is(&locator) {
-            return self.install_skua(SkuaInstall::Collection, cx);
-        }
-        let store = self.mira.clone();
-        let work = self.start(Activity::Installing, cx, async move |github| {
-            service::install(&github, &store, &locator).await
-        });
-        Box::pin(cx.spawn(async move |_, cx| {
-            let installed = work.await?;
-            cx.update(|cx| crate::script_inputs::installed(&installed, cx));
-            Ok(installed)
-        }))
-    }
-
-    pub(crate) fn install_skua(
-        &mut self,
-        target: SkuaInstall,
-        cx: &mut Context<Self>,
-    ) -> Installation {
-        let Some(mut result) = self.request_skua(target, cx) else {
-            return Box::pin(std::future::ready(Err(Failure::Other(BUSY.into()))));
+    ) -> (oneshot::Sender<()>, Task<InstallResult>) {
+        let (store, locator) = if skua::is(&locator) {
+            (self.skua.clone(), skua::locator())
+        } else {
+            (self.mira.clone(), locator)
         };
-        Box::pin(async move {
-            result
-                .wait_for(Option::is_some)
-                .await
-                .map_err(|_| "Cancelled.".to_owned())?
-                .clone()
-                .unwrap()
-        })
-    }
-
-    fn request_skua(&mut self, target: SkuaInstall, cx: &mut Context<Self>) -> Option<SkuaRequest> {
-        if target == SkuaInstall::Collection && matches!(self.activity, Some(Activity::Updating(_)))
-        {
-            return None;
-        }
-        let setup = self.setup(cx)?;
-        Some(match target {
-            SkuaInstall::Collection => setup.collection.subscribe(),
-            SkuaInstall::Support => setup.support.subscribe(),
-        })
-    }
-
-    fn setup(&mut self, cx: &mut Context<Self>) -> Option<Arc<SkuaSetup>> {
-        if let Some(setup) = &self.skua_install {
-            return Some(setup.clone());
-        }
-        if self.activity.is_some() {
-            return None;
-        }
-        self.support_check = None;
-        let setup = Arc::new(SkuaSetup {
-            progress: watch::Sender::new(Transfer::default()),
-            support: watch::Sender::new(None),
-            collection: watch::Sender::new(None),
-            update: watch::Sender::new(()),
+        let (cancel, cancelled) = oneshot::channel();
+        let work = self.start(Activity::Installing, cx, async move |github| {
+            tokio::select! {
+                biased;
+                Ok(()) = cancelled => Err(Failure::Cancelled),
+                result = service::install(&github, &store, &locator) => result,
+            }
         });
-        self.skua_install = Some(setup.clone());
-        self.activity = Some(Activity::Installing);
-        cx.notify();
-        let subscriptions = setup.clone();
-        let store = self.skua.clone();
-        let source = self.runner();
-        let api = self.api.clone();
-        let token = self.token.clone();
-        cx.spawn(async move |this, cx| {
-            let previous = if setup.collection.is_closed() && setup.update.is_closed() {
-                None
-            } else {
-                let store = store.clone();
-                Some(cx.background_spawn(async move { skua::receipt(&store) }).await)
-            };
-            if let Some(Err(error)) = &previous && setup.support.is_closed() {
-                setup.progress.send_modify(Transfer::start_scripts);
-                setup.collection.send_replace(Some(Err(error.clone().into())));
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(update) = this.skua_update.take()
-                        && !update.result.is_closed()
-                    {
-                        this.record_update(this.skua_scripts(), &Err(error.clone()), cx);
-                        let _ = update.result.send(Err(error.clone()));
-                    }
-                    this.finish(cx);
-                });
-                return;
-            }
-            let prepare = async |cx: &mut gpui::AsyncApp| {
-                loop {
-                    let demand = setup.clone();
-                    let source = source.clone();
-                    let work = download(api.clone(), token.clone(), async move |github| {
-                        let github = github.with_progress(demand.progress.clone());
-                        service::ensure_support(&github, source, |managed| demand.cancelled(managed)).await
-                    });
-                    let result = cx.background_spawn(work).await.transpose();
-                    if let Some(support) = &result {
-                        if setup.explicit() || !setup.update.is_closed() || support.as_ref().is_ok_and(|s| s.changed) {
-                            let _ = this.update(cx, |this, cx| this.record_support(support, cx));
-                            setup.support.send_replace(Some(service::Support::result(support)));
-                        }
-                        return result;
-                    }
-                    if !setup.explicit() {
-                        return None;
-                    }
-                }
-            };
-            let support = prepare(cx).await;
-            if !setup.collection.is_closed() && let Some(support) = support.clone() {
-                let collection = match (previous, support) {
-                    (Some(Err(message)), _) | (_, Err(message)) => Err(Failure::Other(message)),
-                    (previous, Ok(support)) => {
-                        setup.progress.send_modify(Transfer::start_scripts);
-                        let demand = setup.clone();
-                        let store = store.clone();
-                        cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
-                            tokio::select! {
-                                biased;
-                                _ = demand.collection.closed() => Ok(None),
-                                result = async {
-                                    let previous = previous.unwrap_or_else(|| skua::receipt(&store))?;
-                                    let github = github.with_progress(demand.progress.clone());
-                                    service::install_collection(&github, &store, previous, &support).await.map(Some)
-                                } => result,
-                            }
-                        })).await
-                    }
-                };
-                let collection = collection.and_then(|install| {
-                    let Some(collection) = install else { return Ok(None) };
-                    let _ = this.update(cx, |this, cx| {
-                        if collection.fresh {
-                            this.status.remove(&collection.installed.root);
-                        }
-                        if let Err(message) = &collection.support {
-                            this.support_error = Some(message.clone());
-                            if collection.fresh {
-                                cx.emit(SkuaChanged);
-                            }
-                        }
-                        crate::script_inputs::installed(&collection.installed, cx);
-                    });
-                    collection.result().map(Some)
-                });
-                setup.collection.send_replace(collection.transpose());
-            }
-            let update = this.update(cx, |this, _| this.skua_update.take());
-            if let Ok(Some(ScriptUpdate { overwrite_edits, result })) = update {
-                let skipped = support.is_none();
-                let demand = setup.clone();
-                let outcome = cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
-                    tokio::select! {
-                        biased;
-                        _ = demand.update.closed() => Err("Cancelled.".into()),
-                        update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, support) => update,
-                    }
-                })).await;
-                if !result.is_closed() {
-                    let _ = this.update(cx, |this, cx| this.record_update(this.skua_scripts(), &outcome, cx));
-                }
-                if skipped && !setup.support.is_closed() {
-                    prepare(cx).await;
-                }
-                let _ = result.send(outcome.and_then(service::Update::result));
-            }
-            let _ = this.update(cx, |this, cx| this.finish(cx));
-        }).detach();
-        Some(subscriptions)
+        let task = cx.spawn(async move |this, cx| {
+            let installed = work.await?;
+            let _ = this.update(cx, |this, cx| {
+                this.status.remove(&installed.root);
+                crate::script_inputs::installed(&installed, cx);
+                cx.emit(Changed);
+            });
+            Ok(installed)
+        });
+        (cancel, task)
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.activity = None;
-        if let Some(setup) = self.skua_install.take() {
-            let support = setup.support.borrow().clone();
-            let collection = setup.collection.borrow().clone();
-            if self.support_error.is_some()
-                || support.is_none()
-                || matches!(collection, Some(Err(Failure::Other(_))))
-            {
-                self.refresh_support(cx);
-            }
-            let scripts = setup.progress.borrow().scripts && self.support_error().is_none();
-            let finished = SkuaFinished {
-                support,
-                collection,
-                scripts,
-            };
-            let notice = match self.skua_dialog.take() {
-                Some(SkuaDialog::Active(owner, request)) if !owner.is_upgradable() => {
-                    request.borrow().clone()
-                }
-                Some(SkuaDialog::Cancelled(target)) => finished
-                    .result(target)
-                    .filter(|result| result.is_ok())
-                    .cloned(),
-                _ => None,
-            };
-            if let Some(result) = notice {
-                self.skua_notice = Some((result, scripts));
-            }
-            cx.emit(finished);
-        }
         cx.notify();
         if let Some(quiet) = self.queued_check.take() {
             self.check_when_idle(quiet, cx);
@@ -718,75 +311,26 @@ impl Packages {
         let Some((store, dir)) = self.locate(&root) else {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
-        if store.kind() == Kind::Skua {
-            if dir != skua::FOLDER {
-                return Task::ready(Err(NOT_INSTALLED.into()));
-            }
-            if matches!(self.activity, Some(Activity::Updating(_))) {
-                return Task::ready(Err(BUSY.into()));
-            }
-            let Some(setup) = self.setup(cx) else {
-                return Task::ready(Err(BUSY.into()));
-            };
-            let demand = setup.update.subscribe();
-            cx.spawn(async move |this, cx| {
-                setup.update.closed().await;
-                let _ = this.update(cx, |this, cx| {
-                    if this
-                        .skua_install
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &setup))
-                    {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-            let (result, done) = oneshot::channel();
-            self.skua_update = Some(ScriptUpdate {
-                overwrite_edits,
-                result,
-            });
-            self.activity = Some(Activity::Updating(root));
-            cx.notify();
-            return cx.spawn(async move |_, _| {
-                let _demand = demand;
-                done.await.unwrap_or_else(|_| Err("Cancelled.".into()))
-            });
-        }
         let work = self.start(Activity::Updating(root.clone()), cx, async move |github| {
-            service::update_components(&github, &store, &dir, overwrite_edits, None).await
+            service::update(&github, &store, &dir, overwrite_edits).await
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |this, cx| this.record_update(root, &result, cx));
-            result?.result()
+            let _ = this.update(cx, |this, cx| {
+                let status = match &result {
+                    Ok(Updated::Edited(_)) => return,
+                    Ok(Updated::Replaced) => {
+                        cx.emit(Changed);
+                        Status::Current
+                    }
+                    Ok(Updated::Current) => Status::Current,
+                    Err(message) => Status::Failed(message.clone()),
+                };
+                this.status.insert(root, status);
+                cx.notify();
+            });
+            result
         })
-    }
-
-    fn record_update(
-        &mut self,
-        root: PathBuf,
-        result: &Result<service::Update, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(update) = result
-            && let Some(Err(error)) = &update.support
-        {
-            self.support_error = Some(error.clone());
-        }
-        let scripts = result.as_ref().and_then(|update| update.scripts.as_ref());
-        let status = match scripts {
-            Ok(Updated::Edited(_)) => return,
-            Ok(Updated::Replaced) if root == self.skua_scripts() => {
-                cx.emit(SkuaChanged);
-                Status::Current
-            }
-            Ok(Updated::Replaced | Updated::Current) => Status::Current,
-            Err(message) => Status::Failed(message.clone()),
-        };
-        self.status.insert(root, status);
-        cx.notify();
     }
 
     pub(crate) fn uninstall(
@@ -807,11 +351,9 @@ impl Packages {
         cx.spawn(async move |this, cx| {
             let canonical = work.await?;
             let _ = this.update(cx, |this, cx| {
-                if root == this.skua_scripts() {
-                    this.support_error = None;
-                }
                 this.status.remove(&root);
                 crate::script_inputs::uninstalled(&canonical, cx);
+                cx.emit(Changed);
                 cx.notify();
             });
             Ok(())
@@ -910,7 +452,9 @@ mod tests {
         });
         let early = packages
             .update(cx, |packages, cx| {
-                packages.install_link("github.com/o/r", "", cx)
+                packages
+                    .install(Locator::parse("github.com/o/r", "").unwrap(), cx)
+                    .1
             })
             .await;
         assert_eq!(early, Err(Failure::Other(BUSY.into())));

@@ -8,7 +8,7 @@ use super::{
     Kind, Manifest, PackagePath,
     archive::{self, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
-    runner, skua,
+    skua,
     store::{Directory, Edits, Receipt, ReplaceError, Staged, Store, StoreError},
 };
 
@@ -31,6 +31,8 @@ const NO_SKUA_LIST: &str =
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Failure {
+    #[error("Installation cancelled.")]
+    Cancelled,
     #[error("This package is already installed.")]
     AlreadyInstalled(PathBuf),
     #[error("{0}")]
@@ -49,146 +51,6 @@ pub(crate) struct Installed {
     pub(crate) name: String,
     pub(crate) repository: u64,
     pub(crate) path: PackagePath,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SkuaInstall {
-    Collection,
-    Support,
-}
-
-#[cfg(test)]
-pub(super) async fn install_skua(
-    github: &GitHub,
-    store: &Store,
-    source: runner::Source,
-    target: SkuaInstall,
-) -> Result<Installed, Failure> {
-    let previous = match target {
-        SkuaInstall::Collection => skua::receipt(store)?,
-        SkuaInstall::Support => None,
-    };
-    let support = ensure_support(github, source, |_| std::future::pending())
-        .await?
-        .unwrap();
-    match target {
-        SkuaInstall::Support => support.installed(),
-        SkuaInstall::Collection => install_collection(github, store, previous, &support)
-            .await?
-            .result(),
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Support {
-    pub(super) changed: bool,
-    runner: Option<std::sync::Arc<runner::Runner>>,
-}
-
-impl Support {
-    pub(super) fn managed(&self) -> bool {
-        self.runner.is_some()
-    }
-
-    pub(super) fn result(support: &Result<Self, String>) -> Result<Installed, Failure> {
-        match support {
-            Ok(support) => support.installed(),
-            Err(message) => Err(Failure::Other(message.clone())),
-        }
-    }
-
-    fn installed(&self) -> Result<Installed, Failure> {
-        Ok(Installed {
-            root: self
-                .runner
-                .as_deref()
-                .map(runner::Runner::directory)
-                .ok_or_else(|| {
-                    Failure::Other(
-                        "This build of Mira doesn’t provide standalone C# support.".into(),
-                    )
-                })?,
-            name: "C# support".into(),
-            repository: 0,
-            path: PackagePath::default(),
-        })
-    }
-
-    fn verify(&self) -> Result<(), String> {
-        if let Some(runner) = &self.runner
-            && runner
-                .ready()
-                .map_err(|error| format!("Couldn’t verify C# support: {error:#}"))?
-                .is_none()
-        {
-            return Err("C# support changed during setup. Try again to repair it.".into());
-        }
-        Ok(())
-    }
-}
-
-pub(super) async fn ensure_support<F: Future<Output = ()>>(
-    github: &GitHub,
-    source: runner::Source,
-    cancelled: impl FnOnce(bool) -> F,
-) -> Result<Option<Support>, String> {
-    let message = |error: anyhow::Error| format!("Couldn’t install C# support: {error:#}");
-    let Some(runner) = source.load().map_err(message)? else {
-        return Ok(Some(Support::default()));
-    };
-    let managed = runner.managed().map_err(message)?;
-    let changed = tokio::select! {
-        biased;
-        _ = cancelled(managed) => return Ok(None),
-        result = runner.ensure(github) => result.map_err(message)?,
-    };
-    Ok(Some(Support {
-        changed,
-        runner: Some(std::sync::Arc::new(runner)),
-    }))
-}
-
-pub(super) struct CollectionInstall {
-    pub(super) installed: Installed,
-    pub(super) fresh: bool,
-    pub(super) support: Result<(), String>,
-}
-
-impl CollectionInstall {
-    pub(super) fn result(self) -> Result<Installed, Failure> {
-        self.support?;
-        Ok(self.installed)
-    }
-}
-
-pub(super) async fn install_collection(
-    github: &GitHub,
-    store: &Store,
-    previous: Option<Receipt>,
-    support: &Support,
-) -> Result<CollectionInstall, Failure> {
-    let fresh = previous.is_none();
-    let installed = if let Some(receipt) = previous {
-        verify_collection(store, &receipt)?;
-        let root = store.package(skua::FOLDER);
-        if !support.changed {
-            support.verify()?;
-            return Err(Failure::AlreadyInstalled(root));
-        }
-        Installed {
-            root,
-            name: skua::NAME.into(),
-            repository: receipt.repository,
-            path: receipt.path,
-        }
-    } else {
-        install(github, store, &skua::locator()).await?
-    };
-    Ok(CollectionInstall {
-        installed,
-        fresh,
-        support: support.verify(),
-    })
 }
 
 fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
@@ -335,54 +197,12 @@ async fn latest(
     Ok((head.tree != receipt.tree).then_some((source, head)))
 }
 
-pub(super) struct Update {
-    pub(super) support: Option<Result<Support, String>>,
-    pub(super) scripts: Result<Updated, String>,
-}
-
-impl Update {
-    pub(super) fn result(self) -> Result<Updated, String> {
-        match (self.support, self.scripts) {
-            (Some(Err(message)), Ok(Updated::Replaced)) => {
-                Err(format!("Updated the Skua scripts. {message}"))
-            }
-            (Some(Err(message)), Ok(Updated::Current)) => Err(message),
-            (Some(Err(message)), Err(scripts)) => Err(format!("{scripts} {message}")),
-            (_, scripts) => scripts,
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) async fn update(
+pub(super) async fn update(
     github: &GitHub,
     store: &Store,
     dir: &str,
     overwrite_edits: bool,
-    support: Option<runner::Source>,
 ) -> Result<Updated, String> {
-    let support = match support {
-        Some(source) => ensure_support(github, source, |managed| async move {
-            if managed {
-                std::future::pending().await
-            }
-        })
-        .await
-        .transpose(),
-        None => None,
-    };
-    update_components(github, store, dir, overwrite_edits, support)
-        .await?
-        .result()
-}
-
-pub(super) async fn update_components(
-    github: &GitHub,
-    store: &Store,
-    dir: &str,
-    overwrite_edits: bool,
-    mut support: Option<Result<Support, String>>,
-) -> Result<Update, String> {
     if store.kind() == Kind::Skua && dir != skua::FOLDER {
         return Err("Mira can only update Skua in its Scripts folder.".into());
     }
@@ -393,25 +213,6 @@ pub(super) async fn update_components(
         Kind::Mira => Receipt::read(&package)?,
     }
     .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
-    let scripts = update_scripts(github, store, dir, original, receipt, overwrite_edits).await;
-    if matches!(scripts, Ok(Updated::Current | Updated::Replaced))
-        && let Some(Ok(installed)) = &support
-        && let Err(error) = installed.verify()
-    {
-        support = Some(Err(error));
-    }
-    Ok(Update { support, scripts })
-}
-
-async fn update_scripts(
-    github: &GitHub,
-    store: &Store,
-    dir: &str,
-    original: Directory,
-    receipt: Receipt,
-    overwrite_edits: bool,
-) -> Result<Updated, String> {
-    let package = store.package(dir);
     let Some((source, head)) = latest(github, store, &receipt).await? else {
         original.check(&package).map_err(|e| e.to_string())?;
         verify_collection(store, &receipt)?;
@@ -989,7 +790,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            update(&github, &world.store, dir, false, None).await,
+            update(&github, &world.store, dir, false).await,
             Ok(Updated::Replaced)
         );
         let installed = world.store.package(dir);
@@ -1016,7 +817,7 @@ mod tests {
         let receipt = || Receipt::read(&installed).unwrap().unwrap();
         assert_eq!(check(&github, &world.store, &receipt()).await, Ok(None));
         assert_eq!(
-            update(&github, &world.store, dir, false, None).await,
+            update(&github, &world.store, dir, false).await,
             Ok(Updated::Current)
         );
 
@@ -1032,8 +833,7 @@ mod tests {
         assert_eq!(available.tree.as_str(), SECOND.1);
 
         fs::write(installed.join("scripts/spin.ts"), "my tweak").unwrap();
-        let Ok(Updated::Edited(edits)) = update(&github, &world.store, dir, false, None).await
-        else {
+        let Ok(Updated::Edited(edits)) = update(&github, &world.store, dir, false).await else {
             panic!("an edited package should ask first");
         };
         assert_eq!(
@@ -1046,7 +846,7 @@ mod tests {
         );
 
         assert_eq!(
-            update(&github, &world.store, dir, true, None).await,
+            update(&github, &world.store, dir, true).await,
             Ok(Updated::Replaced)
         );
         assert_eq!(
@@ -1134,7 +934,7 @@ mod tests {
         let receipt = fs::read(installed.join(RECEIPT)).unwrap();
         world.serve_root(SECOND, &wrong_case);
         assert!(
-            update(&github, &world.store, "Scripts", false, None)
+            update(&github, &world.store, "Scripts", false)
                 .await
                 .is_err()
         );
@@ -1150,7 +950,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            update(&github, &world.store, "Scripts", false, None).await,
+            update(&github, &world.store, "Scripts", false).await,
             Err(NO_SKUA_LIST.into())
         );
         assert_eq!(
@@ -1172,7 +972,7 @@ mod tests {
         );
         fs::write(installed.join("QuestData.json"), "[{\"id\":1}]").unwrap();
         assert_eq!(
-            update(&github, &world.store, "Scripts", false, None).await,
+            update(&github, &world.store, "Scripts", false).await,
             Ok(Updated::Replaced)
         );
         assert_eq!(
