@@ -1,11 +1,16 @@
+use std::{rc::Rc, time::Instant};
+
 use futures::FutureExt;
 
 use super::{Bridge, Event, MAILBOX_CAPACITY, Packets, Value, packet_bench::FIGHT};
 use crate::domain::{
-    events::{Kind, Me, Myself},
+    State,
+    combat::CtPacket,
+    events::{Kind, Me, Myself, own_state},
     inventory::AddItemsPacket,
-    player,
+    player::{self, MoveToAreaPacket},
     testing::FakeLoader,
+    world,
 };
 
 fn receive(format: &str, command: &str, text: &str, local: bool) -> Event {
@@ -116,6 +121,36 @@ async fn a_matching_reply_after_relogin_cannot_finish_an_old_action() {
     assert_eq!(fresh.answer(wait, id).await, Some(7));
 }
 
+#[tokio::test]
+async fn flash_writes_invalidate_client_data_without_ending_a_server_wait() {
+    let tab = Bridge::default();
+    login(&tab, "Player1", 1);
+    let replies = Packets::<CtPacket>::subscribe(|wants| tab.subscribe(wants));
+    for method in [
+        "flash.setGameObject",
+        "flash.setGameObjectKey",
+        "flash.setArrayObject",
+    ] {
+        tab.publish(&receive(
+            "json",
+            "moveToArea",
+            r#"{"dataObj":{"cmd":"moveToArea","areaId":42}}"#,
+            false,
+        ));
+        assert_eq!(world::area_id(&tab), Ok(42.0));
+        tab.0.state.before_call(method);
+        assert!(world::area_id(&tab).is_err());
+    }
+    tab.publish(&receive("json", "ct", FIGHT, false));
+    assert_eq!(
+        replies
+            .answer(std::time::Duration::from_secs(1), |_| Some(()))
+            .await,
+        Some(())
+    );
+    assert_eq!(player::user_id(&tab), Ok(1));
+}
+
 #[test]
 fn subscription_churn_during_silence_and_nested_publish_release_waiters() {
     let tab = Bridge::default();
@@ -138,4 +173,120 @@ fn subscription_churn_during_silence_and_nested_publish_release_waiters() {
     drop(gate);
     tab.publish(&Event::Loaded);
     assert!(tab.0.events.slots.borrow().is_empty());
+}
+
+#[test]
+#[ignore = "accelerated 24-hour packet replay"]
+fn packet_state_soak() {
+    for tabs in [1, 4, 8] {
+        let start = Instant::now();
+        let mut samples = std::thread::scope(|scope| {
+            (0..tabs)
+                .map(|tab| scope.spawn(move || replay(tab)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        samples.sort_unstable();
+        eprintln!(
+            "{tabs} tabs, 86400 seconds/tab, {:?} elapsed, sampled p99 {:?} per cycle",
+            start.elapsed(),
+            samples[samples.len() * 99 / 100]
+        );
+    }
+}
+
+fn replay(tab_id: usize) -> Vec<std::time::Duration> {
+    let tab = Bridge::default();
+    let uid = tab_id as i32 + 1;
+    login(&tab, "player1", uid);
+    let readers: Vec<_> = (0..10)
+        .map(|_| Packets::<CtPacket>::subscribe(|wants| tab.subscribe(wants)))
+        .collect();
+    let mut previous = std::rc::Weak::new();
+    let mut samples = Vec::new();
+    let mut room = 0;
+    for second in 0..86_400 {
+        let sample = (second % 17 == 0).then(Instant::now);
+        if second == 0 || tab_id > 0 && second % 30 == 0 {
+            if second > 0 && second % 600 == 0 {
+                tab.publish(&Event::Connection {
+                    status: "OnConnectionLost".into(),
+                });
+                for reader in &readers {
+                    assert!(matches!(
+                        reader.next().now_or_never(),
+                        Some(Err(super::Interruption::Disconnected))
+                    ));
+                }
+                assert!(world::area_id(&tab).is_err());
+                login(&tab, "player1", uid);
+            }
+            room += 1;
+            let layout = format!(
+                r#"{{"dataObj":{{"cmd":"moveToArea","areaId":{room},"areaName":"lair-{room}","monmap":[{{"MonMapID":2,"strFrame":"r1"}}]}}}}"#
+            );
+            let transfer = receive("json", "moveToArea", &layout, false);
+            tab.publish(&transfer);
+            assert!(previous.upgrade().is_none());
+            let Event::ExtensionResponse { packet } = transfer else {
+                unreachable!()
+            };
+            previous = Rc::downgrade(&packet.read::<MoveToAreaPacket>().unwrap());
+        }
+        assert_eq!(world::area_id(&tab), Ok(f64::from(room)));
+        assert_eq!(world::room_number(&tab), Ok(Some(room)));
+        assert_eq!(player::user_id(&tab), Ok(uid));
+        let death = tab
+            .subscribe(Packets::<CtPacket>::wants)
+            .first_matching(|event| {
+                let Event::ExtensionResponse { packet } = event else {
+                    return false;
+                };
+                packet
+                    .read::<CtPacket>()
+                    .is_some_and(|ct| ct.deaths() == [2])
+            });
+        for (cmd, body) in [
+            ("ct", FIGHT),
+            ("ct", FIGHT),
+            ("cb", r#"{"dataObj":{"cmd":"cb","m":{"2":{"intHP":0}}}}"#),
+            ("ct", FIGHT),
+        ] {
+            let event = receive("json", cmd, body, false);
+            tab.publish(&event);
+            if cmd == "ct" {
+                assert_eq!(own_state(&event, &Myself(&tab)), Some(State::Combat));
+            }
+            let Event::ExtensionResponse { packet } = event else {
+                unreachable!()
+            };
+            let decoded = packet.read::<CtPacket>().unwrap();
+            for reader in &readers {
+                let value = reader.next().now_or_never().unwrap().unwrap();
+                assert!(Rc::ptr_eq(&decoded, &value));
+            }
+        }
+        assert_eq!(death.try_drain().unwrap().events.len(), 1);
+        tab.publish(&receive(
+            "json",
+            "addItems",
+            r#"{"dataObj":{"cmd":"addItems","items":{"7":{"iQty":1}}}}"#,
+            false,
+        ));
+        tab.publish(&receive(
+            "str",
+            "spcs",
+            r#"{"dataObj":["spcs","-1","2","3"]}"#,
+            false,
+        ));
+        assert!(tab.0.events.slots.borrow().len() <= readers.len() + 1);
+        if let Some(start) = sample {
+            samples.push(start.elapsed());
+        }
+    }
+    tab.detach();
+    assert!(previous.upgrade().is_none());
+    samples
 }

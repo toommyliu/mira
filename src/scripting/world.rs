@@ -100,6 +100,24 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn a_monster_read_checks_the_avatar_and_preserves_unknown_state() {
+        let loader = FakeLoader::new(|callback, _| match callback {
+            "player.hasAvatar" => Ok(Value::Bool(true)),
+            "world.findMonsters" => Ok(crate::bridge::from_json(json!([
+                {"monMapId": 17, "name": "Slime", "cell": "r2"}
+            ]))),
+            other => panic!("unexpected read {other}"),
+        });
+        let request = Request::Monster {
+            query: MonsterQuery::MonMapId { mon_map_id: 17.0 },
+        };
+        let row = serve(&loader, |_| unreachable!(), request).await.unwrap();
+        assert_eq!(row["name"], "Slime");
+        assert_eq!(row.get("state"), Some(&serde_json::Value::Null));
+        assert_eq!(loader.calls(), ["player.hasAvatar", "world.findMonsters"]);
+    }
+
+    #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),

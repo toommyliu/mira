@@ -36,7 +36,7 @@ pub(crate) fn sight(
     Ok(world::monster_here(loader, query)?.and_then(|monster| {
         Some(Sighted {
             mon_map_id: wire::whole(monster.mon_map_id)?,
-            alive: monster.state != Some(State::Dead),
+            alive: matches!(monster.state, Some(State::Idle | State::Combat)),
             focus: monster
                 .auras
                 .iter()

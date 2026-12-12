@@ -334,7 +334,7 @@ mod tests {
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.getHp" => LoaderValue::Number(100.0),
                 "player.getState" => LoaderValue::Number(1.0),
-                "world.getMonsters" => row(json!([
+                "world.findMonsters" => row(json!([
                     { "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1 },
                 ])),
                 "combat.getConsumableSkillItem" => row(json!({ "itemId": 12917, "ready": true })),
