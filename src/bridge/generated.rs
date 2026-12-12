@@ -222,7 +222,6 @@ pub(crate) enum Event {
     Debug { message: String },
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
-    LoadFailed { message: String },
     Progress { percent: i32 },
     SmartFoxDebug { line: String },
 }
@@ -240,9 +239,6 @@ impl Event {
                 packet: decode("onExtensionResponse", arg(args, 0))?,
             },
             "onLoaded" => Self::Loaded,
-            "onLoadFailed" => Self::LoadFailed {
-                message: decode("onLoadFailed", arg(args, 0))?,
-            },
             "onProgress" => Self::Progress {
                 percent: decode("onProgress", arg(args, 0))?,
             },

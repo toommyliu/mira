@@ -209,10 +209,7 @@ pub(crate) async fn answer(
     call: Call,
 ) {
     let Call { request, reply, .. } = call;
-    if let Err(reason) = bridge.ready().await {
-        reply.send(Err(CallError::LoadFailed(reason)));
-        return;
-    }
+    bridge.ready().await;
     reply.send(
         serve(
             &bridge,

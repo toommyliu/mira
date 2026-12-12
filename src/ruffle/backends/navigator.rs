@@ -12,7 +12,6 @@ use ruffle_core::loader::Error;
 use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use url::{ParseError, Url};
 
-use crate::bridge::Bridge;
 use crate::ruffle::net::{HttpBody, HttpRequest, HttpResponse, Method, Net, SocketEvent};
 use crate::ruffle::{Inbox, Msg, Output};
 
@@ -45,7 +44,6 @@ pub(crate) fn spawn_local(
 
 pub(crate) struct Navigator {
     net: Net,
-    bridge: Bridge,
     inbox: Inbox,
     tasks: Tasks,
     outputs: async_channel::Sender<Output>,
@@ -54,14 +52,12 @@ pub(crate) struct Navigator {
 impl Navigator {
     pub(crate) fn new(
         net: Net,
-        bridge: Bridge,
         inbox: Inbox,
         tasks: Tasks,
         outputs: async_channel::Sender<Output>,
     ) -> Navigator {
         Navigator {
             net,
-            bridge,
             inbox,
             tasks,
             outputs,
@@ -145,7 +141,6 @@ impl NavigatorBackend for Navigator {
     }
 
     fn spawn_future(&mut self, future: OwnedFuture<(), Error>) {
-        let future = self.bridge.watch_download(future);
         spawn_local(&self.inbox, &self.tasks, async move {
             if let Err(error) = future.await {
                 tracing::error!(%error, "player task failed");

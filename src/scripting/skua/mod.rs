@@ -355,9 +355,7 @@ pub(super) fn serve(
             let events = subscribe(Box::new(|event| {
                 !matches!(
                     event,
-                    LoaderEvent::Debug { .. }
-                        | LoaderEvent::LoadFailed { .. }
-                        | LoaderEvent::Progress { .. }
+                    LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. }
                 )
             }));
             let primed = loaded
@@ -382,9 +380,7 @@ fn item(event: LoaderEvent) -> Option<Json> {
         LoaderEvent::SmartFoxDebug { line } => ("smartFoxDebug", "line", line),
         LoaderEvent::Loaded => return Some(json!({ "event": "loaded" })),
         LoaderEvent::Connection { status } => ("connection", "status", status),
-        LoaderEvent::Debug { .. }
-        | LoaderEvent::LoadFailed { .. }
-        | LoaderEvent::Progress { .. } => return None,
+        LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. } => return None,
     };
     Some(Json::Object(Map::from_iter([
         ("event".into(), name.into()),

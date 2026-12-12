@@ -9,7 +9,7 @@ package {
   public class Game extends MovieClip {
     // The loader resolves these classes by name through the game domain.
     private static const LINKED:Array = [
-      ExtHandler, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
+      ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
       MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
       LPFPanelListShopInvA, FavStore
     ];

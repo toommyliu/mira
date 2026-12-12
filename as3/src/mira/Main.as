@@ -3,11 +3,8 @@ package mira {
 	import flash.display.LoaderInfo;
 	import flash.display.MovieClip;
 	import flash.display.Stage;
-	import flash.events.ErrorEvent;
 	import flash.events.Event;
-	import flash.events.IOErrorEvent;
 	import flash.events.ProgressEvent;
-	import flash.events.SecurityErrorEvent;
 	import flash.net.URLLoader;
 	import flash.net.URLRequest;
 	import flash.system.ApplicationDomain;
@@ -43,36 +40,16 @@ package mira {
 			Security.allowDomain("*");
 			var request:URLLoader = new URLLoader();
 			request.addEventListener(Event.COMPLETE, loadClient);
-			request.addEventListener(IOErrorEvent.IO_ERROR, loadError);
-			request.addEventListener(SecurityErrorEvent.SECURITY_ERROR, loadError);
 			request.load(new URLRequest(GAME_URL + "api/data/gameversion"));
 		}
 
 		private function loadClient(event:Event):void {
-			try {
-				version = JSON.parse(event.target.data);
-			}
-			catch (error:Error) {
-				emitLoadFailed("Invalid game version: " + error.message);
-				return;
-			}
-			var file:String = version && "sFile" in version ? version.sFile as String : null;
-			if (!file || !/^[^\/\\?#]+\.swf$/i.test(file)) {
-				emitLoadFailed("Invalid game version: missing or invalid sFile.");
-				return;
-			}
+			version = JSON.parse(event.target.data);
 			var client:Loader = new Loader();
 			var info:LoaderInfo = client.contentLoaderInfo;
 			info.addEventListener(Event.COMPLETE, startClient);
-			info.addEventListener(IOErrorEvent.IO_ERROR, loadError);
-			info.addEventListener(SecurityErrorEvent.SECURITY_ERROR, loadError);
 			info.addEventListener(ProgressEvent.PROGRESS, reportProgress);
-			client.load(new URLRequest(GAME_URL + "gamefiles/" + encodeURIComponent(file) + "?ver=" + Math.random()));
-		}
-
-		private function loadError(event:ErrorEvent):void {
-			var resource:String = event.currentTarget is URLLoader ? "game version" : version.sFile;
-			emitLoadFailed("Could not load " + resource + ": " + event.text);
+			client.load(new URLRequest(GAME_URL + "gamefiles/" + version.sFile + "?ver=" + Math.random()));
 		}
 
 		private function reportProgress(event:ProgressEvent):void {
@@ -83,17 +60,6 @@ package mira {
 			var info:LoaderInfo = event.currentTarget as LoaderInfo;
 			info.removeEventListener(ProgressEvent.PROGRESS, reportProgress);
 			info.removeEventListener(Event.COMPLETE, startClient);
-			info.removeEventListener(IOErrorEvent.IO_ERROR, loadError);
-			info.removeEventListener(SecurityErrorEvent.SECURITY_ERROR, loadError);
-			try {
-				initializeClient(info);
-			}
-			catch (error:Error) {
-				emitLoadFailed("Could not start " + version.sFile + ": " + error.message);
-			}
-		}
-
-		private function initializeClient(info:LoaderInfo):void {
 			gameDomain = info.applicationDomain;
 			var parameters:Object = loaderInfo.parameters;
 			game = info.content;
@@ -198,11 +164,6 @@ package mira {
 		[BridgeRustType("packet: Response")]
 		public function emitExtensionResponse(packet:Array):void {
 			this.external.call("onExtensionResponse", packet);
-		}
-
-		[BridgeEvent("onLoadFailed")]
-		public function emitLoadFailed(message:String):void {
-			this.external.call("onLoadFailed", message);
 		}
 
 		[BridgeEvent("onLoaded")]

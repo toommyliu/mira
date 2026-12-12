@@ -54,7 +54,6 @@ pub(crate) enum Msg {
     ReleaseKeys,
     Frame,
     Poll(async_task::Runnable),
-    LoadFailed(String),
     Script(ToPlayer),
     Command(Command),
     FullScreen(bool),
@@ -435,7 +434,6 @@ fn run(
         .with_boxed_renderer(renderer(&surface, pacing.minimal, viewport)?)
         .with_navigator(Navigator::new(
             net,
-            bridge.clone(),
             inbox.clone(),
             tasks.clone(),
             outputs.clone(),
@@ -518,9 +516,8 @@ fn run(
         statuses.clone(),
     );
     spawn_local(&inbox, &tasks, async move {
-        if watched.ready().await.is_ok() {
-            watch.await
-        }
+        watched.ready().await;
+        watch.await
     });
     spawn_local(
         &inbox,
@@ -682,33 +679,24 @@ fn run(
     );
     let capture_ready = bridge.clone();
     spawn_local(&inbox, &tasks, async move {
-        if capture_ready.ready().await.is_ok() {
-            capture.await
-        }
+        capture_ready.ready().await;
+        capture.await
     });
-    let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. }));
+    let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
     let loading_bridge = bridge.clone();
     let loading_outputs = outputs.clone();
-    let loading_inbox = inbox.clone();
     spawn_local(&inbox, &tasks, async move {
-        let mut ready = std::pin::pin!(loading_bridge.ready());
-        let result = loop {
-            tokio::select! {
-                biased;
-                result = &mut ready => break result,
-                event = loading.next() => {
-                    if let Ok(Event::Progress { percent }) = event {
-                        let _ = loading_outputs.try_send(Output::Loading(percent.clamp(0, 100) as u8));
-                    }
+        loop {
+            match loading.next().await {
+                Ok(Event::Progress { percent }) => {
+                    let _ = loading_outputs.try_send(Output::Loading(percent.clamp(0, 100) as u8));
                 }
+                Ok(_) => break,
+                Err(_) if loading_bridge.loaded() => break,
+                Err(_) => {}
             }
-        };
-        match result {
-            Ok(()) => {
-                let _ = loading_outputs.try_send(Output::Loaded);
-            }
-            Err(reason) => loading_inbox.post(Msg::LoadFailed(reason)),
         }
+        let _ = loading_outputs.try_send(Output::Loaded);
     });
     player
         .lock()
@@ -748,7 +736,6 @@ fn run(
         loop {
             match message {
                 Some(Msg::Stop) => break 'running Ok(Shutdown),
-                Some(Msg::LoadFailed(reason)) => break 'running Err(anyhow::Error::msg(reason)),
                 Some(Msg::Poll(task)) => {
                     task.run();
                 }
@@ -779,9 +766,8 @@ fn run(
                         statuses.clone(),
                     );
                     drop(signing_in.replace(spawn(&inbox, async move {
-                        if bridge.ready().await.is_ok() {
-                            attempt.await
-                        }
+                        bridge.ready().await;
+                        attempt.await
                     })));
                 }
                 Some(Msg::Relog) => match logins.last() {
@@ -995,9 +981,7 @@ async fn run_command(
     cooldown: CombatCooldown,
     command: Command,
 ) {
-    if bridge.ready().await.is_err() {
-        return;
-    }
+    bridge.ready().await;
     let done = match command {
         Command::FetchBoosts(found) => {
             let _ = found.try_send(boosts::fetch(&bridge).await);
