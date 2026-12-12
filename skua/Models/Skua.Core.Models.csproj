@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <WeaverConfiguration>
       <Weavers>
         <Caseless />
