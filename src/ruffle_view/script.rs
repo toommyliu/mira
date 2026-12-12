@@ -1156,7 +1156,7 @@ export default function* () {
     }
 
     #[gpui::test]
-    #[ignore = "needs dotnet and scripts/build-skua"]
+    #[ignore = "needs scripts/build-skua"]
     fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
         use std::{env, fs, process::Command, thread};
 
@@ -1178,7 +1178,7 @@ export default function* () {
         fs::create_dir_all(&scripts).unwrap();
         let resources = env::current_dir().unwrap().join("target/Resources");
         scripting::init_skua_runner(
-            crate::packages::runner::Source::new(Some(resources), folder.clone()),
+            Some(resources),
             folder.clone(),
             folder.join("packages"),
             folder.join("cache"),

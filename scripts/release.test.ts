@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -409,6 +409,32 @@ esac
     return readFileSync(output, "utf8");
   }
 
+  mkdirSync(join(repo, "skua/vendor/Skua"), { recursive: true });
+  const notice = join(repo, "skua/runner-notice.txt");
+  writeFileSync(notice, "Private test build. Do not distribute.");
+  assert.equal(check("schedule", green), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /not been cleared/);
+  for (const argv of [
+    ["scripts/nightly.ts", "publish"],
+    ["scripts/release.ts", "publish", "0.6.0", "--notes", "notes.md"],
+    ["scripts/release.ts", "ci", "0.6.0", "--notes", "notes.md"],
+  ]) {
+    const result = spawnSync(process.execPath, argv, {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        PATH: repo,
+        GITHUB_ACTIONS: "true",
+        GITHUB_REPOSITORY: "owner/mira",
+        GITHUB_EVENT_NAME: "schedule",
+        NIGHTLY_SHA: green,
+      },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /not been cleared/);
+  }
+  writeFileSync(notice, "Skua {skua}");
+  writeFileSync(join(repo, "skua/vendor/Skua/COMMIT"), "fixture");
   assert.equal(check("workflow_run", green), "ready=true\nlicense_run=17\n");
   writeFileSync(join(repo, "Cargo.toml"), withVersion(manifest, "0.1.3"));
   git("commit", "--quiet", "-am", "chore: release 0.1.3");
@@ -441,4 +467,68 @@ esac
     readFileSync(summary, "utf8"),
     /Already published as v0\.1\.3-nightly\.20261128\.41/,
   );
+});
+
+test("both apps must carry the cleared runner before a stable push or nightly upload", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  mkdirSync(join(repo, "skua/vendor/Skua"), { recursive: true });
+  writeFileSync(join(repo, "skua/vendor/Skua/COMMIT"), "fixture");
+  writeFileSync(join(repo, "skua/runner-notice.txt"), "Skua {skua}\n");
+  const command = (name: string, body: string) =>
+    writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+  command("scripts/package-app", "exit 0");
+  command("codesign", "exit 0");
+  command("plutil", 'echo "$VERSION"');
+  command("scripts/smoke-skua", `printf '{"build":"%s+abc"}' "$VERSION"`);
+  command("git", 'echo "$*" >> actions');
+  command("gh", 'echo "$*" >> actions');
+  const unpack = `
+    notices="$folder/Mira.app/Contents/Resources/skua/notices"
+    /bin/mkdir -p "$notices"
+    echo "$notice" > "$notices/README.txt"
+  `;
+  command("ditto", "folder=$4; notice=$ZIP\n" + unpack);
+  command(
+    "hdiutil",
+    'if [ "$1" = detach ]; then /bin/rm -rf "$2/Mira.app"; exit; fi\nfolder=$5; notice=$DMG\n' +
+      unpack,
+  );
+  const actions = join(repo, "actions");
+  for (const kind of ["stable", "nightly"]) {
+    const version = kind === "stable" ? "0.6.0" : "0.6.0-nightly.20261211.1";
+    function publish(zip: string, dmg: string) {
+      writeFileSync(actions, "");
+      return spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+        import { publishAssets } from "./scripts/release.ts";
+        await publishAssets("owner/mira", "abc", process.env.VERSION, "notes", null,
+          { kind: "${kind}", remote: "origin", branch: "main" });
+      `,
+        ],
+        { cwd: repo, encoding: "utf8", env: { PATH: repo, VERSION: version, ZIP: zip, DMG: dmg } },
+      );
+    }
+    const cleared = "Skua fixture";
+    for (const asset of ["zip", "dmg"]) {
+      const result =
+        asset === "zip"
+          ? publish("Do not distribute.", cleared)
+          : publish(cleared, "Do not distribute.");
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Unexpected Skua distribution notice/);
+      assert.equal(readFileSync(actions, "utf8"), "");
+    }
+    const result = publish(cleared, cleared);
+    assert.equal(result.status, 0, result.stderr);
+    const log = readFileSync(actions, "utf8");
+    assert.equal(log.startsWith("push "), kind === "stable");
+    assert.match(log, /release create .*Mira\.dmg .*Mira\.zip\n$/);
+  }
 });

@@ -1,16 +1,18 @@
 use std::{fs, io, path::Path};
 
 use super::{
-    PackagePath, RECEIPT,
+    PackagePath, RECEIPT, Recommended,
     github::Locator,
     store::{Receipt, Store},
 };
 
 pub(crate) const FOLDER: &str = "Scripts";
 pub(crate) const NAME: &str = "Skua";
+pub(crate) const DESCRIPTION: &str =
+    "Scripts by auqw. C# scripts run with your account’s permissions.";
 const OWNER: &str = "auqw";
 const REPO: &str = "Scripts";
-const BRANCH: &str = "Skua";
+pub(crate) const BRANCH: &str = "Skua";
 
 pub(crate) struct Listed {
     pub(crate) path: PackagePath,
@@ -123,5 +125,13 @@ pub(super) fn locator() -> Locator {
         repo: REPO.into(),
         branch: Some(BRANCH.into()),
         path: PackagePath::default(),
+    }
+}
+
+pub(super) fn recommended() -> Recommended {
+    Recommended {
+        name: NAME.into(),
+        description: Some(DESCRIPTION.into()),
+        locator: locator(),
     }
 }

@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     scripting::init_files(files.join("data"));
                     scripting::init_skua_runner(
-                        packages::runner::Source::new(packages::resources(), data.clone()),
+                        packages::resources(),
                         files.join("skua"),
                         installed_packages.clone(),
                         dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),

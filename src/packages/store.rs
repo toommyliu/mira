@@ -286,7 +286,7 @@ impl ScriptLock {
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
-    pub(super) trash: Trash,
+    trash: Trash,
     kind: Kind,
 }
 
@@ -456,7 +456,7 @@ impl Store {
     }
 }
 
-pub(super) fn random_name() -> io::Result<String> {
+fn random_name() -> io::Result<String> {
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
     Ok(format!("{:016x}", u64::from_ne_bytes(random)))
@@ -471,10 +471,6 @@ impl Directory {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
             .map(Self)
-    }
-
-    pub(super) fn ino(&self) -> io::Result<u64> {
-        Ok(self.0.metadata()?.ino())
     }
 
     pub(super) fn check(&self, path: &Path) -> io::Result<()> {
@@ -501,7 +497,7 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
-    pub(super) fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
+    fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
         let marker = dir.join(MARKER);
         marker
             .symlink_metadata()
@@ -509,7 +505,7 @@ impl Staged {
             && fs::read_to_string(marker).is_ok_and(|s| s == metadata.ino().to_string())
     }
 
-    pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
+    fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir(&dir)?;
         let container = Directory::open(&dir)?;
         let mut marker = File::create_new(dir.join(MARKER))?;
@@ -524,14 +520,14 @@ impl Staged {
         })
     }
 
-    pub(super) fn publish(&self, target: &Path) -> io::Result<()> {
+    fn publish(&self, target: &Path) -> io::Result<()> {
         let dir = self.unpacked();
         self.unpacked.check(&dir)?;
         rename(&dir, target, libc::RENAME_EXCL)?;
         self.unpacked.check(target)
     }
 
-    pub(super) fn swap<E: From<io::Error>>(
+    fn swap<E: From<io::Error>>(
         &mut self,
         target: &Path,
         original: Directory,
@@ -565,7 +561,7 @@ impl Staged {
         self.dir.join(UNPACKED)
     }
 
-    pub(super) fn trash_previous(&mut self, trash: &Trash) {
+    fn trash_previous(&mut self, trash: &Trash) {
         if let Err(error) = self
             .unpacked
             .check(&self.unpacked())
@@ -599,7 +595,7 @@ impl Drop for Staged {
     }
 }
 
-pub(super) fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.

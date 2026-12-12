@@ -4,7 +4,6 @@ mod bundled;
 pub(crate) mod fake;
 pub(crate) mod github;
 mod manifest;
-pub(crate) mod runner;
 mod service;
 mod skua;
 mod state;
@@ -16,16 +15,14 @@ use std::{fmt, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bundled::{Recommended, resources};
-pub(crate) use github::{Locator, Transfer};
+pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
-pub(crate) use service::{Failure, Installed, SkuaInstall, Updated};
+pub(crate) use service::{Failure, Installed, Updated};
 pub(crate) use skua::{
-    FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua, listed as skua_listed,
+    BRANCH as SKUA_BRANCH, DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER,
+    NAME as SKUA_NAME, is as is_skua, listed as skua_listed,
 };
-pub(crate) use state::{
-    Activity, Recommendations, SkuaChanged, SkuaFinished, Status, SupportStatus, init, packages,
-    start,
-};
+pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
 #[cfg(test)]
 pub(crate) use state::{init_against, skua_tests::Fixture as SkuaFixture};
 pub(crate) use store::{Edits, Receipt, SkuaScripts};

@@ -3,7 +3,7 @@ title: Running scripts
 order: 11
 ---
 
-Run Skua scripts from the package or your own folders. Both require [.NET 10 or later](/docs/scripting/skua/setup/#install-net-10-or-later).
+Mira can run C# scripts from your own folders or the [Skua package](/docs/scripting/skua/setup/#install-the-skua-package).
 
 ## Run a Skua script
 
@@ -19,4 +19,4 @@ When the run ends, Mira restores your drop, quest, boost, and game settings.
 
 Save `.cs` files in `~/Mira/scripts` or add their folder in **Scripts**. Each file must contain `ScriptMain(`.
 
-Mira uses the nearest `CoreBots.cs` in the script's folder or a parent folder. If none exists, [install the Skua package](/docs/scripting/skua/setup/#install-the-skua-package) to supply it.
+Mira resolves relative includes from the nearest folder containing `CoreBots.cs`, starting in the script's folder and checking each parent. If it finds no copy, it uses `~/Mira/skua/Scripts`. [Install the Skua package](/docs/scripting/skua/setup/#install-the-skua-package) to get the standard helpers there.

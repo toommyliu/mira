@@ -1963,18 +1963,6 @@ impl ScriptsWindow {
                 source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
             })
         });
-        let support = skua
-            .then(|| state.support().action())
-            .flatten()
-            .map(|label| {
-                let dialogs = self.package_dialogs.clone();
-                Button::new("source-support", label)
-                    .size(Size::Small)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        dialogs.update(cx, |dialogs, cx| dialogs.open_support(cx))
-                    })
-            });
         let pages = skua.then(|| {
             let this = cx.weak_entity();
             let root = row.root.clone();
@@ -2014,7 +2002,6 @@ impl ScriptsWindow {
                                 .text_title(typography)
                                 .child(row.name.clone()),
                         )
-                        .children(support)
                         .children(status)
                         .child(menu),
                 )
@@ -2028,14 +2015,6 @@ impl ScriptsWindow {
                                 .map(|description| div().child(description)),
                         )
                         .child(facts)
-                        .when(skua, |body| {
-                            body.when_some(state.support_error(), |body, error| {
-                                body.child(inputs_form::status_text(
-                                    "source-support-error",
-                                    error.to_owned(),
-                                ))
-                            })
-                        })
                         .children(
                             failure
                                 .map(|message| div().text_color(theme.foreground).child(message)),
@@ -4811,42 +4790,17 @@ mod tests {
             }
         }
         let smallest = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
-        let shots: [(&str, Interaction); 5] = [
+        let shots: [(&str, Interaction); 4] = [
             (
-                "scripts-skua-unavailable-min",
-                Box::new({
-                    let pick = select(temp.join("skua/Scripts"));
-                    move |cx, window| {
-                        cx.update(|cx| {
-                            packages::packages(cx).update(cx, |p, _| {
-                                p.mark_support(
-                                    packages::SupportStatus::Unavailable(
-                                        "Mira’s C# support manifest is incompatible. Reinstall Mira.".into(),
-                                    ),
-                                    None,
-                                );
-                            });
-                        });
-                        pick(cx, window);
-                    }
-                }),
-            ),
-            (
-                "scripts-skua-repair-min",
+                "scripts-skua-update-min",
                 Box::new({
                     let skua = temp.join("skua/Scripts");
                     let pick = select(skua.clone());
                     move |cx, window| {
                         cx.update(|cx| {
                             let commit = packages::Sha::parse(&"c".repeat(40)).unwrap();
-                            let error =
-                                "Couldn’t download C# support. GitHub is temporarily unavailable.";
                             packages::packages(cx).update(cx, |p, _| {
                                 p.mark(skua.clone(), Status::Available(commit));
-                                p.mark_support(
-                                    packages::SupportStatus::Damaged(74_600_000),
-                                    Some(error.into()),
-                                );
                             });
                         });
                         pick(cx, window);
@@ -7486,7 +7440,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     }
 
     fn fake_skua_runner() -> Option<PathBuf> {
-        use std::{env, os::unix::fs::PermissionsExt as _, process::Command, thread};
+        use std::{env, process::Command, thread};
 
         const CHILD: &str = "MIRA_SKUA_INSPECT_TEST";
         let Some(temp) = env::var_os(CHILD) else {
@@ -7497,45 +7451,42 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 u64::from_ne_bytes(random)
             ));
             fs::create_dir(&temp).unwrap();
-            fs::create_dir_all(temp.join("Resources/skua")).unwrap();
-            fs::write(temp.join("Resources/skua/Mira.Skua.dll"), "").unwrap();
             fs::create_dir(temp.join("skua")).unwrap();
-            let runner = temp.join("dotnet");
-            let dotnet = r#"#!/bin/sh
+            scripting::fake_skua_runner(
+                &temp.join("Resources"),
+                r#"#!/bin/sh
 echo "$*" >> "$MIRA_SKUA_INSPECT_TEST/calls"
-if [ "$1" = "--list-runtimes" ]; then
-    echo 'Microsoft.NETCore.App 10.0.0 [/x]'
-elif [ "$8" = "empty.cs" ]; then
+[ "$1" = compile ] || exit 1
+if [ "$7" = "empty.cs" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[]}}}'
-elif [ "$8" = "unreadable.cs" ] && [ ! -f "$MIRA_SKUA_INSPECT_TEST/recovered" ]; then
+elif [ "$7" = "unreadable.cs" ] && [ ! -f "$MIRA_SKUA_INSPECT_TEST/recovered" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[],"unread":"Inventory unavailable"}}}'
-elif [ "${8##*/}" = "local.cs" ]; then
-    helper=$(/bin/realpath "$4/Settings.cs")
+elif [ "${7##*/}" = "local.cs" ]; then
+    helper=$(/bin/realpath "$3/Settings.cs")
     read -r count < "$helper"
-    if [ -L "$4/replacement" ]; then
-        /bin/mv -f "$4/replacement" "$4/Settings.cs"
+    if [ -L "$3/replacement" ]; then
+        /bin/mv -f "$3/replacement" "$3/Settings.cs"
     fi
     if [ -d "$MIRA_SKUA_INSPECT_TEST/staged" ]; then
-        /bin/mv "$4" "$MIRA_SKUA_INSPECT_TEST/old"
-        /bin/mv "$MIRA_SKUA_INSPECT_TEST/staged" "$4"
+        /bin/mv "$3" "$MIRA_SKUA_INSPECT_TEST/old"
+        /bin/mv "$MIRA_SKUA_INSPECT_TEST/staged" "$3"
     fi
-    printf '{"ok":{"assembly":"Daily.dll","class":"Daily","sources":{"%s/Settings.cs":"%s"},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$4" "$helper" "$count"
-elif [ "$8" = "quest.cs" ]; then
+    printf '{"ok":{"assembly":"Daily.dll","class":"Daily","sources":{"%s/Settings.cs":"%s"},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$3" "$helper" "$count"
+elif [ "$7" = "quest.cs" ]; then
     count=1
     farms=null
-    if [ -f "$4/CoreFarms.cs" ]; then
+    if [ -f "$3/CoreFarms.cs" ]; then
         count=9
-        farms=\"$(/bin/realpath "$4/CoreFarms.cs")\"
+        farms=\"$(/bin/realpath "$3/CoreFarms.cs")\"
     fi
-    if [ -L "$4/replacement" ]; then
-        /bin/mv -f "$4/replacement" "$4/quest.cs"
+    if [ -L "$3/replacement" ]; then
+        /bin/mv -f "$3/replacement" "$3/quest.cs"
     fi
-    printf '{"ok":{"assembly":"Quest.dll","class":"Quest","sources":{"%s/CoreFarms.cs":%s},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$4" "$farms" "$count"
+    printf '{"ok":{"assembly":"Quest.dll","class":"Quest","sources":{"%s/CoreFarms.cs":%s},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$3" "$farms" "$count"
 else
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":1}]}}}'
-fi"#;
-            fs::write(&runner, dotnet).unwrap();
-            fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+fi"#,
+            );
             let status = Command::new(env::current_exe().unwrap())
                 .args(["--exact", thread::current().name().unwrap()])
                 .env(CHILD, &temp)
@@ -7548,7 +7499,7 @@ fi"#;
         };
         let temp = PathBuf::from(temp);
         scripting::init_skua_runner(
-            crate::packages::runner::Source::new(Some(temp.join("Resources")), temp.clone()),
+            Some(temp.join("Resources")),
             temp.join("skua"),
             temp.join("packages"),
             temp.join("cache"),
@@ -7586,7 +7537,7 @@ fi"#;
         let calls = || {
             fs::read_to_string(temp.join("calls"))
                 .unwrap()
-                .matches(".cs\n")
+                .lines()
                 .count()
         };
         assert_eq!(calls(), 1);
@@ -7862,7 +7813,7 @@ fi"#;
             cx.run_until_parked();
         }
         let calls = fs::read_to_string(temp.join("calls")).unwrap();
-        assert_eq!(calls.matches(".cs\n").count(), 2);
+        assert_eq!(calls.lines().count(), 2);
     }
 
     #[gpui::test]
@@ -7928,8 +7879,7 @@ fi"#;
             let log = fs::read_to_string(&calls).unwrap();
             let entries: Vec<_> = log
                 .lines()
-                .filter_map(|line| line.split_once(" --entry "))
-                .map(|(_, entry)| entry)
+                .map(|line| line.split_once(" --entry ").unwrap().1)
                 .collect();
             assert_eq!(entries, expected);
             log
