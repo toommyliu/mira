@@ -328,6 +328,12 @@ async function main(): Promise<void> {
   if (latest === undefined) throw new Error("Missing the newest release");
   const versions = targets.map(({ label, base }) => ({ label, base }));
   const shared = { versions, unreleased: await unreleased(latest) };
+  if (mode === "cache-key") {
+    const hash = createHash("sha256");
+    for (const site of releaseSites(released, shared)) hash.update(basename(site.dir));
+    console.info(hash.digest("hex"));
+    return;
+  }
   if (mode !== "dev") return buildAll(released, shared);
   const build: Build = { ...shared, source: root, base: live.base, releases: released };
   const server = spawn(astro, ["dev", ...args], {

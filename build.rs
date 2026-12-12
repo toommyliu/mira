@@ -1,24 +1,29 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    for input in [
-        "scripts/build-runtime.ts",
-        "packages/mira/src",
-        "packages/mira/globals.d.ts",
-        "packages/mira/package.json",
-        "packages/mira/tsconfig.json",
-        "packages/web/build.ts",
-        "packages/web/index.html",
-        "packages/web/src",
-        "packages/web/package.json",
-        "packages/web/vite.config.ts",
-        "packages/docs/src/styles/theme.css",
-        "pnpm-lock.yaml",
-    ] {
+    for input in include_str!("scripts/asset-inputs").lines() {
         println!("cargo::rerun-if-changed={}", manifest.join(input).display());
     }
+    println!("cargo::rerun-if-env-changed=MIRA_ASSET_CACHE");
+    let Some(cache) = env::var_os("MIRA_ASSET_CACHE") else {
+        return build(&manifest, &out);
+    };
+    let cache = PathBuf::from(cache);
+    if !cache.exists() {
+        build(&manifest, &cache);
+    }
+    for table in ["runtime_assets.rs", "script_types.rs", "web_assets.rs"] {
+        fs::copy(cache.join(table), out.join(table)).unwrap();
+    }
+}
+
+fn build(manifest: &Path, out: &Path) {
     for package in ["mira", "web"] {
         if !manifest
             .join("packages")
