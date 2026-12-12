@@ -623,7 +623,9 @@ pub(crate) async fn farm(
         let Some(start) = bridge::player::get_cell(loader)? else {
             return Ok(Farmed::Interrupted);
         };
-        match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
+        let (ensured, initial) =
+            items::ensure_for_farm(loader, &subscribe, goal.item, goal.quantity).await?;
+        match ensured {
             Ensured::Held => return Ok(Farmed::Held),
             Ensured::Stuck => return Ok(Farmed::NoRoom),
             Ensured::Missing => {}
@@ -632,14 +634,14 @@ pub(crate) async fn farm(
         let mut tally = Tally {
             loader,
             item: goal.item,
-            item_id: match goal.item {
-                ItemQuery::ItemId { item_id } => Some(*item_id),
-                ItemQuery::Name(_) => None,
-            },
             wanted: goal.quantity,
             held: 0,
         };
-        if let Some(done) = tally.recount()? {
+        let progress = match initial {
+            Some(held) => tally.count(held),
+            None => tally.recount()?,
+        };
+        if let Some(done) = progress {
             return Ok(done);
         }
         if drops::item(loader, goal.item)?.is_some()
@@ -690,39 +692,34 @@ fn item_news(event: &Event) -> bool {
 struct Tally<'a, L> {
     loader: &'a L,
     item: &'a ItemQuery,
-    item_id: Option<i32>,
     wanted: i32,
     held: i32,
 }
 
 impl<L: Loader> Tally<'_, L> {
-    fn ours(&mut self, item_id: Option<i32>, name: &str) -> bool {
-        if let Some(known) = self.item_id {
-            return item_id == Some(known);
+    fn ours(&self, item_id: Option<i32>, name: &str) -> bool {
+        match self.item {
+            ItemQuery::ItemId { .. } => item_id.is_none() || self.item.picks(item_id, name),
+            ItemQuery::Name(_) => name.is_empty() || self.item.picks(item_id, name),
         }
-        if name.is_empty() {
-            return true;
-        }
-        let ours = self.item.picks(item_id, name);
-        if ours {
-            self.item_id = item_id;
-        }
-        ours
     }
 
     fn recount(&mut self) -> Result<Option<Farmed>, CallError> {
         let Some(held) = items::held(self.loader, self.item)? else {
             return Ok(Some(Farmed::Interrupted));
         };
+        Ok(self.count(held))
+    }
+
+    fn count(&mut self, held: items::Held) -> Option<Farmed> {
         self.held = held.quantity;
-        self.item_id = self.item_id.or(held.item_id);
-        Ok(if held.quantity >= self.wanted {
+        if held.quantity >= self.wanted {
             Some(Farmed::Held)
         } else if held.max_stack.is_some_and(|max| max < self.wanted) {
             Some(Farmed::Capped)
         } else {
             None
-        })
+        }
     }
 
     async fn take(
@@ -746,13 +743,14 @@ impl<L: Loader> Tally<'_, L> {
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     ) -> Result<Option<Farmed>, CallError> {
         let Ok(Event::ExtensionResponse { packet }) = event else {
-            if event.is_err() {
-                if let Some(done) = self.recount()? {
-                    return Ok(Some(done));
-                }
-                if drops::item(self.loader, self.item)?.is_some() {
-                    return self.take(subscribe).await;
-                }
+            if event.is_ok() {
+                return Ok(Some(Farmed::Interrupted));
+            }
+            if let Some(done) = self.recount()? {
+                return Ok(Some(done));
+            }
+            if drops::item(self.loader, self.item)?.is_some() {
+                return self.take(subscribe).await;
             }
             return Ok(None);
         };
@@ -773,12 +771,9 @@ impl<L: Loader> Tally<'_, L> {
                 .iter()
                 .any(|item| self.ours(item.item_id, &item.name))
         });
-        let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
-            reply.success
-                && self
-                    .item_id
-                    .is_none_or(|known| reply.item_id == Some(known))
-        });
+        let picked_up = packet
+            .read::<GetDropPacket>()
+            .is_some_and(|reply| reply.success && self.ours(reply.item_id, &reply.name));
         if added || picked_up {
             self.recount()
         } else {
@@ -1172,9 +1167,10 @@ mod tests {
                     ("inventory", number(f64::from(fight.held))),
                     ("house", number(0.0)),
                     ("bank", number(0.0)),
+                    ("quantity", number(f64::from(fight.held))),
+                    ("maxStack", number(f64::from(fight.max_stack))),
                 ]),
                 "items.held" => row(&[
-                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
                     ("quantity", number(f64::from(fight.held))),
                     ("maxStack", number(f64::from(fight.max_stack))),
                 ]),
@@ -2317,6 +2313,25 @@ mod tests {
         assert_eq!(game.0.total_calls(), calls);
     }
 
+    #[tokio::test]
+    async fn named_farms_skip_unrelated_pickups_even_if_the_drop_was_not_observed() {
+        let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
+        let item = ItemQuery::Name("Frog Tooth".into());
+        let mut tally = Tally {
+            loader: &loader,
+            item: &item,
+            wanted: 3,
+            held: 1,
+        };
+        let unrelated = json_packet(
+            serde_json::json!({"cmd":"getDrop","ItemID":19,"bSuccess":1,"sName":"Gem"}),
+        );
+        assert_eq!(
+            tally.hear(Ok(unrelated), |_| unreachable!()).await,
+            Ok(None)
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn farming_counts_the_item_only_when_one_arrives() {
         let (loader, fight, events) = fighting(Fight {
@@ -2333,7 +2348,8 @@ mod tests {
         let fight = fight.borrow();
         assert_eq!(fight.held, 2);
         assert!(fight.monsters.iter().all(|monster| monster.hp == 0));
-        assert_eq!(loader.count("items.held"), 3);
+        assert_eq!(loader.count("items.locate"), 1);
+        assert_eq!(loader.count("items.held"), 2);
         assert_eq!(loader.count("drops.accept"), 0);
     }
 
