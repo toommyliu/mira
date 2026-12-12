@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.Messaging;
+using Mira.Skua.Protocol;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Skua.Core.Interfaces;
@@ -189,6 +190,39 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         }
     }
 
+    private sealed record AddedItems(List<InventoryItem>? Inventory, List<ItemBase>? Temporary, List<InventoryItem>? Bank);
+
+    private (ItemBase? Held, InventoryItem? Bank) FindAddedItem(int id)
+    {
+        var script = bot();
+        try
+        {
+            var json = script.Flash.Call("findAddedItem", id);
+            var rows = json is null ? null : JsonConvert.DeserializeObject<AddedItems>(json);
+            var held = (ItemBase?)rows?.Inventory?.Find(item => item.ID == id) ?? rows?.Temporary?.Find(item => item.ID == id);
+            if (held is not null)
+                return (held, null);
+            if (rows?.Bank is { } bank)
+                return (null, bank.Find(item => item.ID == id));
+        }
+        catch (Exception error) when (error is MiraException or JsonException or InvalidCastException)
+        {
+            // A malformed stack can hide a match in a later container.
+        }
+
+        // Inventory was tried first. Continue in the original order.
+        if (script.TempInv.GetItem(id) is { } item)
+            return (item, null);
+        try
+        {
+            return (null, script.Bank.GetItem(id));
+        }
+        catch (InvalidCastException)
+        {
+            return default;
+        }
+    }
+
     private void Added(JObject items)
     {
         var unresolved = false;
@@ -196,7 +230,8 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         {
             if (!int.TryParse(item.Name, out var id))
                 continue;
-            if (((ItemBase?)bot().Inventory.GetItem(id) ?? bot().TempInv.GetItem(id)) is { } held)
+            var (held, banked) = FindAddedItem(id);
+            if (held is not null)
             {
                 if (item.Value is JObject row && row["iQtyNow"] is { Type: JTokenType.Integer or JTokenType.String } quantity
                     && int.TryParse(quantity.ToString(), out var count) && count >= 0)
@@ -204,7 +239,7 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
                 else
                     unresolved = true;
             }
-            else if (bot().Bank.GetItem(id) is { } banked)
+            else if (banked is not null)
                 Raise(nameof(ItemAddedToBank), banked, banked.Quantity);
             else
                 unresolved = true;

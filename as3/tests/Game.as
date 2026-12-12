@@ -2,6 +2,7 @@ package {
   import flash.display.MovieClip;
   import flash.events.Event;
   import flash.events.MouseEvent;
+  import flash.utils.Dictionary;
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
   import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
@@ -64,6 +65,8 @@ package {
         hudAuras: {Ward: {n: 3, seq: 2, end: 0}, Burn: {n: 1, seq: 1, end: 0}}
       };
       leaf.auras = [{nam: "Ward", val: 2.5, cLeaf: leaf}, {nam: "Haste"}];
+      var users:Dictionary = new Dictionary(true);
+      users.hero = leaf;
       var me:Object = {
         uid: 3, pnm: "Hero", isMyAvatar: true, dataLeaf: leaf,
         objData: {iBagSlots: 2},
@@ -89,7 +92,7 @@ package {
         turnin: [{ItemID: 2, sName: "Ore", iQty: 2}], TokID: 2, TokQty: 1, TokName: "Ore"
       };
       world = {
-        WALKSPEED: 13, myAvatar: me, avatars: {3: me, 4: guest}, uoTree: {hero: leaf},
+        WALKSPEED: 13, myAvatar: me, avatars: {3: me, 4: guest}, uoTree: users,
         monTree: {9: rat.dataLeaf}, monsters: [rat], strFrame: "Enter", strMapName: "town",
         auraDescs: {Ward: "Shield"}, auraCatOf: function(aura:Object):String { return aura.cat; },
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),

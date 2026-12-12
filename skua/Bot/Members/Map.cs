@@ -22,7 +22,27 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
     public List<string> Cells => flash.SelectArrayObjects<string>("world.map.currentScene.labels", "name");
     public List<string>? PlayerNames => paths.Get<List<string>>("world.areaUsers", []);
     public List<PlayerInfo>? Players => paths.Get<Dictionary<string, PlayerInfo>?>("world.uoTree", null)?.Values.ToList();
-    public List<PlayerInfo>? CellPlayers => Players?.FindAll(other => other.Cell == bot().Player.Cell);
+
+    public List<PlayerInfo>? CellPlayers
+    {
+        get
+        {
+            List<PlayerInfo>? players;
+            try
+            {
+                players = flash.Call<List<PlayerInfo>>("cellPlayers");
+            }
+            catch
+            {
+                return null;
+            }
+
+            // Skua dereferences each player after the tree read succeeds.
+            if (players?.Contains(null!) == true)
+                throw new NullReferenceException();
+            return players;
+        }
+    }
 
     public void Reload() => paths.Call("world.reloadCurrentMap");
 

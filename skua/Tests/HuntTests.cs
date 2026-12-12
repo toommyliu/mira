@@ -22,8 +22,7 @@ public class HuntTests
         public string Map = Den;
         public string Available = Den;
         public string Cell = "Den";
-        public string AddedItems = "[]";
-        public string AddedTempItems = "[]";
+        public readonly Dictionary<string, string> AddedItems = [];
         public bool HasItem;
         public bool HasTempItem;
         public Func<bool> Targeted = () => false;
@@ -52,8 +51,7 @@ public class HuntTests
                 "skua.availableMonsters:" => Available,
                 "flash.getGameObject:world.strFrame" => $"\"{Cell}\"",
                 "flash.getGameObject:world.strPad" => "\"Right\"",
-                "skua.findItemsById:world.myAvatar.items" => AddedItems,
-                "skua.findItemsById:world.myAvatar.tempitems" => AddedTempItems,
+                _ when AddedItems.TryGetValue(key, out var rows) => rows,
                 _ when (string?)call["function"] == "skua.hasItem" => (bool)call["args"]![2]! ? HasTempItem : HasItem,
                 "player.state" => "combat",
                 "skua.hasTarget:" => Targeted(),
@@ -71,7 +69,7 @@ public class HuntTests
 
         public void AddGem()
         {
-            AddedItems = """[{"ItemID":2,"sName":"Gem","iQty":4}]""";
+            AddedItems["skua.findAddedItem:2"] = """{"inventory":[{"ItemID":2,"sName":"Gem","iQty":4}]}""";
             Deliver("""{"cmd":"addItems","items":{"2":{"iQtyNow":4}}}""");
         }
 
@@ -866,7 +864,7 @@ public class HuntTests
         room.Game.BeforeReply = (_, _) =>
         {
             room.Game.BeforeReply = null;
-            room.AddedItems = """[{"ItemID":4,"sName":"Gemstone","iQty":4}]""";
+            room.AddedItems["skua.findAddedItem:4"] = """{"inventory":[{"ItemID":4,"sName":"Gemstone","iQty":4}]}""";
             room.Deliver("""{"cmd":"getDrop","ItemID":3,"bSuccess":1}""");
             room.Deliver("""{"cmd":"addItems","items":{"4":{"iQtyNow":4}}}""");
             room.Deliver("""{"cmd":"getDrop","ItemID":9,"bSuccess":1}""");
@@ -913,7 +911,11 @@ public class HuntTests
         var room = new Room
         {
             Attack = () => throw new InvalidOperationException(),
-            AddedItems = """[{"ItemID":1,"sName":"Ore"},{"ItemID":2,"sName":"Gem","iQty":4}]""",
+            AddedItems =
+            {
+                ["skua.findAddedItem:1"] = """{"inventory":[{"ItemID":1,"sName":"Ore"}]}""",
+                ["skua.findAddedItem:2"] = """{"inventory":[{"ItemID":2,"sName":"Gem","iQty":4}]}""",
+            },
         };
         room.Game.BeforeReply = (_, _) =>
         {
@@ -923,7 +925,7 @@ public class HuntTests
 
         room.Bot.Hunt.ForItem("Bat", "Gem", 4);
 
-        Assert.Equal(["skua.hasItem", "skua.findItemsById", "skua.findItemsById"],
+        Assert.Equal(["skua.hasItem", "skua.findAddedItem", "skua.findAddedItem"],
             room.Game.Calls.Select(c => (string?)c["function"]));
     }
 
@@ -1066,10 +1068,16 @@ public class HuntTests
         const string additions = """
             {"cmd":"addItems","items":{"2":{"iQtyNow":4},"3":{"iQtyNow":1},"4":{"iQtyNow":"bad"}}}
             """;
+        const string malformed = """[{"ItemID":2,"sName":"Gem","iQty":4,"bTemp":1,"EnhPatternID":null}]""";
         var room = new Room
         {
-            AddedItems = """[{"ItemID":4,"sName":"Ore"}]""",
-            AddedTempItems = """[{"ItemID":2,"sName":"Gem","iQty":4,"bTemp":1,"EnhPatternID":null}]""",
+            AddedItems =
+            {
+                ["skua.findAddedItem:2"] = $$"""{"temporary":{{malformed}}}""",
+                ["skua.findItemsById:world.myAvatar.tempitems"] = malformed,
+                ["skua.findAddedItem:3"] = """{"bank":[]}""",
+                ["skua.findAddedItem:4"] = """{"inventory":[{"ItemID":4,"sName":"Ore"}]}""",
+            },
         };
         room.Attack = () =>
         {
@@ -1093,8 +1101,8 @@ public class HuntTests
 
         room.Game.Calls.Clear();
         room.Deliver(additions);
-        Assert.Equal(7, room.Game.Calls.Count);
-        Assert.All(room.Game.Calls, c => Assert.Equal("skua.findItemsById", (string?)c["function"]));
+        Assert.Equal(["skua.findAddedItem", "skua.findItemsById", "skua.findItemsById", "skua.findAddedItem", "skua.findAddedItem"],
+            room.Game.Calls.Select(c => (string?)c["function"]));
     }
 
     [Theory]

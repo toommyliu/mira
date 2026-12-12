@@ -90,6 +90,42 @@ package mira.game {
       Main.Game.userPreference.data.bDeathAd = !enable;
     }
 
+    [BridgeExport]
+    public static function cellPlayers():String {
+      var world:Object = Main.Game.world;
+      var tree:Object = world ? world.uoTree : null;
+      if (!tree || tree is Array || typeof tree != "object") {
+        return "null";
+      }
+      var cell:String = world.strFrame || "";
+      var rows:Array = [];
+      for each (var leaf:Object in tree) {
+        if (leaf == null) {
+          rows.push(null);
+        } else if (leaf is Array || typeof leaf != "object") {
+          return "null";
+        } else if (leaf.strFrame === cell) {
+          // Auras can point back to the leaf, so serialize only PlayerInfo fields.
+          rows.push({
+            uoName: leaf.uoName,
+            intHP: leaf.intHP,
+            intHPMax: leaf.intHPMax,
+            intMP: leaf.intMP,
+            sta: leaf.sta,
+            afk: leaf.afk,
+            entID: leaf.entID,
+            intLevel: leaf.intLevel,
+            strFrame: leaf.strFrame,
+            strPad: leaf.strPad,
+            tx: leaf.tx,
+            ty: leaf.ty,
+            intState: leaf.intState
+          });
+        }
+      }
+      return JSON.stringify(rows);
+    }
+
     private static function monsterData(avatar:Object):Object {
       var data:Object = {};
       for (var field:String in avatar.objData) {

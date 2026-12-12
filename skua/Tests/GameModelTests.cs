@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Mira.Skua.Protocol;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Skua.Core.Models.Auras;
@@ -125,6 +126,60 @@ public class GameModelTests
         Assert.Equal((1, 2, 3, 4, 5, 6), (stats.Strength, stats.Intellect, stats.Wisdom, stats.Endurance, stats.Dexterity, stats.Luck));
         Assert.Equal((7, 8), (stats.AttackPower, stats.SpellPower));
         Assert.Equal((0.125f, 1.5f, 0.25f, 0.375f), (stats.CriticalChance, stats.CriticalMultiplier, stats.EvasionChance, stats.Haste));
+        Assert.Single(game.Calls);
+    }
+
+    [Fact]
+    public void Cell_players_keep_tree_order_and_read_fresh_data_in_one_call()
+    {
+        var answers = new Dictionary<string, JsonNode?>
+        {
+            ["skua.cellPlayers:"] = """[{"uoName":"Zed","strFrame":"Inn","sta":{"$STR":7}},{"uoName":"Ash","strFrame":"Inn"}]""",
+        };
+        var game = new Offline(answers);
+        var map = game.Bot().Map;
+
+        var players = map.CellPlayers;
+
+        Assert.NotNull(players);
+        Assert.Equal(["Zed", "Ash"], players.Select(player => player.Name));
+        Assert.Equal(7, players[0].Stats?.Strength);
+        Assert.Null(players[1].Stats);
+        Assert.Empty(Assert.Single(game.Calls)["args"]!.AsArray());
+
+        answers["skua.cellPlayers:"] = "[]";
+        Assert.Empty(map.CellPlayers!);
+        Assert.Equal(2, game.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("invalid")]
+    [InlineData("""[{"intHP":"invalid"}]""")]
+    public void Unavailable_or_invalid_cell_players_return_null(string? reply)
+    {
+        var game = new Offline((_, _) => reply);
+
+        Assert.Null(game.Bot().Map.CellPlayers);
+        Assert.Equal("skua.cellPlayers", Assert.Single(game.Calls)["function"]?.ToString());
+    }
+
+    [Fact]
+    public void A_failed_cell_player_read_returns_null_without_retrying()
+    {
+        var game = new Offline((_, _) => throw new MiraException("Offline"));
+
+        Assert.Null(game.Bot().Map.CellPlayers);
+        Assert.Single(game.Calls);
+    }
+
+    [Fact]
+    public void A_null_player_in_the_tree_fails_the_cell_query()
+    {
+        var game = new Offline((_, _) => "[null]");
+
+        Assert.Throws<NullReferenceException>(() => game.Bot().Map.CellPlayers);
         Assert.Single(game.Calls);
     }
 
