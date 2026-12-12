@@ -186,11 +186,14 @@ fn parse_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
-pub(super) fn shown(field: &Field, value: &Json) -> SharedString {
+pub(super) fn shown(field: Option<&Field>, value: &Json) -> SharedString {
     match value {
         Json::Bool(true) => "On".into(),
         Json::Bool(false) => "Off".into(),
-        Json::String(text) if text.is_empty() && matches!(field.kind, Kind::Text { .. }) => {
+        Json::String(text)
+            if text.is_empty()
+                && field.is_none_or(|field| matches!(field.kind, Kind::Text { .. })) =>
+        {
             "Empty".into()
         }
         Json::String(text) => text.clone().into(),
@@ -205,22 +208,26 @@ pub(super) fn shown(field: &Field, value: &Json) -> SharedString {
     }
 }
 
-fn shown_values<'a>(
-    definition: &'a Definition,
-    values: &'a Values,
-) -> impl Iterator<Item = (&'a Field, Json)> {
-    definition.fields().iter().filter_map(|field| {
-        let value = values
-            .get(&field.key)
-            .cloned()
-            .or_else(|| field.initial())?;
-        Some((field, value))
-    })
-}
-
-pub(super) fn rows(definition: &Definition, values: &Values) -> Vec<(SharedString, SharedString)> {
-    shown_values(definition, values)
-        .map(|(field, value)| (field.label.clone().into(), shown(field, &value)))
+pub(super) fn rows(
+    definition: Option<&Definition>,
+    values: &Values,
+) -> Vec<(SharedString, SharedString)> {
+    if let Some(definition) = definition {
+        let labeled: Vec<_> = definition
+            .fields()
+            .iter()
+            .filter_map(|field| {
+                let value = values.get(&field.key)?;
+                Some((field.label.clone().into(), shown(Some(field), value)))
+            })
+            .collect();
+        if labeled.len() == values.len() {
+            return labeled;
+        }
+    }
+    values
+        .iter()
+        .map(|(key, value)| (key.clone().into(), shown(None, value)))
         .collect()
 }
 
@@ -414,7 +421,10 @@ mod tests {
             Some("Saved value [\"lair\",\"lair\"] lists \"lair\" twice".into())
         );
         assert_eq!(
-            rows(&definition, &saved(json!({ "maps": ["lair", "yulgar"] }))),
+            rows(
+                Some(&definition),
+                &saved(json!({ "maps": ["lair", "yulgar"] }))
+            ),
             [("Maps".into(), "lair, yulgar".into())]
         );
     }
@@ -422,6 +432,10 @@ mod tests {
     #[test]
     fn a_queued_script_shows_a_readable_copy_of_its_values() {
         let definition = definition();
+        assert_eq!(
+            rows(Some(&definition), &saved(json!({"retired": 7}))),
+            [("retired".into(), "7".into())]
+        );
         let values = saved(json!({
             "monster": "Frogzard",
             "kills": 12,
@@ -431,7 +445,7 @@ mod tests {
             "buy": [],
         }));
         assert_eq!(
-            rows(&definition, &values),
+            rows(Some(&definition), &values),
             [
                 ("Monster", "Frogzard"),
                 ("Kills", "12"),

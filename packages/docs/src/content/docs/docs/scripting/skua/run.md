@@ -7,9 +7,11 @@ Run Skua scripts from the package or your own folders. Both require [.NET 10 or 
 
 ## Run a Skua script
 
-In **Scripts**, select a script, review its [inputs](/docs/scripting/inputs/), then click **Run** or **Add to queue**.
+In **Scripts**, select a script and click **Run** or **Add to queue**. Mira uses saved values and defaults unless you change them. Each queue entry keeps its own values.
 
-If Mira can't read the options, the script uses its defaults. Compilation times out after 2 minutes.
+To edit [script inputs](/docs/scripting/inputs/), choose **Load options** in the inspector or the menu beside **Start**. Loading options runs C# with your permissions. Only load options or run scripts you trust. Browsing and queueing scripts don’t run C#.
+
+Choose **Load options** again if Mira can’t read the options or if the script, an included file, or the location of `CoreBots.cs` changes. Mira restores unfinished edits when the options and saved values still match. Compilation times out after 2 minutes.
 
 When the run ends, Mira restores your drop, quest, boost, and game settings.
 

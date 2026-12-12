@@ -10,7 +10,7 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
 
-sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
+sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
 {
     private readonly Files files = new(scripts, snapshot);
     private readonly Lazy<List<MetadataReference>> references = new(References);
@@ -54,13 +54,15 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
 
     internal static JsonObject Compile(string scripts, string cache, string entry)
     {
-        var (built, core, _) = new Compiler(scripts, cache).CompileOnly(entry);
+        var compiler = new Compiler(scripts, cache);
+        var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
         {
             ["assembly"] = built.Assembly,
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
+            ["sources"] = compiler.files.Sources,
             ["options"] = Describe(built, core),
         };
     }
@@ -272,13 +274,19 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
 
     internal sealed record Built(string Key, string Assembly, string? Class, string Folder);
 
-    public sealed record Source(string Path, string Text);
+    [LibraryImport("libc", EntryPoint = "realpath", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial string? RealPath(string path, nint buffer);
+
+    private sealed record Source(string Path, string Text);
 
     private sealed class Files
     {
         private readonly string root;
         private readonly IReadOnlyDictionary<string, string>? snapshot;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Dictionary<string, Source> read = new();
+        public JsonObject Sources { get; } = new();
 
         public Files(string root, IReadOnlyDictionary<string, string>? snapshot)
         {
@@ -292,8 +300,6 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
                 paths.TryAdd(path, path);
         }
 
-        private Source Read(string path) => new(path, snapshot?[path] ?? File.ReadAllText(Path.Combine(root, path)));
-
         public Source? Find(string relative)
         {
             var normalized = relative.Trim().Replace('\\', '/');
@@ -303,12 +309,28 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
                 return Read(actual);
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))
+            {
+                if (snapshot is null)
+                    Sources[Path.Combine(root, normalized)] = null;
                 return null;
+            }
             if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
                 return Read(inside);
             if (snapshot is not null)
                 throw new Failure($"The compatibility check doesn't support absolute includes outside the snapshot ({outside}).");
             return File.Exists(outside) ? Read(outside) : null;
+        }
+
+        private Source Read(string name)
+        {
+            if (snapshot is not null)
+                return new Source(name, snapshot[name]);
+            if (read.TryGetValue(name, out var source))
+                return source;
+            var path = Path.Combine(root, name);
+            var target = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
+            Sources[path] = target;
+            return read[name] = new Source(name, File.ReadAllText(target));
         }
 
         public List<Source> Closure(IEnumerable<Source> starts, bool stopAtCore = false)

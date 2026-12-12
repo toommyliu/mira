@@ -297,7 +297,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn focus(mut self, focus: gpui::FocusHandle) -> Self {
+    pub fn focus(mut self, focus: gpui::FocusHandle) -> Self {
         self.focus = Some(focus);
         self
     }
