@@ -49,7 +49,6 @@ package mira.game {
       var world:Object = Main.Game.world;
       var map:Object = world.map;
       var mapName:String = world.strMapName;
-      var initialPad:Object = correct && map && map.currentLabel == cell && pad in map ? map[pad] : null;
       world.moveToCell(cell, pad, clientOnly);
       if (!correct || !map || !map.stage || pad.toLowerCase() == "none") {
         return;
@@ -68,12 +67,11 @@ package mira.game {
           var destination:String = requested ? pad : fallbackPad(map);
           if (destination) {
             cancelArrival();
-            if (!requested || (requested !== initialPad && !atPad(world, requested))) {
+            if (!requested || !atPad(world, requested)) {
               world.moveToCell(cell, destination, clientOnly);
             }
             return;
           }
-          initialPad = null;
         }
         if (--attempts == 0) {
           cancelArrival();

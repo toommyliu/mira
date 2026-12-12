@@ -441,18 +441,26 @@ impl Callbacks<'_> {
             assert_eq!(self.get("world.map.scans"), 0);
         }
 
-        for from in ["r1", "r2"] {
+        for (from, replace_pad, client_only) in [
+            ("r1", false, false),
+            ("r2", true, false),
+            ("r2", false, false),
+            ("r2", false, true),
+        ] {
             self.call("flash.callGameFunction0", json!(["enterMap"]));
             self.set("world.strFrame", json!(from));
             self.call("flash.callGameFunction", json!(["land", "Right"]));
             self.set("world.map.Right.y", json!(200));
-            self.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
+            self.call(
+                "skua.jumpCorrectRoom",
+                json!(["r2", "Right", true, client_only]),
+            );
             assert_eq!(self.position(), json!([813.0, 200.0]));
-            if from == "r1" {
+            if replace_pad {
+                self.call("flash.callGameFunction", json!(["land", "Right"]));
+            } else {
                 self.set("world.map.label", json!("r2"));
                 self.set("world.map.Right.y", json!(310));
-            } else {
-                self.call("flash.callGameFunction", json!(["land", "Right"]));
             }
             self.set("world.bitWalk", json!(true));
             advance(44);
@@ -460,10 +468,11 @@ impl Callbacks<'_> {
             assert_eq!(
                 self.history(),
                 json!([
-                    ["jump", "r2", "Right", false],
-                    ["jump", "r2", "Right", false]
+                    ["jump", "r2", "Right", client_only],
+                    ["jump", "r2", "Right", client_only]
                 ])
             );
+            assert_eq!(self.get("world.map.scans"), 0);
         }
 
         for client_only in [true, false] {
