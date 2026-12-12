@@ -85,8 +85,7 @@ def exercise(channel, compiled):
     reader.close()
 
 
-def smoke(root):
-    runner = root / "runner/Mira.Skua"
+def smoke(root, runner):
     env = {
         "HOME": str(root), "TMPDIR": str(root), "PATH": "",
         "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
@@ -96,6 +95,8 @@ def smoke(root):
         output = subprocess.check_output([runner, *args], cwd=root, env=env, timeout=timeout)
         return json.loads(output)
 
+    for name in ["README.txt", "Mira.txt", "dotnet/LICENSE.TXT", "dotnet/THIRD-PARTY-NOTICES.TXT"]:
+        assert (runner.parent / "notices" / name).stat().st_size, name
     identity = invoke("identity", timeout=5)
     assert identity["name"] == "Mira.Skua" and identity["build"], identity
     assert identity["rid"] == "osx-arm64" and identity["protocol"] == 1, identity
@@ -135,8 +136,6 @@ def smoke(root):
 
 
 if not __debug__ or len(sys.argv) != 2:
-    sys.exit("Usage: scripts/smoke-skua <local-runner.zip> (Python assertions required)")
+    sys.exit("Usage: scripts/smoke-skua <runner-directory> (Python assertions required)")
 with tempfile.TemporaryDirectory() as folder:
-    root = Path(folder)
-    subprocess.run(["/usr/bin/unzip", "-q", sys.argv[1], "-d", root / "runner"], check=True)
-    print(json.dumps(smoke(root)))
+    print(json.dumps(smoke(Path(folder), Path(sys.argv[1]).resolve() / "Mira.Skua")))

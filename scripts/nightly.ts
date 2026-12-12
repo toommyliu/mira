@@ -4,6 +4,8 @@ import {
   parseChanges,
   manifestVersion,
   nightlyTag,
+  privateBuild,
+  runnerNotice,
   published,
   publishAssets,
   releaseCommit,
@@ -171,7 +173,9 @@ async function main() {
   if (!slug || !sha || (event !== "schedule" && event !== "workflow_run")) {
     throw new Error("Nightlies require a scheduled or CI workflow run");
   }
-  const plan = await prepare(slug, sha);
+  const notice = await runnerNotice();
+  if (!notice && mode === "publish") throw new Error(privateBuild);
+  const plan = notice ? await prepare(slug, sha) : { skip: privateBuild };
   if ("skip" in plan) {
     await appendFile(
       process.env["GITHUB_STEP_SUMMARY"]!,
@@ -193,8 +197,7 @@ async function main() {
   }
   await writeFile("Cargo.toml", withVersion(plan.manifest, plan.version));
   run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
-  run("scripts/package-app", [], true);
-  await publishAssets(slug, sha, plan.version, plan.body, existing, true);
+  await publishAssets(slug, sha, plan.version, plan.body, existing, { kind: "nightly" });
 }
 
 if (import.meta.main) await main();
