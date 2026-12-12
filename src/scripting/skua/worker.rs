@@ -122,7 +122,7 @@ pub(super) struct Worker {
 
 struct Stopping {
     deadline: Instant,
-    _files: SkuaScripts,
+    _files: Arc<SkuaScripts>,
 }
 
 #[derive(Default)]
@@ -210,6 +210,7 @@ pub(super) fn attach(
         )));
     }
     if let Some(worker) = current.as_ref()
+        && runner.compiler_id().is_some()
         && worker.runner == runner
         && worker.admit(run, inbox)
     {
@@ -373,6 +374,7 @@ impl Worker {
                 program: Program::Developer {
                     dotnet: Default::default(),
                     dll: Default::default(),
+                    identity: Default::default(),
                 },
                 home: Default::default(),
             },
@@ -429,7 +431,12 @@ impl Worker {
         self.settle(&mut state);
     }
 
-    pub(super) fn abandon(self: &Arc<Self>, run: RunId, deadline: Instant, files: SkuaScripts) {
+    pub(super) fn abandon(
+        self: &Arc<Self>,
+        run: RunId,
+        deadline: Instant,
+        files: Arc<SkuaScripts>,
+    ) {
         let ended = {
             let mut state = lock(&self.state);
             if state.routes.remove(&run).is_none() {
