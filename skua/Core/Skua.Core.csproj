@@ -19,9 +19,6 @@
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptSkill.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptInventoryHelper.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptTempInv.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptHouseInv.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillCommand.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillProvider.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
