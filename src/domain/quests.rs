@@ -3,8 +3,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    arrive, has_avatar,
-    inventory::{ItemCount, Row, item_count, list, reply, row, rows},
+    arrive,
+    drops::GetDropPacket,
+    has_avatar,
+    inventory::{AddItemsPacket, ItemCount, Row, item_count, list, reply, row, rows},
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -256,15 +258,105 @@ pub(crate) enum Action {
     Complete { needs_choice: bool },
 }
 
+pub(crate) enum Eligibility {
+    Waiting(Requirements),
+    Actions(Vec<(i32, Action)>),
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Requirement {
+    item_id: i32,
+    quest_id: i32,
+    position: usize,
+}
+
+pub(crate) struct Requirements(Vec<Requirement>);
+
+impl Requirements {
+    fn from_rows(quest_ids: &[i32], rows: &[Value]) -> Option<Self> {
+        if rows.len() != quest_ids.len() {
+            return None;
+        }
+        let mut by_item = Vec::with_capacity(quest_ids.len());
+        for (position, row) in rows.iter().enumerate() {
+            let Value::List(ids) = row else { return None };
+            let (id, items) = ids.split_first()?;
+            if *id != Value::Number(f64::from(quest_ids[position])) || items.is_empty() {
+                return None;
+            }
+            for item in items {
+                let Value::Number(item) = item else {
+                    return None;
+                };
+                let item_id = wire::whole::<i32>(*item).filter(|id| *id > 0)?;
+                by_item.push(Requirement {
+                    item_id,
+                    quest_id: quest_ids[position],
+                    position,
+                });
+            }
+        }
+        by_item.sort_unstable();
+        Some(Self(by_item))
+    }
+
+    pub(crate) fn covers(&self, update: &Self) -> bool {
+        let key = |need: &Requirement| (need.item_id, need.quest_id);
+        update
+            .0
+            .iter()
+            .all(|need| self.0.binary_search_by_key(&key(need), key).is_ok())
+    }
+
+    pub(crate) fn affected(&self, events: &[Event]) -> Option<Vec<i32>> {
+        let mut matches = Vec::new();
+        let mut include = |id: i32| {
+            let first = self.0.partition_point(|need| need.item_id < id);
+            for need in &self.0[first..] {
+                if need.item_id != id {
+                    break;
+                }
+                matches.push((need.position, need.quest_id));
+            }
+        };
+        for event in events {
+            let Event::ExtensionResponse { packet } = event else {
+                return None;
+            };
+            if let Some(added) = packet.read::<AddItemsPacket>() {
+                if added.items.is_empty() {
+                    return None;
+                }
+                for item in &added.items {
+                    include(item.item_id.filter(|id| *id > 0)?);
+                }
+            } else {
+                let drop = packet.read::<GetDropPacket>()?;
+                if drop.success {
+                    include(drop.item_id.filter(|id| *id > 0)?);
+                }
+            }
+        }
+        matches.sort_unstable();
+        matches.dedup();
+        Some(matches.into_iter().map(|(_, id)| id).collect())
+    }
+}
+
 pub(crate) fn eligibility(
     loader: &impl Loader,
     quest_ids: &[i32],
-) -> Result<Vec<(i32, Action)>, CallError> {
+) -> Result<Eligibility, CallError> {
     if !super::ready(loader)? {
-        return Ok(Vec::new());
+        return Ok(Eligibility::Actions(Vec::new()));
     }
-    let actions = bridge::quests::get_eligibility(loader, id_list(quest_ids))?;
-    Ok(rows(actions, |value| {
+    let values = bridge::quests::get_eligibility(loader, id_list(quest_ids))?;
+    if let Value::List(entries) = &values
+        && let Some(waiting) = Requirements::from_rows(quest_ids, entries)
+    {
+        return Ok(Eligibility::Waiting(waiting));
+    }
+    let actions = rows(values, |value| {
         let row = row(value)?;
         let action = match row.text("action").as_str() {
             "load" => Action::Load,
@@ -275,7 +367,8 @@ pub(crate) fn eligibility(
             _ => return None,
         };
         Some((row.positive("id")?, action))
-    }))
+    });
+    Ok(Eligibility::Actions(actions))
 }
 
 fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, CallError> {
@@ -382,6 +475,21 @@ impl Packet for CompleteQuestPacket {
     const CMD: &'static str = "ccqr";
 }
 
+fn replies<T: Packet>(
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
+    quest_id: i32,
+    id: fn(&T) -> Option<i32>,
+) -> Packets<T> {
+    Packets::subscribe(|wants| {
+        subscribe(wants).first_matching(move |event| match event {
+            Event::ExtensionResponse { packet } => packet
+                .read::<T>()
+                .is_some_and(|reply| id(&reply) == Some(quest_id)),
+            _ => true,
+        })
+    })
+}
+
 pub(crate) async fn accept(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -397,14 +505,11 @@ pub(crate) async fn accept(
     if !wait_for_action(loader, GameAction::AcceptQuest).await? {
         return Ok(false);
     }
-    let replies = Packets::<AcceptQuestPacket>::subscribe(subscribe);
+    let replies = replies::<AcceptQuestPacket>(subscribe, quest_id, |reply| reply.quest_id);
     if !bridge::quests::accept(loader, quest_id)? {
         return Ok(false);
     }
-    Ok(reply(&replies, |packet| {
-        (packet.quest_id == Some(quest_id)).then_some(packet.success)
-    })
-    .await)
+    Ok(reply(&replies, |packet| Some(packet.success)).await)
 }
 
 pub(crate) async fn accept_batch(
@@ -454,7 +559,7 @@ pub(crate) async fn complete(
     {
         return Ok(Completion::Failed);
     }
-    let replies = Packets::<CompleteQuestPacket>::subscribe(subscribe);
+    let replies = replies::<CompleteQuestPacket>(subscribe, quest_id, |reply| reply.quest_id);
     let reward = reward_item_id.unwrap_or(-1);
     let sent = match turn_ins {
         TurnIns::Exact(count) => bridge::quests::complete(loader, quest_id, count, reward)?,
@@ -469,10 +574,7 @@ pub(crate) async fn complete(
     if !sent {
         return Ok(Completion::Failed);
     }
-    let success = reply(&replies, |packet| {
-        (packet.quest_id == Some(quest_id)).then_some(packet.success)
-    })
-    .await;
+    let success = reply(&replies, |packet| Some(packet.success)).await;
     Ok(if success {
         Completion::Succeeded
     } else {
