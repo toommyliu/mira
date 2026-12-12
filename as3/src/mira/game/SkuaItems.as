@@ -123,6 +123,38 @@ package mira.game {
     }
 
     private static const PADDING:RegExp = /^[\s\u0085]+|[\s\u0085]+$/g;
+    // Enum.TryParse also accepts padded names, numbers and comma-separated names.
+    private static const CLASS_CANDIDATE:RegExp = /class|[0-9,]/i;
+
+    [BridgeExport]
+    public static function currentClassCandidates():String {
+      if (!Player.hasAvatar()) {
+        return null;
+      }
+      var state:int = Player.getState();
+      if (state != 1 && state != 2) {
+        return null;
+      }
+
+      var candidates:Array = [];
+      for each (var item:Object in Main.Game.world.myAvatar.items as Array) {
+        if (!item || typeof item != "object" || item.bEquip == 0) {
+          continue;
+        }
+        var equipped:String = String(item.bEquip);
+        if (equipped != "1" && equipped.toLowerCase() != "true") {
+          continue;
+        }
+        var category:String = String(item.sType);
+        if (CLASS_CANDIDATE.test(category)) {
+          candidates.push(item);
+          if (category.toLowerCase() == "class") {
+            break;
+          }
+        }
+      }
+      return candidates.length ? JSON.stringify(candidates) : null;
+    }
 
     [BridgeExport]
     public static function hasItem(name:String, quantity:int, temporary:Boolean):Boolean {

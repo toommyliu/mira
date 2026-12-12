@@ -192,6 +192,7 @@ package mira.generated
       external.externalize("skua.availableMonsters", Skua.availableMonsters);
       external.externalize("skua.canUseSkill", Skua.canUseSkill);
       external.externalize("skua.cellPlayers", Skua.cellPlayers);
+      external.externalize("skua.currentClassCandidates", SkuaItems.currentClassCandidates);
       external.externalize("skua.disableDeathAd", Skua.disableDeathAd);
       external.externalize("skua.findItemsById", SkuaItems.findItemsById);
       external.externalize("skua.findItemsByName", SkuaItems.findItemsByName);

@@ -169,6 +169,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.availableMonsters",
     "skua.canUseSkill",
     "skua.cellPlayers",
+    "skua.currentClassCandidates",
     "skua.disableDeathAd",
     "skua.findItemsById",
     "skua.findItemsByName",
@@ -1565,6 +1566,14 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.cellPlayers", call_args)?;
         Ok(decode("skua.cellPlayers", reply)?)
+    }
+
+    pub(crate) fn current_class_candidates(
+        loader: &impl Loader,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.currentClassCandidates", call_args)?;
+        Ok(decode("skua.currentClassCandidates", reply)?)
     }
 
     pub(crate) fn disable_death_ad(loader: &impl Loader, enable: bool) -> Result<(), CallError> {

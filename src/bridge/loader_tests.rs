@@ -139,6 +139,7 @@ fn loader_callbacks() {
     });
     with_game(&root, loader, |game, _| {
         game.check_cell_players();
+        game.check_current_class();
     });
     with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
@@ -330,6 +331,43 @@ impl Callbacks<'_> {
         assert_eq!(players(), json!([null]));
         self.set("world.uoTree", Json::Null);
         assert_eq!(players(), Json::Null);
+    }
+
+    fn check_current_class(&self) {
+        let class = "skua.currentClassCandidates";
+        let item = json!({"sType":"cLaSs","bEquip":"TrUe","ItemID":5,"CharItemID":23,"iQty":0,"EnhPatternID":9});
+        self.set(
+            "world.myAvatar.items",
+            json!([
+                null, {"sType":"Sword","bEquip":1}, {"sType":"Class","bEquip":"0"},
+                item, {"sType":"Class","bEquip":1,"ItemID":6}
+            ]),
+        );
+        for state in [0, 3] {
+            self.set("world.myAvatar.dataLeaf.intState", json!(state));
+            assert_eq!(self.call(class, json!([])), Json::Null);
+        }
+        for state in [1, 2] {
+            self.set("world.myAvatar.dataLeaf.intState", json!(state));
+            assert_eq!(self.json_text(class, json!([])), json!([item]));
+        }
+        self.set("sfc.isConnected", json!(false));
+        assert_eq!(self.call(class, json!([])), Json::Null);
+        self.set("sfc.isConnected", json!(true));
+        self.set(
+            "world.myAvatar.items",
+            json!([{"sType":"Class","bEquip":" 1 "}]),
+        );
+        assert_eq!(self.call(class, json!([])), Json::Null);
+        let unusual = json!([
+            {"sType":"Sword,Axe","bEquip":true},
+            {"sType":" +014 ","bEquip":"1"},
+            item
+        ]);
+        self.set("world.myAvatar.items", unusual.clone());
+        assert_eq!(self.json_text(class, json!([])), unusual);
+        self.set("world.myAvatar.objData", Json::Null);
+        assert_eq!(self.call(class, json!([])), Json::Null);
     }
 
     fn check_skua_jumps(&self, advance: &mut dyn FnMut(u32)) {
