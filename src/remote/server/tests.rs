@@ -561,6 +561,7 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
                 ("Empty", _) => Err(setups::Refusal::NoScript),
                 ("Locked", _) => Err(setups::Refusal::Inputs),
                 ("Broken", _) => Err(setups::Refusal::Broken),
+                ("Offline", _) => Err(setups::Refusal::PlayersFailed),
                 _ => Err(setups::Refusal::Gone),
             });
         }
@@ -627,6 +628,11 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     assert_eq!(
         (broken.status, broken.body),
         (422, br#"{"error":"broken"}"#.to_vec())
+    );
+    let offline = start(r#"{"id":13,"name":"Offline","mode":"fresh"}"#);
+    assert_eq!(
+        (offline.status, offline.body),
+        (409, br#"{"error":"players"}"#.to_vec())
     );
     assert_eq!(
         start(r#"{"id":12,"name":"Renamed","mode":"fresh"}"#).status,

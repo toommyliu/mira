@@ -2395,6 +2395,30 @@ fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
 }
 
 #[gpui::test]
+fn player_failure_on_every_member_refuses_dashboard_and_scheduled_starts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let scheduled = open_with_due_schedules("failed-members", cx);
+    let mut sent = cx.update(|cx| {
+        for name in ["main", "alt2"] {
+            cx.global_mut::<Fake>()
+                .presences
+                .insert(id(name), signing_in(Login::Broken("Player stopped".into())));
+        }
+        let phone = [("Phone", "https://phone.test", 0)];
+        crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+        crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx)
+    });
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    assert_eq!(sent.reply(), Some(Err("PlayersFailed".into())));
+    assert_eq!(
+        scheduled.saved(scheduled.farm, "last")["result"],
+        "unavailable"
+    );
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
 fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::TestAppContext) {
     let scheduled = dashboard_farm("dashboard-start-reuse", cx);
     let mut sent = cx.update(|cx| crate::remote::start_fresh(scheduled.farm, "Warlord farm", cx));

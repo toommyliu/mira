@@ -560,6 +560,7 @@ async fn setup(
         Some(Err(setups::Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
         Some(Err(setups::Refusal::Gone)) => status(StatusCode::NOT_FOUND),
         Some(Err(setups::Refusal::NoScript)) => problem(StatusCode::CONFLICT, "script"),
+        Some(Err(setups::Refusal::PlayersFailed)) => problem(StatusCode::CONFLICT, "players"),
         Some(Err(setups::Refusal::Conflicts(names))) => json(
             StatusCode::CONFLICT,
             &Conflicting {
