@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use bundle::Staged;
 use release::Update;
-pub(crate) use release::download_pinned;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 

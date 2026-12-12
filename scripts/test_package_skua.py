@@ -1,5 +1,3 @@
-import hashlib
-import json
 import os
 import runpy
 import select
@@ -14,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-PACKAGE = Path(__file__).resolve().with_name("package-skua.py")
+PACKAGE = Path(__file__).resolve().with_name("package_mira.py")
 
 
 class PackageSkuaTest(unittest.TestCase):
@@ -32,8 +30,6 @@ class PackageSkuaTest(unittest.TestCase):
         self.addCleanup(os.close, reader)
 
         def start(command, **options):
-            if command == ["dotnet", "--version"]:
-                return popen(["/bin/echo", "10.0.404"], **options)
             self.assertEqual(command[:2], ["dotnet", "publish"])
             child = popen(["/bin/sh", "-c", script], stdout=output, **options)
             self.addCleanup(self.stop, child)
@@ -42,13 +38,13 @@ class PackageSkuaTest(unittest.TestCase):
             return child
 
         with os.fdopen(writer, "wb") as output, patch.object(subprocess, "Popen", start):
-            with patch.object(sys, "argv", [PACKAGE, "1.0.0"]), self.assertRaises(failure) as result:
+            with patch.object(sys, "argv", [PACKAGE, "1.0.0", "target/Resources/skua"]), self.assertRaises(failure) as result:
                 runpy.run_path(str(PACKAGE), run_name="__main__")
 
         # Both the publisher and its compiler hold the write end until they exit.
         self.assertTrue(select.select([reader], [], [], 1)[0], "publisher group survived")
         self.assertEqual(os.read(reader, 1), b"")
-        self.assertEqual(list(Path("target/skua-runner").iterdir()), [])
+        self.assertEqual(list(Path("target/Resources").iterdir()), [])
         if isinstance(result.exception, SystemExit):
             return result.exception.code
 
@@ -78,7 +74,7 @@ class PackageSkuaTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as result:
                 self.package()
             self.assertEqual(result.exception.code, 128 + signal.SIGINT)
-        self.assertFalse(list(Path("target/skua-runner").glob(".build-*")))
+        self.assertFalse(list(Path("target/Resources").glob(".build-*")))
 
     def test_interrupt_before_group_termination_does_not_leave_a_compiler_running(self):
         terminate = os.killpg
@@ -101,51 +97,53 @@ class PackageSkuaTest(unittest.TestCase):
         Path("LICENSE").touch()
         Path("skua/vendor/Skua").mkdir(parents=True, exist_ok=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        shutil.copy(PACKAGE.parent.parent / "skua/runner-notice.txt", "skua")
         popen = subprocess.Popen
 
         def start(command, **options):
             if command[:2] == ["dotnet", "publish"]:
                 runner = command[command.index("-o") + 1]
                 (runner / "notices").mkdir(parents=True)
+                (runner / "Mira.Skua.dll").touch()
+                (runner / "createdump").touch()
                 (runner / "Mira.Skua.deps.json").write_text('{"libraries":{}}')
                 project = command[command.index("--artifacts-path") + 1] / "obj/Mira.Skua"
                 project.mkdir(parents=True)
                 (project / "project.assets.json").write_text("{}")
                 return popen(["/usr/bin/true"], **options)
-            value = "10.0.404" if command[0] == "dotnet" else '{"build":"1.0.0"}'
+            value = '{"build":"1.0.0"}'
             return popen(["/bin/echo", value], **options)
 
-        with patch.object(subprocess, "Popen", start), patch.object(sys, "argv", [PACKAGE, "1.0.0"]):
+        with patch.object(subprocess, "Popen", start), patch.object(sys, "argv", [PACKAGE, "1.0.0", "target/Resources/skua"]):
             runpy.run_path(str(PACKAGE), run_name="__main__")
 
     def test_interrupt_on_publication_never_exposes_a_partial_package(self):
-        replace = Path.replace
+        replace = Path.rename
 
         def interrupt_after_rename(source, target):
             replace(source, target)
             os.kill(os.getpid(), signal.SIGINT)
 
-        with patch.object(Path, "replace", interrupt_after_rename), self.assertRaises(SystemExit) as result:
+        with patch.object(Path, "rename", interrupt_after_rename), self.assertRaises(SystemExit) as result:
             self.package()
         self.assertEqual(result.exception.code, 130)
-        destination, = Path("target/skua-runner").iterdir()
-        manifest = json.loads((destination / "manifest.json").read_text())
-        archive = destination / manifest["asset"]
-        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), destination.name)
-        self.assertEqual(manifest["sha256"], destination.name)
+        destination, = Path("target/Resources").iterdir()
+        self.assertTrue((destination / "Mira.Skua.dll").is_file())
+        self.assertIn("fixture", (destination / "notices/README.txt").read_text())
+        (destination / "old.dll").touch()
         self.package()
+        self.assertFalse((destination / "old.dll").exists())
         self.assertEqual(list(destination.parent.iterdir()), [destination])
 
-    def test_conflicting_output_is_preserved_and_reported(self):
-        self.package()
-        destination, = Path("target/skua-runner").iterdir()
-        metadata = destination / "manifest.json"
+    def test_unrelated_output_is_preserved(self):
+        destination = Path("target/Resources/skua")
+        destination.mkdir(parents=True)
+        metadata = destination / "other.txt"
         metadata.write_text("unrelated")
         with self.assertRaises(SystemExit) as result:
             self.package()
         self.assertNotEqual(result.exception.code, 0)
         self.assertEqual(metadata.read_text(), "unrelated")
-        self.assertEqual(list(destination.parent.iterdir()), [destination])
 
 
 if __name__ == "__main__":

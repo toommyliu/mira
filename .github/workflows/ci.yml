@@ -28,6 +28,8 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
+            scripts/build-app scripts/bundle-app scripts/install-app scripts/run-dev scripts/package-app \
+            scripts/package_mira.py scripts/test_package_app.py .github/workflows/release.yml \
             Cargo.toml Cargo.lock rust-toolchain.toml ':(exclude)skua/README.md'; then
             echo "check=true" >> "$GITHUB_OUTPUT"
           fi
@@ -55,7 +57,7 @@ jobs:
       - run: pnpm --filter @mira/docs build
 
   skua:
-    name: C# tests and standalone runner
+    name: C# tests and bundled runner
     needs: checks
     if: needs.checks.outputs.skua == 'true'
     runs-on: macos-26
@@ -75,12 +77,9 @@ jobs:
           unset MIRA_SKUA_TEST_HOME MIRA_SKUA_DIR
           dotnet run --project skua/Tests/Mira.Skua.Tests.csproj -c Release \
             --artifacts-path "$RUNNER_TEMP/skua-tests" -- -parallelMode none
-      - if: hashFiles('scripts/test_package_skua.py') != ''
-        run: python3 scripts/test_package_skua.py
-      - name: Build and smoke-test the standalone runner
-        run: |
-          trap 'rm -rf target/skua-runner' EXIT
-          scripts/build-skua --standalone
+      - run: python3 -m unittest discover -s scripts -p 'test_package_*.py'
+      - name: Build and smoke-test the self-contained runner
+        run: scripts/build-skua
 
   clippy:
     name: Clippy

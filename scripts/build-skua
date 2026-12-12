@@ -2,14 +2,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 out="${1:-target/Resources/skua}"
-if [ "$#" -gt 1 ]; then
-    echo "Usage: $0 [output-directory | --standalone]" >&2
+if [ "$#" -gt 1 ] || [ "${out#-}" != "$out" ]; then
+    echo "Usage: $0 [output-directory]" >&2
     exit 2
 fi
-if [ "$out" != --standalone ]; then
-    exec dotnet publish skua/Host/Mira.Skua.csproj -c Release --self-contained false -o "$out" -nologo -v q
-fi
-
-echo 'Private build only. The runner still contains assemblies derived from auqw/Skua.' >&2
 version=$(cargo pkgid --locked -p mira)
-exec python3 scripts/package-skua.py "${version##*[#@]}"
+exec python3 scripts/package_mira.py "${version##*[#@]}" "$out"

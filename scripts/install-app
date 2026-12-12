@@ -12,6 +12,8 @@ if pgrep -qf "^$app/Contents/MacOS/mira"; then
 fi
 scripts/build-app --release
 codesign --force --deep --sign - target/Mira.app
+codesign --verify --deep --strict target/Mira.app
+scripts/smoke-skua target/Mira.app/Contents/Resources/skua
 staged=$(mktemp -d)
 trap 'rm -rf "$staged"' EXIT
 ditto target/Mira.app "$staged/Mira.app"
