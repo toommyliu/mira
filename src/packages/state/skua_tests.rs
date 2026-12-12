@@ -936,6 +936,32 @@ async fn damaged_scripts_do_not_hide_a_runner_repair_or_count_as_current(cx: &mu
 }
 
 #[gpui::test]
+async fn a_new_collection_does_not_inherit_the_previous_folders_status(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let runner = fixture.runner();
+    let packages = fixture.packages(cx);
+    let install = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+    };
+    let root = install(cx).await.unwrap().root;
+    fs::remove_file(root.join(RECEIPT)).unwrap();
+    let check = |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.check(false, cx));
+    assert_eq!(check(cx).await.unwrap().failed, 1);
+    fs::rename(&root, root.with_file_name("Backup")).unwrap();
+    assert_eq!(install(cx).await.unwrap().root, root);
+    packages.read_with(cx, |p, _| assert_eq!(p.status(&root), None));
+
+    fixture.newer_scripts();
+    assert_eq!(check(cx).await.unwrap().available, 1);
+    fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
+    assert_eq!(install(cx).await.unwrap().root, root);
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+    });
+}
+
+#[gpui::test]
 async fn only_a_recognized_receipt_at_scripts_counts_as_installed(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     fixture.runner();

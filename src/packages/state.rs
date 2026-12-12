@@ -400,15 +400,23 @@ impl Packages {
                                 _ = demand.collection.closed() => Err(Failure::Other("Cancelled.".into())),
                                 result = async {
                                     let previous = previous.unwrap_or_else(|| skua::receipt(&store))?;
-                                    service::install_collection(&github, &store, previous, &support).await
+                                    let fresh = previous.is_none();
+                                    let installed = service::install_collection(&github, &store, previous, &support).await?;
+                                    Ok((installed, fresh))
                                 } => result,
                             }
                         })).await
                     }
                 };
-                if let Ok(installed) = &collection {
-                    cx.update(|cx| crate::script_inputs::installed(installed, cx));
-                }
+                let collection = collection.map(|(installed, fresh)| {
+                    let _ = this.update(cx, |this, cx| {
+                        if fresh {
+                            this.status.remove(&installed.root);
+                        }
+                        crate::script_inputs::installed(&installed, cx);
+                    });
+                    installed
+                });
                 setup.collection.send_replace(Some(collection));
             }
             let update = this.update(cx, |this, _| this.skua_update.take());
