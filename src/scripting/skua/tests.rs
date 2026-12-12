@@ -159,6 +159,41 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
 }
 
 #[test]
+fn only_skua_alerts_are_logged_when_dialogs_open() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let mut harness = harness(Worker::connected(ours), STOP_GRACE);
+    let (opened, dialogs) = mpsc::channel();
+    harness.session.link.dialogs = Rc::new(move |message| opened.send(message).unwrap());
+    let requests = [
+        json!({
+            "op": "alert", "title": "EnhanceEquipped crashed",
+            "message": "Cannot convert null to 'int'\nCoreBots.cs"
+        }),
+        json!({"op": "alert", "message": "Bank full"}),
+        json!({"op": "prompt", "message": "Name?", "default": "Hero"}),
+        json!({"op": "confirm", "message": "Continue?"}),
+        json!({"op": "choose", "message": "Mode?", "choices": ["Solo", "Group"]}),
+    ];
+    for (id, request) in (1..).zip(requests) {
+        harness.session.handle(Inbound::Ask {
+            run: 7,
+            id,
+            request,
+        });
+        assert!(
+            matches!(dialogs.try_recv(), Ok(ToDialogs::Open(dialog)) if dialog.id == CallId(id))
+        );
+    }
+    assert_eq!(
+        harness.logs.try_iter().collect::<Vec<_>>(),
+        [
+            "EnhanceEquipped crashed\nCannot convert null to 'int'\nCoreBots.cs",
+            "Bank full"
+        ]
+    );
+}
+
+#[test]
 fn stopping_asks_the_worker_and_waits_for_it_to_end_the_run() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     let worker = Worker::connected(ours);
