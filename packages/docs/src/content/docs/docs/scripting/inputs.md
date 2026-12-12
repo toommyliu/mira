@@ -7,7 +7,7 @@ Script inputs are values a script asks you for, such as a monster name or a kill
 
 ## Define inputs
 
-Export `inputs` to ask for values before a script runs. Read the values with [`Script.inputs`](/reference/script/#inputs).
+Export `inputs` as an object literal. Mira reads this definition and checks the values before the script runs. Pass the same definition to [`Script.inputs(inputs)`](/reference/script/#inputs) so TypeScript can infer the type of each value.
 
 ```ts
 import { Script, type Inputs } from "mira";
@@ -28,10 +28,12 @@ export const inputs = {
 } as const satisfies Inputs;
 
 export default function* () {
-  const values = Script.inputs<typeof inputs>();
+  const values = Script.inputs(inputs);
   console.log(values.name, values.count, values.loot, values.mode, values.items, values.maps);
 }
 ```
+
+Keep `as const satisfies Inputs` so TypeScript checks the definition and preserves the select options. Here, `values.mode` is `"Farm" | "Quest"` and `values.items` is a read-only array of `"Sword" | "Helm"`.
 
 ## Choose input types
 
