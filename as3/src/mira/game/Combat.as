@@ -13,7 +13,15 @@ package mira.game {
       return monster.dataLeaf.intState > 0 && monster.dataLeaf.intHP > 0;
     }
 
+    internal static function globalCooldown(world:Object, now:Number):Number {
+      return Math.max(0, world.GCD - (now - world.GCDTS));
+    }
+
     private static function getSkillCooldownRemainingValue(skill:*):int {
+      return cooldown(skill);
+    }
+
+    internal static function cooldown(skill:Object):Number {
       var game:* = Main.Game;
 
       var actionCooldown:* = NaN;
@@ -26,17 +34,12 @@ package mira.game {
         actionCooldown = Math.round(skill.cd * haste);
       }
 
-      var globalCooldown:* = game.world.GCD - (now - game.world.GCDTS);
-      if (globalCooldown < 0) {
-        globalCooldown = 0;
-      }
-
       var remaining:* = actionCooldown - (now - skill.ts);
       if (remaining < 0) {
         remaining = 0;
       }
 
-      return Math.max(globalCooldown, remaining);
+      return Math.max(globalCooldown(game.world, now), remaining);
     }
 
     // Mirrors the hostility rule in the client's World.testAction.
@@ -205,7 +208,7 @@ package mira.game {
       return false;
     }
 
-    private static function isDisabled(world:Object, leaf:Object):Boolean {
+    internal static function isDisabled(world:Object, leaf:Object):Boolean {
       for each (var aura:Object in leaf.auras) {
         var category:String = world.auraCatOf(aura);
         if (category == "stun" || category == "stone" || category == "paralyze" || category == "disable" || category == "disabled") {

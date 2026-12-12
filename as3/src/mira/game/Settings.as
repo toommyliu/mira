@@ -46,12 +46,18 @@ package mira.game {
 
     [BridgeExport]
     public static function skipCutscenes():void {
-      var game:* = Main.Game;
-      if (game.mcExtSWF == null || game.mcExtSWF.numChildren == 0) {
-        return;
+      if (clearCutscene()) {
+        applyWorldVisibility();
+      }
+    }
+
+    internal static function clearCutscene():Boolean {
+      var game:Object = Main.Game;
+      if (!game.mcExtSWF || !game.mcExtSWF.numChildren) {
+        return false;
       }
       game.clearExternamSWF();
-      applyWorldVisibility();
+      return true;
     }
 
     [BridgeExport]

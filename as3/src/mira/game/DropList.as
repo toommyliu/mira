@@ -19,10 +19,14 @@ package mira.game {
       return null;
     }
 
+    internal static function isDropFrame(frame:*):Boolean {
+      return getQualifiedClassName(frame).indexOf(DROP_FRAME) != -1;
+    }
+
     // DFrame2MC keeps its item in an internal field this package cannot read, so the frame's text is read instead.
     [BridgeIgnore]
     public static function frameEntry(frame:*):Object {
-      if (getQualifiedClassName(frame).indexOf(DROP_FRAME) == -1 || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
+      if (!isDropFrame(frame) || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
         return null;
       }
 
