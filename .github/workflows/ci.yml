@@ -93,5 +93,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: incremental
+        with:
+          path: target/debug/incremental
+          key: test-incremental-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-1
       - name: Test everything but the app's snapshot_ tests, which only write images
+        env:
+          CARGO_INCREMENTAL: ${{ (steps.incremental.outputs.cache-hit == 'true' || github.ref == 'refs/heads/main') && '1' || '0' }}
         run: cargo test --locked --workspace -- --skip ::snapshot_
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.incremental.outputs.cache-hit != 'true'
+        with:
+          path: target/debug/incremental
+          key: ${{ steps.incremental.outputs.cache-primary-key }}
