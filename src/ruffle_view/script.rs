@@ -2044,6 +2044,47 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
+    async fn closing_a_window_asks_once_for_scripts_in_background_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let mut window = gpui::VisualTestContext::from_window(game.into(), cx);
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        assert!(window.simulate_close());
+
+        let script = folder.join("forever.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        alt.update(cx, |tab, cx| {
+            tab.start_script(with_no_inputs(script.clone()), cx)
+        });
+        until(cx, |cx| {
+            alt.read_with(cx, |tab, _| tab.script.status().live)
+        });
+        assert!(!window.simulate_close());
+        window.run_until_parked();
+        window.simulate_keystrokes("escape");
+        assert!(alt.read_with(cx, |tab, _| tab.script.status().live));
+        cx.update(|cx| crate::settings::set_confirm_close(false, cx));
+        assert!(window.simulate_close());
+        cx.update(|cx| crate::settings::set_confirm_close(true, cx));
+
+        main.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
+        until(cx, |cx| {
+            main.read_with(cx, |tab, _| tab.script.status().live)
+        });
+        assert!(!window.simulate_close());
+        assert!(!window.simulate_close());
+        window.run_until_parked();
+        window.simulate_keystrokes("tab enter");
+        window.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(!cx.windows().contains(&game.into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn player_failure_during_dashboard_preflight_refuses_the_run(
         cx: &mut gpui::TestAppContext,
     ) {

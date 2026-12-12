@@ -138,8 +138,27 @@ struct Customizing {
 
 struct Closing {
     open: bool,
-    view: EntityId,
-    title: SharedString,
+    target: CloseTarget,
+}
+
+enum CloseTarget {
+    Tab { view: EntityId, title: SharedString },
+    Window { description: SharedString },
+}
+
+impl Closing {
+    fn window(running: usize) -> Self {
+        let scripts = if running == 1 { "script" } else { "scripts" };
+        let description = format!(
+            "This stops {running} running {scripts} and logs out all accounts in this window."
+        );
+        Self {
+            open: true,
+            target: CloseTarget::Window {
+                description: description.into(),
+            },
+        }
+    }
 }
 
 struct Replacing {
@@ -172,6 +191,10 @@ struct Session {
 impl Session {
     fn title(&self, cx: &App) -> SharedString {
         self.view.read(cx).title()
+    }
+
+    fn running_script(&self, cx: &App) -> bool {
+        self.view.read(cx).script.status().live
     }
 }
 
@@ -1001,6 +1024,10 @@ fn open_new(
     let window = cx.open_window(options, move |window, cx| {
         settings::follow_system(window);
         let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, Client::may_close_window).unwrap_or(true)
+        });
         window.focus(&view.read(cx).focus_handle(cx), cx);
         view
     });
@@ -1712,16 +1739,36 @@ impl Client {
         )
     }
 
+    fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        if !settings::confirm_close(cx) {
+            return true;
+        }
+        let running = self
+            .sessions
+            .iter()
+            .filter(|session| session.running_script(cx))
+            .count();
+        if running == 0 {
+            return true;
+        }
+        if !self.asking(cx) {
+            self.closing = Some(Closing::window(running));
+            cx.notify();
+        }
+        false
+    }
+
     fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.get(index).filter(|_| !self.asking(cx)) else {
             return;
         };
-        let live = session.view.read(cx).script.status().live;
-        if live && settings::confirm_close(cx) {
+        if settings::confirm_close(cx) && session.running_script(cx) {
             self.closing = Some(Closing {
                 open: true,
-                view: session.view.entity_id(),
-                title: format!("Close {}?", session.title(cx)).into(),
+                target: CloseTarget::Tab {
+                    view: session.view.entity_id(),
+                    title: format!("Close {}?", session.title(cx)).into(),
+                },
             });
             cx.notify();
         } else {
@@ -1730,12 +1777,11 @@ impl Client {
     }
 
     fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .closing
-            .as_ref()
-            .filter(|closing| closing.open)
-            .map(|closing| closing.view)
-        else {
+        let Some(closing) = self.closing.as_ref().filter(|closing| closing.open) else {
+            return;
+        };
+        let CloseTarget::Tab { view, .. } = closing.target else {
+            window.remove_window();
             return;
         };
         if let Some(index) = self
@@ -1756,17 +1802,28 @@ impl Client {
 
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
+        let (title, description, action) = match &closing.target {
+            CloseTarget::Tab { title, .. } => (
+                title.clone(),
+                "A script is still running. Closing this tab will stop it and log out of the game."
+                    .into(),
+                "Close tab",
+            ),
+            CloseTarget::Window { description } => {
+                ("Close window?".into(), description.clone(), "Close window")
+            }
+        };
         let dismiss = cx.weak_entity();
         Some(
-            Dialog::new("close-tab", closing.open, closing.title.clone())
+            Dialog::new("close-session", closing.open, title)
                 .alert()
-                .description("A script is still running. Closing this tab will stop it and log out of the game.")
+                .description(description)
                 .action(
-                    Button::new("close-tab-cancel", "Cancel")
+                    Button::new("close-session-cancel", "Cancel")
                         .on_click(cx.listener(|this, _, _, cx| this.dismiss_close(cx))),
                 )
                 .action(
-                    Button::new("close-tab-confirm", "Close tab")
+                    Button::new("close-session-confirm", action)
                         .variant(Variant::Danger)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
@@ -1896,12 +1953,13 @@ impl Client {
         }
         let session = self.sessions.remove(index);
         cx.emit(SessionsChanged);
-        if let Some(closing) = self
-            .closing
-            .as_mut()
-            .filter(|closing| closing.view == session.view.entity_id())
+        if let Some(Closing {
+            target: CloseTarget::Tab { view, .. },
+            ..
+        }) = &self.closing
+            && *view == session.view.entity_id()
         {
-            closing.open = false;
+            self.dismiss_close(cx);
         }
         if let Some(replacing) = self
             .replacing
@@ -4502,26 +4560,32 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_close_running_tab() {
-        let folder = std::env::temp_dir().join("mira-close-tab-snapshot");
-        std::fs::create_dir_all(&folder).unwrap();
-        for path in mira_ui::snapshot(
-            "client-close-running-tab",
-            gpui::size(px(720.0), px(420.0)),
-            move |_, cx| {
+    fn snapshot_close_running_scripts() {
+        for (name, window) in [
+            ("client-close-running-tab", false),
+            ("client-close-window", true),
+        ] {
+            let folder = crate::storyboard::scratch(name);
+            for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
-                    client.closing = Some(Closing {
-                        open: true,
-                        view: cx.entity_id(),
-                        title: "Close Player1?".into(),
+                    client.closing = Some(if window {
+                        Closing::window(12)
+                    } else {
+                        Closing {
+                            open: true,
+                            target: CloseTarget::Tab {
+                                view: cx.entity_id(),
+                                title: "Close Player1?".into(),
+                            },
+                        }
                     });
                 });
                 cx.new(|_| Shown(client))
-            },
-        ) {
-            assert!(path.exists(), "{} was not written", path.display());
+            }) {
+                assert!(path.exists(), "{} was not written", path.display());
+            }
         }
     }
 

@@ -1378,11 +1378,11 @@ impl SettingsWindow {
                     }),
                 ))
                 .row(Row::new(
-                    "Tab close confirmation",
-                    Some("Ask before closing tabs and stopping their running scripts."),
+                    "Close confirmation",
+                    Some("Ask if closing a tab or window would stop a script."),
                     Switch::new(
                         "confirm-close",
-                        "Tab close confirmation",
+                        "Close confirmation",
                         !settings.skip_close_confirmation,
                     )
                     .hide_label()
