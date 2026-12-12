@@ -1,10 +1,11 @@
 mod schedule;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs, future, io,
     path::{Path, PathBuf},
     ptr::NonNull,
+    rc::Rc,
     time::Duration,
 };
 
@@ -22,11 +23,12 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
 use self::schedule::{Due, Schedule};
 use crate::{
-    accounts::{Account, Accounts},
+    accounts::Accounts,
     data_file,
-    ruffle_view::{self, Attention, Reached, SetupConflicts, SetupStart, Unready, Unstartable},
+    ruffle_view::{self, Attention, Reached, SetupConflicts, SetupStart, Unstartable},
     script_inputs,
-    setups::{Setup, SetupId},
+    scripting::{self, Values},
+    setups::{Assignment, Setup, SetupId},
 };
 
 struct Store {
@@ -391,9 +393,9 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
         Err(Unstarted::Gone) => RunResult::NoSetup,
         Err(Unstarted::NoScript) => RunResult::NoScript,
         Err(Unstarted::PlayersFailed) => RunResult::Unavailable,
-        Err(Unstarted::Unready(Unready::Broken)) => RunResult::ScriptBroken,
-        Err(Unstarted::Unready(Unready::Inputs)) => RunResult::NeedsInputs,
-        Err(Unstarted::InputsUnreadable) => RunResult::InputsUnreadable,
+        Err(Unstarted::ScriptBroken(_)) => RunResult::ScriptBroken,
+        Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
+        Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
         Err(Unstarted::Conflicts(_)) => {
             unreachable!("a start that replaces conflicts never refuses over them")
         }
@@ -406,9 +408,96 @@ pub(crate) enum Unstarted {
     Gone,
     NoScript,
     PlayersFailed,
-    Unready(Unready),
-    Conflicts(Vec<Account>),
-    InputsUnreadable,
+    ScriptBroken(Option<String>),
+    NeedsInputs(Option<String>),
+    InputsUnreadable(Option<String>),
+    Conflicts(ruffle_view::ConflictingJobs),
+}
+
+pub(crate) struct ResolvedInputs {
+    pub(crate) values: Values,
+    pub(crate) definition: Option<Rc<scripting::Definition>>,
+}
+
+pub(crate) type Resolved = HashMap<Assignment, ResolvedInputs>;
+
+#[derive(Default)]
+pub(crate) struct Definitions(HashMap<PathBuf, Result<Option<Rc<scripting::Definition>>, ()>>);
+
+impl Definitions {
+    pub(crate) fn next(&self, setup: &Setup) -> Option<PathBuf> {
+        setup
+            .assignments()
+            .map(|(_, assignment)| assignment.script)
+            .find(|s| !self.0.contains_key(s))
+    }
+
+    pub(crate) fn insert(&mut self, script: PathBuf, read: ruffle_view::InputRead) {
+        let definition = read
+            .map_err(|_| ())
+            .and_then(|read| read.inputs.map_err(|_| ()))
+            .map(|inputs| inputs.map(Rc::new));
+        self.0.insert(script, definition);
+    }
+
+    pub(crate) fn resolve(&self, setup: &Setup, cx: &App) -> Result<Resolved, Unstarted> {
+        let mut resolved = HashMap::new();
+        let mut saved = HashMap::new();
+        for (member, target) in setup.assignments() {
+            if resolved.contains_key(&target) {
+                continue;
+            }
+            let script = &target.script;
+            let name = script.file_name().unwrap_or_default().to_string_lossy();
+            let detail = |message: &str| {
+                setup
+                    .customized()
+                    .then(|| format!("{member} · {name} — {message}"))
+            };
+            let broken =
+                || Unstarted::ScriptBroken(detail("Check the script for errors in Scripts."));
+            let definition = self
+                .0
+                .get(script)
+                .and_then(|read| read.as_ref().ok())
+                .ok_or_else(broken)?;
+            let inputs = saved
+                .entry(script.clone())
+                .or_insert_with(|| script_inputs::for_launch(script, cx))
+                .ok_or_else(|| {
+                    Unstarted::InputsUnreadable(detail(
+                        "Saved inputs couldn’t be read. Open Scripts to recover them.",
+                    ))
+                })?;
+            let (label, values) = if let Some(id) = target.preset {
+                let preset = inputs.preset(id).ok_or_else(|| {
+                    Unstarted::NeedsInputs(detail("Preset missing. Choose another preset."))
+                })?;
+                (preset.name.as_str(), &preset.values)
+            } else {
+                ("Current inputs", &inputs.current)
+            };
+            let values = match definition {
+                Some(definition) => definition.resolve(values).map_err(|problems| {
+                    Unstarted::NeedsInputs(detail(&scripting::describe_inputs(label, &problems)))
+                })?,
+                None if target.preset.is_some() => {
+                    return Err(Unstarted::NeedsInputs(detail(&format!(
+                        "“{label}” needs a script with inputs."
+                    ))));
+                }
+                None => values.clone(),
+            };
+            resolved.insert(
+                target,
+                ResolvedInputs {
+                    values,
+                    definition: definition.clone(),
+                },
+            );
+        }
+        Ok(resolved)
+    }
 }
 
 enum Step {
@@ -423,6 +512,12 @@ pub(crate) enum SavedSetup<'a> {
 }
 
 impl SavedSetup<'_> {
+    fn id(self) -> SetupId {
+        match self {
+            Self::Id(id) | Self::Displayed { id, .. } => id,
+        }
+    }
+
     pub(crate) fn of(self, accounts: &Accounts) -> Option<&Setup> {
         match self {
             SavedSetup::Id(id) => accounts.setup(id),
@@ -465,12 +560,9 @@ pub(crate) async fn start_as_saved(
         return Err(Unstarted::Withdrawn);
     }
     let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
-    let mut read = None;
+    let mut definitions = Definitions::default();
+    let mut opening = cx.update(|cx| ruffle_view::join_saved_setup(setup.id(), cx));
     loop {
-        let openings = cx.update(|cx| {
-            cx.try_global::<ruffle_view::SetupRuns>()
-                .map(|runs| runs.openings())
-        });
         let saved = Accounts::for_launch(accounts, cx).await;
         let step = cx.update(|cx| {
             if !wanted(cx) {
@@ -483,30 +575,29 @@ pub(crate) async fn start_as_saved(
                 })?
                 .ok_or(Unstarted::Gone)?;
             let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
-            let opening = openings
-                .and_then(|pending| pending.get(&setup.id()).cloned())
-                .or_else(|| ruffle_view::join_saved_setup(setup.id(), cx));
-            if let Some(opening) = opening {
-                return Ok(Step::Started(opening.join(attention, cx)));
-            }
+            opening = ruffle_view::join_saved_setup(setup.id(), cx).or(opening.take());
             if let Some(chosen) = &chosen {
-                setup.script = Some(chosen.clone());
+                setup.set_script(Some(chosen.clone()));
             }
-            let script = setup.script.clone().ok_or(Unstarted::NoScript)?;
-            let Some((_, inputs)) = read.as_ref().filter(|(of, _)| *of == script) else {
+            setup.script.as_ref().ok_or(Unstarted::NoScript)?;
+            if let Some(script) = definitions.next(&setup) {
                 return Ok(Step::Read(script));
-            };
-            ruffle_view::ready_to_run(inputs, &script_inputs::saved(&script, cx))
-                .map_err(Unstarted::Unready)?;
-            let work = ruffle_view::prepare_saved_setup(&setup, &accounts, start, conflicts, cx)
-                .map_err(|unstartable| match unstartable {
-                    Unstartable::NoScript => Unstarted::NoScript,
-                    Unstartable::PlayersFailed => Unstarted::PlayersFailed,
-                    Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
-                    Unstartable::InputsUnreadable => Unstarted::InputsUnreadable,
-                })?;
+            }
+            let inputs = definitions.resolve(&setup, cx)?;
+            let work =
+                ruffle_view::prepare_with_inputs(&setup, &accounts, start, &conflicts, inputs, cx)
+                    .map_err(|unstartable| match unstartable {
+                        Unstartable::NoScript => Unstarted::NoScript,
+                        Unstartable::PlayersFailed => Unstarted::PlayersFailed,
+                        Unstartable::Conflicts(accounts) => Unstarted::Conflicts(accounts),
+                        Unstartable::InputsUnreadable => Unstarted::InputsUnreadable(None),
+                        Unstartable::DuplicateMember => Unstarted::Unreadable,
+                    })?;
             if keep.take().is_some_and(|keep| !keep(&accounts, cx)) {
                 return Err(Unstarted::Withdrawn);
+            }
+            if let Some(opening) = opening.take().filter(|opening| opening.matches(&work, cx)) {
+                return Ok(Step::Started(opening.join(attention, cx)));
             }
             Ok(Step::Started(ruffle_view::begin_saved_setup(
                 work, attention, cx,
@@ -517,7 +608,7 @@ pub(crate) async fn start_as_saved(
                 let inputs = cx
                     .update(|cx| ruffle_view::read_inputs(script.clone(), cx))
                     .await;
-                read = Some((script, inputs));
+                definitions.insert(script, inputs);
             }
             Step::Started(reached) => return Ok(reached),
         }

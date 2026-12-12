@@ -50,9 +50,12 @@ enum Kind {
     Separator,
 }
 
+type Preview = Box<dyn FnOnce(&App) -> AnyElement>;
+
 pub struct MenuItem {
     kind: Kind,
     label: SharedString,
+    preview: Option<Preview>,
     start: Option<AnyElement>,
     end: Option<AnyElement>,
     description: Option<SharedString>,
@@ -74,6 +77,7 @@ impl MenuItem {
         Self {
             kind,
             label,
+            preview: None,
             start: None,
             end: None,
             description: None,
@@ -128,6 +132,11 @@ impl MenuItem {
 
     pub fn separator() -> Self {
         Self::with(Kind::Separator, SharedString::default())
+    }
+
+    pub fn preview(mut self, render: impl FnOnce(&App) -> AnyElement + 'static) -> Self {
+        self.preview = Some(Box::new(render));
+        self
     }
 
     pub fn start_slot(mut self, element: impl IntoElement) -> Self {
@@ -1766,35 +1775,66 @@ impl RenderOnce for DropdownMenu {
             .trigger(is_open, press, keys)
             .attach(trigger_probe(&state).into_any_element());
         if is_open {
-            let items = (self.items)(window, cx);
+            let mut items = (self.items)(window, cx);
             let id = self.id.clone();
+            let has_preview = items.iter().any(|item| item.preview.is_some());
+            let preview = state
+                .read(cx)
+                .highlighted
+                .and_then(|index| items.get_mut(index))
+                .and_then(|row| row.preview.take());
             let (width, max_height) = (self.width, self.max_height);
             let beside = self.beside;
             let on_outside = dismiss(&state);
             let anchor = state.read(cx).trigger_bounds();
+            let left = has_preview && anchor.center().x > window.viewport_size().width / 2.0;
+            let mut placement = self.placement;
+            if has_preview {
+                placement.align = if left { Align::End } else { Align::Start };
+            }
             trigger = trigger.attach(
-                attach(
-                    self.placement,
-                    anchor,
-                    &state,
-                    on_outside,
-                    window,
-                    |window| {
-                        let panel = popup(&id, label, items, max_height, &state, window, cx);
-                        match width {
-                            Some(width) => div().w(width).child(panel).into_any_element(),
-                            None if beside => {
-                                let leave = state.clone();
-                                div()
-                                    .relative()
-                                    .min_w(px(128.0))
-                                    .child(panel)
-                                    .child(
-                                        canvas(
-                                            |bounds, _, _| bounds,
-                                            move |_, bounds, window, _| {
-                                                let leave = leave.clone();
-                                                window.on_mouse_event(
+                attach(placement, anchor, &state, on_outside, window, |window| {
+                    let panel = popup(&id, label, items, max_height, &state, window, cx);
+                    match width {
+                        Some(width) => {
+                            let panel = div().flex_none().w(width).child(panel);
+                            let Some(preview) = preview else {
+                                return panel.into_any_element();
+                            };
+                            let theme = cx.theme();
+                            let room = window.viewport_size();
+                            let side = room.width >= width * 2.0 + WINDOW_MARGIN * 3.0;
+                            let height = if side {
+                                max_height
+                            } else {
+                                (room.height - max_height - WINDOW_MARGIN * 3.0).max(px(72.0))
+                            };
+                            let details = panel_shell((id.clone(), "preview"), Some(height), theme)
+                                .w(width)
+                                .child(theme.surface_ring(theme.radius.panel))
+                                .child(preview(cx));
+                            div()
+                                .flex()
+                                .items_start()
+                                .when(!side, |d| d.flex_col())
+                                .when(side && left, |d| d.flex_row_reverse())
+                                .gap(theme.space(1.0))
+                                .child(panel)
+                                .child(details)
+                                .into_any_element()
+                        }
+                        None if beside => {
+                            let leave = state.clone();
+                            div()
+                                .relative()
+                                .min_w(px(128.0))
+                                .child(panel)
+                                .child(
+                                    canvas(
+                                        |bounds, _, _| bounds,
+                                        move |_, bounds, window, _| {
+                                            let leave = leave.clone();
+                                            window.on_mouse_event(
                                                     move |event: &gpui::MouseMoveEvent,
                                                           phase,
                                                           window,
@@ -1822,20 +1862,19 @@ impl RenderOnce for DropdownMenu {
                                                         }
                                                     },
                                                 );
-                                            },
-                                        )
-                                        .absolute()
-                                        .inset_0(),
+                                        },
                                     )
-                                    .into_any_element()
-                            }
-                            None => div()
-                                .min_w(state.read(cx).trigger_bounds().size.width.max(px(128.0)))
-                                .child(panel)
-                                .into_any_element(),
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .into_any_element()
                         }
-                    },
-                )
+                        None => div()
+                            .min_w(state.read(cx).trigger_bounds().size.width.max(px(128.0)))
+                            .child(panel)
+                            .into_any_element(),
+                    }
+                })
                 .into_any_element(),
             );
         }
