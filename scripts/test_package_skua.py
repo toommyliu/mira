@@ -1,6 +1,7 @@
 import os
 import runpy
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -59,7 +60,17 @@ class PackageSkuaTest(unittest.TestCase):
                 self.assertEqual(self.publish("exec sleep 10", sig), 128 + sig)
 
     def test_publisher_killed_with_compiler_running(self):
-        self.assertNotEqual(self.publish("sleep 10 & kill -TERM $$"), 0)
+        self.assertEqual(self.publish("sleep 10 & kill -TERM $$"), 128 + signal.SIGTERM)
+
+    def test_second_interrupt_during_cleanup_preserves_the_first_exit_code(self):
+        remove = shutil.rmtree
+
+        def interrupt_cleanup(path, *args, **kwargs):
+            os.kill(os.getpid(), signal.SIGINT)
+            return remove(path, *args, **kwargs)
+
+        with patch.object(shutil, "rmtree", interrupt_cleanup):
+            self.assertEqual(self.publish("exec sleep 10", signal.SIGTERM), 128 + signal.SIGTERM)
 
     def test_publisher_failed_with_compiler_running(self):
         self.assertEqual(self.publish("sleep 10 & exit 42"), 42)

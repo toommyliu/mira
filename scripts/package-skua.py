@@ -41,11 +41,12 @@ def run(command, **options):
             interruptible = False
         finally:
             if child.returncode != 0:
-                with suppress(ProcessLookupError):
+                # macOS can report EPERM when the group contains only zombies.
+                with suppress(ProcessLookupError, PermissionError):
                     os.killpg(child.pid, signal.SIGKILL)
     allow_interrupts()
     if child.returncode:
-        raise SystemExit(child.returncode)
+        raise SystemExit(128 - child.returncode if child.returncode < 0 else child.returncode)
     return output
 
 
