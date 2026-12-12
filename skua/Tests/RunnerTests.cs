@@ -470,6 +470,17 @@ public class RunnerTests
                         using var content = JsonContent.Create(new { ItemId = 7 }, options: new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         bot.Log(content.ReadAsStringAsync().GetAwaiter().GetResult());
                         bot.Log(JsonConvert.SerializeObject(new { Sequence = 42 }));
+                        RoundTrip(Color.Red, "Red");
+                        RoundTrip(new Point(3, 4), "3, 4");
+                        RoundTrip(new Size(5, 6), "5, 6");
+                        RoundTrip(new SizeF(2.5f, 7), "2.5, 7");
+                        RoundTrip(new Rectangle(1, 2, 3, 4), "1, 2, 3, 4");
+                        if (TypeDescriptor.GetConverter(typeof(Component)) is not ComponentConverter)
+                            throw new InvalidOperationException("Component lost its converter.");
+                        CheckType(typeof(TypeDescriptor), "netstandard");
+                        CheckType(typeof(System.Data.DataTable), "System.Data");
+                        CheckType(typeof(System.Data.DataRowExtensions), "System.Data.DataSetExtensions");
+                        CheckType(typeof(RequiredAttribute), "System.ComponentModel.DataAnnotations");
                         object rows = new System.Data.DataView();
                         object metadata = new AssociatedMetadataTypeTypeDescriptionProvider(typeof(Drop));
                         if (rows is not IBindingList || metadata is not TypeDescriptionProvider)
@@ -483,6 +494,21 @@ public class RunnerTests
                             Mode.Second);
                         if (new Mira.Skua.Bot.AdvancedSkills(@"{{skills}}").LoadedSkills.Count != 1)
                             throw new InvalidOperationException("The class rotations didn't load.");
+                    }
+
+                    private static void RoundTrip<T>(T expected, string text)
+                    {
+                        var json = $"\"{text}\"";
+                        var value = JsonConvert.DeserializeObject<T>(json);
+                        if (!Equals(expected, value) || JsonConvert.SerializeObject(value) != json)
+                            throw new InvalidOperationException($"Could not round-trip {json} as {typeof(T)}.");
+                    }
+
+                    private static void CheckType(Type type, string assembly)
+                    {
+                        var name = $"{type.FullName}, {assembly}";
+                        if (Type.GetType(name) != type)
+                            throw new InvalidOperationException($"Could not resolve {name} to the script's type.");
                     }
                 }
 

@@ -23,9 +23,12 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
         if (assembly.Name == Core && core is not null)
             return LoadFromAssemblyPath(core);
         // System.Text.Json and the TypeDescriptor cache used by Newtonsoft.Json retain script types.
-        // HTTP JSON helpers, data views and annotation providers expose their types in public APIs.
+        // Assemblies that expose or forward their types must resolve them in the same context.
+        // For example, Color names its converter in System.Drawing, which forwards it to TypeConverter.
         if (assembly.Name is "System.Text.Json" or "System.Net.Http.Json"
-            or "System.ComponentModel.TypeConverter" or "System.Data.Common" or "System.ComponentModel.Annotations")
+            or "System.ComponentModel.TypeConverter" or "System" or "System.Drawing" or "netstandard"
+            or "System.Data.Common" or "System.Data" or "System.Data.DataSetExtensions"
+            or "System.ComponentModel.Annotations" or "System.ComponentModel.DataAnnotations")
             return LoadFromAssemblyPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), assembly.Name + ".dll"));
         return Private.Contains(assembly.Name) ? LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, assembly.Name + ".dll")) : null;
     }
