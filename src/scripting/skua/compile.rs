@@ -812,6 +812,12 @@ JSON
         check(6, 3);
         fs::write(compiled.assembly, "damaged").unwrap();
         check(7, 3);
+        for finder in [dll.with_file_name(".DS_Store"), runtime.join(".DS_Store")] {
+            fs::write(&finder, "created").unwrap();
+            check(7, 3);
+            fs::remove_file(finder).unwrap();
+            check(7, 3);
+        }
         fs::write(&dll, "new runner").unwrap();
         check(8, 3);
         check(8, 3);

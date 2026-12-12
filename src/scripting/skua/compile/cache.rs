@@ -51,7 +51,7 @@ fn verified_file(path: &Path, expected: &str) -> Result<fs::Metadata, Halt> {
 struct Developer {
     dotnet: Arc<Dotnet>,
     dll: PathBuf,
-    files: Vec<(PathBuf, Option<Stamp>)>,
+    watched: Vec<(PathBuf, Option<Stamp>)>,
     identity: String,
 }
 
@@ -80,7 +80,7 @@ pub(in crate::scripting::skua) fn developer_id(
         && Arc::ptr_eq(&previous.dotnet, dotnet)
         && previous.dll == dll
         && previous
-            .files
+            .watched
             .iter()
             .all(|(path, expected)| stamp(path).is_ok_and(|file| file == *expected))
     {
@@ -101,7 +101,11 @@ pub(in crate::scripting::skua) fn developer_id(
     }
     roots.sort_unstable();
     roots.dedup();
+    let mut hash = Sha256::new();
+    let mut watched = Vec::new();
     for versions in roots {
+        hash.update(versions.as_os_str().as_encoded_bytes());
+        hash.update([0]);
         let state = stamp(&versions)?;
         if state.is_none() && frameworks.contains(&versions) {
             return Ok(None);
@@ -114,10 +118,10 @@ pub(in crate::scripting::skua) fn developer_id(
                 }
             }
         }
-        files.push((versions, state));
+        watched.push((versions, state));
     }
     for directory in directories {
-        files.push((directory.clone(), stamp(&directory)?));
+        watched.push((directory.clone(), stamp(&directory)?));
         for file in fs::read_dir(directory)? {
             let path = file?.path();
             if matches!(
@@ -129,7 +133,6 @@ pub(in crate::scripting::skua) fn developer_id(
         }
     }
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut hash = Sha256::new();
     for (path, file) in &files {
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
@@ -138,10 +141,11 @@ pub(in crate::scripting::skua) fn developer_id(
         }
     }
     let identity = hex::encode(hash.finalize());
+    watched.extend(files);
     let developer = Developer {
         dotnet: dotnet.clone(),
         dll: dll.into(),
-        files,
+        watched,
         identity: identity.clone(),
     };
     *DEVELOPER
