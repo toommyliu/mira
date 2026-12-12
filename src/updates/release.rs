@@ -101,6 +101,10 @@ impl Update {
         }
     }
 
+    pub(super) fn has_runner_asset(&self) -> bool {
+        self.runner.is_some()
+    }
+
     pub(super) fn required_support(&self) -> Option<(&str, u64)> {
         let Some(Ok(asset)) = &self.runner else {
             return None;

@@ -120,11 +120,21 @@ impl Staged {
     }
 
     pub(super) fn support(&self, source: &Source, update: &Update) -> Result<Option<Runner>> {
+        let resources = self.dir.join(APP).join("Contents/Resources");
         let Some((digest, bytes)) = update.required_support() else {
+            if !update.has_runner_asset()
+                && matches!(source.installed(), Ok(Some(_)))
+                && let Some(runner) = source.load_from(&resources)?
+            {
+                ensure!(
+                    runner.verified()?.is_some(),
+                    "This release is missing the C# support required by the update."
+                );
+            }
             return Ok(None);
         };
         let runner = source
-            .load_from(&self.dir.join(APP).join("Contents/Resources"))?
+            .load_from(&resources)?
             .context("The update is missing its C# support manifest")?;
         ensure!(
             runner.matches_asset(digest, bytes),
@@ -412,11 +422,16 @@ esac
             }
         }
 
-        fn publish(&self, version: &str, support: Option<&(Value, Vec<u8>)>) -> Channel {
+        fn publish(
+            &self,
+            version: &str,
+            manifest: Option<&Value>,
+            support: Option<&(Value, Vec<u8>)>,
+        ) -> Channel {
             let root = self
                 .root
                 .join(format!("release-{}", self.api.requests().len()));
-            let bytes = fs::read(bundle(&root, version, support.map(|s| &s.0))).unwrap();
+            let bytes = fs::read(bundle(&root, version, manifest)).unwrap();
             let (app_id, runner_id) = if version == "0.6.0" { (3, 4) } else { (1, 2) };
             let mut assets = vec![
                 json!({"id":app_id,"name":"Mira.zip","size":bytes.len(),"digest":format!("sha256:{}", hex::encode(Sha256::digest(&bytes)))}),
@@ -452,7 +467,7 @@ esac
         }
 
         async fn offer(&self, version: &str, support: Option<&(Value, Vec<u8>)>) -> Update {
-            let channel = self.publish(version, support);
+            let channel = self.publish(version, support.map(|s| &s.0), support);
             release::latest(
                 &self.github,
                 &release_version(&self.target).unwrap(),
@@ -497,7 +512,7 @@ esac
         async fn install_current(&self) -> std::sync::Arc<crate::packages::runner::Verified> {
             let stable = runner("stable");
             write_manifest(&self.target, &stable.0);
-            self.publish("0.6.0", Some(&stable));
+            self.publish("0.6.0", Some(&stable.0), Some(&stable));
             let current = self.source.load().unwrap().unwrap();
             current
                 .ensure_for(&self.github, &Version::new(0, 6, 0), |_| {})
@@ -901,6 +916,41 @@ esac
         );
         assert_eq!(f.requests(start), ["/latest", "/latest", "/latest"]);
         assert!(active.still_installed());
+    }
+
+    #[tokio::test]
+    async fn a_missing_runner_asset_requires_a_verified_local_copy_for_managed_updates() {
+        let f = Fixture::new("update-unlisted-runner");
+        let current = Version::new(0, 6, 0);
+        let unlisted = runner("unlisted");
+        let offer = |manifest: &Value| {
+            let channel = f.publish("0.6.1", Some(manifest), None);
+            release::latest(&f.github, &current, channel, &f.source)
+        };
+        let mut update = offer(&unlisted.0).await.unwrap().unwrap();
+        let staged = f.fetch(&mut update, |_| {}).await.unwrap().unwrap();
+        staged.check_support(&f.source, &mut update).unwrap();
+        let active = f.install_current().await;
+        assert!(staged.check_support(&f.source, &mut update).is_err());
+
+        let start = f.api.requests().len();
+        let mut update = offer(&unlisted.0).await.unwrap().unwrap();
+        let error = f
+            .fetch(&mut update, |_| {})
+            .await
+            .err()
+            .expect("missing runner");
+        assert!(format!("{error:#}").contains("C# support"));
+        assert!(active.still_installed());
+        assert_eq!(release_version(&f.target).unwrap(), current);
+
+        let mut update = offer(&runner("stable").0).await.unwrap().unwrap();
+        let staged = f.fetch(&mut update, |_| {}).await.unwrap().unwrap();
+        staged.check_support(&f.source, &mut update).unwrap();
+        assert_eq!(
+            f.requests(start),
+            ["/latest", "/assets/1", "/latest", "/assets/1"]
+        );
     }
 
     #[tokio::test]
