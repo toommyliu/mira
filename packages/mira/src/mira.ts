@@ -1240,7 +1240,7 @@ export const Script = {
   /** Cancel returns `null`. Submitting an empty field returns `""`. */
   prompt: (message: string, { title, default: initial, placeholder }: PromptOptions = {}) =>
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
-  /** Replaces this run's activity in Mira and on paired dashboards. Pass `null` to clear it early. */
+  /** Shown in Mira and on paired dashboards. `null` clears it. */
   status: (message: string | null) => Effect.sync(() => publishStatus(message)),
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
   /**
