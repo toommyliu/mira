@@ -130,6 +130,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
                     aria-checked={String(choice === version)}
                     href={`${choice.base}${samePage}`}
                     data-version-home={choice.base}
+                    data-astro-prefetch="false"
                     data-astro-reload
                   >
                     <span>{choice.label}</span>

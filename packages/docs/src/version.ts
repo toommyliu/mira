@@ -2,6 +2,8 @@ import { join } from "node:path";
 
 export type Version = { readonly label: string; readonly base: string };
 
+export type ReleaseTarget = Version & { readonly ref: string };
+
 export type NightlyBuild = { readonly version: string; readonly subjects: readonly string[] };
 
 export type Unreleased = { readonly since: string; readonly builds: readonly NightlyBuild[] };
@@ -10,7 +12,7 @@ export type Build = {
   readonly source: string;
   readonly base: string;
   readonly versions: readonly Version[];
-  readonly releases?: string;
+  readonly releases?: readonly ReleaseTarget[];
   readonly unreleased?: Unreleased;
 };
 
