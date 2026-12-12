@@ -238,7 +238,7 @@ pub(crate) async fn run(
         if let Some(fps) = stage.settled() {
             settle(fps);
         }
-        let ticking = stage.pending() || desired.needs_tick(&applied, display.online);
+        let ticking = stage.pending().is_some() || desired.needs_tick(&applied, display.online);
         next_tick = ticking.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
         tokio::select! {
             changed = settings.changed() => {
@@ -300,30 +300,34 @@ impl Stage {
         self.requested = true;
     }
 
-    fn target(&self) -> Option<u32> {
+    fn pending(&self) -> Option<(u32, bool)> {
         let own = self.own?;
         let fps = self.run_frame_rate.unwrap_or(own);
-        Some(self.limit.map_or(fps, |limit| fps.min(limit)))
-    }
-
-    fn pending(&self) -> bool {
-        self.target() != self.current
+        let fps = self.limit.map_or(fps, |limit| fps.min(limit));
+        // A request can match the temporary stage rate without ever having been saved.
+        let save = self.requested && self.run_frame_rate.is_none() && fps == own;
+        (save || self.current != Some(fps)).then_some((fps, save))
     }
 
     fn settled(&self) -> Option<u32> {
-        self.current.filter(|_| !self.pending())
+        self.current.filter(|_| self.pending().is_none())
     }
 
     fn apply(&mut self, loader: &impl Loader) {
-        let sent = self.target().filter(|_| self.pending());
-        if let Some(fps) = sent {
-            if let Err(error) = settings::set_frame_rate(loader, whole(fps)) {
-                tracing::debug!(%error, "couldn't apply the frame rate");
-                return;
-            }
-            self.current = sent;
+        let Some((fps, save)) = self.pending() else {
+            return;
+        };
+        let result = if save {
+            settings::set_frame_rate(loader, whole(fps))
+        } else {
+            settings::set_stage_frame_rate(loader, whole(fps))
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, "couldn't apply the frame rate");
+            return;
         }
-        if self.run_frame_rate.is_none() && self.current == self.own {
+        self.current = Some(fps);
+        if save {
             self.requested = false;
         }
     }
@@ -351,13 +355,20 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
             None => settings::reset_custom_guild(loader),
         },
     );
-    match auth::in_game(loader) {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(error) => {
-            tracing::debug!(%error, "game settings skipped a tick");
-            return;
-        }
+    let in_game = auth::in_game(loader).unwrap_or_else(|error| {
+        tracing::debug!(%error, "game settings skipped a tick");
+        false
+    });
+    if in_game || !desired.infinite_range {
+        sync(
+            &desired.infinite_range,
+            &mut applied.infinite_range,
+            tick && desired.infinite_range,
+            |enabled| settings::set_infinite_range(loader, *enabled),
+        );
+    }
+    if !in_game {
+        return;
     }
     let default = Settings::default();
     sync(
@@ -393,17 +404,14 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
     if !tick {
         return;
     }
-    let actions: [(bool, fn(&_) -> Result<(), CallError>); 4] = [
-        (desired.infinite_range, settings::infinite_range),
-        (desired.provoke_cell, settings::provoke_cell),
-        (desired.enemy_magnet, settings::enemy_magnet),
-        (desired.skip_cutscenes, settings::skip_cutscenes),
-    ];
-    for (_, action) in actions.into_iter().filter(|(on, _)| *on) {
-        if let Err(error) = action(loader) {
+    let act = |enabled: bool, action: fn(&_) -> Result<(), CallError>| {
+        if enabled && let Err(error) = action(loader) {
             tracing::debug!(%error, "a game settings action failed");
         }
-    }
+    };
+    act(desired.provoke_cell, settings::provoke_cell);
+    act(desired.enemy_magnet, settings::enemy_magnet);
+    act(desired.skip_cutscenes, settings::skip_cutscenes);
 }
 
 fn sync<T: Clone + PartialEq>(
@@ -504,7 +512,10 @@ mod tests {
         let log = sent.clone();
         let applied = unsampled.clone();
         let loader = Rc::new(FakeLoader::new(move |callback, args| {
-            if callback == "settings.setFrameRate" {
+            if matches!(
+                callback,
+                "settings.setFrameRate" | "settings.setStageFrameRate"
+            ) {
                 if !ready() {
                     return Err(CallError::NotReady(callback));
                 }
@@ -532,6 +543,10 @@ mod tests {
         ("settings.setFrameRate", vec![Value::Number(fps)])
     }
 
+    fn stage(fps: f64) -> (&'static str, Vec<Value>) {
+        ("settings.setStageFrameRate", vec![Value::Number(fps)])
+    }
+
     async fn ticks(count: u32) {
         sleep(TICK * count + TICK / 2).await;
     }
@@ -549,6 +564,30 @@ mod tests {
                 ticks(4).await;
                 assert!(drain(&sent).is_empty());
                 assert_eq!(loader.count("player.getReadiness"), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn infinite_range_refreshes_once_per_tick_and_restores_once_even_after_logout() {
+        LocalSet::new()
+            .run_until(async {
+                let in_game = Rc::new(RefCell::new(true));
+                let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
+                tokio::task::yield_now().await;
+                let range = |on| ("settings.setInfiniteRange", vec![Value::Bool(on)]);
+                settings.send_modify(|game| game.infinite_range = true);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [range(true)]);
+                ticks(2).await;
+                assert_eq!(drain(&sent), [range(true), range(true)]);
+                assert_eq!(loader.count("player.getReadiness"), 3);
+
+                *in_game.borrow_mut() = false;
+                settings.send_modify(|game| game.infinite_range = false);
+                ticks(3).await;
+                assert_eq!(drain(&sent), [range(false)]);
+                assert_eq!(loader.count("player.getReadiness"), 4);
             })
             .await;
     }
@@ -679,14 +718,48 @@ mod tests {
                 );
                 rates.stage.send_replace(Some(24));
                 ticks(3).await;
-                assert_eq!(drain(&sent), [set(12.0)]);
+                assert_eq!(drain(&sent), [stage(12.0)]);
                 settings.send_modify(|settings| settings.run_frame_rate = Some(48));
                 ticks(3).await;
-                assert_eq!(drain(&sent), [set(48.0)]);
+                assert_eq!(drain(&sent), [stage(48.0)]);
                 settings.send_modify(|settings| settings.run_frame_rate = None);
                 ticks(3).await;
-                assert_eq!(drain(&sent), [set(24.0)]);
+                assert_eq!(drain(&sent), [stage(24.0)]);
                 assert_eq!(loader.count("player.getReadiness"), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_rate_is_temporary_until_the_user_requests_it() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, automation) = frame_rates(|| true);
+                let run = crate::scripting::RunId(1);
+                let configure = || {
+                    let config = serde_json::from_value(serde_json::json!({
+                        "settings": { "frameRate": 60 }
+                    }))
+                    .unwrap();
+                    automation.configure_run(run, config);
+                };
+                automation.observe_frame_rate(15.0);
+                configure();
+                tokio::task::yield_now().await;
+                automation.end_run(run);
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [stage(60.0), stage(15.0)]);
+
+                configure();
+                tokio::task::yield_now().await;
+                assert_eq!(drain(&sent), [stage(60.0)]);
+
+                automation.set_frame_rate(60);
+                ticks(1).await;
+                automation.end_run(run);
+                ticks(1).await;
+                assert_eq!(drain(&sent), [set(60.0)]);
+                assert_eq!(automation.frame_rate(), Some(60));
             })
             .await;
     }
@@ -699,7 +772,7 @@ mod tests {
                 automation.observe_frame_rate(24.0);
                 automation.update_game_settings(|settings| settings.run_frame_rate = Some(48));
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(48.0)]);
+                assert_eq!(drain(&sent), [stage(48.0)]);
                 automation.set_frame_rate(30);
                 tokio::task::yield_now().await;
                 assert_eq!(automation.frame_rate(), Some(48));
@@ -707,18 +780,18 @@ mod tests {
 
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.update_game_settings(|settings| {
                     settings.rendering.set(RenderingMode::Minimal)
                 });
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(2.0)]);
+                assert_eq!(drain(&sent), [stage(2.0)]);
                 automation.update_game_settings(|settings| settings.run_frame_rate = None);
                 tokio::task::yield_now().await;
                 assert!(drain(&sent).is_empty());
                 automation.update_game_settings(|settings| settings.rendering.resume());
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(30.0)]);
@@ -760,7 +833,7 @@ mod tests {
                     [
                         world(false),
                         auras(false),
-                        set(2.0),
+                        stage(2.0),
                         world(false),
                         auras(false),
                         world(false),
@@ -772,7 +845,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 rates.requests.send_replace(Some(48));
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(2.0)]);
+                assert_eq!(drain(&sent), [stage(2.0)]);
                 settings.send_modify(|settings| settings.rendering.resume());
                 ticks(2).await;
                 assert_eq!(drain(&sent), [world(true), auras(true), set(48.0)]);
@@ -797,7 +870,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 automation.update_game_settings(|settings| settings.rendering.resume());
                 ticks(1).await;
-                assert_eq!(drain(&sent), [set(2.0), set(48.0)]);
+                assert_eq!(drain(&sent), [stage(2.0), stage(48.0)]);
             })
             .await;
     }
@@ -811,27 +884,27 @@ mod tests {
                 tokio::task::yield_now().await;
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 assert_eq!(automation.frame_rate(), Some(8));
 
                 automation.observe_frame_rate(24.0);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)], "the game put its rate back");
+                assert_eq!(drain(&sent), [stage(8.0)], "the game put its rate back");
 
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(24.0)]);
+                assert_eq!(drain(&sent), [stage(24.0)]);
 
                 automation.set_occluded(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.set_unfocused(true);
                 automation.set_occluded(false);
                 tokio::task::yield_now().await;
                 assert!(drain(&sent).is_empty());
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(24.0)]);
+                assert_eq!(drain(&sent), [stage(24.0)]);
             })
             .await;
     }
@@ -845,7 +918,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
 
                 automation.set_frame_rate(30);
                 tokio::task::yield_now().await;
@@ -854,7 +927,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert_eq!(
                     drain(&sent),
-                    [set(8.0)],
+                    [stage(8.0)],
                     "the game went to that rate itself"
                 );
                 automation.set_unfocused(false);
@@ -863,7 +936,7 @@ mod tests {
 
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.set_frame_rate(5);
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [set(5.0)]);
@@ -886,10 +959,10 @@ mod tests {
                 automation.observe_frame_rate(48.0);
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(48.0)]);
+                assert_eq!(drain(&sent), [stage(48.0)]);
             })
             .await;
     }
@@ -906,10 +979,10 @@ mod tests {
                 unsampled.set(Some(48));
                 automation.set_unfocused(true);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(8.0)]);
+                assert_eq!(drain(&sent), [stage(8.0)]);
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(48.0)]);
+                assert_eq!(drain(&sent), [stage(48.0)]);
             })
             .await;
     }
@@ -954,10 +1027,10 @@ mod tests {
                     settings.rendering.set(RenderingMode::Minimal)
                 });
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(2.0)]);
+                assert_eq!(drain(&sent), [stage(2.0)]);
                 automation.update_game_settings(|settings| settings.rendering.resume());
                 tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(5.0)]);
+                assert_eq!(drain(&sent), [stage(5.0)]);
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
                 assert!(drain(&sent).is_empty());
@@ -984,7 +1057,10 @@ mod tests {
                     assert_eq!(automation.frame_rate(), Some(24));
                     automation.set_online(true);
                     tokio::task::yield_now().await;
-                    assert_eq!(drain(&sent), [set(2.0)]);
+                    assert_eq!(
+                        drain(&sent),
+                        [if saved == 2 { set(2.0) } else { stage(2.0) }]
+                    );
                     automation.set_online(false);
                     ticks(1).await;
                     assert_eq!(automation.frame_rate(), Some(saved));

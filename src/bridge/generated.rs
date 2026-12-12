@@ -132,7 +132,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.isInProgress",
     "quests.load",
     "settings.enemyMagnet",
-    "settings.infiniteRange",
     "settings.provokeCell",
     "settings.resetCustomGuild",
     "settings.resetCustomName",
@@ -143,7 +142,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setCustomGuild",
     "settings.setCustomName",
     "settings.setFrameRate",
+    "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
+    "settings.setStageFrameRate",
     "settings.setWalkSpeed",
     "settings.setWorldVisible",
     "settings.skipCutscenes",
@@ -1308,12 +1309,6 @@ pub(crate) mod settings {
         Ok(decode("settings.enemyMagnet", reply)?)
     }
 
-    pub(crate) fn infinite_range(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("settings.infiniteRange", call_args)?;
-        Ok(decode("settings.infiniteRange", reply)?)
-    }
-
     pub(crate) fn provoke_cell(loader: &impl Loader) -> Result<(), CallError> {
         let call_args = vec![];
         let reply = loader.call("settings.provokeCell", call_args)?;
@@ -1383,6 +1378,12 @@ pub(crate) mod settings {
         Ok(decode("settings.setFrameRate", reply)?)
     }
 
+    pub(crate) fn set_infinite_range(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("settings.setInfiniteRange", call_args)?;
+        Ok(decode("settings.setInfiniteRange", reply)?)
+    }
+
     pub(crate) fn set_other_players_visible(
         loader: &impl Loader,
         visible: bool,
@@ -1390,6 +1391,12 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setOtherPlayersVisible", call_args)?;
         Ok(decode("settings.setOtherPlayersVisible", reply)?)
+    }
+
+    pub(crate) fn set_stage_frame_rate(loader: &impl Loader, fps: i32) -> Result<(), CallError> {
+        let call_args = vec![Value::Number(f64::from(fps))];
+        let reply = loader.call("settings.setStageFrameRate", call_args)?;
+        Ok(decode("settings.setStageFrameRate", reply)?)
     }
 
     pub(crate) fn set_walk_speed(loader: &impl Loader, speed: i32) -> Result<(), CallError> {
