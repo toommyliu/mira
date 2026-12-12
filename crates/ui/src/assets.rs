@@ -17,6 +17,7 @@ impl AssetSource for Assets {
             "icons/arrow-up-right.svg" => include_str!("../assets/icons/lucide/arrow-up-right.svg"),
             "icons/bell.svg" => include_str!("../assets/icons/lucide/bell.svg"),
             "icons/bell-ring.svg" => include_str!("../assets/icons/lucide/bell-ring.svg"),
+            "icons/bookmark.svg" => include_str!("../assets/icons/lucide/bookmark.svg"),
             "icons/check.svg" => include_str!("../assets/icons/lucide/check.svg"),
             "icons/spinner-track.svg" => include_str!("../assets/icons/spinner-track.svg"),
             "icons/spinner-arc.svg" => include_str!("../assets/icons/spinner-arc.svg"),

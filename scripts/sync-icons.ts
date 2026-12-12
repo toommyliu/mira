@@ -9,6 +9,7 @@ const ICONS = [
   "arrow-left",
   "arrow-right",
   "arrow-up",
+  "bookmark",
   "check",
   "chevron-down",
   "chevron-right",
