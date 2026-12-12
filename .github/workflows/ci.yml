@@ -17,8 +17,20 @@ jobs:
     name: Format, lint, typecheck, scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      skua: ${{ steps.skua.outputs.check }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+      - name: Check the C# runner on main and on PRs that change its inputs
+        id: skua
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
+            .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
+            Cargo.toml Cargo.lock rust-toolchain.toml ':(exclude)skua/README.md'; then
+            echo "check=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -32,6 +44,34 @@ jobs:
       - run: pnpm test
       - run: pnpm check:bridge
       - run: pnpm --filter @mira/docs build
+
+  skua:
+    name: C# tests and standalone runner
+    needs: checks
+    if: needs.checks.outputs.skua == 'true'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 10.0.x
+          skip-lts-prepass: true
+      - name: Run offline C# tests
+        run: |
+          unset MIRA_SKUA_TEST_HOME MIRA_SKUA_DIR
+          dotnet run --project skua/Tests/Mira.Skua.Tests.csproj -c Release \
+            --artifacts-path "$RUNNER_TEMP/skua-tests" -- -parallelMode none
+      - if: hashFiles('scripts/test_package_skua.py') != ''
+        run: python3 scripts/test_package_skua.py
+      - name: Build and smoke-test the standalone runner
+        run: |
+          trap 'rm -rf target/skua-runner' EXIT
+          scripts/build-skua --standalone
 
   clippy:
     name: Clippy

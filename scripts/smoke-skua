@@ -87,7 +87,10 @@ def exercise(channel, compiled):
 
 def smoke(root):
     runner = root / "runner/Mira.Skua"
-    env = {"HOME": str(root), "PATH": "", "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing"}
+    env = {
+        "HOME": str(root), "TMPDIR": str(root), "PATH": "",
+        "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
+    }
 
     def invoke(*args, timeout=20):
         output = subprocess.check_output([runner, *args], cwd=root, env=env, timeout=timeout)

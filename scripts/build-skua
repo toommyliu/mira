@@ -11,9 +11,5 @@ if [ "$out" != --standalone ]; then
 fi
 
 echo 'Private build only. The runner still contains assemblies derived from auqw/Skua.' >&2
-mkdir -p target/skua-runner
-work=$(mktemp -d target/skua-runner/.build-XXXXXXXX)
-trap 'rm -rf "$work"' EXIT
-dotnet publish skua/Host/Mira.Skua.csproj -c Release -r osx-arm64 --self-contained true \
-    --artifacts-path "$work/build" -o "$work/runner" -p:DebugType=None -nologo -v q
-python3 scripts/package-skua.py "$work"
+version=$(cargo pkgid --locked -p mira)
+exec python3 scripts/package-skua.py "${version##*[#@]}"

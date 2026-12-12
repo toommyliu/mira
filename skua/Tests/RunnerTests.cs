@@ -540,6 +540,87 @@ public class RunnerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_script_can_edit_a_linked_row_and_leave_the_loop_early(bool rejectWrite)
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-flash-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Labels.cs"), """
+                using Skua.Core.Flash;
+
+                public class Labels
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        IFlashUtil flash = bot.Flash;
+                        using var rows = (FlashArray<object>)flash.CreateFlashObject<object>("labels").ToArray();
+                        FlashObject<object> visited = null;
+                        foreach (var row in rows)
+                        {
+                            visited = row;
+                            using var name = row.GetChild<string>("name");
+                            name.Value = name.Value.ToUpperInvariant();
+                            break;
+                        }
+                        try
+                        {
+                            visited.Value = null;
+                            throw new Exception("The row was still open.");
+                        }
+                        catch (InvalidOperationException) { }
+                        using var refresh = flash.CreateFlashObject<object>("refresh");
+                        flash.Call("lnkCall", refresh.ID);
+                        flash.CallGameFunction("notify", 5, true);
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Labels.cs");
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return key switch
+                {
+                    "flash.setGameObject:labels.0.name" when rejectWrite => throw new MiraException("Read-only label"),
+                    "flash.getGameObject:labels.length" => 3,
+                    "flash.getGameObject:labels.0.name" => "\"amber\"",
+                    _ => null,
+                };
+            });
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Labels.cs", "{}"u8.ToArray()), game);
+
+            var expected = new List<string>
+            {
+                """flash.getGameObject:["labels.length"]""",
+                """flash.getGameObject:["labels.0.name"]""",
+                """flash.setGameObject:["labels.0.name","AMBER"]""",
+            };
+            if (rejectWrite)
+            {
+                Assert.Equal("failed", outcome.Kind);
+                Assert.Equal("Read-only label", outcome.Message);
+            }
+            else
+            {
+                Assert.Equal(Outcome.Completed, outcome);
+                expected.Add("""flash.callGameFunction0:["refresh"]""");
+                expected.Add("""flash.callGameFunction:["notify",5,true]""");
+            }
+            Assert.Equal(expected, game.Calls.Where(call => call["function"] is not null)
+                .Select(call => $"{call["function"]}:{call["args"]!.ToJsonString()}"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     private static Outcome Run(Start start, IConnection game) => Run(start, game, out _);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
