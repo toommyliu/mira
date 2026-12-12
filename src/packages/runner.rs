@@ -83,9 +83,10 @@ impl Record {
         }
     }
 
-    fn write(&self, mut file: File) -> io::Result<()> {
+    fn write(&self, mut file: File) -> io::Result<Stamp> {
         file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()
+        file.sync_all()?;
+        file.metadata().map(Stamp::from)
     }
 }
 
@@ -221,6 +222,33 @@ impl Verified {
                 .is_ok_and(|current| current.as_deref() == Some(self))
     }
 
+    fn cache(self) {
+        *VERIFIED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(self));
+    }
+
+    fn cache_published(mut self, target: &Path, staged: &fs::Metadata) -> io::Result<()> {
+        // A rename changes the directory's ctime. Check for extra entries before
+        // accepting the new stamp; unchanged() checks every expected child.
+        let root = target.symlink_metadata()?;
+        if !root.is_dir() || (root.dev(), root.ino()) != (staged.dev(), staged.ino()) {
+            return Ok(());
+        }
+        let children = self
+            .files
+            .iter()
+            .chain(&self.metadata)
+            .filter(|(path, _)| path.parent() == Some(target))
+            .count();
+        let actual = fs::read_dir(target)?.try_fold(0, |count, item| item.map(|_| count + 1))?;
+        if children == actual {
+            self.metadata.push((target.to_owned(), root.into()));
+            self.cache();
+        }
+        Ok(())
+    }
+
     fn unchanged(&self) -> bool {
         self.files
             .iter()
@@ -235,6 +263,10 @@ impl Verified {
 static VERIFIED: Mutex<Option<Arc<Verified>>> = Mutex::new(None);
 
 impl Runner {
+    pub(super) fn download_size(&self) -> u64 {
+        self.manifest.bytes
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         self.root.join(&self.manifest.sha256)
     }
@@ -281,43 +313,69 @@ impl Runner {
         let Some(folder) = open_runner(&dir)? else {
             return Ok(None);
         };
-        let record_path = dir.join(RECORD);
-        let Some(metadata) = record_path.symlink_metadata().map(Some).or_else(missing)? else {
+        let Some((record, stamp)) = self.record(&dir)? else {
             return Ok(None);
         };
-        let Some(record) = self.record(&dir)? else {
+        let verified = self.inspect(&dir, &record.files, stamp)?;
+        folder.check(&dir)?;
+        let Some(verified) = verified else {
             return Ok(None);
         };
-        let mut files = vec![(record_path, Stamp::from(metadata))];
+        ensure!(
+            verified.unchanged(),
+            "C# support changed during verification"
+        );
+        let verified = Arc::new(verified);
+        *cached = Some(verified.clone());
+        Ok(Some(verified))
+    }
+
+    fn inspect(&self, dir: &Path, expected: &Files, stamp: Stamp) -> io::Result<Option<Verified>> {
+        let target = self.directory();
+        let mut files = vec![(target.join(RECORD), stamp)];
         let mut metadata = Vec::new();
-        let intact = inspect(&dir, &record.files, |path, file| {
+        let intact = verify_files(dir, expected, |path, file| {
+            let path = if dir == target {
+                path
+            } else if path == dir {
+                return;
+            } else {
+                target.join(path.strip_prefix(dir).unwrap())
+            };
             // Finder can change directory timestamps and .DS_Store without replacing the runner.
             if file.is_dir() || path.ends_with(".DS_Store") {
                 metadata.push((path, file.into()));
             } else {
                 files.push((path, file.into()));
             }
-        })?;
-        folder.check(&dir)?;
-        if !intact {
-            return Ok(None);
+        });
+        match intact {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+            Ok(false) => return Ok(None),
+            Err(error) => return Err(error),
+            Ok(true) => {}
         }
         files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let verified = Arc::new(Verified {
+        Ok(Some(Verified {
             runner: self.clone(),
-            host,
+            host: target.join(HOST),
             files,
             metadata,
-        });
-        ensure!(
-            verified.unchanged(),
-            "C# support changed during verification"
-        );
-        *cached = Some(verified.clone());
-        Ok(Some(verified))
+        }))
     }
 
-    fn record(&self, dir: &Path) -> Result<Option<Record>> {
+    pub(super) fn repairable(&self) -> Result<bool> {
+        self.check_root()?;
+        let target = self.directory();
+        let Some(folder) = open_runner(&target)? else {
+            return Ok(false);
+        };
+        let (record, _) = self.record(&target)?.with_context(|| unmanaged(&target))?;
+        ensure!(record.owns(&target, folder.ino()?), unmanaged(&target));
+        Ok(true)
+    }
+
+    fn record(&self, dir: &Path) -> Result<Option<(Record, Stamp)>> {
         let path = dir.join(RECORD);
         let read_error = || format!("Couldn’t read the C# support record at {}", path.display());
         let Some(metadata) = path
@@ -339,7 +397,7 @@ impl Runner {
         if record.manifest != self.manifest || !complete(&record.files) {
             return Ok(None);
         }
-        Ok(Some(record))
+        Ok(Some((record, metadata.into())))
     }
 
     fn refresh_record(
@@ -358,9 +416,9 @@ impl Runner {
         let result = (|| {
             record.write(file)?;
             ensure!(
-                self.record(target)?.is_some_and(
-                    |current| current.directory == previous && current.files == record.files
-                ),
+                self.record(target)?
+                    .is_some_and(|(current, _)| current.directory == previous
+                        && current.files == record.files),
                 "The C# support record at {} changed during verification",
                 target.join(RECORD).display()
             );
@@ -425,14 +483,8 @@ impl Runner {
         let target = self.directory();
         let original = open_runner(&target)?;
         if let Some(original) = &original {
-            let unmanaged = || {
-                format!(
-                    "Mira can’t replace an unmanaged folder at {}. Move it aside and try again.",
-                    target.display()
-                )
-            };
-            let record = self.record(&target)?.with_context(unmanaged)?;
-            if inspect(&target, &record.files, |_, _| {})? {
+            let (record, stamp) = self.record(&target)?.with_context(|| unmanaged(&target))?;
+            if let Some(verified) = self.inspect(&target, &record.files, stamp)? {
                 root.check(&self.root)?;
                 self.refresh_record(&target, original, record)
                     .with_context(|| {
@@ -442,9 +494,10 @@ impl Runner {
                     tracing::warn!(error = %format!("{error:#}"), "couldn't clean up an interrupted C# download");
                 }
                 original.check(&target)?;
+                verified.cache();
                 return Ok(false);
             }
-            ensure!(record.owns(&target, original.ino()?), unmanaged());
+            ensure!(record.owns(&target, original.ino()?), unmanaged(&target));
         }
         let staging = self.staging()?.with_context(|| {
             format!(
@@ -487,16 +540,16 @@ impl Runner {
         tokio::task::yield_now().await;
         self.verify_identity(&dir).await?;
         let record = File::create_new(dir.join(RECORD))?;
-        ensure!(
-            inspect(&dir, &files, |_, _| {})?,
-            "The C# runner files changed during verification"
-        );
+        let folder = dir.symlink_metadata()?;
         let verified = Record {
-            directory: Some(dir.symlink_metadata()?.ino()),
+            directory: Some(folder.ino()),
             manifest: self.manifest.clone(),
             files,
         };
-        verified.write(record)?;
+        let stamp = verified.write(record)?;
+        let snapshot = self
+            .inspect(&dir, &verified.files, stamp)?
+            .context("The C# runner files changed during verification")?;
         tokio::task::yield_now().await;
         self.check_root()?;
         root.check(&self.root)?;
@@ -504,9 +557,9 @@ impl Runner {
             let inode = original.ino()?;
             let owned = |path: &Path| -> Result<()> {
                 ensure!(
-                    self.record(path)?.is_some_and(
-                        |record| record.files == verified.files && record.owns(path, inode)
-                    ),
+                    self.record(path)?
+                        .is_some_and(|(record, _)| record.files == verified.files
+                            && record.owns(path, inode)),
                     "Mira can’t verify the previous C# installation at {}",
                     path.display()
                 );
@@ -520,6 +573,9 @@ impl Runner {
             staged
                 .publish(&target)
                 .context("Couldn’t install C# support")?;
+        }
+        if let Err(error) = snapshot.cache_published(&target, &folder) {
+            tracing::warn!(%error, "couldn’t cache the installed C# support");
         }
         Ok(true)
     }
@@ -581,6 +637,13 @@ impl Drop for Probe {
     }
 }
 
+fn unmanaged(target: &Path) -> String {
+    format!(
+        "Mira can’t replace an unmanaged folder at {}. Move it aside and try again.",
+        target.display()
+    )
+}
+
 fn open_runner(path: &Path) -> Result<Option<Directory>> {
     Directory::open(path)
         .map(Some)
@@ -605,17 +668,6 @@ fn complete(files: &Files) -> bool {
         && REQUIRED
             .iter()
             .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
-}
-
-fn inspect(
-    dir: &Path,
-    files: &Files,
-    record: impl FnMut(PathBuf, fs::Metadata),
-) -> io::Result<bool> {
-    match verify_files(dir, files, record) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(false),
-        result => result,
-    }
 }
 
 fn verify_files(
