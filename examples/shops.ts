@@ -39,14 +39,15 @@ export default function* () {
     return;
   }
 
+  const inventoryItem = { itemId: pick.itemId };
   console.log(`${pick.name}: max ${yield* Shops.getMaxBuyQuantity(pick)}`);
-  console.log(`before: ${yield* Inventory.getQuantity(pick)}`);
+  console.log(`before: ${yield* Inventory.getQuantity(inventoryItem)}`);
   const bought = yield* Shops.buy(pick);
   console.log(`buy: ${bought}`);
-  console.log(`after buying: ${yield* Inventory.getQuantity(pick)}`);
+  console.log(`after buying: ${yield* Inventory.getQuantity(inventoryItem)}`);
   if (bought) {
     console.log(`sell one: ${yield* Shops.sell(pick, { quantity: 1 })}`);
-    console.log(`after selling: ${yield* Inventory.getQuantity(pick)}`);
+    console.log(`after selling: ${yield* Inventory.getQuantity(inventoryItem)}`);
   }
   console.log(`close: ${yield* Shops.close()}, isOpen: ${yield* Shops.isOpen()}`);
 }
