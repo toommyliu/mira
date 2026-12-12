@@ -1090,13 +1090,12 @@ export default function* () {
         let (tab, folder, cx) = running_tab(cx);
         let scripts = folder.join("Scripts");
         fs::create_dir_all(&scripts).unwrap();
-        scripting::init_skua(scripting::SkuaSetup {
-            runner: std::env::current_dir()
-                .unwrap()
-                .join("target/Resources/skua/Mira.Skua.dll"),
-            home: folder.clone(),
-            cache: folder.join("cache"),
-        });
+        let resources = env::current_dir().unwrap().join("target/Resources");
+        scripting::init_skua_runner(
+            crate::packages::runner::Source::new(Some(resources), folder.clone()),
+            folder.clone(),
+            folder.join("cache"),
+        );
         let entry = scripts.join("Hunt.cs");
         let helper = scripts.join("Settings.cs");
         let reads = folder.join("reads");

@@ -15,7 +15,7 @@ use serde_json::Value as Json;
 
 use super::{
     super::inputs::{Definition, Field, Kind},
-    POLL,
+    POLL, Runner,
 };
 use crate::packages::SKUA_FOLDER;
 
@@ -58,18 +58,22 @@ impl Halt {
     }
 }
 
-pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
+pub(super) fn compile(
+    entry: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Runner, Compiled), Halt> {
     let _turn = super::lock_while_running(&COMPILING, stopped).ok_or(Halt::Stopped)?;
     let setup = super::setup().map_err(Halt::Failed)?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, entry) = locate(entry, &scripts);
-    let mut process = super::runner(setup, stopped)?;
+    let runner = setup.select(stopped)?;
+    let mut process = runner.command();
     process
         .arg("compile")
         .arg("--scripts")
         .arg(root)
         .arg("--cache")
-        .arg(&setup.cache)
+        .arg(runner.cache(&setup.cache))
         .arg("--entry")
         .arg(entry)
         .stdout(Stdio::piped())
@@ -79,16 +83,16 @@ pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compil
     }
     let mut child = process
         .spawn()
-        .map_err(|error| Halt::Failed(super::not_started(&error)))?;
+        .map_err(|error| Halt::Failed(runner.not_started(&error)))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let status = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
-        return Err(Halt::Failed(super::quit(status, &stderr)));
+        return Err(Halt::Failed(runner.quit(status, &stderr)));
     }
-    parse(&stdout).map_err(Halt::Failed)
+    Ok((runner, parse(&stdout).map_err(Halt::Failed)?))
 }
 
 pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
@@ -166,7 +170,7 @@ pub(crate) fn describe(
     }
     let started = SystemTime::now();
     let selected = SourceStamp::read(entry)?.ok_or_else(Halt::changed)?;
-    let mut compiled = compile(entry, stopped)?;
+    let (_, mut compiled) = compile(entry, stopped)?;
     if stopped() {
         return Err(Halt::Stopped);
     }
@@ -508,10 +512,10 @@ mod tests {
         });
         started.recv_timeout(Duration::from_secs(2)).unwrap();
         session.exit.fail("Player stopped");
-        assert_eq!(
+        assert!(matches!(
             finished.recv_timeout(Duration::from_secs(2)),
             Ok(Err(Halt::Stopped))
-        );
+        ));
     }
 
     #[test]

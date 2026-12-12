@@ -7418,6 +7418,9 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 u64::from_ne_bytes(random)
             ));
             fs::create_dir(&temp).unwrap();
+            fs::create_dir_all(temp.join("Resources/skua")).unwrap();
+            fs::write(temp.join("Resources/skua/Mira.Skua.dll"), "").unwrap();
+            fs::create_dir(temp.join("skua")).unwrap();
             let runner = temp.join("dotnet");
             let dotnet = r#"#!/bin/sh
 echo "$*" >> "$MIRA_SKUA_INSPECT_TEST/calls"
@@ -7465,11 +7468,11 @@ fi"#;
             return None;
         };
         let temp = PathBuf::from(temp);
-        scripting::init_skua(scripting::SkuaSetup {
-            runner: temp.join("dotnet"),
-            home: temp.join("skua"),
-            cache: temp.join("cache"),
-        });
+        scripting::init_skua_runner(
+            crate::packages::runner::Source::new(Some(temp.join("Resources")), temp.clone()),
+            temp.join("skua"),
+            temp.join("cache"),
+        );
         Some(temp)
     }
 
