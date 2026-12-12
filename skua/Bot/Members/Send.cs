@@ -40,11 +40,13 @@ public sealed class Send(Game game, Paths paths, CancellationToken stopping) : g
 
     private Task Spam(Action send, int delay, CancellationToken token) => Task.Run(async () =>
     {
-        using var both = CancellationTokenSource.CreateLinkedTokenSource(token, stopping);
-        while (!both.IsCancellationRequested)
+        game.DetachWait();
+        using var scope = game.ScopeCalls(token);
+        var cancel = game.Calls;
+        while (!stopping.IsCancellationRequested && !cancel.IsCancellationRequested)
         {
             send();
-            await Task.Delay(delay, both.Token);
+            await Task.Delay(delay, cancel);
         }
     }, token);
 }

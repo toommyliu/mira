@@ -20,7 +20,7 @@ pub(crate) enum Request {
         query: ItemQuery,
     },
     Contains {
-        query: ItemQuery,
+        query: Option<ItemQuery>,
         quantity: Option<i32>,
     },
     Accept {
@@ -48,13 +48,14 @@ pub(super) async fn serve(
 ) -> Reply {
     Ok(match request {
         Request::Accept { query } => json!(drops::accept(loader, subscribe, &query).await?),
+        Request::Contains { query, quantity } => json!(drops::contains(
+            loader,
+            query.as_ref(),
+            quantity.unwrap_or(1)
+        )?),
         request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Items => json!(drops::items(loader)?),
         Request::Item { query } => json!(drops::item(loader, &query)?),
-        Request::Contains { query, quantity } => json!(
-            drops::item(loader, &query)?
-                .is_some_and(|item| item.quantity >= quantity.unwrap_or(1).max(1))
-        ),
         Request::Reject { query } => json!(drops::reject(loader, &query)?),
     })
 }
@@ -68,9 +69,37 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn each_drop_check_asks_the_loader_for_one_flag() {
+        let events = Events::default();
+        for (query, selector) in [
+            (json!(null), json!(null)),
+            (json!("*"), json!({"name": "*"})),
+            (json!({"itemId": 42}), json!({"itemId": 42})),
+        ] {
+            let loader = FakeLoader::new(move |callback, args| {
+                assert_eq!(callback, "drops.contains");
+                assert_eq!(
+                    args,
+                    &[
+                        crate::bridge::from_json(selector.clone()),
+                        Value::Number(1.0)
+                    ]
+                );
+                Ok(Value::Bool(true))
+            });
+            let request = serde_json::from_value(json!({"op":"contains", "query":query})).unwrap();
+            assert_eq!(
+                serve(&loader, |wants| events.subscribe(wants), request).await,
+                Ok(json!(true))
+            );
+            assert_eq!(loader.total_calls(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
+            "auth.isLoggedIn" | "player.hasAvatar" | "drops.contains" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });
@@ -81,7 +110,7 @@ mod tests {
             (Request::Item { query: gem() }, json!(null)),
             (
                 Request::Contains {
-                    query: gem(),
+                    query: Some(gem()),
                     quantity: None,
                 },
                 json!(false),

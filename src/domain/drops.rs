@@ -19,6 +19,18 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
     )?))
 }
 
+pub(crate) fn contains(
+    loader: &impl Loader,
+    query: Option<&ItemQuery>,
+    quantity: i32,
+) -> Result<bool, CallError> {
+    bridge::drops::contains(
+        loader,
+        query.map_or(bridge::Value::Null, ItemQuery::selector),
+        quantity.max(1),
+    )
+}
+
 pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, CallError> {
     bridge::drops::reject(loader, query.selector())
 }
