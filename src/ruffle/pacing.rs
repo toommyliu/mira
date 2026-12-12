@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 pub(super) struct Pacing {
     pub(super) visible: bool,
+    pub(super) shown: bool,
     pub(super) minimal: bool,
     pub(super) resized: bool,
     throttle: Option<Duration>,
@@ -12,6 +13,7 @@ impl Pacing {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             visible: true,
+            shown: true,
             minimal: false,
             resized: false,
             throttle: None,
@@ -27,7 +29,7 @@ impl Pacing {
     }
 
     fn presenting(&self) -> bool {
-        self.visible && !self.minimal
+        self.shown && self.visible && !self.minimal
     }
 
     pub(super) fn frame_clock(&self, interpolating: bool) -> bool {
@@ -63,7 +65,8 @@ mod tests {
     const MODES: [bool; 2] = [false, true];
     const STAGE_FRAME: Duration = Duration::from_millis(41);
 
-    const HIDE: [(&str, fn(&mut Pacing, bool)); 2] = [
+    const HIDE: [(&str, fn(&mut Pacing, bool)); 3] = [
+        ("background tab", |pacing, hidden| pacing.shown = !hidden),
         ("occluded", |pacing, hidden| pacing.visible = !hidden),
         ("minimal", |pacing, hidden| pacing.minimal = hidden),
     ];

@@ -78,8 +78,6 @@ const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
 const TAB_LINE_GAP: Pixels = px(2.0);
 const TABS_DIALOG_WIDTH: Pixels = px(620.0);
-const LIVE_RESIZE_BUDGET: Duration = Duration::from_millis(33);
-const LAYOUT_RESIZE_BUDGET: Duration = Duration::from_millis(100);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -607,6 +605,18 @@ enum Sidebar {
 }
 
 impl Sidebar {
+    fn game_area(self, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let window_size = window.viewport_size();
+        let left = self.width(cx.theme());
+        Bounds::new(
+            point(left, cx.theme().layout.chrome),
+            gpui::size(
+                (window_size.width - left).max(px(1.0)),
+                (window_size.height - cx.theme().layout.chrome).max(px(1.0)),
+            ),
+        )
+    }
+
     fn width(self, theme: &Theme) -> Pixels {
         match self {
             Sidebar::Hidden => px(0.0),
@@ -618,6 +628,43 @@ impl Sidebar {
 fn grid_shape(count: usize) -> (usize, usize) {
     let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
     (columns, count.div_ceil(columns).max(1))
+}
+
+struct Tile {
+    bounds: Bounds<Pixels>,
+    border: gpui::Edges<Pixels>,
+}
+
+impl Tile {
+    fn new(area: Bounds<Pixels>, shape: (usize, usize), index: usize, scale: f32) -> Self {
+        let (columns, rows) = shape;
+        let (row, column) = (index / columns, index % columns);
+        let edge = |length: Pixels, cells: usize, i: usize| {
+            let value = f32::from(length) * scale * i as f32 / cells as f32;
+            px((value - 0.5).ceil() / scale)
+        };
+        let corner = |x, y| {
+            area.origin
+                + point(
+                    edge(area.size.width, columns, x),
+                    edge(area.size.height, rows, y),
+                )
+        };
+        let line = |inside| if inside { px(1.) } else { px(0.) };
+        Self {
+            bounds: Bounds::from_corners(corner(column, row), corner(column + 1, row + 1)),
+            border: gpui::Edges {
+                left: line(column > 0),
+                right: line(column + 1 < columns),
+                top: line(row > 0),
+                bottom: line(row + 1 < rows),
+            },
+        }
+    }
+
+    fn game_area(&self) -> Bounds<Pixels> {
+        self.bounds.extend(self.border.map(|width| -*width))
+    }
 }
 
 #[derive(Clone)]
@@ -1351,7 +1398,7 @@ impl Client {
             false => view,
         };
         let view = view?;
-        let player = self.single_area(window, cx);
+        let player = self.sidebar.game_area(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
             view.bar_layout = bar;
@@ -2113,18 +2160,6 @@ impl Client {
         }
     }
 
-    fn single_area(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
-        let window_size = window.viewport_size();
-        let left = self.sidebar.width(cx.theme());
-        Bounds::new(
-            point(left, cx.theme().layout.chrome),
-            gpui::size(
-                (window_size.width - left).max(px(1.0)),
-                (window_size.height - cx.theme().layout.chrome).max(px(1.0)),
-            ),
-        )
-    }
-
     fn requested_layout(&self) -> Layout {
         self.layout_change.unwrap_or(self.layout)
     }
@@ -2135,66 +2170,73 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.requested_layout() == layout {
-            return;
+        if self.requested_layout() != layout {
+            self.layout_change = (layout != self.layout).then_some(layout);
+            super::native::present_next_frame_with_players(window);
+            cx.notify();
         }
-        self.layout_change = None;
-        if layout == self.layout {
-            self.show(window, cx);
-            return;
-        }
-        self.layout_change = Some(layout);
-        self.queue_view_presentation(window, cx);
     }
 
-    fn queue_view_presentation(&mut self, window: &Window, cx: &Context<Self>) {
-        super::native::present_next_frame_with_players(window);
-        let client = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = client.update(cx, |client, cx| {
-                if client.layout_change.is_none() && client.sidebar_change.is_none() {
-                    return;
-                }
-                if !super::native::presents_with_players(window) {
-                    client.queue_view_presentation(window, cx);
-                    return;
-                }
-                if let Some(sidebar) = client.sidebar_change.take() {
-                    client.sidebar = sidebar;
-                }
-                if let Some(layout) = client.layout_change.take() {
-                    client.layout = layout;
-                    client.show(window, cx);
-                } else {
-                    cx.notify();
-                }
+    fn prepare_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout_change.is_none() && self.sidebar_change.is_none() {
+            return;
+        }
+        let layout = self.requested_layout();
+        let sidebar = self.sidebar_change.unwrap_or(self.sidebar);
+        let area = sidebar.game_area(window, cx);
+        let scale = window.scale_factor();
+        let shape = grid_shape(self.sessions.len());
+        let mut ready = true;
+        for (index, session) in self.sessions.iter().enumerate() {
+            let area = match layout {
+                Layout::Single if index != self.active => continue,
+                Layout::Single => area,
+                Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
+            };
+            ready &= session.view.update(cx, |view, cx| {
+                let bounds = super::input::stage_bounds(area, view.stage, scale);
+                view.prepare(bounds, window, cx)
             });
-        });
+        }
+        if !ready || !super::native::presents_with_players(window) {
+            return;
+        }
+        self.sidebar = sidebar;
+        self.sidebar_change = None;
+        if let Some(layout) = self.layout_change.take() {
+            self.layout = layout;
+            self.show(window, cx);
+        }
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let requested = self.requested_layout();
-        self.layout_change = None;
         self.present(window, cx);
         if !self.sessions.is_empty() {
             reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
         }
         self.focus_active(window, cx);
-        if requested != self.layout {
-            self.set_layout(requested, window, cx);
-        }
     }
 
     fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tiled = self.layout == Layout::Grid;
+        let single = (!tiled && self.layout_change.is_none() && self.sidebar_change.is_none())
+            .then(|| self.sidebar.game_area(window, cx));
         for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
             if tiled || active {
                 session.unseen = false;
             }
-            session
-                .view
-                .update(cx, |view, cx| view.present(tiled, active, window, cx));
+            session.view.update(cx, |view, cx| {
+                if active
+                    && !view.selected
+                    && let Some(area) = single
+                {
+                    let bounds =
+                        super::input::stage_bounds(area, view.stage, window.scale_factor());
+                    view.prepare(bounds, window, cx);
+                }
+                view.present(tiled, active, window, cx);
+            });
         }
         if !self.sessions.is_empty() {
             super::native::present_next_frame_with_players(window);
@@ -2203,57 +2245,35 @@ impl Client {
     }
 
     fn present_native_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut waiting = Vec::new();
+        if self.layout_change.is_some() || self.sidebar_change.is_some() {
+            return;
+        }
+        let mut changed = false;
         for session in &self.sessions {
-            if let Some(waiter) = session
-                .view
-                .update(cx, |view, cx| view.prepare_native_frame(window, cx))
-            {
-                waiting.push((session.view.clone(), waiter));
+            let view = session.view.read(cx);
+            if !view.selected && !view.tiled && matches!(view.display, super::Display::Hidden) {
+                changed |= view.needs_native_apply();
+                continue;
             }
-        }
-        if !waiting.is_empty() {
-            let budget = if super::native::in_live_resize(window) {
-                LIVE_RESIZE_BUDGET
-            } else {
-                LAYOUT_RESIZE_BUDGET
-            };
-            let deadline = Instant::now() + budget;
-            for (view, waiter) in waiting {
-                if let Some(prepared) = waiter.wait_until(deadline) {
-                    view.update(cx, |view, cx| view.accept_prepared(prepared, window, cx));
+            changed |= session.view.update(cx, |view, cx| {
+                if view.selected || view.tiled {
+                    view.prepare(view.player_bounds, window, cx);
                 } else {
-                    view.update(cx, |view, cx| view.ensure_frame_wake(window, cx));
+                    view.hide();
                 }
-            }
-        }
-        let needs_apply = self
-            .sessions
-            .iter()
-            .any(|session| session.view.read(cx).needs_native_apply());
-        if needs_apply {
-            let flush = !super::native::presents_with_players(window);
-            let commits: Vec<_> = super::native::apply_layout(flush, || {
-                self.sessions
-                    .iter()
-                    .filter_map(|session| {
-                        session
-                            .view
-                            .update(cx, |view, _| view.apply_native_layout())
-                    })
-                    .collect()
+                view.needs_native_apply()
             });
-            if !commits.is_empty() {
-                // Defer hold release to the next main-queue turn so AppKit's enclosing
-                // displayLayer: transaction commits before async player renders resume.
-                cx.spawn(async move |_, _| {
-                    for commit in commits {
-                        commit.finish();
-                    }
-                })
-                .detach();
-            }
         }
+        if !changed || !super::native::presents_with_players(window) {
+            return;
+        }
+        super::native::apply_layout(|| {
+            for session in &self.sessions {
+                session
+                    .view
+                    .update(cx, |view, _| view.apply_native_layout());
+            }
+        });
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2270,18 +2290,12 @@ impl Client {
             Sidebar::Full => Sidebar::Hidden,
         };
         settings::set_sidebar(next == Sidebar::Full, cx);
-        if self.sessions.is_empty() || super::native::presents_with_players(window) {
-            self.sidebar_change = None;
+        if self.sessions.is_empty() {
             self.sidebar = next;
-            cx.notify();
-            return;
         }
-        if next == self.sidebar {
-            self.sidebar_change = None;
-            return;
-        }
-        self.sidebar_change = Some(next);
-        self.queue_view_presentation(window, cx);
+        self.sidebar_change = (next != self.sidebar).then_some(next);
+        super::native::present_next_frame_with_players(window);
+        cx.notify();
     }
 
     fn move_session(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -2646,60 +2660,50 @@ impl Client {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx)))
     }
 
-    fn tile(&self, theme: &Theme, index: usize) -> impl IntoElement + use<> {
-        let (columns, rows) = grid_shape(self.sessions.len());
-        let (row, column) = (index / columns, index % columns);
-        div()
-            .id(("tile", self.sessions[index].number))
-            .relative()
-            .flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .border_color(theme.border)
-            .when(column > 0, |tile| tile.border_l_1())
-            .when(column + 1 < columns, |tile| tile.border_r_1())
-            .when(row > 0, |tile| tile.border_t_1())
-            .when(row + 1 < rows, |tile| tile.border_b_1())
-            .child(self.sessions[index].view.clone())
-    }
-
     fn grid(
         &self,
         mut status: Option<AnyElement>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let (columns, rows) = grid_shape(self.sessions.len());
+        let area = self.sidebar.game_area(window, cx);
+        let shape = grid_shape(self.sessions.len());
         div()
-            .flex()
-            .flex_col()
+            .relative()
             .flex_1()
             .w_full()
             .min_h_0()
-            .children((0..rows).map(|row| {
-                div()
-                    .flex()
-                    .w_full()
-                    .min_h_0()
-                    .flex_basis(px(0.0))
-                    .flex_grow(1.0)
-                    .children((0..columns).map(|column| {
-                        let index = row * columns + column;
-                        let cell = div()
-                            .relative()
-                            .flex()
-                            .h_full()
-                            .min_w_0()
-                            .flex_basis(px(0.0))
-                            .flex_grow(1.0);
-                        if index < self.sessions.len() {
-                            cell.child(self.tile(&theme, index))
-                                .when(index == self.active, |cell| cell.children(status.take()))
-                        } else {
-                            cell.bg(theme.background)
-                        }
-                    }))
+            .children((0..shape.0 * shape.1).map(|index| {
+                let tile = Tile::new(area, shape, index, window.scale_factor());
+                let Tile { bounds, border } = tile;
+                let origin = bounds.origin - area.origin;
+                let cell = div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height);
+                let Some(session) = self.sessions.get(index) else {
+                    return cell.bg(theme.background);
+                };
+                session
+                    .view
+                    .update(cx, |view, _| view.layout(tile.game_area(), window));
+                cell.child(
+                    div()
+                        .id(("tile", session.number))
+                        .relative()
+                        .flex()
+                        .size_full()
+                        .border_color(theme.border)
+                        .border_l(border.left)
+                        .border_r(border.right)
+                        .border_t(border.top)
+                        .border_b(border.bottom)
+                        .child(session.view.clone()),
+                )
+                .when(index == self.active, |cell| cell.children(status.take()))
             }))
     }
 
@@ -2954,6 +2958,7 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_layout(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         for session in &self.sessions {
             if session.view.read(cx).bar_layout != bar {
@@ -2982,17 +2987,21 @@ impl Render for Client {
                 .w_full()
                 .min_h_0()
                 .child(bar)
-                .child(self.grid(status.take(), cx))
+                .child(self.grid(status.take(), window, cx))
                 .into_any_element()
         } else {
+            let area = self.sidebar.game_area(window, cx);
+            let active = &self.sessions[self.active].view;
+            active.update(cx, |view, _| view.layout(area, window));
             div()
                 .flex()
                 .flex_1()
                 .w_full()
                 .min_h_0()
-                .child(self.sessions[self.active].view.clone())
+                .child(active.clone())
                 .into_any_element()
         };
+        self.present_native_layout(window, cx);
         self.frame(body, status, window, cx)
     }
 }
@@ -3023,13 +3032,6 @@ impl Client {
         );
         let sidebar = shown.then(|| self.sidebar(glances, cx));
         div()
-            .when(!self.sessions.is_empty(), |root| {
-                let client = cx.weak_entity();
-                root.on_children_prepainted(move |_, window, cx| {
-                    let _ =
-                        client.update(cx, |client, cx| client.present_native_layout(window, cx));
-                })
-            })
             .window_text(cx.theme())
             .id("client")
             .role(Role::Group)
@@ -6119,6 +6121,235 @@ mod tests {
         ) {
             assert!(path.exists(), "{} was not written", path.display());
         }
+    }
+
+    fn hold_player(
+        client: &mut Client,
+        runtime: crate::ruffle::Runtime,
+        window: &mut Window,
+        cx: &mut Context<Client>,
+    ) -> Entity<RuffleView> {
+        let tab = cx.new(|cx| {
+            let mut view = RuffleView::detached(window, cx);
+            view.session = runtime;
+            view
+        });
+        client.hold(tab.clone(), window, cx);
+        tab
+    }
+
+    fn next_frame_request(
+        messages: &std::sync::mpsc::Receiver<crate::ruffle::Msg>,
+    ) -> (
+        crate::ruffle::view::Viewport,
+        tokio::sync::oneshot::Sender<crate::ruffle::Surface>,
+    ) {
+        messages
+            .try_iter()
+            .find_map(|message| match message {
+                crate::ruffle::Msg::Resize(viewport, Some(reply)) => Some((viewport, reply)),
+                _ => None,
+            })
+            .expect("the player was asked for a frame")
+    }
+
+    #[gpui::test]
+    fn leaving_grid_keeps_the_tiles_until_the_full_size_frame_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (runtime, messages) = Runtime::observed();
+        let (other, neighbor_messages) = Runtime::observed();
+        let (active, neighbor) = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, runtime, window, cx);
+                let neighbor = hold_player(client, other, window, cx);
+                client.layout = Layout::Grid;
+                client.show(window, cx);
+                (active, neighbor)
+            })
+        });
+        cx.run_until_parked();
+        let (tile, frame) = next_frame_request(&messages);
+        let (second, other) = next_frame_request(&neighbor_messages);
+        let left = Surface::new(tile);
+        let right = Surface::new(second);
+        assert!(frame.send(left.clone()).is_ok());
+        assert!(other.send(right.clone()).is_ok());
+        cx.run_until_parked();
+        let in_grid = |cx: &mut gpui::VisualTestContext| {
+            client.read_with(cx, |client, cx| {
+                client.layout == Layout::Grid
+                    && active.read(cx).native.displays(&left)
+                    && neighbor.read(cx).native.displays(&right)
+            })
+        };
+        assert!(in_grid(cx));
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(in_grid(cx), "the delayed player still needs its tile");
+        let (full, reply) = next_frame_request(&messages);
+        assert!(full.width() > tile.width());
+        let expanded = Surface::new(full);
+        assert!(reply.send(expanded.clone()).is_ok());
+        cx.run_until_parked();
+        client.read_with(cx, |client, cx| {
+            assert!(client.layout == Layout::Single);
+            assert!(active.read(cx).native.displays(&expanded));
+            assert!(active.read(cx).pointer_ready());
+            assert!(!neighbor.read(cx).native.displays(&right));
+        });
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.run_until_parked();
+        let (again, reply) = next_frame_request(&neighbor_messages);
+        assert_eq!(again, second);
+        assert!(reply.send(Surface::new(again)).is_ok());
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| view.native.displays(&expanded)));
+        let (again, reply) = next_frame_request(&messages);
+        assert_eq!(again, tile);
+        assert!(reply.send(Surface::new(again)).is_ok());
+        cx.run_until_parked();
+        assert!(
+            client.read_with(cx, |client, cx| client.layout == Layout::Grid
+                && active.read(cx).pointer_ready()
+                && neighbor.read(cx).pointer_ready())
+        );
+    }
+
+    #[gpui::test]
+    fn a_hidden_tab_needs_a_fresh_frame_even_when_its_size_is_unchanged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (runtime, messages) = Runtime::observed();
+        let active = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, runtime, window, cx);
+                let other = cx.new(|cx| RuffleView::detached(window, cx));
+                client.hold(other, window, cx);
+                client.show(window, cx);
+                active
+            })
+        });
+        cx.run_until_parked();
+        let (original, reply) = next_frame_request(&messages);
+        let old = Surface::new(original);
+        assert!(reply.send(old.clone()).is_ok());
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+        let select = |index, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                client.update(cx, |client, cx| client.select(index, window, cx))
+            });
+            cx.run_until_parked();
+        };
+        select(1, cx);
+        select(0, cx);
+        let (again, late) = next_frame_request(&messages);
+        assert_eq!(original, again);
+        assert!(!active.read_with(cx, |view, _| view.native.displays(&old)
+            || view.pointer_ready()));
+        select(1, cx);
+        select(0, cx);
+        let (again, latest) = next_frame_request(&messages);
+        let current = Surface::new(again);
+        assert!(latest.send(current.clone()).is_ok());
+        cx.run_until_parked();
+        let _ = late.send(old);
+        cx.run_until_parked();
+        assert!(
+            active.read_with(cx, |view, _| view.native.displays(&current)
+                && view.pointer_ready())
+        );
+    }
+
+    #[gpui::test]
+    fn resuming_before_the_layer_is_hidden_uncovers_its_fresh_frame(cx: &mut gpui::TestAppContext) {
+        use crate::automation::game_settings::RenderingMode;
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (runtime, messages) = Runtime::observed();
+        let active = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, runtime, window, cx);
+                client.show(window, cx);
+                active
+            })
+        });
+        cx.run_until_parked();
+        let (viewport, reply) = next_frame_request(&messages);
+        let layer = Surface::new(viewport);
+        assert!(reply.send(layer.clone()).is_ok());
+        cx.run_until_parked();
+        active.update(cx, |view, cx| {
+            view.change_game_settings(|game| game.rendering.set(RenderingMode::Minimal), cx);
+            view.sync_minimal_state();
+            view.change_game_settings(|game| game.rendering.resume(), cx);
+        });
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+        let (again, reply) = next_frame_request(&messages);
+        assert_eq!(again, viewport);
+        assert!(reply.send(layer).is_ok());
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| !view.covering_minimal && view.pointer_ready()));
+    }
+
+    #[test]
+    fn snapshot_leaving_grid_clears_the_dividers_with_the_new_frame() {
+        use crate::ruffle::{Runtime, Surface};
+        let folder = crate::storyboard::scratch("leaving-grid");
+        let (player, messages) = Runtime::observed();
+        let recording = mira_ui::record(
+            "leaving-grid",
+            size(px(921.), px(569.)),
+            mira_ui::FRAME * 5,
+            |window, cx| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                let client = Client::empty_for_tests(&folder, cx);
+                client.update(cx, |client, cx| {
+                    let active = hold_player(client, player, window, cx);
+                    active.update(cx, |view, _| {
+                        view.stats = Some(crate::ruffle::stats::Report::sample());
+                    });
+                    for _ in 0..3 {
+                        let view = cx.new(|cx| RuffleView::detached(window, cx));
+                        client.hold(view, window, cx);
+                    }
+                    client.layout = Layout::Grid;
+                    client.show(window, cx);
+                });
+                client
+            },
+            |cx, owner| {
+                let (tile, reply) = next_frame_request(&messages);
+                assert!(reply.send(Surface::new(tile)).is_ok());
+                cx.run_until_parked();
+                cx.update_window(owner, |_, window, cx| {
+                    let client = window.root::<Client>().unwrap().unwrap();
+                    client.update(cx, |client, cx| client.toggle_grid(window, cx));
+                })
+                .unwrap();
+                cx.run_until_parked();
+                let (full, reply) = next_frame_request(&messages);
+                cx.update_window(owner, |_, window, _| {
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, _| {
+                            assert!(reply.send(Surface::new(full)).is_ok());
+                        });
+                    });
+                })
+                .unwrap();
+            },
+        );
+        assert_eq!(recording.frames[1].changed, 0);
+        let change = recording.frames[2].bounds.expect("the grid disappeared");
+        assert_eq!(change.size.width, px(921.));
+        assert_eq!(recording.settled_at(), mira_ui::FRAME * 2);
     }
 
     #[gpui::test]

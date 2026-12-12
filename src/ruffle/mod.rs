@@ -44,11 +44,13 @@ use crate::{
 };
 use backends::{Headless, Navigator, Storage, Tasks, Ui, schedule, spawn, spawn_local};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
-pub(crate) use surface::{FrameRequest, FrameWaiter, PlayerLayer, PreparedDrawable, Surface};
+pub(crate) use surface::Surface;
+use tokio::sync::oneshot;
 use view::{Effect, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
-    Resize(Viewport, Option<FrameRequest>),
+    Resize(Viewport, Option<oneshot::Sender<Surface>>),
+    Hide,
     View(ViewEvent),
     MenuClosed(Option<MenuSelection>),
     ReleaseKeys,
@@ -199,7 +201,6 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn spawn(
-        surface: Surface,
         preferences: crate::settings::Player,
         storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
@@ -231,7 +232,6 @@ impl Runtime {
                 Ok(None) => Ok(Shutdown),
                 Err(error) => Err(error.into()),
                 Ok(Some(storage)) => run(
-                    surface,
                     preferences,
                     Storage::new(storage, saving),
                     device,
@@ -293,11 +293,15 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> FrameWaiter {
-        let (request, waiter) = surface::frame_channel();
+    pub(crate) fn prepare_frame(&mut self, viewport: Viewport) -> oneshot::Receiver<Surface> {
+        let (request, waiter) = oneshot::channel();
         self.viewport = Some(viewport);
         self.inbox.post(Msg::Resize(viewport, Some(request)));
         waiter
+    }
+
+    pub(crate) fn hide(&self) {
+        self.inbox.post(Msg::Hide);
     }
 
     pub(crate) fn inbox(&self) -> Inbox {
@@ -383,7 +387,6 @@ impl Drop for Runtime {
 }
 
 fn run(
-    surface: Surface,
     preferences: crate::settings::Player,
     storage: Storage,
     device: reqwest::header::HeaderValue,
@@ -430,8 +433,9 @@ fn run(
     )?;
     let bridge = Bridge::default();
     pacing.minimal = automation.minimal_rendering();
+    let mut surface = Surface::new(viewport);
     let player = PlayerBuilder::new()
-        .with_boxed_renderer(renderer(&surface, pacing.minimal, viewport)?)
+        .with_boxed_renderer(renderer(&surface, pacing.minimal)?)
         .with_navigator(Navigator::new(
             net,
             inbox.clone(),
@@ -713,9 +717,9 @@ fn run(
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
-    let mut applied_viewport = viewport;
     let mut waiting_for_frame = first_frame;
-    pacing.resized = waiting_for_frame.is_some();
+    pacing.shown = waiting_for_frame.is_some();
+    pacing.resized = pacing.shown;
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
     for message in early {
@@ -724,8 +728,7 @@ fn run(
     let mut signing_in = None;
     let result = 'running: loop {
         let mut frame_shown_at = None;
-        let mut resized_request: Option<Option<FrameRequest>> = None;
-        let mut viewport_changed = false;
+        let mut resize = None;
         let deadline = Instant::now() + wait;
         let message = match rx.recv_timeout(wait) {
             Ok(msg) => Some(msg),
@@ -793,13 +796,14 @@ fn run(
                     ),
                 ),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
+                Some(Msg::Hide) => {
+                    pacing.shown = false;
+                    waiting_for_frame = None;
+                }
+                Some(Msg::Resize(_, Some(ref request))) if request.is_closed() => {}
                 Some(Msg::Resize(next, request)) => {
-                    let same = next == viewport;
-                    viewport = next;
-                    match (&mut resized_request, request) {
-                        (Some(existing), None) if same && existing.is_some() => {}
-                        (_, request) => resized_request = Some(request),
-                    }
+                    resize = Some((next, request));
+                    break;
                 }
                 Some(Msg::Frame) => frame_shown_at = inbox.shown_at.lock().unwrap().take(),
                 Some(Msg::View(event))
@@ -809,18 +813,7 @@ fn run(
                             ViewEvent::Focus(_) | ViewEvent::Visible(_) | ViewEvent::Throttle(_)
                         ) => {}
                 Some(Msg::View(event)) => {
-                    let needs_matrix = matches!(
-                        event,
-                        ViewEvent::MouseMove(_)
-                            | ViewEvent::MouseDown { .. }
-                            | ViewEvent::MouseUp { .. }
-                    );
                     let mut player = player.lock().unwrap();
-                    if needs_matrix && viewport != applied_viewport {
-                        player.set_viewport_dimensions(viewport.dimensions());
-                        applied_viewport = viewport;
-                        viewport_changed = true;
-                    }
                     view::translate(event, viewport, &mut effects);
                     for effect in effects.drain(..) {
                         match effect {
@@ -869,49 +862,38 @@ fn run(
         }
         let now = Instant::now();
         let minimal = automation.minimal_rendering();
+        if let Some((next, request)) = resize {
+            pacing.shown = request.is_some();
+            pacing.resized = pacing.shown;
+            waiting_for_frame = request;
+            if viewport != next {
+                let mut player = player.lock().unwrap();
+                if !pacing.minimal
+                    && let Err(error) = surface.resize(&mut player, next)
+                {
+                    break Err(error);
+                }
+                player.set_viewport_dimensions(next.dimensions());
+                viewport = next;
+            }
+        }
         if minimal != pacing.minimal {
-            let next = match renderer(&surface, minimal, applied_viewport) {
+            if surface.viewport != viewport {
+                surface = Surface::new(viewport);
+            }
+            let next = match renderer(&surface, minimal) {
                 Ok(next) => next,
                 Err(error) => break Err(error),
             };
             drop(player.lock().unwrap().replace_renderer(next));
             pacing.minimal = minimal;
             if !minimal {
+                pacing.resized = true;
                 let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
         let mut player = player.lock().unwrap();
-        if let Some(request) = resized_request {
-            let resized = viewport != applied_viewport;
-            if resized {
-                player.set_viewport_dimensions(viewport.dimensions());
-                applied_viewport = viewport;
-                viewport_changed = true;
-            }
-            if viewport_changed || request.is_some() {
-                waiting_for_frame = request;
-                pacing.resized = true;
-            }
-        }
         stats.configure(&mut player, stats.enabled(), pacing.minimal);
-        if !pacing.minimal
-            && pacing.visible
-            && let Some(request) = waiting_for_frame
-                .take()
-                .filter(|request| !request.is_cancelled())
-        {
-            if let Some(prepared) = surface.capture_frame(applied_viewport, || player.render()) {
-                pacing.resized = false;
-                let fit = stage_fit(&mut player);
-                if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
-                    stage = fit;
-                }
-                request.complete(prepared);
-            } else {
-                waiting_for_frame = Some(request);
-                pacing.resized = true;
-            }
-        }
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
@@ -923,28 +905,24 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        if waiting_for_frame.is_none()
-            && surface.can_present_async(applied_viewport)
-            && pacing.draw(
-                now,
-                player.needs_render(),
-                interpolating,
-                frame_shown_at.is_some(),
-            )
-        {
+        if pacing.draw(
+            now,
+            player.needs_render(),
+            interpolating,
+            frame_shown_at.is_some(),
+        ) {
             let fit = stage_fit(&mut player);
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if !surface.render_frame(applied_viewport, || player.render()) {
+            if !surface.render(&mut player, waiting_for_frame.is_some()) {
                 pacing.resized = true;
+            } else if let Some(reply) = waiting_for_frame.take() {
+                let _ = reply.send(surface.clone());
             }
         }
-        stats.sample(&mut player, applied_viewport.dimensions());
+        stats.sample(&mut player, viewport.dimensions());
         wait = player.time_til_next_frame();
-        if !pacing.minimal && pacing.visible && waiting_for_frame.is_some() {
-            wait = wait.min(Duration::from_millis(8));
-        }
     };
     calls.finish(&result);
     cancel_player_tasks(signing_in, &tasks, rx);
@@ -963,15 +941,11 @@ fn cancel_player_tasks(
     rx.try_iter().for_each(drop);
 }
 
-fn renderer(
-    surface: &Surface,
-    minimal: bool,
-    viewport: Viewport,
-) -> anyhow::Result<Box<dyn RenderBackend>> {
+fn renderer(surface: &Surface, minimal: bool) -> anyhow::Result<Box<dyn RenderBackend>> {
     if minimal {
-        Ok(Box::new(Headless::new(viewport.dimensions())))
+        Ok(Box::new(Headless::new(surface.viewport.dimensions())))
     } else {
-        surface.renderer(viewport)
+        surface.renderer()
     }
 }
 

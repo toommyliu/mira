@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::ruffle::{PlayerLayer, PreparedDrawable, Surface, view::Viewport};
+use crate::ruffle::Surface;
 use gpui::{Bounds, Pixels, Window};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -12,13 +12,11 @@ use objc2_app_kit::{
     NSColor, NSView, NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
     NSWindowOrderingMode,
 };
-use objc2_core_graphics::CGColor;
 use objc2_foundation::{
     NSNotificationCenter, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
 };
 use objc2_quartz_core::{
-    CACurrentMediaTime, CADisplayLink, CAFrameRateRange, CAMetalLayer, CATransaction,
-    kCAGravityCenter,
+    CACurrentMediaTime, CADisplayLink, CAFrameRateRange, CALayer, CAMetalLayer, CATransaction,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -33,9 +31,9 @@ pub enum Error {
 pub(super) struct NativeView {
     view: Retained<NSView>,
     input_view: Retained<NSView>,
-    layer: Retained<PlayerLayer>,
-    geometry: Option<(NSRect, f32)>,
-    shown: bool,
+    host: Retained<CALayer>,
+    displayed: Option<Surface>,
+    frame: Option<NSRect>,
     frame_clock: Option<Retained<CADisplayLink>>,
     occlusion_observer: Option<Retained<Callback>>,
 }
@@ -85,52 +83,30 @@ pub(super) fn present_next_frame_with_players(window: &Window) {
 
 // GPUI's displayLayer: draws in the current transaction. A display-link callback can arrive first.
 pub(super) fn presents_with_players(window: &Window) -> bool {
-    gpui_metal_layer(window).is_none_or(|layer| layer.presentsWithTransaction())
-}
-
-pub(super) fn in_live_resize(window: &Window) -> bool {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+    if let Some(layer) = gpui_metal_layer(window)
+        && !layer.presentsWithTransaction()
+    {
+        layer.setNeedsDisplay();
+        window.request_animation_frame();
         return false;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return false;
-    };
-    unsafe { handle.ns_view.cast::<NSView>().as_ref() }.inLiveResize()
-}
-
-pub(super) struct LayerCommit {
-    layer: Retained<PlayerLayer>,
-    token: u64,
-    viewport: Option<Viewport>,
-}
-
-impl LayerCommit {
-    pub(super) fn finish(self) {
-        self.layer.finish_commit(self.token, self.viewport);
     }
+    true
 }
 
-// A player thread can commit its Metal drawable while the main thread lays out the window.
-pub(super) fn apply_layout<T>(flush: bool, update: impl FnOnce() -> T) -> T {
-    struct LayoutTransaction {
-        flush: bool,
-    }
-    impl Drop for LayoutTransaction {
+pub(super) fn apply_layout(update: impl FnOnce()) {
+    struct Transaction;
+    impl Drop for Transaction {
         fn drop(&mut self) {
             // SAFETY: The transaction and recursive lock both belong to this thread.
             unsafe { CATransaction::unlock() };
             CATransaction::commit();
-            if self.flush {
-                CATransaction::flush();
-            }
         }
     }
-
     CATransaction::begin();
     CATransaction::setDisableActions(true);
-    // SAFETY: The guard releases the lock before returning or unwinding.
+    // SAFETY: Keep other threads' commits from seeing a partially updated grid.
     unsafe { CATransaction::lock() };
-    let _transaction = LayoutTransaction { flush };
+    let _transaction = Transaction;
     update()
 }
 
@@ -147,14 +123,10 @@ impl NativeView {
             window.setBackgroundColor(Some(&NSColor::blackColor()));
         }
         let mtm = MainThreadMarker::new().unwrap();
-        let layer = PlayerLayer::new();
-        layer.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
-        layer.setOpaque(true);
-        // Keep mismatched fallback drawables at 1 physical pixel per texel instead of scaling.
-        layer.setContentsGravity(unsafe { kCAGravityCenter });
-        layer.setMasksToBounds(true);
+        let host = CALayer::new();
+        host.setMasksToBounds(true);
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
-        view.setLayer(Some(&layer));
+        view.setLayer(Some(&host));
         view.setWantsLayer(true);
         view.setHidden(true);
         content.addSubview_positioned_relativeTo(
@@ -167,9 +139,9 @@ impl NativeView {
         Ok(NativeView {
             view,
             input_view,
-            layer,
-            geometry: None,
-            shown: false,
+            host,
+            displayed: None,
+            frame: None,
             frame_clock: None,
             occlusion_observer: None,
         })
@@ -234,90 +206,85 @@ impl NativeView {
         }
     }
 
-    pub(super) fn surface(&self) -> Surface {
-        Surface {
-            layer: self.layer.clone(),
-        }
+    pub(super) fn in_live_resize(&self) -> bool {
+        self.input_view.inLiveResize()
     }
 
-    pub(super) fn presented(&self) -> Option<Viewport> {
-        self.layer.presented()
-    }
-
-    pub(super) fn begin_sync(&self) {
-        self.layer.begin_sync();
-    }
-
-    pub(super) fn commit_release(&self, viewport: Option<Viewport>) -> LayerCommit {
-        LayerCommit {
-            layer: self.layer.clone(),
-            token: self.layer.sync_token(),
-            viewport,
-        }
-    }
-
-    pub(super) fn needs_commit(&self, viewport: Option<Viewport>) -> bool {
-        self.layer.needs_commit(viewport)
-    }
-
-    pub(super) fn invalidate_presented(&self) {
-        self.layer.invalidate_presented();
-    }
-
-    pub(super) fn player_views(&self) -> (Retained<NSView>, Retained<PlayerLayer>) {
-        (self.view.clone(), self.layer.clone())
+    pub(super) fn player_view(&self) -> Retained<NSView> {
+        self.view.clone()
     }
 
     pub(super) fn menu_views(&self) -> (Retained<NSView>, Retained<NSView>) {
         (self.view.clone(), self.input_view.clone())
     }
 
-    fn resolved_frame(&self, bounds: Bounds<Pixels>) -> Option<NSRect> {
-        let content = unsafe { self.view.superview() }?;
+    fn resolved_frame(&self, bounds: Bounds<Pixels>) -> NSRect {
         let width = f64::from(f32::from(bounds.size.width));
         let height = f64::from(f32::from(bounds.size.height));
         let x = f64::from(f32::from(bounds.origin.x));
-        let y = content.bounds().size.height - f64::from(f32::from(bounds.origin.y)) - height;
-        Some(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)))
+        let gpui = self.input_view.frame();
+        let y = gpui.origin.y + gpui.size.height - f64::from(f32::from(bounds.origin.y)) - height;
+        NSRect::new(
+            NSPoint::new(gpui.origin.x + x, y),
+            NSSize::new(width, height),
+        )
+    }
+
+    pub(super) fn displays(&self, surface: &Surface) -> bool {
+        self.displayed
+            .as_ref()
+            .is_some_and(|shown| std::ptr::eq(shown.layer(), surface.layer()))
     }
 
     pub(super) fn needs_apply(
         &self,
-        bounds: Option<(Bounds<Pixels>, f32)>,
-        shown: bool,
-        has_prepared: bool,
+        bounds: Option<Bounds<Pixels>>,
+        ready: Option<&Surface>,
     ) -> bool {
-        if has_prepared || self.shown != shown {
-            return true;
+        if let Some(bounds) = bounds {
+            ready.is_some_and(|surface| !self.displays(surface))
+                || self
+                    .frame
+                    .is_some_and(|frame| frame != self.resolved_frame(bounds))
+        } else {
+            self.displayed.is_some()
         }
-        if let Some((bounds, scale)) = bounds
-            && let Some(frame) = self.resolved_frame(bounds)
-        {
-            return self.geometry != Some((frame, scale));
-        }
-        false
     }
 
-    pub(super) fn apply(
-        &mut self,
-        bounds: Option<(Bounds<Pixels>, f32)>,
-        shown: bool,
-        prepared: Option<PreparedDrawable>,
-    ) {
-        if let Some((bounds, scale)) = bounds
-            && let Some(frame) = self.resolved_frame(bounds)
-            && self.geometry.replace((frame, scale)) != Some((frame, scale))
+    pub(super) fn apply(&mut self, bounds: Option<Bounds<Pixels>>, ready: Option<&Surface>) {
+        let Some(bounds) = bounds else {
+            if let Some(previous) = self.displayed.take() {
+                self.view.setHidden(true);
+                previous.layer().removeFromSuperlayer();
+                self.frame = None;
+            }
+            return;
+        };
+        if let Some(surface) = ready
+            && !self.displays(surface)
         {
-            self.view.setFrame(frame);
-            self.layer.setFrame(frame);
-            self.layer.setContentsScale(scale.into());
+            if let Some(previous) = self.displayed.replace(surface.clone()) {
+                previous.layer().removeFromSuperlayer();
+            }
+            self.host.addSublayer(surface.layer());
         }
-        if let Some(prepared) = prepared {
-            self.layer.present_prepared(prepared);
-        }
-        if self.shown != shown {
-            self.shown = shown;
-            self.view.setHidden(!shown);
+        let Some(displayed) = &self.displayed else {
+            return;
+        };
+        let frame = self.resolved_frame(bounds);
+        self.view.setFrame(frame);
+        self.host.setFrame(frame);
+        let layer = displayed.layer();
+        let size = layer.bounds().size;
+        let scale = displayed.viewport.scale();
+        let center = |free: f64| (free * scale / 2.).floor() / scale;
+        let origin = NSPoint::new(
+            center(frame.size.width - size.width),
+            center(frame.size.height - size.height),
+        );
+        layer.setFrame(NSRect::new(origin, size));
+        if self.frame.replace(frame).is_none() {
+            self.view.setHidden(false);
         }
     }
 }
@@ -327,13 +294,14 @@ impl NativeView {
     pub(super) fn detached() -> NativeView {
         // SAFETY: Tests run off the main thread, and this view never joins a window.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        let host = CALayer::new();
+        host.setMasksToBounds(true);
         NativeView {
-            input_view: view.clone(),
-            view,
-            layer: PlayerLayer::new(),
-            geometry: None,
-            shown: false,
+            input_view: NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO),
+            view: NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO),
+            host,
+            displayed: None,
+            frame: None,
             frame_clock: None,
             occlusion_observer: None,
         }
@@ -352,17 +320,34 @@ mod tests {
     use std::{sync::Barrier, thread};
 
     #[test]
+    fn resizing_the_clip_never_stretches_the_last_frame() {
+        use crate::ruffle::view::Viewport;
+        use gpui::{point, px, size};
+
+        let mut view = NativeView::detached();
+        let original = Surface::new(Viewport::new(100., 60., 2.).unwrap());
+        let bounds =
+            |width, height| Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+        apply_layout(|| view.apply(Some(bounds(100., 60.)), Some(&original)));
+        assert!(!view.needs_apply(Some(bounds(100., 60.)), Some(&original)));
+        for (width, height) in [(241.5, 109.), (75., 42.5)] {
+            apply_layout(|| view.apply(Some(bounds(width, height)), None));
+            assert!(!view.needs_apply(Some(bounds(width, height)), None));
+            let frame = original.layer().frame();
+            assert_eq!(frame.size, NSSize::new(100., 60.));
+            assert_eq!((frame.origin.x * 2.).fract(), 0.);
+            assert_eq!((frame.origin.y * 2.).fract(), 0.);
+        }
+        apply_layout(|| view.apply(None, None));
+        assert!(original.layer().superlayer().is_none());
+    }
+
+    #[test]
     fn a_player_thread_sees_the_bounds_and_neighbor_visibility_change_together() {
-        let player = PlayerLayer::new();
-        let neighbor = PlayerLayer::new();
-        let surfaces = [
-            Surface {
-                layer: player.clone(),
-            },
-            Surface {
-                layer: neighbor.clone(),
-            },
-        ];
+        let viewport = crate::ruffle::view::Viewport::new(160., 90., 1.).unwrap();
+        let player = Surface::new(viewport);
+        let neighbor = Surface::new(viewport);
+        let surfaces = [player.clone(), neighbor.clone()];
         let step = Barrier::new(2);
         thread::scope(|scope| {
             let step = &step;
@@ -373,8 +358,8 @@ mod tests {
                     step.wait();
                     // Sample one coherent layer-tree state, as a transaction commit does.
                     unsafe { CATransaction::lock() };
-                    let expanded = player.layer.bounds().size.width == 320.;
-                    mixed += usize::from(expanded != neighbor.layer.isHidden());
+                    let expanded = player.layer().bounds().size.width == 320.;
+                    mixed += usize::from(expanded != neighbor.layer().isHidden());
                     unsafe { CATransaction::unlock() };
                     step.wait();
                 }
@@ -383,11 +368,13 @@ mod tests {
             for i in 0..128 {
                 let expanded = i % 2 == 0;
                 let width = if expanded { 320. } else { 160. };
-                apply_layout(false, || {
-                    player.setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(width, 90.)));
+                apply_layout(|| {
+                    player
+                        .layer()
+                        .setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(width, 90.)));
                     step.wait();
                     thread::yield_now();
-                    neighbor.setHidden(expanded);
+                    neighbor.layer().setHidden(expanded);
                 });
                 step.wait();
             }
