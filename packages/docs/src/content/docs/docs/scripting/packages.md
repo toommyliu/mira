@@ -11,7 +11,7 @@ Install scripts and shared code from GitHub.
 2. Paste a repository or folder URL into **GitHub link**.
 3. Optionally choose a **Branch**, then select **Install**.
 
-Find installed packages under **Packages** in **Scripts**. Mira stores them in `~/Mira/packages`.
+Find installed packages under **Packages** in **Scripts**. Mira stores them in `~/Mira/packages`, except for Skua, which lives in `~/Mira/skua/Scripts`.
 
 ## Update a package
 
@@ -19,10 +19,10 @@ Mira checks for package updates alongside app updates. It asks before overwritin
 
 ## Recommended packages
 
-Under **Recommended**, select **Install** beside either package.
+Choose a package under **Recommended**.
 
 - [`@mira/dailies`](/reference/packages/dailies/) runs Elders' Blood and Wheel of Doom.
-- [Skua](/docs/scripting/skua/setup/) runs C# scripts.
+- [Skua](/docs/scripting/skua/setup/) adds community scripts and shared helpers. Mira already includes C# support.
 
 ## Create a package
 
