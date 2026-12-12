@@ -144,13 +144,13 @@ enum SyncFrame {
 // closed channel even if the exit notification hasn't reached GPUI yet.
 struct PlayerReply<T> {
     receiver: async_channel::Receiver<T>,
-    failure: crate::ruffle::PlayerFailure,
+    exit: crate::ruffle::PlayerExit,
 }
 
 impl<T> PlayerReply<T> {
     async fn recv(self) -> Result<T, async_channel::RecvError> {
         let reply = self.receiver.recv().await?;
-        if self.failure.get().is_some() {
+        if self.exit.stopped() {
             return Err(async_channel::RecvError);
         }
         Ok(reply)
@@ -297,9 +297,10 @@ impl RuffleView {
                 }
             })
             .detach();
-            let packets = cx.new(|cx| packet_log::PacketLog::new(captured, cx));
+            let packets =
+                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
             let outputs =
-                Self::watch_player(session.failure.clone(), exited, outputs, stats, window, cx);
+                Self::watch_player(session.exit.clone(), exited, outputs, stats, window, cx);
             let full_screen = window.is_fullscreen();
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
@@ -389,17 +390,17 @@ impl RuffleView {
     }
 
     fn watch_player(
-        failure: crate::ruffle::PlayerFailure,
+        exit: crate::ruffle::PlayerExit,
         mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
         outputs: async_channel::Receiver<Output>,
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
-        let stats_failure = failure.clone();
+        let stats_exit = exit.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
-                if stats_failure.get().is_some() {
+                if stats_exit.stopped() {
                     break;
                 }
                 let report = *stats.borrow_and_update();
@@ -419,7 +420,7 @@ impl RuffleView {
         cx.spawn_in(window, async move |this, cx| {
             let listen = async {
                 while let Ok(output) = outputs.recv().await {
-                    if failure.get().is_some() {
+                    if exit.stopped() {
                         break;
                     }
                     let menu = match output {
@@ -580,7 +581,7 @@ impl RuffleView {
                     };
                     let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
                     let selection = menu::show(view, menu, extras).await;
-                    if failure.get().is_some() {
+                    if exit.stopped() {
                         break;
                     }
                     menu::sync_modifiers(&input_view);
@@ -614,13 +615,13 @@ impl RuffleView {
                     }
                 }
             };
-            let exit = tokio::select! {
+            let result = tokio::select! {
                 biased;
                 exit = &mut exited => exit,
                 () = listen => exited.await,
             };
             drop(stats);
-            let error = match exit {
+            let error = match result {
                 Ok(Ok(_)) => return,
                 Ok(Err(error)) => error.to_string(),
                 Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
@@ -630,14 +631,14 @@ impl RuffleView {
     }
 
     pub(crate) fn player_running(&self) -> bool {
-        !self.session.stopped() && self.session.failure.get().is_none()
+        !self.session.exit.stopped()
     }
 
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.session.stopped() || self.status.is_err() {
+        if self.session.closing() || self.status.is_err() {
             return false;
         }
-        if let Some(error) = self.session.failure.get() {
+        if let Some(error) = self.session.exit.failure() {
             self.player_failed(error.to_owned(), cx);
             return false;
         }
@@ -648,7 +649,10 @@ impl RuffleView {
         if self.status.is_err() {
             return;
         }
-        let error = self.session.failure.record(error).to_owned();
+        self.session.exit.fail(error);
+        let Some(error) = self.session.exit.failure().map(str::to_owned) else {
+            return;
+        };
         if let Some(entry) = self.script.disable(cx) {
             self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
         }
@@ -685,15 +689,17 @@ impl RuffleView {
         self.command(build(reply));
         PlayerReply {
             receiver,
-            failure: self.session.failure.clone(),
+            exit: self.session.exit.clone(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn detached(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (_, captured) = crate::automation::packets::pending();
+        let session = Runtime::detached();
+        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
         Self {
-            session: Runtime::detached(),
+            session,
             span: tracing::Span::none(),
             loading: Loading::Done,
             tiled: false,
@@ -715,7 +721,7 @@ impl RuffleView {
             marked: None,
             modifiers: Default::default(),
             automation: Automation::default(),
-            packets: cx.new(|cx| packet_log::PacketLog::new(captured, cx)),
+            packets,
             settings_account: None,
             extras: Rc::new(extras::Store::new(Default::default())),
             auto_relogin: auto_relogin::Phase::Off,
@@ -744,7 +750,7 @@ impl RuffleView {
     }
 
     fn shutdown(&mut self) {
-        if self.session.stopped() {
+        if self.session.closing() {
             return;
         }
         self.outputs = None;

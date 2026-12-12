@@ -124,7 +124,7 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
         }
         Order::Run(script) | Order::Replace(script) => {
             let script = script.clone();
-            start(command, script, reply, cx);
+            start(&view, command, script, reply, cx);
         }
     }
 }
@@ -144,14 +144,17 @@ fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
     Ok(view)
 }
 
-fn start(command: Command, script: String, reply: Reply, cx: &mut App) {
+fn start(view: &Entity<RuffleView>, command: Command, script: String, reply: Reply, cx: &mut App) {
     let Some((entry, identity)) = catalog::find(&script, cx) else {
         let _ = reply.send(Err(Refusal::Script));
         return;
     };
-    let read = ruffle_view::read_inputs(entry.clone(), cx);
+    let read = view.update(cx, |view, cx| view.check_script_inputs(entry.clone(), cx));
     cx.spawn(async move |cx| {
-        let read = read.await;
+        let Some(read) = read.await else {
+            let _ = reply.send(Err(Refusal::NotNow));
+            return;
+        };
         let unchanged = cx
             .background_spawn({
                 let entry = entry.clone();

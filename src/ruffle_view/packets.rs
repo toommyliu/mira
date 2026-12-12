@@ -1634,7 +1634,7 @@ mod tests {
         let tab = cx.update(|window, cx| {
             let tab = cx.new(|cx| RuffleView::detached(window, cx));
             tab.update(cx, |tab, cx| {
-                tab.packets = cx.new(|cx| PacketLog::new(inbox, cx))
+                tab.packets = cx.new(|cx| PacketLog::new(inbox, tab.session.exit.clone(), cx))
             });
             tab.read(cx)
                 .automation
@@ -1653,13 +1653,19 @@ mod tests {
         capture("shown");
         cx.run_until_parked();
         assert!(has_composer(cx));
-        tab.update(cx, |tab, cx| {
+        tab.update(cx, |tab, _| {
             assert!(tab.automation.capturing());
             assert!(tab.automation.spammer().enabled);
             capture("buffered");
-            tab.player_failed("Player stopped".into(), cx);
+            tab.session.exit.fail("Player stopped");
         });
         cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        packets.read_with(cx, |packets, cx| {
+            assert_eq!(packets.log.as_ref().unwrap().read(cx).len(), 1);
+            assert_eq!(packets.packet(0, cx).unwrap().text, "shown");
+        });
+        tab.update(cx, |tab, cx| tab.player_failed("Player stopped".into(), cx));
         cx.run_until_parked();
         assert!(!has_composer(cx));
         packets.update(cx, |packets, cx| {

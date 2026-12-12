@@ -846,7 +846,10 @@ enum Stop {
         cancelled: Arc<AtomicBool>,
         urgent: Arc<AtomicUsize>,
     },
-    Removed(Arc<AtomicBool>),
+    Queued {
+        removed: Arc<AtomicBool>,
+        exit: crate::ruffle::PlayerExit,
+    },
 }
 
 impl Stop {
@@ -856,7 +859,7 @@ impl Stop {
             Stop::Ahead { cancelled, urgent } => {
                 cancelled.load(Ordering::SeqCst) || urgent.load(Ordering::SeqCst) > 0
             }
-            Stop::Removed(removed) => removed.load(Ordering::SeqCst),
+            Stop::Queued { removed, exit } => removed.load(Ordering::SeqCst) || exit.stopped(),
         }
     }
 }
@@ -2172,9 +2175,15 @@ impl ScriptsWindow {
                 }
             }
             (FormKey::Entry(id), _) => {
+                let Some(tab) = &self.shown else {
+                    return;
+                };
                 let removed = Arc::new(AtomicBool::new(false));
                 self.probes.insert(*id, removed.clone());
-                Stop::Removed(removed)
+                Stop::Queued {
+                    removed,
+                    exit: tab.exit.clone(),
+                }
             }
         };
         let urgent = !matches!(stop, Stop::Ahead { .. });
@@ -2559,8 +2568,12 @@ impl ScriptsWindow {
         let key = FormKey::Entry(queued.id);
         let about = self.about(&queued.script, &key, cx);
         let form = self.inputs_form(&key).map(|form| form.read(cx));
+        let available = self.available();
         let body = match form.map(|form| &form.state) {
-            _ if queued.waiting() => self.inputs(theme, &key, cx),
+            _ if queued.waiting() && available => self.inputs(theme, &key, cx),
+            None if !available => {
+                vec![muted(theme, "Inputs unavailable").into_any_element()]
+            }
             None => vec![muted(theme, "Reading inputs…").into_any_element()],
             Some(FormState::Broken { title, message }) => vec![
                 Alert::new("queued-broken", Tone::Danger, *title)
@@ -2590,7 +2603,7 @@ impl ScriptsWindow {
                     Button::new("queued-remove", "Remove")
                         .size(Size::Small)
                         .variant(Variant::Ghost)
-                        .disabled(queued.underway() || !self.available())
+                        .disabled(queued.underway() || !available)
                         .on_click(cx.listener(|this, _, _, cx| this.remove_queued(cx)))
                         .into_any_element(),
                 ),
@@ -2977,7 +2990,7 @@ impl Render for ScriptsWindow {
             }
             kept
         });
-        if page == Page::Queue {
+        if page == Page::Queue && available {
             for entry in &queue {
                 self.load_form(FormKey::Entry(entry.id), &entry.script, Load::Shown, cx);
             }

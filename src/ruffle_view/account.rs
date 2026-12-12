@@ -212,7 +212,7 @@ impl RuffleView {
     }
 
     fn login_status(&self) -> Result<Option<&Status>, &str> {
-        if let Some(error) = self.session.failure.get() {
+        if let Some(error) = self.session.exit.failure() {
             return Err(error);
         }
         self.status
@@ -238,7 +238,7 @@ impl RuffleView {
     }
 
     pub(super) fn publish_status(&mut self, cx: &App) {
-        if self.session.stopped() {
+        if self.session.closing() {
             return;
         }
         let server = match self.login_status() {

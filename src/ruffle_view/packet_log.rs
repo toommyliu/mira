@@ -47,10 +47,17 @@ pub(crate) struct PacketLog {
 }
 
 impl PacketLog {
-    pub(crate) fn new(inbox: Inbox, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        inbox: Inbox,
+        exit: crate::ruffle::PlayerExit,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let receiver = inbox.clone();
         let drain = cx.spawn(async move |log, cx| {
             while let Some(batch) = receiver.recv().await {
+                if exit.stopped() {
+                    break;
+                }
                 if !batch.captured.is_empty()
                     && log
                         .update(cx, |log, cx| {
@@ -325,7 +332,7 @@ mod tests {
     fn clearing_during_the_drain_delay_retires_unread_packets(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         let (outbox, inbox) = packets::pending();
-        let log = cx.new(|cx| PacketLog::new(inbox, cx));
+        let log = cx.new(|cx| PacketLog::new(inbox, Default::default(), cx));
         let send = |text: &str| {
             let drained = Drained {
                 events: vec![Event::SmartFoxDebug {

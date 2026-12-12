@@ -1791,7 +1791,7 @@ mod tests {
         let before = cx.read_from_clipboard().and_then(|item| item.text());
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Some("buffered data".into()))).unwrap();
-            tab.session.failure.record("Player stopped");
+            tab.session.exit.fail("Player stopped");
         });
         cx.run_until_parked();
         assert_eq!(

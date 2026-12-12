@@ -3637,7 +3637,7 @@ mod tests {
         cx.update(|window, cx| {
             tab.update(cx, |tab, cx| {
                 tab.outputs = Some(RuffleView::watch_player(
-                    tab.session.failure.clone(),
+                    tab.session.exit.clone(),
                     exited,
                     outputs,
                     stats,
@@ -3756,7 +3756,7 @@ mod tests {
         });
         tab.update(cx, |tab, cx| {
             tab.session = session;
-            tab.session.failure.record("Renderer failed");
+            tab.session.exit.fail("Renderer failed");
             tab.sign_in(&main, queue, cx);
         });
         tab.read_with(cx, |tab, cx| {

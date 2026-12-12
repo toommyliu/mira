@@ -320,17 +320,25 @@ impl RuffleView {
         });
     }
 
+    pub(crate) fn check_script_inputs(
+        &self,
+        entry: PathBuf,
+        cx: &mut App,
+    ) -> impl Future<Output = Option<Read>> + use<> {
+        inputs_form::read_for_tab(entry, self.session.exit.clone(), cx)
+    }
+
     fn read_inputs(
         &mut self,
         entry: PathBuf,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
     ) {
-        let Some(running) = self.session.until_stop() else {
+        if !self.player_running() {
             return;
-        };
+        }
         let issued = self.script.next_read();
-        let read = inputs_form::read_for_tab(entry.clone(), running, cx);
+        let read = self.check_script_inputs(entry.clone(), cx);
         cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
@@ -416,7 +424,7 @@ impl RuffleView {
     }
 
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
-        if self.session.stopped() {
+        if self.session.closing() {
             return Err("The tab is closing.".into());
         }
         #[cfg(test)]
@@ -530,7 +538,7 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        if self.session.stopped() {
+        if self.session.closing() {
             return;
         }
         if let Some(dialogs) = &self.script.dialogs {
@@ -912,13 +920,28 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn player_failure_cancels_a_skua_input_check_before_the_exit_notification(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (tab, folder, cx) = tab(cx);
+        let read = tab.update(cx, |tab, cx| {
+            let exit = tab.session.exit.clone();
+            tab.session.exit.fail("Renderer failed");
+            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, cx)
+        });
+        assert!(read.await.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn closing_a_tab_cancels_its_pending_skua_input_check(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let read = tab.update(cx, |tab, cx| {
-            let running = tab.session.until_stop().unwrap();
+            let exit = tab.session.exit.clone();
             tab.shutdown();
-            inputs_form::read_for_tab(folder.join("hunt.cs"), running, cx)
+            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, cx)
         });
         assert!(read.await.is_none());
         std::fs::remove_dir_all(folder).unwrap();
@@ -1105,7 +1128,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.queue_script(hunt, kills(7), false, cx);
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             walks(&player).pop().unwrap().try_send(Ok(true)).unwrap();
-            tab.session.failure.record("Renderer failed");
+            tab.session.exit.fail("Renderer failed");
         });
         cx.run_until_parked();
         tab.read_with(cx, |tab, cx| {
@@ -2016,7 +2039,7 @@ export default function* () { yield* Player.getMap(); }"#,
         let tab = held_tab(game, "main", online_as("main"), cx);
         let sent = cx.update(|cx| {
             let sent = crate::remote::send(&tab, "run", Some(&hunt), cx);
-            tab.read(cx).session.failure.record("Renderer failed");
+            tab.read(cx).session.exit.fail("Renderer failed");
             sent
         });
         assert_eq!(answered(sent, cx), Err("NotNow".into()));
@@ -2033,7 +2056,7 @@ export default function* () { yield* Player.getMap(); }"#,
         waiting.update(cx, |tab, cx| {
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             assert!(tab.signed_out() && tab.can_stop());
-            tab.session.failure.record("Player stopped");
+            tab.session.exit.fail("Player stopped");
             assert!(crate::remote::sent(tab, cx).get("actions").is_none());
         });
         std::fs::remove_dir_all(folder).unwrap();

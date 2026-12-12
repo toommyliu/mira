@@ -136,30 +136,40 @@ pub(crate) struct Shutdown;
 
 pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
 
+// Tab work ends as soon as shutdown starts or the player fails. Storage
+// still follows Runtime::until_stop so final saves can finish in order.
 #[derive(Clone, Default)]
-pub(crate) struct PlayerFailure(Arc<OnceLock<String>>);
+pub(crate) struct PlayerExit(Arc<OnceLock<Result<Shutdown, String>>>);
 
-impl PlayerFailure {
-    pub(crate) fn record(&self, reason: impl ToString) -> &str {
-        self.0.get_or_init(|| reason.to_string())
+impl PlayerExit {
+    pub(crate) fn fail(&self, reason: impl ToString) {
+        self.0.get_or_init(|| Err(reason.to_string()));
     }
 
-    pub(crate) fn get(&self) -> Option<&str> {
-        self.0.get().map(String::as_str)
+    fn shutdown(&self) {
+        let _ = self.0.set(Ok(Shutdown));
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.0.get()?.as_ref().err().map(String::as_str)
     }
 }
 
 // Dropping an unanswered call can finish a script on another thread before
 // the UI receives the player exit. Publish the reason before freeing calls.
 struct PlayerCalls<'a> {
-    failure: &'a PlayerFailure,
+    exit: &'a PlayerExit,
     scripts: Calls,
 }
 
 impl PlayerCalls<'_> {
     fn finish(self, result: &anyhow::Result<Shutdown>) {
         if let Err(error) = result {
-            self.failure.record(error);
+            self.exit.fail(error);
         }
     }
 }
@@ -167,14 +177,14 @@ impl PlayerCalls<'_> {
 impl Drop for PlayerCalls<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.failure.record(UNEXPECTED_EXIT);
+            self.exit.fail(UNEXPECTED_EXIT);
         }
     }
 }
 
 pub(crate) struct Runtime {
     inbox: Inbox,
-    pub(crate) failure: PlayerFailure,
+    pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
     writes: crate::shared_objects::SaveOrder,
     viewport: Option<Viewport>,
@@ -203,8 +213,8 @@ impl Runtime {
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
-        let failure = PlayerFailure::default();
-        let failed = failure.clone();
+        let exit = PlayerExit::default();
+        let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
         let writes = storage.writes.clone();
         let saving = writes.clone();
@@ -219,7 +229,7 @@ impl Runtime {
                     Storage::new(storage, saving),
                     device,
                     &rx,
-                    &failed,
+                    &worker_exit,
                     outbox,
                     outputs,
                     captured,
@@ -232,7 +242,7 @@ impl Runtime {
                 ),
             };
             if let Err(error) = &result {
-                failed.record(error);
+                worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
             }
             let _ = exited.send(result);
@@ -240,7 +250,7 @@ impl Runtime {
         Ok((
             Self {
                 inbox,
-                failure,
+                exit,
                 running: Some(running),
                 writes,
                 viewport: None,
@@ -251,13 +261,14 @@ impl Runtime {
 
     pub(crate) fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            self.exit.shutdown();
             self.writes.close();
             drop(running);
             self.inbox.post(Msg::Stop);
         }
     }
 
-    pub(crate) fn stopped(&self) -> bool {
+    pub(crate) fn closing(&self) -> bool {
         self.running.is_none()
     }
 
@@ -295,7 +306,7 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        if !self.stopped() {
+        if !self.closing() {
             self.inbox.post(Msg::Command(command));
         }
     }
@@ -320,7 +331,7 @@ impl Runtime {
 impl Runtime {
     pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
         let mut calls = PlayerCalls {
-            failure: &self.failure,
+            exit: &self.exit,
             scripts: Calls::new(Arc::new(|task| {
                 task.run();
             })),
@@ -341,7 +352,7 @@ impl Runtime {
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
         let (messages, received) = mpsc::channel();
         let runtime = Self {
-            failure: PlayerFailure::default(),
+            exit: PlayerExit::default(),
             inbox: Inbox {
                 messages,
                 shown_at: Arc::default(),
@@ -366,7 +377,7 @@ fn run(
     storage: Storage,
     device: reqwest::header::HeaderValue,
     rx: &mpsc::Receiver<Msg>,
-    failure: &PlayerFailure,
+    exit: &PlayerExit,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
     captured: packet_capture::Outbox,
@@ -682,7 +693,7 @@ fn run(
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
     let mut calls = PlayerCalls {
-        failure,
+        exit,
         scripts: Calls::new(Arc::new(schedule(&inbox))),
     };
     let scripts_bridge = bridge.clone();

@@ -36,7 +36,7 @@ pub(super) struct ShownTab {
     pub(super) id: EntityId,
     pub(super) view: WeakEntity<RuffleView>,
     pub(super) automation: Automation,
-    failure: crate::ruffle::PlayerFailure,
+    pub(super) exit: crate::ruffle::PlayerExit,
     title: SharedString,
     watching: Option<Vec<Task<()>>>,
     _renamed: Subscription,
@@ -44,7 +44,7 @@ pub(super) struct ShownTab {
 
 impl ShownTab {
     pub(super) fn available(&self) -> bool {
-        self.failure.get().is_none()
+        !self.exit.stopped()
     }
 
     pub(super) fn player(&self) -> Option<Entity<RuffleView>> {
@@ -60,7 +60,7 @@ impl ShownTab {
         Self {
             id: EntityId::from(1),
             view: WeakEntity::new_invalid(),
-            failure: Default::default(),
+            exit: Default::default(),
             automation,
             title: title.into(),
             watching: Some(Vec::new()),
@@ -155,7 +155,7 @@ pub(super) fn show<W: 'static>(
         id: view.entity_id(),
         view: view.downgrade(),
         title,
-        failure: view.read(cx).session.failure.clone(),
+        exit: view.read(cx).session.exit.clone(),
         watching: available.then(|| watch(&automation, cx)),
         automation,
         _renamed: cx.observe(&view, move |this, _, cx| reshow(this, cx)),

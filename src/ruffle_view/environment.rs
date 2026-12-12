@@ -1626,7 +1626,7 @@ mod tests {
             .expect("the player was asked about quest pickups");
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Vec::new())).unwrap();
-            tab.session.failure.record("Player stopped");
+            tab.session.exit.fail("Player stopped");
         });
         cx.run_until_parked();
         assert!(environment.read_with(cx, |env, _| matches!(env.pickup, Pickup::Idle)));
