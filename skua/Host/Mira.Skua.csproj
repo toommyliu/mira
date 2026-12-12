@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <PropertyGroup Condition="'$(SelfContained)' == 'true'">
-    <VersionPrefix>0.6.0</VersionPrefix>
+    <Version Condition="'$(MiraVersion)' != ''">$(MiraVersion)</Version>
     <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
     <UseAppHost>true</UseAppHost>
     <PublishSingleFile>false</PublishSingleFile>

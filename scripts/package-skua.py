@@ -8,6 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 work = Path(sys.argv[1])
+version = sys.argv[2]
+sdk = subprocess.check_output(["dotnet", "--version"], text=True).strip()
 runner = work / "runner"
 notices = runner / "notices"
 assets = json.loads((work / "build/obj/Mira.Skua/project.assets.json").read_text())
@@ -50,8 +52,10 @@ with ZipFile(archive, "w") as output:
             output.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
 identity = json.loads(subprocess.check_output(["scripts/smoke-skua", archive]))
+if identity["build"].partition("+")[0] != version:
+    sys.exit(f"Expected Mira {version}, got {identity['build']}.")
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-manifest = dict(identity, asset=archive.name, bytes=archive.stat().st_size, sha256=digest)
+manifest = dict(identity, sdk=sdk, asset=archive.name, bytes=archive.stat().st_size, sha256=digest)
 metadata = work / "manifest.json"
 metadata.write_text(json.dumps(manifest, indent=2) + "\n")
 destination = work.parent / digest
