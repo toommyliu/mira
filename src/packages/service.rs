@@ -299,13 +299,8 @@ async fn fetch(
             GitHubError::TooLarge(_) => format!("{label} is too large to install: {error}."),
             error => explain(error, github, &label),
         })?;
-    let files = archive::extract(
-        &download,
-        archive::Layout::GitHub(&source.path),
-        &staged.unpacked(),
-        limits,
-    )
-    .map_err(|error| Failure::Other(format!("Couldn't install it: {error}.")))?;
+    let files = archive::extract(&download, &source.path, &staged.unpacked(), limits)
+        .map_err(|error| Failure::Other(format!("Couldn't install it: {error}.")))?;
     tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
     let name = match manifest {

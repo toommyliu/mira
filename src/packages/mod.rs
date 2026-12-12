@@ -4,7 +4,6 @@ mod bundled;
 pub(crate) mod fake;
 pub(crate) mod github;
 mod manifest;
-pub(crate) mod runner;
 mod service;
 mod skua;
 mod state;
