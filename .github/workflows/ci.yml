@@ -89,6 +89,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test app packaging on main and on PRs that change its inputs
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
+            .github/workflows/ci.yml scripts/build-app scripts/bundle-app scripts/install-app \
+            scripts/run-dev scripts/package-app scripts/test_package_app.py scripts/build-skua \
+            scripts/package_skua.py scripts/smoke-skua skua/runner-notice.txt; then
+            python3 scripts/test_package_app.py
+          fi
       - name: Run the GPUI and license checks on main and on PRs that change what they read
         id: dependencies
         run: |

@@ -3,21 +3,35 @@ set -eu
 cd "$(dirname "$0")/.."
 profile=dev
 directory=debug
+app=target/Mira.app
 case "${1-}" in
     --debug) shift ;;
     --release) profile=release; directory=release; shift ;;
 esac
-if [ "$#" -ne 0 ]; then
-    printf 'Usage: %s [--debug|--release]\n' "$0" >&2
+with_skua=false
+if [ "${1-}" = --with-skua ]; then
+    with_skua=true
+    shift
+fi
+if [ "$#" -eq 2 ] && [ "$1" = --output ] && [ -n "$2" ]; then
+    app=$2
+elif [ "$#" -ne 0 ]; then
+    printf 'Usage: %s [--debug|--release] [--with-skua] [--output <app>]\n' "$0" >&2
     exit 2
 fi
 cargo build --profile "$profile" --locked
-version=$(cargo pkgid --locked -p mira | sed 's/.*[#@]//')
-scripts/bundle-app "target/$directory/mira" target/Mira.app "$version"
-resources=target/Mira.app/Contents/Resources
-rm -rf "$resources/script-packages" "$resources/script-packages.json"
+pkgid=$(cargo pkgid --locked -p mira)
+scripts/bundle-app "target/$directory/mira" "$app" "${pkgid##*[#@]}"
+resources="$app/Contents/Resources"
+rm -rf "$app/Contents/skua-built" "$resources/skua" "$resources/script-packages" "$resources/script-packages.json"
 if git cat-file -e HEAD:script-packages 2>/dev/null; then
     git archive HEAD script-packages | tar -x -C "$resources"
 fi
-rm -rf "$resources/skua"
-scripts/build-skua "$resources/skua"
+if [ "$with_skua" = true ]; then
+    runner=target/Resources/skua
+    if [ ! -f "$runner/Mira.Skua.dll" ] || [ -e "$runner/manifest.json" ]; then
+        echo 'Run scripts/build-skua to build the local runner first.' >&2
+        exit 1
+    fi
+    cp -cR "$runner" "$resources/skua"
+fi

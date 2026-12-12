@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-PACKAGE = Path(__file__).resolve().with_name("package-skua.py")
+PACKAGE = Path(__file__).resolve().with_name("package_skua.py")
 
 
 class PackageSkuaTest(unittest.TestCase):
@@ -84,6 +84,8 @@ class PackageSkuaTest(unittest.TestCase):
         terminate = os.killpg
 
         def interrupt_termination(group, sig):
+            # Skip the completed SDK version check, which leaves no workers.
+            terminate(group, 0)
             os.kill(os.getpid(), signal.SIGINT)
             terminate(group, sig)
 
@@ -101,6 +103,7 @@ class PackageSkuaTest(unittest.TestCase):
         Path("LICENSE").touch()
         Path("skua/vendor/Skua").mkdir(parents=True, exist_ok=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        shutil.copy(PACKAGE.parent.parent / "skua/runner-notice.txt", "skua")
         popen = subprocess.Popen
 
         def start(command, **options):

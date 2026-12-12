@@ -12,4 +12,6 @@ The ZIP has no enclosing directory. Preserve execute permission for `Mira.Skua` 
 
 For each release, review the [latest supported .NET 10 patch](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), set `RuntimeFrameworkVersion` in [the host project](Host/Mira.Skua.csproj) and rebuild. Check the runtime, apphost, dependency notices and new digest together. Updating system .NET on a user's Mac cannot service a private runtime.
 
-`scripts/build-skua [output-directory]` still builds the framework-dependent DLL used by the app.
+For local development, run `scripts/build-skua` to replace `target/Resources/skua` with a framework-dependent build. `cargo run` uses it until you remove that directory. Rebuild it after changing C# code. To include it in a local app, run `scripts/build-app --release --with-skua` or `scripts/install-app --with-skua`. A custom output directory passed to `scripts/build-skua` is for standalone development tools.
+
+`scripts/package-app` always builds a separate private runner ZIP and embeds only its manifest in the app. Run `python3 scripts/test_package_app.py` on Apple silicon to test packaging with synthetic binaries and no .NET SDK.

@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --with-skua ]; }; then
+    echo "Usage: $0 [--with-skua]" >&2
+    exit 2
+fi
 app=/Applications/Mira.app
 if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != com.mira.app ]; then
     printf "%s isn't Mira, so it won't be replaced.\n" "$app" >&2
@@ -10,7 +14,7 @@ if pgrep -qf "^$app/Contents/MacOS/mira"; then
     echo 'Quit Mira, then run this again.' >&2
     exit 1
 fi
-scripts/build-app --release
+scripts/build-app --release "$@"
 codesign --force --deep --sign - target/Mira.app
 staged=$(mktemp -d)
 trap 'rm -rf "$staged"' EXIT

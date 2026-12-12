@@ -1,34 +1,78 @@
-#!/bin/sh
-set -eu
-cd "$(dirname "$0")/.."
-if [ "$(uname -sm)" != "Darwin arm64" ]; then
-    echo 'Package Mira on an Apple silicon Mac.' >&2
-    exit 1
-fi
-scripts/build-app --release
-app=target/Mira.app
-if [ -n "${MIRA_LICENSE_DIR:-}" ]; then
-    cp "$MIRA_LICENSE_DIR/THIRD_PARTY_LICENSES.md" "$MIRA_LICENSE_DIR/RUST_STANDARD_LIBRARY_LICENSES.html" "$app/Contents/Resources/"
-else
-    node scripts/licenses.ts "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
-fi
-version=$(plutil -extract MiraReleaseVersion raw -o - "$app/Contents/Info.plist")
-out="target/releases/$version"
-rm -rf "$out"
-mkdir -p "$out"
-codesign --force --deep --sign - "$app"
-ditto -c -k --keepParent "$app" "$out/Mira.zip"
-art=$(mktemp -d)
-trap 'rm -rf "$art"' EXIT
-swift scripts/dmg-background.swift "$art"
-attempt=1
-until uvx dmgbuild==1.6.7 -s scripts/dmg-settings.py -D app="$app" -D background="$art/background.png" Mira "$out/Mira.dmg"; do
-    rm -f "$out/Mira.dmg"
-    if [ "$attempt" -eq 5 ]; then
-        exit 1
-    fi
-    echo "dmgbuild failed on attempt $attempt, retrying" >&2
-    attempt=$((attempt + 1))
-    sleep $((attempt * 5))
-done
-echo "Packaged Mira $version in $out"
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from package_skua import build_runner, handle_interrupts, publish, run, workspace
+
+
+def stage_runner(resources, staged, version):
+    runner = build_runner(version)
+    digest = runner.name
+    manifest = (runner / "manifest.json").read_bytes()
+    info = json.loads(manifest)
+    archive = staged / "Mira.Skua-osx-arm64.zip"
+    build = version
+    if Path(".git").exists():
+        build += "+" + run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True).stdout.strip()
+    if info["build"] != build or info["asset"] != archive.name or info["sha256"] != digest:
+        sys.exit(f"Skua manifest does not match Mira {build} and runner {digest}.")
+    shutil.copyfile(runner / archive.name, archive)
+    checksum = hashlib.sha256()
+    with archive.open("rb") as file:
+        while chunk := file.read(1024 * 1024):
+            checksum.update(chunk)
+    if archive.stat().st_size != info["bytes"] or checksum.hexdigest() != digest:
+        sys.exit("Skua archive does not match its manifest.")
+    (resources / "skua").mkdir()
+    (resources / "skua/manifest.json").write_bytes(manifest)
+
+
+def package(work):
+    app = work / "Mira.app"
+    run(["scripts/build-app", "--release", "--output", app])
+    resources = app / "Contents/Resources"
+    if licenses := os.environ.get("MIRA_LICENSE_DIR"):
+        for name in ["THIRD_PARTY_LICENSES.md", "RUST_STANDARD_LIBRARY_LICENSES.html"]:
+            shutil.copyfile(Path(licenses) / name, resources / name)
+    else:
+        run(["node", "scripts/licenses.ts", resources / "THIRD_PARTY_LICENSES.md"])
+    version = plistlib.loads((app / "Contents/Info.plist").read_bytes())["MiraReleaseVersion"]
+    staged = work / "assets"
+    staged.mkdir()
+    stage_runner(resources, staged, version)
+    run(["codesign", "--force", "--deep", "--sign", "-", app])
+    run(["ditto", "-c", "-k", "--norsrc", "--keepParent", app, staged / "Mira.zip"])
+    run(["swift", "scripts/dmg-background.swift", work])
+    dmg = staged / "Mira.dmg"
+    for attempt in range(1, 6):
+        result = run([
+            "uvx", "dmgbuild==1.6.7", "-s", "scripts/dmg-settings.py",
+            "-D", f"app={app}", "-D", f"background={work}/background.png", "Mira", dmg,
+        ], check=False)
+        if result.returncode == 0:
+            break
+        if attempt == 5 or result.returncode < 0:
+            result.check_returncode()
+        dmg.unlink(missing_ok=True)
+        print(f"dmgbuild failed on attempt {attempt}, retrying", file=sys.stderr)
+        time.sleep((attempt + 1) * 5)
+    if not dmg.stat().st_size or not (staged / "Mira.zip").stat().st_size:
+        sys.exit("Incomplete app package.")
+    out = work.parent / version
+    publish(staged, out)
+    print(f"Packaged Mira {version} in {out}")
+
+
+if os.uname().sysname != "Darwin" or os.uname().machine != "arm64":
+    sys.exit("Package Mira on an Apple silicon Mac.")
+os.chdir(Path(__file__).resolve().parent.parent)
+handle_interrupts()
+with workspace(Path("target/releases")) as work:
+    package(work)

@@ -6,10 +6,12 @@ if [ "$#" -gt 1 ]; then
     echo "Usage: $0 [output-directory | --standalone]" >&2
     exit 2
 fi
+if [ "$out" = target/Resources/skua ]; then
+    exec python3 scripts/package_skua.py
+fi
 if [ "$out" != --standalone ]; then
     exec dotnet publish skua/Host/Mira.Skua.csproj -c Release --self-contained false -o "$out" -nologo -v q
 fi
 
-echo 'Private build only. The runner still contains assemblies derived from auqw/Skua.' >&2
 version=$(cargo pkgid --locked -p mira)
-exec python3 scripts/package-skua.py "${version##*[#@]}"
+exec python3 scripts/package_skua.py "${version##*[#@]}"
