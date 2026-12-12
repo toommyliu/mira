@@ -24,7 +24,7 @@ export const inputs = {
 } as const satisfies Inputs;
 
 export default function* () {
-  const { monster, item, quantity } = Script.inputs<typeof inputs>();
+  const { monster, item, quantity } = Script.inputs(inputs);
   if (!(yield* Player.isReady())) {
     console.log(`Log in and join a map with ${monster}, like /battleunderb, first.`);
     return;
