@@ -340,7 +340,7 @@ impl Callbacks<'_> {
         self.set(
             "world.myAvatar.items",
             json!([
-                null, {"sType":"Sword","bEquip":1}, {"sType":"Class","bEquip":"0"},
+                null, {"sType":"Sword","bEquip":1,"EnhPatternID":null}, {"sType":"Class","bEquip":"0"},
                 item, {"sType":"Class","bEquip":1,"ItemID":6}
             ]),
         );
