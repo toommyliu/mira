@@ -39,12 +39,12 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Latest);
 
-    public static int Run(string scripts, string cache, string entry)
+    public static int Run(string scripts, string cache, string entry, string? receiptHash)
     {
         JsonObject printed;
         try
         {
-            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/')) };
+            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/'), receiptHash) };
         }
         catch (Failure failure)
         {
@@ -54,9 +54,11 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return 0;
     }
 
-    internal static JsonObject Compile(string scripts, string cache, string entry)
+    internal static JsonObject Compile(string scripts, string cache, string entry, string? receiptHash = null)
     {
         var compiler = new Compiler(scripts, cache);
+        if (receiptHash is not null)
+            compiler.files.RequireInstalledSources(receiptHash);
         var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
@@ -374,6 +376,25 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
         private readonly HashSet<string> indexed = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Source> read = new();
+        private sealed record Receipt(Dictionary<string, string> Files);
+        private Dictionary<string, string>? installed;
+
+        public void RequireInstalledSources(string receiptHash)
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(root, ".mira-install.json"));
+                if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != receiptHash)
+                    throw new Failure("The Skua package changed. Load its options again.");
+                installed = JsonSerializer.Deserialize<Receipt>(bytes, JsonSerializerOptions.Web)?.Files
+                    ?? throw new Failure("Missing Skua package files.");
+            }
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+            {
+                throw new Failure("Couldn’t verify the Skua package.");
+            }
+        }
+
         public JsonObject Sources { get; } = new();
         public JsonObject SourceHashes { get; } = new();
 
@@ -441,7 +462,10 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             var target = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
             var bytes = File.ReadAllBytes(target);
             Sources[path] = target;
-            SourceHashes[path] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            if (installed is not null && installed.GetValueOrDefault(name) != hash)
+                throw new Failure($"{name} differs from the installed Skua package.");
+            SourceHashes[path] = hash;
             using var reader = new StreamReader(new MemoryStream(bytes));
             return read[name] = new Source(name, reader.ReadToEnd(), target);
         }
