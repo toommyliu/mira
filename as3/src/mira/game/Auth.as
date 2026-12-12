@@ -202,7 +202,7 @@ package mira.game
       return null;
     }
 
-    internal static function serverSelectionFailure(selected:Object, login:Object, serverName:String):Object
+    private static function serverSelectionFailure(selected:Object, login:Object, serverName:String):Object
     {
       if (selected.bOnline == 0)
       {

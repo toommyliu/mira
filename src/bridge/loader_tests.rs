@@ -127,6 +127,7 @@ fn loader_callbacks() {
         game.check_failed_cutscene("settings.skipCutscenes");
         game.check_classic_drop_names();
         game.check_skua_jumps(advance);
+        game.check_server_selection(advance);
     });
     with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
@@ -203,26 +204,7 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     assert_eq!(game.get("world.arrSolid"), json!([]));
     game.call("settings.setCollisionsEnabled", json!([true]));
     assert_eq!(game.get("world.arrSolid"), json!([3]));
-
-    game.call("flash.callGameFunction", json!(["account", null]));
-    game.call("flash.callGameFunction0", json!(["addLoginModal"]));
-    assert_eq!(game.call("skua.connectToServer", json!([SERVER])), "true");
-    assert_eq!(game.history(), json!([]));
-    advance(24);
-    assert_eq!(game.history(), json!([]));
-    game.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
-    advance(22);
-    assert_eq!(
-        game.history(),
-        json!([["track", "4"], "closed", ["connect", "test", 5588]])
-    );
-    assert_eq!(game.get("chatF.iChat"), 2);
-    assert_eq!(game.get("mcLogin.ModalStack.numChildren"), 0);
-    game.check_login_window(advance);
 }
-
-const SERVER: &str =
-    r#"{"sName":"Twilly","sIP":"test","iPort":5588,"bOnline":1,"iCount":4,"iMax":2000,"iChat":2}"#;
 
 struct Callbacks<'a>(&'a Bridge);
 
@@ -255,21 +237,52 @@ impl Callbacks<'_> {
         self.call("flash.setGameObject", json!([path, value]));
     }
 
-    fn check_login_window(&self, advance: &mut dyn FnMut(u32)) {
-        let connected = json!([["track", "4"], ["connect", "test", 5588]]);
-        for (delay_ms, expected) in [
-            (17_000, &connected),
-            (24_500, &connected),
-            (25_500, &json!([])),
+    fn check_server_selection(&self, advance: &mut dyn FnMut(u32)) {
+        let select = |server: &str| self.call("skua.connectToServer", json!([server]));
+        let reads = || self.json_text("flash.getGameObjectS", json!(["loginReads"]));
+        let twilly = r#"{"sName":"tWilly"}"#;
+
+        self.call("flash.callGameFunction", json!(["account", null]));
+        assert_eq!(select(twilly), "false");
+        let before = reads();
+        assert!(before.as_u64().unwrap() > 0);
+        self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
+        advance(26_000 / TICK_MS);
+        assert_eq!(reads(), before);
+        assert_eq!(self.history(), json!([]));
+
+        for invalid in [
+            "bad json",
+            "null",
+            "{}",
+            r#"{"sName":"will"}"#,
+            r#"{"sIP":"unused","iPort":5588}"#,
         ] {
-            self.call("flash.callGameFunction", json!(["account", null]));
-            self.call("skua.connectToServer", json!([SERVER]));
-            advance(delay_ms / TICK_MS);
-            assert_eq!(self.history(), json!([]));
-            self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
-            advance(24);
-            assert_eq!(&self.history(), expected, "login after {delay_ms} ms");
+            assert_eq!(select(invalid), "false");
         }
+        self.set("serialCmdMode", json!(true));
+        assert_eq!(select(twilly), "false");
+        self.set("serialCmdMode", json!(false));
+        self.set("server.iCount", json!(2000));
+        assert_eq!(select(twilly), "false");
+        self.set("server.iCount", json!(4));
+        self.call("flash.callGameFunction", json!(["account", {"bCCOnly":1}]));
+        assert_eq!(select(r#"{"sName":"Twilly","iChat":0}"#), "false");
+        assert_eq!(self.history(), json!([]));
+
+        self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
+        assert_eq!(
+            select(r#"{"sName":"tWilly","bOnline":0,"sIP":"unused"}"#),
+            "true"
+        );
+        assert_eq!(self.history(), json!(["click"]));
+        let before = reads();
+        advance(26_000 / TICK_MS);
+        assert_eq!(reads(), before);
+        assert_eq!(self.history(), json!([]));
+
+        self.set("mcLogin.sl.iList", Json::Null);
+        assert_eq!(select(twilly), "false");
     }
 
     fn check_packets(&self) {
@@ -560,8 +573,11 @@ impl Callbacks<'_> {
         self.call("skua.infiniteRange", json!([]));
         assert_eq!(self.get("world.actions.active.1.range"), 20000);
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
-        assert_eq!(self.call("skua.skillCooldownRemaining", json!([1])), "0");
-        assert_eq!(self.call("skua.useSkill", json!([1])), "true");
+        assert_eq!(
+            self.call("combat.getSkillCooldownRemaining", json!([1])),
+            0.0
+        );
+        assert_eq!(self.call("combat.useSkill", json!(["1", null, true])), true);
         self.check_skill_readiness();
         self.check_magnets();
         self.set("world.myAvatar.target", Json::Null);
@@ -675,10 +691,16 @@ impl Callbacks<'_> {
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
         self.check_fresh_cooldown();
         assert_eq!(self.call("skua.canUseSkill", json!([1])), "false");
-        assert_eq!(self.call("skua.skillCooldownRemaining", json!([2])), "0");
+        assert_eq!(
+            self.call("combat.getSkillCooldownRemaining", json!([2])),
+            0.0
+        );
         self.call("flash.callGameFunction", json!(["clearGlobalTimestamp"]));
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
-        assert_eq!(self.call("skua.skillCooldownRemaining", json!([2])), "0");
+        assert_eq!(
+            self.call("combat.getSkillCooldownRemaining", json!([2])),
+            0.0
+        );
     }
 
     fn check_auras(&self) {
@@ -771,9 +793,9 @@ impl Callbacks<'_> {
     }
 
     fn check_fresh_cooldown(&self) {
-        let remaining = self.call("skua.skillCooldownRemaining", json!([1]));
-        let ms = remaining.as_str().unwrap().parse::<u32>().unwrap();
-        assert!((29_000..=30_000).contains(&ms), "{ms}");
+        let remaining = self.call("combat.getSkillCooldownRemaining", json!([1]));
+        let ms = remaining.as_f64().unwrap();
+        assert!((29_000.0..=30_000.0).contains(&ms), "{ms}");
     }
 
     fn check_disconnect(&self) {
