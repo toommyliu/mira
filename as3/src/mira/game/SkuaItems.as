@@ -122,6 +122,29 @@ package mira.game {
       }
     }
 
+    private static const PADDING:RegExp = /^[\s\u0085]+|[\s\u0085]+$/g;
+
+    [BridgeExport]
+    public static function hasItem(name:String, quantity:int, temporary:Boolean):Boolean {
+      var game:Object = Main.Game;
+      var avatar:Object = game && game.world ? game.world.myAvatar : null;
+      var bag:String = temporary ? "tempitems" : "items";
+      var wanted:String = name.toLowerCase();
+      for each (var item:Object in avatar ? avatar[bag] : null) {
+        if (!item || typeof item != "object" || !(item.sName is String)) {
+          continue;
+        }
+        var label:String = item.sName.toLowerCase();
+        if (label.indexOf(wanted) < 0 || label.replace(PADDING, "") != wanted) {
+          continue;
+        }
+        if (int(item.iQty) >= quantity || String(item.sType).toLowerCase().replace(PADDING, "") == "class") {
+          return true;
+        }
+      }
+      return false;
+    }
+
     [BridgeExport]
     public static function findItemsByName(path:String, name:String):String {
       return findItems(path, function(item:Object):Boolean {
