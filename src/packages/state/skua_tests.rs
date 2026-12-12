@@ -381,6 +381,13 @@ async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut Te
     let runner = fixture.runner();
     fixture.scripts();
     let packages = fixture.packages(cx);
+    let root = fixture.root.join("skua/Scripts");
+    packages.update(cx, |p, _| {
+        p.mark(
+            root.clone(),
+            Status::Available(Sha::parse(&"a".repeat(40)).unwrap()),
+        )
+    });
     let dir = runner.directory();
     let listener = cx.update(|cx| {
         cx.subscribe(&packages, move |_, _: &SkuaChanged, _| {
@@ -392,11 +399,14 @@ async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut Te
     };
     assert!(matches!(install(cx).await, Err(Failure::Other(_))));
     drop(listener);
-    let root = fixture.root.join("skua/Scripts");
     let receipt = fs::read(root.join(RECEIPT)).unwrap();
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Failed(message)) if message.contains("C# support changed")));
+    });
     let before = fixture.requests().len();
     assert_eq!(install(cx).await.unwrap().root, root);
     assert_eq!(&fixture.requests()[before..], [RELEASE, ASSET]);
+    packages.read_with(cx, |p, _| assert_eq!(p.status(&root), None));
     assert!(runner.ready().unwrap().is_some());
     assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), receipt);
 }

@@ -73,7 +73,9 @@ pub(super) async fn install_skua(
         .unwrap();
     match target {
         SkuaInstall::Support => support.installed(),
-        SkuaInstall::Collection => install_collection(github, store, previous, &support).await,
+        SkuaInstall::Collection => install_collection(github, store, previous, &support)
+            .await?
+            .result(),
     }
 }
 
@@ -142,32 +144,47 @@ pub(super) async fn ensure_support<F: Future<Output = ()>>(
     }))
 }
 
+pub(super) struct CollectionInstall {
+    pub(super) installed: Installed,
+    pub(super) fresh: bool,
+    pub(super) support: Result<(), String>,
+}
+
+impl CollectionInstall {
+    pub(super) fn result(self) -> Result<Installed, Failure> {
+        self.support?;
+        Ok(self.installed)
+    }
+}
+
 pub(super) async fn install_collection(
     github: &GitHub,
     store: &Store,
     previous: Option<Receipt>,
     support: &Support,
-) -> Result<Installed, Failure> {
-    let result = if let Some(receipt) = previous {
+) -> Result<CollectionInstall, Failure> {
+    let fresh = previous.is_none();
+    let installed = if let Some(receipt) = previous {
         verify_collection(store, &receipt)?;
         let root = store.package(skua::FOLDER);
-        if support.changed {
-            Ok(Installed {
-                root,
-                name: skua::NAME.into(),
-                repository: receipt.repository,
-                path: receipt.path,
-            })
-        } else {
-            Err(Failure::AlreadyInstalled(root))
+        if !support.changed {
+            support.verify()?;
+            return Err(Failure::AlreadyInstalled(root));
+        }
+        Installed {
+            root,
+            name: skua::NAME.into(),
+            repository: receipt.repository,
+            path: receipt.path,
         }
     } else {
-        install(github, store, &skua::locator()).await
+        install(github, store, &skua::locator()).await?
     };
-    if !matches!(result, Err(Failure::Other(_))) {
-        support.verify()?;
-    }
-    result
+    Ok(CollectionInstall {
+        installed,
+        fresh,
+        support: support.verify(),
+    })
 }
 
 fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
