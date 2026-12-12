@@ -94,6 +94,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
       - name: Identify the embedded runtime and dashboard
         shell: bash
         run: |
@@ -120,10 +122,15 @@ jobs:
         with:
           path: target/debug/incremental
           key: test-incremental-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-1
-      - name: Test everything but the app's snapshot_ tests, which only write images
+      - name: Test Mira and any affected libraries
         env:
           CARGO_INCREMENTAL: ${{ (steps.incremental.outputs.cache-hit == 'true' || github.ref == 'refs/heads/main') && '1' || '0' }}
-        run: cargo test --locked --workspace -- --skip ::snapshot_
+        run: |
+          scope=(--workspace)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- . ':(exclude)src'; then
+            scope=(-p mira)
+          fi
+          cargo test --locked "${scope[@]}" -- --skip ::snapshot_
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.incremental.outputs.cache-hit != 'true'
         with:
