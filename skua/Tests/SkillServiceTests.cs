@@ -396,6 +396,38 @@ public class SkillServiceTests
     }
 
     [Fact]
+    public void A_failing_provider_warns_once_until_a_turn_succeeds()
+    {
+        var fight = new Fight();
+        var game = new Offline(fight.Answer);
+        var skills = game.Bot().Skills;
+        int attempts = 0;
+        skills.SetProvider(new Rotation
+        {
+            Decide = _ => Interlocked.Increment(ref attempts) == 4 ? true : throw new InvalidOperationException("Bad rotation"),
+        });
+        skills.SkillInterval = 10;
+        skills.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref attempts) >= 7, Limit));
+        }
+        finally
+        {
+            skills.Stop();
+        }
+
+        Assert.Single(fight.Used);
+        Assert.Equal(2, game.Logs.Count);
+        Assert.All(game.Logs, message =>
+        {
+            Assert.Equal("warn", message.Level);
+            Assert.Contains(nameof(InvalidOperationException), message.Text);
+            Assert.Contains("Bad rotation", message.Text);
+        });
+    }
+
+    [Fact]
     public void A_paused_timer_resumes_and_can_be_stopped_while_paused()
     {
         var fight = new Fight();
@@ -771,6 +803,7 @@ public class SkillServiceTests
                 bot.Skills.Stop();
             Assert.True(SpinWait.SpinUntil(() => !bot.Skills.TimerRunning, Limit));
             Assert.True(checkingSkill!.Join(500));
+            Assert.Empty(game.Logs);
             Assert.True(elapsed.ElapsedMilliseconds < 500);
             Assert.Empty(fight.Used);
             Assert.Equal(shutdown, bot.ShouldExit);

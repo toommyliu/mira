@@ -287,6 +287,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         using var registration = game.Stopping.UnsafeRegister(_ => Stop(scriptStopping: true), null);
         game.WorkerCalls = cancel;
         AdvancedSkillProvider.Worker = (cancel, resumed);
+        bool warned = false;
         while (!cancel.IsCancellationRequested)
         {
             int delay;
@@ -299,11 +300,17 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
                 delay = Turn(current, cancel);
                 if (delay == TargetChanged && CanContinue(cancel))
                     delay = Turn(current, cancel);
+                warned = false;
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                if (cancel.IsCancellationRequested)
+                if (cancel.IsCancellationRequested || game.Stopping.IsCancellationRequested)
                     return;
+                if (!warned)
+                {
+                    game.Warn($"Skill rotation failed with {error.GetType().Name}. {error.Message}");
+                    warned = true;
+                }
                 delay = Interval;
             }
             if (cancel.WaitHandle.WaitOne(delay == TargetChanged ? Interval : delay))
