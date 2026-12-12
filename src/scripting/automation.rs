@@ -289,6 +289,21 @@ mod tests {
     }
 
     #[test]
+    fn temporary_minimal_rendering_immediately_limits_the_observed_frame_rate() {
+        let tab = Automation::default();
+        tab.set_online(true);
+        tab.observe_frame_rate(24.0);
+        let run = RunId(1);
+        let settings =
+            |value| serve_settings(&tab, run, serde_json::from_value(value).unwrap()).unwrap();
+        let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
+        assert_eq!(reply["frameRate"], 2);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 2);
+        tab.end_run(run);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 24);
+    }
+
+    #[test]
     fn temporary_frame_rates_return_the_effective_rate_without_saving_it() {
         let tab = Automation::default();
         tab.set_online(true);

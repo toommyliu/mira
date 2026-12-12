@@ -400,9 +400,7 @@ impl Automation {
     }
 
     pub(crate) fn effective_frame_rate(&self, settings: &game_settings::Settings) -> Option<u32> {
-        let Some(fps) = settings.run_frame_rate else {
-            return self.frame_rate();
-        };
+        let fps = settings.run_frame_rate.or_else(|| self.frame_rate())?;
         let display = *self.presentation.borrow();
         let limit = display.frame_rate_limit(display.online && settings.rendering.minimal());
         Some(limit.map_or(fps, |limit| fps.min(limit)))
