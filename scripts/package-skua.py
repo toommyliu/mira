@@ -90,7 +90,7 @@ def build(work, version):
     shutil.copyfile("LICENSE", notices / "Mira.txt")
     skua = Path("skua/vendor/Skua/COMMIT").read_text().strip()
     (notices / "README.txt").write_text(f"""Private test build. Do not distribute.
-Skua.Core assemblies and generated code derive from https://github.com/auqw/Skua/tree/{skua}.
+Skua.Core assemblies derive from https://github.com/auqw/Skua/tree/{skua}.
 
 The .NET runtime, apphost and Roslyn (Microsoft.CodeAnalysis.Common and
 Microsoft.CodeAnalysis.CSharp, © Microsoft Corporation) share the MIT license

@@ -1,8 +1,6 @@
 using System.Text.Json.Nodes;
 using Mira.Skua.Bot;
 using Skua.Core.Interfaces;
-using Skua.Core.Models.Skills;
-using Skua.Core.Scripts;
 using Skua.Core.Skills;
 
 namespace Mira.Skua.Tests;
@@ -287,26 +285,5 @@ public class RotationTests
         rotation.Stop();
         Assert.Equal(["cancelAutoAttack", "cancelTarget"], game.Calls.Select(call => (string?)call["op"]));
         Assert.Equal((0, 4), rotation.GetNextSkill());
-    }
-
-    [Fact]
-    public void Class_mode_chooses_the_rotation_and_reset_policy_without_equipping()
-    {
-        var skills = Assert.IsType<ScriptSkill>(game.Bot().Skills);
-        skills.AdvancedSkillContainer = new AdvancedSkills("")
-        {
-            LoadedSkills = [
-                new("Gale", "1", classUseMode: "Base"),
-                new("Gale", "3S | 2", 7, ClassUseMode.Solo, SkillUseMode.WaitForCooldown, true),
-            ],
-        };
-        skills.LoadAdvanced("gale", "solo", false);
-        var selected = skills.OverrideProvider!;
-        Assert.Equal(SkillUseMode.WaitForCooldown, skills.SkillUseMode);
-        Assert.True(selected.ResetOnTarget);
-        Assert.Equal((0, 3), selected.GetNextSkill());
-        Assert.Null(selected.ShouldUseSkill(0, false));
-        Assert.Equal((1, 2), selected.GetNextSkill());
-        Assert.Empty(game.Calls);
     }
 }

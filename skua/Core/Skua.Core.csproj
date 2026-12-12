@@ -10,6 +10,7 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Mira.Skua.Bot" />
     <Compile Include="Flash.cs" />
     <Compile Include="Option.cs" />
     <Compile Include="InputDialogViewModel.cs" />
@@ -18,12 +19,10 @@
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptWait.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptSkill.cs" />
     <Compile Include="RotationStep.cs" />
     <Compile Include="AdvancedSkillProvider.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <ProjectReference Include="../Interfaces/Skua.Core.Interfaces.csproj" />
-    <ProjectReference Include="../Generators/Skua.Core.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
