@@ -10,6 +10,8 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Option.cs" />
+    <Compile Include="InputDialogViewModel.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Messaging/ScriptableEventMessages.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Messaging/MessageChannels.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptWait.cs" />

@@ -76,6 +76,34 @@ public class ScriptOptionsAndDialogsTests
     }
 
     [Fact]
+    public void Custom_scripts_can_find_option_and_dialog_types_by_assembly_name()
+    {
+        const string source = """
+            using Skua.Core.ViewModels;
+
+            public class Lookup
+            {
+                private static readonly Type OptionType =
+                    Type.GetType("Skua.Core.Options.Option`1, Skua.Core", true).MakeGenericType(typeof(int));
+                public List<IOption> Options = [
+                    (IOption)Activator.CreateInstance(OptionType, "Count", "Count", "", 3, false)
+                ];
+
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var prompt = Type.GetType("Skua.Core.ViewModels.InputDialogViewModel, Skua.Core", true);
+                    var dialog = Type.GetType("Skua.Core.ViewModels.DialogViewModelBase, Skua.Core", true);
+                    if (prompt == typeof(InputDialogViewModel) && dialog == prompt.BaseType)
+                        bot.Log(bot.Config.Get<int>("Count").ToString());
+                }
+            }
+            """;
+        var (game, fields) = Run(source, "{}");
+        Assert.Equal(3, Assert.Single(fields)!["default"]!.GetValue<int>());
+        Assert.Equal("3", Assert.Single(game.Logs).Text);
+    }
+
+    [Fact]
     public void Dialog_overloads_distinguish_omitted_and_explicit_numeric_mode()
     {
         InputDialogViewModel[] inputs = [
@@ -125,7 +153,7 @@ public class ScriptOptionsAndDialogsTests
         var context = new RunContext("test-options", null);
         try
         {
-            var scripts = root.CreateSubdirectory("Scripts").FullName;
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
             File.WriteAllText(Path.Combine(scripts, "Test.cs"), source);
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Test.cs");
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(),
