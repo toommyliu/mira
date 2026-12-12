@@ -58,6 +58,7 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
     let extension = path
         .extension()
         .map_or_else(String::new, |extension| format!(".{}", extension.display()));
+    let directory = matches!(operation, Backup::Move) && fs::symlink_metadata(path)?.is_dir();
     let mut attempt = 0;
     loop {
         let suffix = if attempt == 0 {
@@ -66,12 +67,16 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
             format!("-{attempt}")
         };
         let backup = path.with_file_name(format!("{stem}-{seconds}{suffix}{extension}.bad"));
-        let reservation = match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&backup)
-        {
+        let reserve = if directory {
+            fs::create_dir(&backup).and_then(|_| fs::File::open(&backup))
+        } else {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&backup)
+        };
+        let reservation = match reserve {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 attempt += 1;
@@ -89,12 +94,28 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
                 && owned.dev() == current.dev()
                 && owned.ino() == current.ino()
             {
-                let _ = fs::remove_file(&backup);
+                if directory {
+                    let _ = fs::remove_dir(&backup);
+                } else {
+                    let _ = fs::remove_file(&backup);
+                }
             }
             return Err(error);
         }
         return Ok(backup);
     }
+}
+
+#[test]
+fn recovery_moves_an_unexpected_directory_with_its_contents() {
+    let folder = crate::storyboard::scratch("backup-directory");
+    let path = folder.join("script-inputs.json");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("keep"), "original").unwrap();
+    let backup = move_aside(&path).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(backup.join("keep")).unwrap(), b"original");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
