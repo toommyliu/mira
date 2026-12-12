@@ -48,7 +48,7 @@ package mira.game {
         return { quantity: 0, maxStack: 0 };
       }
 
-      return { quantity: quantity(item), maxStack: int(item.iStk) };
+      return { itemId: item.ItemID, quantity: quantity(item), maxStack: int(item.iStk) };
     }
   }
 }
