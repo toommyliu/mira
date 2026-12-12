@@ -41,7 +41,7 @@ def run(command, *, check=True, **options):
     with subprocess.Popen(command, start_new_session=True, **options) as child:
         try:
             allow_interrupts()
-            output, _ = child.communicate()
+            child.wait()
         finally:
             interruptible = False
             # A successful build step can leave workers writing to the staged files.
@@ -56,7 +56,15 @@ def run(command, *, check=True, **options):
     allow_interrupts()
     if check and child.returncode:
         raise SystemExit(128 - child.returncode if child.returncode < 0 else child.returncode)
-    return subprocess.CompletedProcess(command, child.returncode, output)
+    return subprocess.CompletedProcess(command, child.returncode)
+
+
+def capture(command, **options):
+    # Waiting for EOF on a pipe would let a descendant hold the build open.
+    with tempfile.TemporaryFile() as output:
+        run(command, stdout=output, **options)
+        output.seek(0)
+        return output.read().decode()
 
 
 @contextmanager
@@ -107,7 +115,7 @@ def build_runner(version):
 def build(work, version):
     # Killed SDK processes cannot remove their diagnostic sockets and pipes.
     env = {**os.environ, "DOTNET_EnableDiagnostics": "0", "TMPDIR": str(work.resolve())}
-    sdk = run(["dotnet", "--version"], stdout=subprocess.PIPE, text=True, env=env).stdout.strip()
+    sdk = capture(["dotnet", "--version"], env=env).strip()
     run([
         "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release", "-r", "osx-arm64",
         "--self-contained", "true", "--disable-build-servers",
@@ -153,7 +161,7 @@ def build(work, version):
                 entry.external_attr = (0o100755 if entry.filename in ("Mira.Skua", "createdump") else 0o100644) << 16
                 output.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
-    identity = json.loads(run(["scripts/smoke-skua", archive], stdout=subprocess.PIPE, env=env).stdout)
+    identity = json.loads(capture(["scripts/smoke-skua", archive], env=env))
     if identity["build"].partition("+")[0] != version:
         sys.exit(f"Expected Mira {version}, got {identity['build']}.")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()

@@ -149,9 +149,12 @@ class PackageAppTest(unittest.TestCase):
     def test_successful_build_steps_cannot_leave_writers_in_the_published_package(self):
         with Path("bin/uvx").open("a") as mock:
             mock.write('(sleep 0.5; printf late >&3) 3>>"$2" &\n')
+        with Path("scripts/smoke-skua").open("a") as mock:
+            mock.write('(sleep 0.5; printf late >&3) 3>>"$1" &\n')
         subprocess.run(["scripts/package-app"], env=self.env, check=True, stdout=subprocess.PIPE, timeout=30)
-        dmg = Path("target/releases") / self.env["CARGO_PKG_VERSION"] / "Mira.dmg"
-        self.assertFalse(dmg.read_bytes().endswith(b"late"))
+        out = Path("target/releases") / self.env["CARGO_PKG_VERSION"]
+        for asset in ["Mira.dmg", ASSET]:
+            self.assertFalse((out / asset).read_bytes().endswith(b"late"), asset)
 
     def test_parent_interrupt_stops_workers_before_cleanup_and_preserves_previous_set(self):
         out = Path("target/releases") / self.env["CARGO_PKG_VERSION"]

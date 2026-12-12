@@ -4,12 +4,11 @@ import json
 import os
 import plistlib
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-from package_skua import build_runner, handle_interrupts, publish, run, workspace
+from package_skua import build_runner, capture, handle_interrupts, publish, run, workspace
 
 
 def stage_runner(resources, staged, version):
@@ -20,7 +19,7 @@ def stage_runner(resources, staged, version):
     archive = staged / "Mira.Skua-osx-arm64.zip"
     build = version
     if Path(".git").exists():
-        build += "+" + run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True).stdout.strip()
+        build += "+" + capture(["git", "rev-parse", "HEAD"]).strip()
     if info["build"] != build or info["asset"] != archive.name or info["sha256"] != digest:
         sys.exit(f"Skua manifest does not match Mira {build} and runner {digest}.")
     shutil.copyfile(runner / archive.name, archive)
