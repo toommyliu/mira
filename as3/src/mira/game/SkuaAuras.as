@@ -29,6 +29,14 @@ package mira.game {
       return Main.Game.world.monTree[leaf ? leaf.MonMapID : 0].auras;
     }
 
+    private static function active(aura:Object):Boolean {
+      return aura && aura.nam && aura.e != 1;
+    }
+
+    private static function auraValue(aura:Object):* {
+      return aura.val == null || isNaN(Number(aura.val)) ? 1 : aura.val;
+    }
+
     [BridgeExport]
     public static function getSubjectAuras(subject:String):Array {
       return rebuildAuraArray(applied(subject));
@@ -72,15 +80,15 @@ package mira.game {
       var wanted:String = auraName.toLowerCase();
       var value:Number = 0;
       for each (var aura:Object in leaf.auras) {
-        if (aura && aura.nam && aura.nam.toLowerCase() == wanted) {
-          value += aura.val == null ? 1 : Number(aura.val);
+        if (active(aura) && aura.nam.toLowerCase() == wanted) {
+          value += Number(auraValue(aura));
         }
       }
       var stacks:int = 0;
       for (var name:String in leaf.hudAuras) {
-        if (name.toLowerCase() == wanted) {
-          stacks = int(leaf.hudAuras[name].n);
-          break;
+        var hud:Object = leaf.hudAuras[name];
+        if (hud && name.toLowerCase() == wanted && hud.n > stacks) {
+          stacks = hud.n;
         }
       }
       return String(Math.max(stacks, value));
@@ -89,12 +97,9 @@ package mira.game {
     [BridgeExport]
     public static function HasAnyActiveAura(subject:String, auraNames:String):String {
       try {
-        var names:Array = auraNames.toLowerCase().split(",");
-        for (var i:int = 0; i < names.length; ++i) {
-          names[i] = names[i].replace(/^\s+|\s+$/g, "");
-        }
+        var names:String = "," + auraNames.toLowerCase().replace(/^\s+|\s+$/g, "").replace(/\s*,\s*/g, ",") + ",";
         for each (var aura:Object in applied(subject)) {
-          if (aura && aura.nam && names.indexOf(aura.nam.toLowerCase()) >= 0) {
+          if (active(aura) && names.indexOf("," + aura.nam.toLowerCase() + ",") >= 0) {
             return "true";
           }
         }
@@ -113,8 +118,9 @@ package mira.game {
     [BridgeExport]
     public static function GetMonsterAuraByName(monsterName:String):String {
       var wanted:String = monsterName.toLowerCase();
-      for each (var monster:Object in Main.Game.world.monsters) {
-        var data:Object = monster.objData;
+      var monsters:Object = Main.Game.world.monsters;
+      for (var i:int = monsters.length - 1; i >= 0; --i) {
+        var data:Object = monsters[i].objData;
         if (data && data.strMonName.toLowerCase() == wanted) {
           return GetMonsterAuraByID(data.MonMapID);
         }
@@ -132,16 +138,14 @@ package mira.game {
     public static function rebuildAuraArray(auras:Object):Array {
       var result:Array = [];
       for each (var aura:Object in auras as Array) {
-        if (!aura || !aura.nam) {
+        if (!active(aura)) {
           continue;
         }
         var copy:Object = {};
         for (var key:String in aura) {
           copy[key] = key == "cLeaf" ? "cycle_" : aura[key];
         }
-        if (copy.val == null) {
-          copy.val = 1;
-        }
+        copy.val = auraValue(aura);
         result.push(copy);
       }
       return result;
@@ -152,8 +156,8 @@ package mira.game {
       try {
         var wanted:String = auraName.toLowerCase();
         for each (var aura:Object in applied(subject)) {
-          if (aura && aura.nam && aura.nam.toLowerCase() == wanted) {
-            return aura.val == null ? 1 : Number(aura.val);
+          if (active(aura) && aura.nam.toLowerCase() == wanted) {
+            return Number(auraValue(aura));
           }
         }
       } catch (e:Error) {

@@ -272,23 +272,43 @@ package mira.game {
 
     [BridgeExport]
     public static function attackMonsterName(name:String):String {
-      var search:String = name.toLowerCase();
-      for each (var monster:Object in cellMonsters()) {
-        if (monster.pMC && (search == "*" || monster.objData.strMonName.toLowerCase().indexOf(search) >= 0)) {
-          return approach(monster);
-        }
-      }
-      return "false";
+      return attackMonster(name.toLowerCase(), 0);
     }
 
     [BridgeExport]
     public static function attackMonsterID(id:int):String {
+      return attackMonster(null, id);
+    }
+
+    private static function attackMonster(search:String, id:int):String {
+      var best:Object;
+      var bestAlive:Boolean;
+      var bestHP:int;
+      var bestMapID:int;
       for each (var monster:Object in cellMonsters()) {
-        if (monster.pMC && (monster.objData.MonMapID == id || monster.objData.MonID == id)) {
-          return approach(monster);
+        if (!monster.pMC) {
+          continue;
+        }
+        var data:Object = monster.objData;
+        var matches:Boolean = search == null
+          ? data.MonMapID == id || data.MonID == id
+          : search == "*" || data.strMonName.toLowerCase().indexOf(search) >= 0;
+        if (!matches) {
+          continue;
+        }
+
+        var leaf:Object = monster.dataLeaf;
+        var hp:int = leaf ? leaf.intHP : 0;
+        var alive:Boolean = hp > 0 && leaf.intState > 0;
+        var mapID:int = data.MonMapID;
+        if (!best || (alive != bestAlive ? alive : hp < bestHP || (hp == bestHP && mapID < bestMapID))) {
+          best = monster;
+          bestAlive = alive;
+          bestHP = hp;
+          bestMapID = mapID;
         }
       }
-      return "false";
+      return approach(best);
     }
 
     private static function action(index:int):Object {
@@ -301,7 +321,7 @@ package mira.game {
       var skill:Object = action(index);
       var me:Object = Main.Game.world.myAvatar;
       if (!skill || !me || !me.dataLeaf || !me.dataLeaf.sta || !skill.isOK || skill.lock || skill.skillLock ||
-          (skill.ref == "i1" && !skill.sArg1) || Combat.cooldown(skill) > 0) {
+          Combat.potionUnavailable(Main.Game.world, skill) || Combat.cooldown(skill) > 0) {
         return "false";
       }
       var leaf:Object = me.dataLeaf;

@@ -389,15 +389,9 @@ impl Callbacks<'_> {
         assert_eq!(self.call("skua.attackPlayer", json!(["Guest"])), "true");
         assert_eq!(
             self.history(),
-            json!([
-                "monster",
-                ["approach"],
-                "monster",
-                ["approach"],
-                "player",
-                ["approach"]
-            ])
+            json!([9, ["approach"], 9, ["approach"], "player", ["approach"]])
         );
+        self.check_monster_choices();
         self.call("skua.infiniteRange", json!([]));
         self.call("skua.magnetize", json!([]));
         assert_eq!(self.get("world.actions.active.1.range"), 20000);
@@ -405,15 +399,62 @@ impl Callbacks<'_> {
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
         assert_eq!(self.call("skua.skillCooldownRemaining", json!([1])), "0");
         assert_eq!(self.call("skua.useSkill", json!([1])), "true");
+        self.check_skill_readiness();
         self.set("world.myAvatar.target", Json::Null);
         assert_eq!(self.call("skua.getTargetMonster", json!([])), "{}");
         assert_eq!(self.history(), json!([["cast", 1], ["cancel"]]));
-        assert_eq!(self.call("skua.canUseSkill", json!([1])), "false");
-        assert_eq!(self.call("skua.canUseSkill", json!([1, true])), "true");
+        assert_eq!(self.call("skua.canUseSkill", json!([2])), "false");
+        assert_eq!(self.call("skua.canUseSkill", json!([2, true])), "true");
         assert_eq!(
             self.call("skua.GetAurasValue", json!(["Target", "Weak"])),
             442.0
         );
+    }
+
+    fn check_monster_choices(&self) {
+        let rat = |id, hp| {
+            json!({
+                "pMC":{}, "objData":{"MonID":52,"MonMapID":id,"strMonName":"Rat"},
+                "dataLeaf":{"MonMapID":id,"intHP":hp,"intState":1}
+            })
+        };
+        self.set(
+            "world.monsters",
+            json!([rat(1, 0), rat(2, 80), rat(9, 20), rat(6, 20), rat(7, 50)]),
+        );
+        self.set("world.monTree.7", json!({"auras":[{"nam":"Fury","val":2}]}));
+        assert_eq!(
+            self.json_text("skua.GetMonsterAuraByName", json!(["RAT"])),
+            json!([{"nam":"Fury","val":2}])
+        );
+        for (name, query) in [
+            ("skua.attackMonsterID", json!(52)),
+            ("skua.attackMonsterName", json!("at")),
+            ("skua.attackMonsterName", json!("*")),
+        ] {
+            assert_eq!(self.call(name, json!([query])), "true");
+            assert_eq!(self.history(), json!([6, ["approach"]]));
+        }
+        assert_eq!(self.call("skua.attackMonsterID", json!([1])), "true");
+        assert_eq!(self.history(), json!([1, ["approach"]]));
+    }
+
+    fn check_skill_readiness(&self) {
+        self.set("world.actions.active.5.ref", json!("i1"));
+        self.set("world.actions.active.5.sArg1", json!("46"));
+        self.call("flash.callGameFunction0", json!(["lockPotion"]));
+        assert_eq!(self.call("skua.canUseSkill", json!([5])), "false");
+        self.set("world.lockdownPotsTS", json!(0));
+        assert_eq!(self.call("skua.canUseSkill", json!([5])), "true");
+        self.call("flash.callGameFunction0", json!(["startCooldown"]));
+        let remaining = self.call("skua.skillCooldownRemaining", json!([1]));
+        let ms = remaining.as_str().unwrap().parse::<u32>().unwrap();
+        assert!((1..=30000).contains(&ms));
+        assert_eq!(self.call("skua.canUseSkill", json!([1])), "false");
+        assert_eq!(self.call("skua.skillCooldownRemaining", json!([2])), "0");
+        self.call("flash.callGameFunction", json!(["clearGlobalTimestamp"]));
+        assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
+        assert_eq!(self.call("skua.skillCooldownRemaining", json!([2])), "0");
     }
 
     fn check_auras(&self) {
@@ -453,6 +494,46 @@ impl Callbacks<'_> {
         assert_eq!(
             self.call("skua.rebuildmonTree", json!([9]))["auras"][0]["nam"],
             "Weak"
+        );
+
+        self.set(
+            "world.uoTree.hero.auras",
+            json!([
+                {"nam":"Gone","e":1,"val":9}, {"nam":"Live","e":0,"val":"invalid"},
+                {"nam":"Other","e":2,"val":"3"}
+            ]),
+        );
+        let active = json!([{"nam":"Live","e":0,"val":1},{"nam":"Other","e":2,"val":"3"}]);
+        assert_eq!(
+            self.json_text("skua.GetPlayerAura", json!(["Hero"])),
+            active
+        );
+        let applied = self.call("skua.getSubjectAuras", json!(["Self"]));
+        assert_eq!(applied.as_array().unwrap().len(), 2);
+        assert_eq!(applied[0]["nam"], "Live");
+        let gone = json!(["Self", "Gone"]);
+        assert_eq!(self.call("skua.GetAurasValue", gone.clone()), 444.0);
+        assert_eq!(self.call("skua.HasAnyActiveAura", gone.clone()), "false");
+        assert_eq!(self.call("skua.GetAuraRuleStacks", gone), "0");
+        assert_eq!(
+            self.call("skua.GetAurasValue", json!(["Self", "Live"])),
+            1.0
+        );
+        assert_eq!(
+            self.call("skua.GetAuraRuleStacks", json!(["Self", "Live"])),
+            "1"
+        );
+        self.set(
+            "world.uoTree.hero.hudAuras",
+            json!({"Ward":{"n":2}, "WARD":{"n":7}, "ward":null, "Empty":null}),
+        );
+        assert_eq!(
+            self.call("skua.GetAuraRuleStacks", json!(["Self", "empty"])),
+            "0"
+        );
+        assert_eq!(
+            self.call("skua.GetAuraRuleStacks", json!(["Self", "ward"])),
+            "7"
         );
     }
 

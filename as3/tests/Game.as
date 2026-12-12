@@ -83,11 +83,11 @@ package {
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
         invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [ring]},
         objInfo: {customs: {loadouts: {Test: {ar: 123}}}}, actions: {active: []}, GCD: 0, GCDTS: 0,
-        getMonstersByCell: function(cell:String):Array { return [rat]; },
+        getMonstersByCell: function(cell:String):Array { return world.monsters; },
         getAvatarByUserName: function(name:String):Object { return name.toLowerCase() == "guest" ? guest : null; },
         moveRequest: function(move:Object):void { history.push(["move", move.tx, move.ty, move.sp]); },
         moveToCell: record("jump"), cancelTarget: record("cancel"),
-        setTarget: function(target:Object):void { history.push(target.npcType); },
+        setTarget: function(target:Object):void { history.push(target.objData.MonMapID || target.npcType); },
         approachTarget: record("approach"),
         testAction: function(skill:Object):void { history.push(["cast", skill.index]); },
         sendBuyItemRequest: function(item:Object):void { history.push(["buy", item.ShopItemID]); },
@@ -99,6 +99,21 @@ package {
         world.actions.active.push({index: i, isOK: true, mp: 2, cd: 100, ts: 0, tgt: "h", ref: "a" + i, range: 15});
       }
     }
+
+    public function lockPotion():void {
+      world.lockdownPots = true;
+      world.lockdownPotsTS = new Date().time;
+    }
+
+    public function startCooldown():void {
+      var skill:Object = world.actions.active[1];
+      skill.cd = 30000;
+      skill.ts = new Date().time;
+      delete world.myAvatar.dataLeaf.sta.$tha;
+      delete world.actions.active[2].ts;
+    }
+
+    public function clearGlobalTimestamp():void { delete world.GCDTS; }
 
     public function enterMap():void {
       world.map = addChild(new MapClip());

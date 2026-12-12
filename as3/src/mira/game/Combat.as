@@ -14,7 +14,8 @@ package mira.game {
     }
 
     internal static function globalCooldown(world:Object, now:Number):Number {
-      return Math.max(0, world.GCD - (now - world.GCDTS));
+      var remaining:Number = world.GCD - (now - world.GCDTS);
+      return remaining > 0 ? remaining : 0;
     }
 
     private static function getSkillCooldownRemainingValue(skill:*):int {
@@ -22,24 +23,21 @@ package mira.game {
     }
 
     internal static function cooldown(skill:Object):Number {
-      var game:* = Main.Game;
-
-      var actionCooldown:* = NaN;
-      var now:* = new Date().getTime();
-      var haste:* = 1 - Math.min(Math.max(game.world.myAvatar.dataLeaf.sta.$tha, -1), 0.5);
-      if (skill.OldCD != null) {
-        actionCooldown = Math.round(skill.OldCD * haste);
-      }
-      else {
-        actionCooldown = Math.round(skill.cd * haste);
+      var world:Object = Main.Game.world;
+      var now:Number = new Date().time;
+      var global:Number = globalCooldown(world, now);
+      if (!skill.ts) {
+        return global;
       }
 
-      var remaining:* = actionCooldown - (now - skill.ts);
-      if (remaining < 0) {
-        remaining = 0;
-      }
+      var haste:Number = Number(world.myAvatar.dataLeaf.sta.$tha) || 0;
+      var duration:Number = skill.OldCD != null ? skill.OldCD : skill.cd;
+      var remaining:Number = Math.round(duration * (1 - Math.min(Math.max(haste, -1), 0.5))) - (now - skill.ts);
+      return remaining > global ? remaining : global;
+    }
 
-      return Math.max(globalCooldown(game.world, now), remaining);
+    internal static function potionUnavailable(world:Object, skill:Object):Boolean {
+      return skill.ref == "i1" && (!skill.sArg1 || (world.lockdownPots && new Date().time - world.lockdownPotsTS <= 5000));
     }
 
     // Mirrors the hostility rule in the client's World.testAction.
@@ -234,7 +232,7 @@ package mira.game {
         return false;
       }
 
-      if (skill.ref == "i1" && (skill.sArg1 == "" || (world.lockdownPots && new Date().getTime() - world.lockdownPotsTS <= 5000))) {
+      if (potionUnavailable(world, skill)) {
         return false;
       }
 
