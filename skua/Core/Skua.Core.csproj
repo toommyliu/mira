@@ -19,8 +19,8 @@
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptSkill.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillCommand.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillProvider.cs" />
+    <Compile Include="RotationStep.cs" />
+    <Compile Include="AdvancedSkillProvider.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <ProjectReference Include="../Interfaces/Skua.Core.Interfaces.csproj" />
