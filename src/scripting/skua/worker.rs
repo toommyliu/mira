@@ -27,7 +27,7 @@ use super::{
         limits::Clock,
         runtime::{Command, Level},
     },
-    Event, Halt, Program, REPAIR, Runner, SkuaScripts,
+    Event, Halt, REPAIR, Runner, SkuaScripts,
 };
 
 const PROTOCOL: u32 = 1;
@@ -202,15 +202,12 @@ pub(super) fn attach(
     if clock.stop_requested() {
         return Err(Halt::Stopped);
     }
-    if let Program::Standalone(verified) = &runner.program
-        && !verified.still_installed()
-    {
-        return Err(Halt::Failed(format!(
-            "C# support changed during compilation. {REPAIR}"
-        )));
+    if super::compile::compiler_id(runner.bundle)? != runner.identity {
+        return Err(Halt::Failed(
+            "C# support changed. Run the script again.".into(),
+        ));
     }
     if let Some(worker) = current.as_ref()
-        && runner.compiler_id().is_some()
         && worker.runner == runner
         && worker.admit(run, inbox)
     {
@@ -224,7 +221,9 @@ pub(super) fn attach(
         }
     })?;
     if !worker.admit(run, inbox) {
-        return Err(Halt::Failed("The Skua runner quit while starting.".into()));
+        return Err(Halt::Failed(format!(
+            "The Skua runner quit while starting. {REPAIR}"
+        )));
     }
     if let Some(previous) = current.replace(worker.clone()) {
         let mut state = lock(&previous.state);
@@ -253,9 +252,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
     let mut reader = ours
         .try_clone()
         .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
-    let mut child = process
-        .spawn()
-        .map_err(|error| runner.not_started(&error))?;
+    let mut child = process.spawn().map_err(super::not_started)?;
     drop(theirs);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let echoes = [
@@ -273,15 +270,12 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
             let stderr = text(&tail);
             match status {
                 Ok(status) if !status.success() && problem.is_none() => {
-                    runner.quit(status, &stderr)
+                    super::startup_failure(status, &stderr)
                 }
                 _ => {
                     let message =
                         problem.unwrap_or_else(|| "The Skua runner quit while starting.".into());
-                    match runner.program {
-                        Program::Standalone(_) => format!("{message} {REPAIR}"),
-                        Program::Developer { .. } => message,
-                    }
+                    format!("{message} {REPAIR}")
                 }
             }
         })?;
@@ -371,12 +365,9 @@ impl Worker {
     pub(super) fn connected(stream: UnixStream) -> Arc<Self> {
         let worker = Arc::new(Self {
             runner: Runner {
-                program: Program::Developer {
-                    dotnet: Default::default(),
-                    dll: Default::default(),
-                    identity: Default::default(),
-                },
-                home: Default::default(),
+                bundle: std::path::Path::new(""),
+                identity: Default::default(),
+                home: std::path::Path::new(""),
             },
             child: Mutex::new(None),
             writer: Mutex::new(stream.try_clone().unwrap()),
@@ -512,7 +503,7 @@ impl Worker {
             }
         };
         let message = match status {
-            Some(status) if !status.success() => self.runner.quit(status, &text(tail)),
+            Some(status) if !status.success() => super::quit(status, &text(tail)),
             _ => lost,
         };
         self.lose(&message);

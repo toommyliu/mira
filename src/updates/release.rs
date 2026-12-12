@@ -40,11 +40,6 @@ pub(crate) struct Update {
     pub(crate) version: Version,
     pub(crate) notes: Option<String>,
     pub(crate) page: String,
-    download: Download,
-}
-
-#[derive(Clone)]
-struct Download {
     id: u64,
     size: u64,
     sha256: String,
@@ -52,7 +47,7 @@ struct Download {
 
 impl Update {
     pub(crate) fn size(&self) -> u64 {
-        self.download.size
+        self.size
     }
 
     #[cfg(test)]
@@ -67,11 +62,9 @@ impl Update {
                 env!("CARGO_PKG_REPOSITORY")
             ),
             version,
-            download: Download {
-                id: 0,
-                size: 18_000_000,
-                sha256: String::new(),
-            },
+            id: 0,
+            size: 18_000_000,
+            sha256: String::new(),
         }
     }
 }
@@ -85,13 +78,13 @@ impl Release {
         (Channel::of(&version) == Some(channel)).then_some(version)
     }
 
-    fn asset(&self, name: &str, version: &Version) -> Result<Download> {
+    fn update(self, version: Version) -> Result<Update> {
         let asset = self
             .assets
-            .iter()
-            .find(|a| a.name == name)
+            .into_iter()
+            .find(|a| a.name == ZIP)
             .with_context(|| {
-                format!("Mira {} has no {name} to download", version_label(version))
+                format!("Mira {} has no {ZIP} to download", version_label(&version))
             })?;
         let sha256 = asset
             .digest
@@ -103,24 +96,18 @@ impl Release {
         ensure!(
             asset.size > 0,
             "The download for Mira {} is empty",
-            version_label(version)
+            version_label(&version)
         );
-        Ok(Download {
-            id: asset.id,
-            size: asset.size,
-            sha256,
-        })
-    }
-
-    fn update(self, version: Version) -> Result<Update> {
         Ok(Update {
-            download: self.asset(ZIP, &version)?,
             version,
             notes: self
                 .body
                 .map(|b| b.trim().to_owned())
                 .filter(|b| !b.is_empty()),
             page: self.html_url,
+            id: asset.id,
+            size: asset.size,
+            sha256,
         })
     }
 }
@@ -164,61 +151,26 @@ pub(super) async fn download(
     github: &GitHub,
     update: &Update,
     to: &Path,
-    progress: impl FnMut(f32),
+    mut progress: impl FnMut(f32),
 ) -> Result<()> {
-    update
-        .download
-        .save(github, to, progress)
+    github
+        .download_asset(
+            REPOSITORY.0,
+            REPOSITORY.1,
+            update.id,
+            to,
+            update.size,
+            |bytes| progress(bytes as f32 / update.size as f32),
+        )
         .await
-        .with_context(|| format!("Couldn’t download Mira {}", version_label(&update.version)))
-}
-
-pub(crate) async fn download_pinned(
-    github: &GitHub,
-    name: &str,
-    bytes: u64,
-    sha256: &str,
-    to: &Path,
-) -> Result<()> {
-    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
-    let release: Release = github
-        .release_by_tag(REPOSITORY.0, REPOSITORY.1, tag)
-        .await
-        .with_context(|| format!("Couldn’t find Mira {tag} on GitHub"))?;
+        .with_context(|| format!("Couldn’t download Mira {}", version_label(&update.version)))?;
+    let mut hash = Sha256::new();
+    let size = io::copy(&mut File::open(to)?, &mut hash)?;
     ensure!(
-        release.tag_name == tag && release.version(Channel::running()).is_some(),
-        "GitHub didn’t return the published Mira {tag} release"
+        size == update.size && hex::encode(hash.finalize()) == update.sha256,
+        "The download didn’t match GitHub’s checksum"
     );
-    let download = release.asset(name, &super::CURRENT)?;
-    ensure!(
-        download.size == bytes && download.sha256 == sha256,
-        "{name} doesn’t match this copy of Mira"
-    );
-    download.save(github, to, |_| {}).await
-}
-
-impl Download {
-    async fn save(&self, github: &GitHub, to: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
-        github
-            .download_asset(
-                REPOSITORY.0,
-                REPOSITORY.1,
-                self.id,
-                to,
-                self.size,
-                |bytes| {
-                    progress(bytes as f32 / self.size as f32);
-                },
-            )
-            .await?;
-        let mut hash = Sha256::new();
-        let size = io::copy(&mut File::open(to)?, &mut hash)?;
-        ensure!(
-            size == self.size && hex::encode(hash.finalize()) == self.sha256,
-            "The download didn’t match the expected size and checksum"
-        );
-        Ok(())
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -247,7 +199,7 @@ mod tests {
         let version = release("v0.1.2").version(Channel::Stable).unwrap();
         let update = release("v0.1.2").update(version.clone()).unwrap();
         assert_eq!(update.version, Version::new(0, 1, 2));
-        assert_eq!(update.download.sha256, "ab".repeat(32));
+        assert_eq!(update.sha256, "ab".repeat(32));
         for tag in ["v0.1.0", "v0.1.1", "v0.1.2-beta.1", "0.1.2", "unversioned"] {
             assert!(
                 release(tag)

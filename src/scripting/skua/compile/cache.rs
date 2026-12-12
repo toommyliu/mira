@@ -1,18 +1,19 @@
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     fs, io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
 use sha2::{Digest as _, Sha256};
 
 use super::{Compiled, Halt, SourceStamp, parse};
-use crate::scripting::skua::{Dotnet, Runner};
+use crate::scripting::skua::{HOST, REQUIRED, Runner};
 
 #[derive(PartialEq, Eq)]
-pub(in crate::scripting::skua) struct Stamp {
+struct Stamp {
     device: u64,
     inode: u64,
     changed: (i64, i64),
@@ -48,110 +49,37 @@ fn verified_file(path: &Path, expected: &str) -> Result<fs::Metadata, Halt> {
     Ok(before)
 }
 
-struct Developer {
-    dotnet: Arc<Dotnet>,
-    dll: PathBuf,
-    watched: Vec<(PathBuf, Option<Stamp>)>,
-    identity: String,
-}
-
-static DEVELOPER: Mutex<Option<Arc<Developer>>> = Mutex::new(None);
-
-fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
-    match fs::metadata(path) {
-        Ok(file) => Ok(Some(file.into())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-pub(in crate::scripting::skua) fn developer_id(
-    dotnet: &Arc<Dotnet>,
-    dll: &Path,
-) -> io::Result<Option<String>> {
-    let Some(frameworks) = &dotnet.frameworks else {
-        return Ok(None);
-    };
-    let cached = DEVELOPER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    if let Some(previous) = cached
-        && Arc::ptr_eq(&previous.dotnet, dotnet)
-        && previous.dll == dll
-        && previous
-            .watched
-            .iter()
-            .all(|(path, expected)| stamp(path).is_ok_and(|file| file == *expected))
-    {
-        return Ok(Some(previous.identity.clone()));
-    }
-
-    let host = fs::canonicalize(&dotnet.path)?;
-    let mut files = vec![(host.clone(), stamp(&host)?)];
-    let mut directories = vec![dll.parent().unwrap().to_owned()];
-    let mut roots = frameworks.clone();
-    roots.push(host.parent().unwrap().join("host/fxr"));
-    for framework in frameworks {
-        if let Some(shared) = framework.parent().filter(|path| path.ends_with("shared"))
-            && let Some(root) = shared.parent()
+pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, Halt> {
+    let mut inputs = BTreeMap::new();
+    for entry in fs::read_dir(bundle).map_err(|_| Halt::unavailable())? {
+        let entry = entry.map_err(|_| Halt::unavailable())?;
+        let name = entry.file_name();
+        if !matches!(
+            Path::new(&name).extension().and_then(OsStr::to_str),
+            Some("dll" | "dylib")
+        ) && !REQUIRED.iter().any(|required| name == *required)
         {
-            roots.push(root.join("host/fxr"));
+            continue;
         }
+        let file = entry.metadata().map_err(|_| Halt::unavailable())?;
+        if !file.is_file() || file.len() == 0 || (name == HOST && file.mode() & 0o111 == 0) {
+            return Err(Halt::unavailable());
+        }
+        inputs.insert(name, Stamp::from(file));
     }
-    roots.sort_unstable();
-    roots.dedup();
+    if REQUIRED
+        .iter()
+        .any(|name| !inputs.contains_key(OsStr::new(name)))
+    {
+        return Err(Halt::unavailable());
+    }
     let mut hash = Sha256::new();
-    let mut watched = Vec::new();
-    for versions in roots {
-        hash.update(versions.as_os_str().as_encoded_bytes());
+    for (name, stamp) in inputs {
+        hash.update(name.as_encoded_bytes());
         hash.update([0]);
-        let state = stamp(&versions)?;
-        if state.is_none() && frameworks.contains(&versions) {
-            return Ok(None);
-        }
-        if state.is_some() {
-            for version in fs::read_dir(&versions)? {
-                let version = version?.path();
-                if version.is_dir() {
-                    directories.push(version);
-                }
-            }
-        }
-        watched.push((versions, state));
+        stamp.update(&mut hash);
     }
-    for directory in directories {
-        watched.push((directory.clone(), stamp(&directory)?));
-        for file in fs::read_dir(directory)? {
-            let path = file?.path();
-            if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("dll" | "json" | "dylib")
-            ) {
-                files.push((path.clone(), stamp(&path)?));
-            }
-        }
-    }
-    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    for (path, file) in &files {
-        hash.update(path.as_os_str().as_encoded_bytes());
-        hash.update([0]);
-        if let Some(file) = file {
-            file.update(&mut hash);
-        }
-    }
-    let identity = hex::encode(hash.finalize());
-    watched.extend(files);
-    let developer = Developer {
-        dotnet: dotnet.clone(),
-        dll: dll.into(),
-        watched,
-        identity: identity.clone(),
-    };
-    *DEVELOPER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(developer));
-    Ok(Some(identity))
+    Ok(hex::encode(hash.finalize()))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -172,7 +100,7 @@ impl Request {
         runner: Runner,
     ) -> Result<Self, Halt> {
         let mut hash = Sha256::new();
-        hash.update(runner.compiler_id().unwrap_or_default());
+        hash.update(&runner.identity);
         hash.update(root.as_os_str().as_encoded_bytes());
         hash.update([0]);
         if let Some(folder) = SourceStamp::read(root)? {
@@ -192,7 +120,6 @@ impl Request {
     }
 
     pub(super) fn load(&self) -> Option<Compiled> {
-        self.runner.compiler_id()?;
         let record = fs::read_to_string(&self.record).ok()?;
         let (expected, output) = record.split_once('\n')?;
         let compiled = parse(output).ok()?;
@@ -245,8 +172,7 @@ impl Request {
             verified.push(Stamp::from(verified_file(path, expected)?));
         }
         let signature = self.signature(compiled, output, started, Some(&verified))?;
-        if self.runner.compiler_id().is_none()
-            || compiled.source_hashes.is_none()
+        if compiled.source_hashes.is_none()
             || compiled.unread.is_some()
             || !compiled.sources.contains_key(&self.entry)
         {

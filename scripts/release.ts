@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -347,7 +347,17 @@ async function changes(): Promise<void> {
   console.log(guide);
 }
 
+export const privateBuild = "The Skua runner has not been cleared for distribution";
+
+export async function runnerNotice() {
+  const notice = await readFile(join(root, "skua/runner-notice.txt"), "utf8");
+  if (!notice.trim() || /private test build|do not distribute/i.test(notice)) return null;
+  const commit = await readFile(join(root, "skua/vendor/Skua/COMMIT"), "utf8");
+  return notice.replace("{skua}", commit.trim());
+}
+
 async function prepare(versionText: string, notesPath: string) {
+  if (!(await runnerNotice())) throw new Error(privateBuild);
   const current = await context();
   const { manifest, slug, remote, branch, tip, head, tag } = current;
   const version = parseVersion(versionText);
@@ -424,9 +434,55 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
+  await publishAssets(slug, sha, formatVersion(version), body, existing, {
+    kind: "stable",
+    remote,
+    branch,
+  });
+}
+
+async function packageApp(version: string, sha: string) {
+  const notice = await runnerNotice();
+  if (!notice) throw new Error(privateBuild);
   run("scripts/package-app", [], true);
-  run("git", ["push", "--quiet", remote, `HEAD:refs/heads/${branch}`], true);
-  await publishAssets(slug, sha, formatVersion(version), body, existing, false);
+  const out = join(root, "target/releases", version);
+  const zip = await mkdtemp(join(tmpdir(), "mira-zip-"));
+  const dmg = await mkdtemp(join(tmpdir(), "mira-dmg-"));
+  try {
+    run("ditto", ["-x", "-k", join(out, "Mira.zip"), zip]);
+    run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", dmg, join(out, "Mira.dmg")]);
+    try {
+      for (const folder of [zip, dmg]) {
+        const app = join(folder, "Mira.app");
+        const runner = join(app, "Contents/Resources/skua");
+        run("codesign", ["--verify", "--deep", "--strict", app]);
+        const plist = join(app, "Contents/Info.plist");
+        if (
+          run("plutil", ["-extract", "MiraReleaseVersion", "raw", "-o", "-", plist]).trim() !==
+          version
+        ) {
+          throw new Error(`Expected Mira ${version} in ${app}`);
+        }
+        if ((await readFile(join(runner, "notices/README.txt"), "utf8")) !== notice) {
+          throw new Error(`Unexpected Skua distribution notice in ${app}`);
+        }
+        const identity: unknown = JSON.parse(run("scripts/smoke-skua", [runner]));
+        if (
+          typeof identity !== "object" ||
+          !identity ||
+          !("build" in identity) ||
+          identity.build !== `${version}+${sha}`
+        ) {
+          throw new Error(`Wrong Skua build in ${app}`);
+        }
+      }
+    } finally {
+      run("hdiutil", ["detach", dmg]);
+    }
+  } finally {
+    await rm(zip, { recursive: true, force: true });
+    await rmdir(dmg);
+  }
 }
 
 export function nightlyTitle(version: string): string {
@@ -440,19 +496,33 @@ export async function publishAssets(
   version: string,
   body: string,
   existing: Published | null,
-  nightly: boolean,
+  channel: { kind: "stable"; remote: string; branch: string } | { kind: "nightly" },
 ): Promise<void> {
   const name = `v${version}`;
+  const nightly = channel.kind === "nightly";
+  const assets = ["Mira.dmg", "Mira.zip"];
+  if (
+    existing &&
+    (existing.prerelease !== nightly || existing.assets.some((asset) => !assets.includes(asset)))
+  ) {
+    throw new Error(`${name} has an unexpected channel or release assets`);
+  }
+  if (existing?.draft && existing.target !== sha) throw new Error(`${name} targets another commit`);
+  await packageApp(version, sha);
+  if (!nightly) {
+    run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
+  }
   const flags = nightly ? ["--prerelease", "--latest=false"] : ["--latest"];
   if (nightly || !existing) {
     flags.push("--title", nightly ? nightlyTitle(version) : `Mira ${version}`);
   }
   const out = join(root, "target", "releases", version);
-  const assets = ["Mira.dmg", "Mira.zip"];
   if (existing) {
-    const missing = assets.filter((asset) => !existing.assets.includes(asset));
-    if (missing.length > 0) {
-      const files = missing.map((asset) => join(out, asset));
+    const upload = existing.draft
+      ? assets
+      : assets.filter((asset) => !existing.assets.includes(asset));
+    if (upload.length > 0) {
+      const files = upload.map((asset) => join(out, asset));
       run("gh", ["release", "upload", name, "--repo", slug, "--clobber", ...files], true);
     }
     if (existing.draft) {
