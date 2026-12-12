@@ -284,6 +284,25 @@ public class BotTests
         Assert.Equal(new global::Skua.Core.Models.DialogResult("Just crunch the numbers", 2), result);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Relogin_uses_auth_to_select_the_server_by_name(bool accepted)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.login"] = true,
+            ["auth.connect"] = new JsonObject { ["ok"] = accepted },
+        });
+        var servers = game.Bot().Servers;
+
+        Assert.Equal(accepted, servers.Relogin("Twilly"));
+        Assert.Equal(["auth.logout", "auth.login", "auth.connect"],
+            game.Calls.Select(call => $"{call["domain"]}.{call["op"]}"));
+        Assert.Equal("Twilly", (string?)game.Calls.Last()["server"]);
+        Assert.Equal(accepted ? "Twilly" : "", servers.LastName);
+    }
+
     [Fact]
     public void Setting_the_login_to_the_tabs_own_account_succeeds_and_another_account_is_refused()
     {

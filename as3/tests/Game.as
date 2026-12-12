@@ -13,7 +13,8 @@ package {
       LPFPanelListShopInvA, FavStore
     ];
 
-    public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
+    public static var loginReads:int;
+    private static var login:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
     public var sfc:* = new MovieClip();
     public var world:Object;
@@ -22,7 +23,7 @@ package {
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
     public var mcExtSWF:MovieClip = new MovieClip();
     public var userPreference:Object = {data: {}};
-    public var chatF:Object = {};
+    public var server:Object = {sName: "Twilly", bOnline: 1, iCount: 4, iMax: 2000, iChat: 2};
     public var cDropsUI:Object;
     private var history:Array = [];
 
@@ -31,9 +32,10 @@ package {
       sfc.isConnected = true;
       sfc.myUserName = "Hero";
       sfc.myUserId = 3;
-      mcLogin = {ModalStack: new MovieClip(), warning: {visible: false}, sl: {iList: new MovieClip()}};
+      mcLogin = {warning: {visible: false}, sl: {iList: new MovieClip()}};
       var row:* = new MovieClip();
-      row.tName = {ti: {text: "Twilly"}};
+      row.obj = server;
+      row.tName = {ti: {text: server.sName}};
       row.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void { history.push("click"); });
       mcLogin.sl.iList.addChild(row);
 
@@ -101,7 +103,10 @@ package {
         cancelTarget: record("cancel"),
         setTarget: function(target:Object):void { history.push(target.objData.MonMapID || target.npcType); },
         approachTarget: record("approach"),
-        testAction: function(skill:Object):void { history.push(["cast", skill.index]); },
+        testAction: function(skill:Object):void {
+          skill.actID = 1;
+          history.push(["cast", skill.index]);
+        },
         sendBuyItemRequest: function(item:Object):void { history.push(["buy", item.ShopItemID]); },
         sendBuyItemRequestWithQuantity: function(order:Object):void {
           history.push(["buy", order.iSel.ShopItemID, order.iQty, order.accept]);
@@ -112,16 +117,12 @@ package {
       }
     }
 
-    public function account(login:Object):void { objLogin = login; }
-
-    public function addLoginModal():void {
-      var modal:* = new MovieClip();
-      mcLogin.ModalStack.addChild(modal);
-      modal.fClose = function():void {
-        history.push("closed");
-        mcLogin.ModalStack.removeChild(modal);
-      };
+    public static function get objLogin():Object {
+      ++loginReads;
+      return login;
     }
+
+    public function account(value:Object):void { login = value; }
 
     public function lockPotion():void {
       world.lockdownPots = true;
@@ -166,8 +167,6 @@ package {
     }
 
     public function drain():Array { return history.splice(0); }
-    public function showTracking(step:String):void { history.push(["track", step]); }
-    public function connectTo(host:String, port:int):void { history.push(["connect", host, port]); }
     public function clearExternamSWF():void {
       history.push("clear");
       mcExtSWF.removeChildren();
