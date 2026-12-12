@@ -7,7 +7,7 @@ using Skua.Core.Models.Skills;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScriptInventory> inventory) : IScriptPlayer
+public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPlayer
 {
     private IScriptPlayer Self => this;
 
@@ -55,9 +55,21 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScrip
     public int Level => paths.Get<int>("world.myAvatar.dataLeaf.intLevel");
     public int Gold => paths.Get<int>("world.myAvatar.objData.intGold");
     public int Coins => paths.Get<int>("world.myAvatar.objData.intCoins");
-    public InventoryItem? CurrentClass => Playing
-        ? inventory().Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class })
-        : null;
+    public InventoryItem? CurrentClass
+    {
+        get
+        {
+            try
+            {
+                return flash.Call<List<InventoryItem>>("currentClassCandidates")
+                    ?.Find(item => item is { Equipped: true, Category: ItemCategory.Class });
+            }
+            catch (Exception error) when (error is MiraException or InvalidCastException)
+            {
+                return null;
+            }
+        }
+    }
     public int CurrentClassRank => paths.Get<int>("world.myAvatar.objData.iRank");
     public Monster? Target => flash.Call<Monster>("getTargetMonster") ?? new();
     public bool HasTarget => flash.Call<bool>("hasTarget");
