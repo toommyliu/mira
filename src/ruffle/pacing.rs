@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use crate::automation::game_settings::RenderingMode;
+
 pub(super) struct Pacing {
     pub(super) visible: bool,
     pub(super) shown: bool,
@@ -7,6 +9,7 @@ pub(super) struct Pacing {
     pub(super) resized: bool,
     throttle: Option<Duration>,
     next_render: Instant,
+    next_interface_refresh: Option<Instant>,
 }
 
 impl Pacing {
@@ -18,6 +21,7 @@ impl Pacing {
             resized: false,
             throttle: None,
             next_render: now,
+            next_interface_refresh: None,
         }
     }
 
@@ -28,8 +32,21 @@ impl Pacing {
         }
     }
 
-    fn presenting(&self) -> bool {
+    pub(super) fn presenting(&self) -> bool {
         self.shown && self.visible && !self.minimal
+    }
+
+    // AQW can reveal the world when it closes a cutscene or the camera.
+    pub(super) fn refresh_interface(&mut self, now: Instant, mode: RenderingMode) -> bool {
+        if mode != RenderingMode::InterfaceOnly || !self.presenting() {
+            self.next_interface_refresh = None;
+            return false;
+        }
+        if self.next_interface_refresh.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_interface_refresh = Some(now + Duration::from_millis(500));
+        true
     }
 
     pub(super) fn frame_clock(&self, interpolating: bool) -> bool {
@@ -87,6 +104,25 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_a_visible_interface_needs_the_world_hidden_before_drawing() {
+        let start = Instant::now();
+        let mut pacing = Pacing::new(start);
+        assert!(!pacing.refresh_interface(start, RenderingMode::Full));
+        assert!(!pacing.refresh_interface(start, RenderingMode::Minimal));
+        let interface = RenderingMode::InterfaceOnly;
+        assert!(pacing.refresh_interface(start, interface));
+        assert!(!pacing.refresh_interface(start + STAGE_FRAME, interface));
+        assert!(pacing.refresh_interface(start + Duration::from_millis(500), interface));
+        for (cause, hide) in HIDE {
+            let resumed = Instant::now();
+            hide(&mut pacing, true);
+            assert!(!pacing.refresh_interface(resumed, interface), "{cause}");
+            hide(&mut pacing, false);
+            assert!(pacing.refresh_interface(resumed, interface), "{cause}");
         }
     }
 

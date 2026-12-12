@@ -195,7 +195,6 @@ impl Settings {
             || self.provoke_cell
             || self.enemy_magnet
             || self.skip_cutscenes
-            || !self.rendering.shows_world()
             || self.walk_speed != Self::default().walk_speed
     }
 }
@@ -218,11 +217,18 @@ pub(crate) async fn run(
     frame_rate_requests.mark_changed();
     let mut request = None;
     let mut next_tick = None;
+    let mut online = false;
     loop {
         // The stage is asked for its rate before a request or a limit acts, so neither works from
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         let display = *presentation.borrow_and_update();
+        // AQW creates a new world and new aura panels on every login.
+        if display.online && !online && !desired.rendering.shows_world() {
+            applied.rendering = Rendering::default();
+            step(&loader, &desired, &mut applied, false);
+        }
+        online = display.online;
         let minimal = display.online && desired.rendering.minimal();
         if frame_rate_requests.has_changed().unwrap_or(false) {
             request = *frame_rate_requests.borrow_and_update();
@@ -391,7 +397,7 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
     sync(
         &desired.rendering,
         &mut applied.rendering,
-        tick && !desired.rendering.shows_world(),
+        false,
         |rendering| {
             settings::set_world_visible(loader, rendering.shows_world())?;
             settings::set_aura_huds_active(loader, !rendering.minimal())
@@ -472,7 +478,7 @@ mod tests {
         let (sender, receiver) = watch::channel(settings);
         let (stage, reports) = watch::channel(None);
         let (requests, requested) = watch::channel(None);
-        let (foreground, presentation) = watch::channel(Presentation {
+        let (display, presentation) = watch::channel(Presentation {
             online: true,
             ..Presentation::default()
         });
@@ -488,16 +494,23 @@ mod tests {
                 applied.send_if_modified(|current| current.replace(fps) != Some(fps));
             },
         );
-        tokio::task::spawn_local(async move {
-            let _foreground = foreground;
-            running.await
-        });
-        (sent, loader, sender, Rates { stage, requests })
+        tokio::task::spawn_local(running);
+        (
+            sent,
+            loader,
+            sender,
+            Rates {
+                stage,
+                requests,
+                display,
+            },
+        )
     }
 
     struct Rates {
         stage: watch::Sender<Option<u32>>,
         requests: watch::Sender<Option<u32>>,
+        display: watch::Sender<Presentation>,
     }
 
     type Automation = crate::automation::settings::Automation;
@@ -842,6 +855,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn minimal_rendering_leaves_a_settled_game_idle() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, loader, settings, rates) =
+                    start(Rc::new(RefCell::new(true)), Settings::default());
+                rates.stage.send_replace(Some(24));
+                tokio::task::yield_now().await;
+                settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
+                tokio::task::yield_now().await;
+                assert_eq!(loader.count("settings.setAuraHudsActive"), 1);
+                assert!(drain(&sent).contains(&stage(2.0)));
+                let before = loader.total_calls();
+                ticks(20).await;
+                assert_eq!(loader.total_calls(), before);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn minimal_rendering_reapplies_once_when_the_new_world_is_ready() {
+        LocalSet::new()
+            .run_until(async {
+                let ready = Rc::new(RefCell::new(true));
+                let (sent, loader, settings, rates) = start(ready.clone(), Settings::default());
+                tokio::task::yield_now().await;
+                settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
+                ticks(1).await;
+                let hidden = [
+                    ("settings.setWorldVisible", vec![Value::Bool(false)]),
+                    ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
+                ];
+                assert_eq!(drain(&sent), hidden);
+                *ready.borrow_mut() = false;
+                rates.display.send_modify(|state| state.online = false);
+                ticks(1).await;
+                rates.display.send_modify(|state| state.online = true);
+                ticks(1).await;
+                assert!(drain(&sent).is_empty());
+                *ready.borrow_mut() = true;
+                ticks(3).await;
+                assert_eq!(drain(&sent), hidden);
+                let settled = loader.total_calls();
+                ticks(2).await;
+                assert_eq!(loader.total_calls(), settled);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn minimal_rendering_holds_two_fps_then_restores_the_rate_it_replaced() {
         LocalSet::new()
             .run_until(async {
@@ -853,18 +915,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
                 ticks(2).await;
-                assert_eq!(
-                    drain(&sent),
-                    [
-                        world(false),
-                        auras(false),
-                        stage(2.0),
-                        world(false),
-                        auras(false),
-                        world(false),
-                        auras(false)
-                    ]
-                );
+                assert_eq!(drain(&sent), [world(false), auras(false), stage(2.0)]);
                 rates.stage.send_replace(Some(2));
                 rates.stage.send_replace(Some(30));
                 tokio::task::yield_now().await;

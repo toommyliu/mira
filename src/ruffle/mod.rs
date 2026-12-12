@@ -823,7 +823,7 @@ fn run(
                                         items: menu.items.clone(),
                                         at: menu.position(viewport),
                                         smooth_motion: player.frame_interpolation(),
-                                        stats: stats.enabled(),
+                                        stats: stats.enabled,
                                     };
                                     if outputs.try_send(Output::Menu(context_menu)).is_ok() {
                                         open_menu = Some(menu);
@@ -846,7 +846,7 @@ fn run(
                         let mut player = player.lock().unwrap();
                         menu.close(&mut player, selection);
                         if matches!(selection, Some(MenuSelection::Stats)) {
-                            stats.configure(&mut player, !stats.enabled(), pacing.minimal);
+                            stats.enabled = !stats.enabled;
                         }
                     }
                 }
@@ -861,7 +861,8 @@ fn run(
             }
         }
         let now = Instant::now();
-        let minimal = automation.minimal_rendering();
+        let rendering = automation.rendering();
+        let minimal = rendering.minimal();
         if let Some((next, request)) = resize {
             pacing.shown = request.is_some();
             pacing.resized = pacing.shown;
@@ -892,8 +893,14 @@ fn run(
                 let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
+        if pacing.refresh_interface(now, rendering.mode())
+            && automation.online()
+            && let Err(error) = bridge::settings::set_world_visible(&bridge, false)
+        {
+            tracing::debug!(%error, "couldn't hide the world behind the interface");
+        }
         let mut player = player.lock().unwrap();
-        stats.configure(&mut player, stats.enabled(), pacing.minimal);
+        stats.configure(&mut player, &pacing);
         let clock = frame_shown_at.unwrap_or(now).max(last_tick);
         player.tick(FloatDuration::from_std(clock - last_tick));
         backends::audio::follow_game_volume(&mut player);
