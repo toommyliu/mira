@@ -1,8 +1,4 @@
-/**
- * Check that data matches the shape your script expects.
- *
- * @module mira/schema
- */
+/** @module mira/schema */
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Native from "effect/Schema";
@@ -14,33 +10,25 @@ export type LiteralValue = string | number | boolean | bigint;
 
 export type Issue = { readonly path: Path; readonly message: string };
 
-/** The value didn't match the schema. `message` lists every problem, one per line. */
+/** `issues` lists every problem, even when `message` is truncated. */
 export class ParseError extends Data.TaggedError("ParseError")<{
   readonly issues: readonly Issue[];
   readonly message: string;
 }> {}
 
-/** A schema that can only be an object field, made by `optional()` or `default()`. */
+/**
+ * Only object fields support `optional()` and `default()`.
+ * Defaults apply to missing fields and explicit `undefined`.
+ */
 export interface Field<N extends Native.Top> {
-  /** The Effect schema underneath, for use with `effect/Schema`. */
   readonly schema: N;
-  /**
-   * Checks `input` and returns it typed, with defaults filled in and unknown object keys removed.
-   *
-   * @example
-   * ```ts
-   * const config = yield* Config.parse(JSON.parse(text));
-   * ```
-   */
   readonly parse: (input: unknown) => Effect.Effect<N["Type"], ParseError, N["DecodingServices"]>;
   readonly is: (input: unknown) => input is N["Type"];
 }
 
 interface Methods<N extends Native.Top, Self> extends Field<N> {
-  /** Allows `undefined`, and lets an object leave the key out. */
   optional(): Field<Native.optional<N>>;
   nullable(): Schema<Native.NullOr<N>>;
-  /** Uses `value` when the input is `undefined` or an object leaves the key out. */
   default(value: N["Type"]): Field<Native.withDecodingDefaultType<N>>;
   refine(predicate: (value: N["Type"]) => boolean, message?: string): Self;
 }
@@ -69,7 +57,6 @@ export interface ArraySchema<E extends Native.Top> extends Methods<
 
 export type AnySchema = { readonly schema: Native.Top };
 
-/** Any schema except one made by `optional()` or `default()`, which can only be an object field. */
 export type Value = {
   readonly schema: Native.Top & {
     readonly "~type.optionality": "required";
@@ -83,14 +70,7 @@ export type Fields<F extends Readonly<Record<string, AnySchema>>> = {
 
 export type Members<M extends readonly Value[]> = { readonly [K in keyof M]: M[K]["schema"] };
 
-/**
- * The type a schema parses to.
- *
- * @example
- * ```ts
- * type Config = S.Infer<typeof Config>;
- * ```
- */
+/** `type Levels = Schema.Infer<typeof Levels>` */
 export type Infer<T extends AnySchema> = T["schema"]["Type"];
 
 const formatter = SchemaIssue.makeFormatterStandardSchemaV1();
@@ -179,39 +159,36 @@ const arrayFrom = <E extends Native.Top>(schema: Native.$Array<E>): ArraySchema<
     arrayFrom(schema.check(Native.isMaxLength(length, annotations(message)))),
 });
 
-/** Any string, including `""`. */
 export const string = (): StringSchema => stringFrom(Native.String);
 
-/** Any number except `NaN` and infinity. */
+/** Finite numbers only. */
 export const number = (): NumberSchema => numberFrom(Native.Finite);
 
 export const boolean = (): Schema<Native.Boolean> => plain(Native.Boolean);
 
-/** Accepts anything. The parsed type is `unknown`. */
 export const unknown = (): Schema<Native.Unknown> => plain(Native.Unknown);
 
-/**
- * Exactly one of the given values.
- *
- * @example
- * ```ts
- * const mode = S.literal("farm", "quest");
- * ```
- */
 export const literal = <const L extends readonly [LiteralValue, ...LiteralValue[]]>(
   ...values: L
 ): Schema<Native.Literals<L>> => plain(Native.Literals(values));
 
 /**
- * An object with these keys. Keys that aren't listed are removed when parsing.
+ * `parse()` drops keys outside the schema.
  *
  * @example
  * ```ts
- * const Config = S.object({
- *   name: S.string().min(1),
- *   kills: S.number().int().min(1).default(10),
- *   note: S.string().optional(),
- * });
+ * import * as Schema from "mira/schema";
+ *
+ * const Levels = Schema.object({
+ *   from: Schema.number().int().min(1).default(1),
+ *   to: Schema.number().int().min(1),
+ * }).refine(({ from, to }) => from <= to, "Start level exceeds end level");
+ *
+ * export default function* () {
+ *   const input = { to: 20 };
+ *   console.log(Levels.is(input)); // false
+ *   console.log(yield* Levels.parse(input)); // { from: 1, to: 20 }
+ * }
  * ```
  */
 export const object = <const F extends Readonly<Record<string, AnySchema>>>(
@@ -228,13 +205,29 @@ export const object = <const F extends Readonly<Record<string, AnySchema>>>(
 export const array = <E extends Value>(element: E): ArraySchema<E["schema"]> =>
   arrayFrom(Native.Array(element.schema));
 
-/** An object whose keys can be any string. */
 export const record = <V extends Value>(
   value: V,
 ): Schema<Native.$Record<Native.String, V["schema"]>> =>
   plain(Native.Record(Native.String, value.schema));
 
-/** Matches the first of `members` that accepts the value. */
+/**
+ * The first matching schema wins.
+ *
+ * @example
+ * ```ts
+ * import { Combat } from "mira";
+ * import * as Schema from "mira/schema";
+ *
+ * const Target = Schema.union(
+ *   Schema.string(),
+ *   Schema.object({ monMapId: Schema.number().int() }),
+ * );
+ *
+ * export function* fight(value: unknown) {
+ *   if (Target.is(value)) yield* Combat.kill(value);
+ * }
+ * ```
+ */
 export const union = <const M extends readonly [Value, Value, ...Value[]]>(
   ...members: M
 ): Schema<Native.Union<Members<M>>> =>
