@@ -42,6 +42,8 @@ public class MonsterTests
         Assert.Equal(13, Assert.Single(cells["Clearing"]).MapID);
         Assert.Equal([11, 12], cells["Den"].Select(monster => monster.MapID));
         Assert.Equal([11, 12], cells["DEN"].Select(monster => monster.MapID));
+        cells["Den"][0].HP = 0;
+        Assert.Equal(28, cells["DEN"][0].HP);
         Assert.Empty(cells["Empty"]);
         Assert.False(cells.ContainsKey("den"));
         Assert.Collection(game.Calls,
