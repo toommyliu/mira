@@ -1,16 +1,25 @@
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::{Reply, RunId};
 use crate::{
     automation::{
         auto_relogin,
-        game_settings::RenderingMode,
+        config::{SettingsPatch, apply, present, rounded},
         settings::Automation,
         watchdog::{Action, Rule},
     },
     domain::rooms::Rooms,
 };
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Change<P> {
+    #[serde(default)]
+    pub(super) temporary: bool,
+    #[serde(flatten)]
+    pub(super) patch: P,
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
@@ -21,28 +30,7 @@ use crate::{
 )]
 pub(crate) enum SettingsRequest {
     Get,
-    Update {
-        infinite_range: Option<bool>,
-        provoke_cell: Option<bool>,
-        enemy_magnet: Option<bool>,
-        skip_cutscenes: Option<bool>,
-        hide_players: Option<bool>,
-        rendering: Option<RenderingMode>,
-        animations: Option<bool>,
-        collisions: Option<bool>,
-        ads: Option<bool>,
-        #[serde(default, deserialize_with = "rounded")]
-        walk_speed: Option<u32>,
-        #[serde(default, deserialize_with = "rounded")]
-        frame_rate: Option<u32>,
-        #[serde(default, deserialize_with = "present")]
-        custom_name: Option<Option<String>>,
-        #[serde(default, deserialize_with = "present")]
-        custom_guild: Option<Option<String>>,
-        anti_counter: Option<bool>,
-        anti_afk: Option<bool>,
-        auto_zone: Option<bool>,
-    },
+    Update(Change<SettingsPatch>),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -103,16 +91,6 @@ impl RulePatch {
     }
 }
 
-fn rounded<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
-    Ok(Option::<f64>::deserialize(deserializer)?.map(|number| number.round() as u32))
-}
-
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
-}
-
 pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> Reply {
     let settings = match request {
         ReloginRequest::Get => automation.auto_relogin(),
@@ -165,62 +143,26 @@ pub(super) fn serve_script_options(
     Ok(json!(options))
 }
 
-pub(super) fn serve_settings(automation: &Automation, request: SettingsRequest) -> Reply {
-    let (settings, frame_rate) = match request {
-        SettingsRequest::Get => (automation.game_settings(), automation.frame_rate()),
-        SettingsRequest::Update {
-            infinite_range,
-            provoke_cell,
-            enemy_magnet,
-            skip_cutscenes,
-            hide_players,
-            rendering,
-            animations,
-            collisions,
-            ads,
-            walk_speed,
-            frame_rate,
-            custom_name,
-            custom_guild,
-            anti_counter,
-            anti_afk,
-            auto_zone,
-        } => {
-            let settings = automation.update_game_settings(|settings| {
-                apply(&mut settings.infinite_range, infinite_range);
-                apply(&mut settings.provoke_cell, provoke_cell);
-                apply(&mut settings.enemy_magnet, enemy_magnet);
-                apply(&mut settings.skip_cutscenes, skip_cutscenes);
-                apply(&mut settings.hide_players, hide_players);
-                if let Some(mode) = rendering {
-                    settings.rendering.set(mode);
-                }
-                apply(&mut settings.animations, animations);
-                apply(&mut settings.collisions, collisions);
-                apply(&mut settings.ads, ads);
-                apply(&mut settings.walk_speed, walk_speed);
-                apply(&mut settings.custom_name, custom_name);
-                apply(&mut settings.custom_guild, custom_guild);
-                apply(&mut settings.anti_counter, anti_counter);
-                apply(&mut settings.anti_afk, anti_afk);
-                apply(&mut settings.auto_zone, auto_zone);
-            });
-            let frame_rate = match frame_rate {
-                Some(fps) => automation.set_frame_rate(fps),
-                None => automation.frame_rate(),
-            };
-            (settings, frame_rate)
+pub(super) fn serve_settings(
+    automation: &Automation,
+    run: RunId,
+    request: SettingsRequest,
+) -> Reply {
+    if let SettingsRequest::Update(Change { patch, temporary }) = request {
+        if temporary {
+            automation.update_game_settings_for_run(run, patch);
+        } else {
+            let frame_rate = patch.frame_rate;
+            automation.update_game_settings(|settings| patch.apply(settings));
+            if let Some(fps) = frame_rate {
+                automation.set_frame_rate(fps);
+            }
         }
-    };
-    let mut reply = json!(settings);
-    reply["frameRate"] = json!(frame_rate);
-    Ok(reply)
-}
-
-pub(super) fn apply<T>(field: &mut T, value: Option<T>) {
-    if let Some(value) = value {
-        *field = value;
     }
+    let settings = automation.game_settings();
+    let mut reply = json!(settings);
+    reply["frameRate"] = json!(automation.effective_frame_rate(&settings));
+    Ok(reply)
 }
 
 fn relogin(settings: &auto_relogin::Settings) -> serde_json::Value {
@@ -296,7 +238,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            serve_settings(&automation, update),
+            serve_settings(&automation, RunId(1), update),
             Ok(json!({
                 "infiniteRange": false,
                 "provokeCell": false,
@@ -318,16 +260,78 @@ mod tests {
         );
         let clear = serde_json::from_value(json!({ "op": "update", "customName": null })).unwrap();
         assert_eq!(
-            serve_settings(&automation, clear).unwrap()["customName"],
+            serve_settings(&automation, RunId(1), clear).unwrap()["customName"],
             json!(null)
         );
         assert!(automation.game_settings().hide_players);
     }
 
     #[test]
+    fn updating_settings_returns_live_values_but_only_keeps_the_fields_given() {
+        let tab = Automation::default();
+        let run = RunId(1);
+        let temporary = serde_json::from_value(json!({
+            "op": "update", "temporary": true, "hidePlayers": true, "walkSpeed": 12
+        }))
+        .unwrap();
+        let reply = serve_settings(&tab, run, temporary).unwrap();
+        assert_eq!(reply["hidePlayers"], true);
+        assert_eq!(reply["walkSpeed"], 12);
+        let update = serde_json::from_value(json!({ "op": "update", "walkSpeed": 20 })).unwrap();
+        let reply = serve_settings(&tab, run, update).unwrap();
+        assert_eq!(reply["hidePlayers"], true);
+        assert_eq!(reply["walkSpeed"], 20);
+
+        tab.end_run(run);
+        let reply = serve_settings(&tab, run, SettingsRequest::Get).unwrap();
+        assert_eq!(reply["hidePlayers"], false);
+        assert_eq!(reply["walkSpeed"], 20);
+    }
+
+    #[test]
+    fn temporary_minimal_rendering_immediately_limits_the_observed_frame_rate() {
+        let tab = Automation::default();
+        tab.set_online(true);
+        tab.observe_frame_rate(24.0);
+        let run = RunId(1);
+        let settings =
+            |value| serve_settings(&tab, run, serde_json::from_value(value).unwrap()).unwrap();
+        let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
+        assert_eq!(reply["frameRate"], 2);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 2);
+        tab.end_run(run);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 24);
+    }
+
+    #[test]
+    fn temporary_frame_rates_return_the_effective_rate_without_saving_it() {
+        let tab = Automation::default();
+        tab.set_online(true);
+        tab.observe_frame_rate(24.0);
+        let settings =
+            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+        let reply = settings(json!({ "op": "update", "frameRate": 47.8, "temporary": true }));
+        assert_eq!(reply["frameRate"], 48);
+        tab.set_unfocused(true);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 8);
+        let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
+        assert_eq!(reply["frameRate"], 2);
+        assert_eq!(*tab.watch_frame_rate_requests().borrow(), None);
+        tab.end_run(RunId(1));
+        tab.set_unfocused(false);
+        assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 24);
+    }
+
+    #[test]
     fn negative_fractional_and_huge_numbers_come_back_rounded_and_clamped() {
         let automation = Automation::default();
-        let settings = |value| serve_settings(&automation, serde_json::from_value(value).unwrap());
+        let settings = |value| {
+            serve_settings(
+                &automation,
+                RunId(1),
+                serde_json::from_value(value).unwrap(),
+            )
+        };
         let reply =
             settings(json!({ "op": "update", "walkSpeed": -1, "frameRate": 29.6 })).unwrap();
         assert_eq!(

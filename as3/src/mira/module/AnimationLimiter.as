@@ -1,14 +1,19 @@
 package mira.module {
 	import flash.display.MovieClip;
+	import flash.events.Event;
 	import flash.utils.Dictionary;
 	import flash.utils.getQualifiedClassName;
+
+	import mira.Main;
+	import mira.util.SFSEvent;
 
 	public class AnimationLimiter extends Module {
 		private static const CATEGORY_COSMETIC:String = "cosmetic";
 		private static const CATEGORY_MONSTER:String = "monster";
 		private static const CATEGORY_WEAPON:String = "weapon";
+		private static const CATEGORY_SELF_WEAPON:String = "selfWeapon";
 
-		private var preferencesSnapshot:Object = null;
+		private var combatPending:Boolean;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
 		public function AnimationLimiter() {
@@ -17,39 +22,74 @@ package mira.module {
 
 		override public function onToggle(game:*):void {
 			if (enabled) {
-				snapshotPreferences(game);
-				applyReducedPreferences(game);
-				stoppedClips = new Dictionary(true);
+				game.stage.addEventListener(Event.RENDER, onRender);
+				game.sfc.addEventListener(SFSEvent.onExtensionResponse, onPacket);
 				reconcileAnimations(game);
 			}
 			else {
-				restorePreferences(game);
-				restoreStoppedClips();
-				preferencesSnapshot = null;
+				game.stage.removeEventListener(Event.RENDER, onRender);
+				game.sfc.removeEventListener(SFSEvent.onExtensionResponse, onPacket);
+				combatPending = false;
+				restoreStoppedClips(game.litePreference.data);
 				stoppedClips = new Dictionary(true);
 			}
 		}
 
 		override public function onFrame(game:*):void {
-			applyReducedPreferences(game);
 			reconcileAnimations(game);
 		}
 
-		private function reconcileAnimations(game:*):void {
-			for (var mid:* in game.world.monsters) {
-				stopMonster(game.world.monsters[mid], game.world.strFrame);
-			}
-
-			for (var aid:* in game.world.avatars) {
-				stopAvatar(game.world.avatars[aid]);
-			}
-		}
-
-		private function stopMonster(monster:*, currentFrame:String):void {
-			if (!monster || !monster.dataLeaf || monster.dataLeaf.strFrame != currentFrame || !monster.pMC) {
+		// Ruffle can deliver several combat packets after ENTER_FRAME and before the next draw.
+		private function onPacket(event:*):void {
+			if (combatPending || event.params.type != "json") {
 				return;
 			}
 
+			var data:* = event.params.dataObj;
+			var cmd:String = data ? data.cmd : null;
+			var batch:Boolean = (cmd == "ct" || cmd == "cb") &&
+				((data.anims && data.anims.length) || (data.a && data.a.length));
+			if (batch || cmd == "anim" || cmd == "aura+" || cmd == "aura++") {
+				combatPending = true;
+				Main.Game.stage.invalidate();
+			}
+		}
+
+		private function onRender(event:Event):void {
+			if (combatPending) {
+				reconcileAnimations(Main.Game, true);
+			}
+		}
+
+		// AQW can flush its preferences at any time, including while the limiter is active.
+		// Suppress effects on the live clips so the shared object always holds the user's options.
+		private function reconcileAnimations(game:*, combatOnly:Boolean = false):void {
+			combatPending = false;
+			var world:* = game.world;
+			if (!world || !world.myAvatar) {
+				return;
+			}
+			for each (var monster:* in world.monsters) {
+				stopMonster(monster, world);
+			}
+
+			for each (var avatar:* in world.avatars) {
+				stopAvatar(avatar, world, combatOnly);
+			}
+		}
+
+		private function removeAuraEffects(mc:*, world:*):void {
+			if (mc.fx && mc.fx.numChildren) {
+				world.removeAuraFX(mc, "all");
+			}
+		}
+
+		private function stopMonster(monster:*, world:*):void {
+			if (!monster || !monster.dataLeaf || monster.dataLeaf.strFrame != world.strFrame || !monster.pMC) {
+				return;
+			}
+
+			removeAuraEffects(monster.pMC, world);
 			var mc:MovieClip = null;
 			try {
 				mc = monster.pMC.getChildAt(1) as MovieClip;
@@ -63,7 +103,7 @@ package mira.module {
 			}
 
 			stopOnce(mc, CATEGORY_MONSTER);
-			if (monster.dataLeaf.intState > 0 && mc.currentLabel != "Idle") {
+			if (monster.dataLeaf.intState > 0 && (mc.currentLabel != "Idle" || mc.isPlaying)) {
 				try {
 					mc.gotoAndStop("Idle");
 				}
@@ -72,35 +112,49 @@ package mira.module {
 			}
 		}
 
-		private function stopAvatar(avatar:*):void {
+		private function stopAvatar(avatar:*, world:*, combatOnly:Boolean):void {
 			if (!avatar || !avatar.objData || !avatar.pMC || !avatar.pMC.mcChar) {
 				return;
 			}
 
+			var mc:* = avatar.pMC;
+			removeAuraEffects(mc, world);
+			// AvatarMC queues further casts until the current spell's frame script clears strl.
+			var spell:Object = mc.spFX;
+			if (spell && spell.strl !== "") {
+				spell.strl = "";
+				spell.avts = null;
+				mc.clearSpFXQueue();
+			}
+			if (combatOnly) {
+				return;
+			}
+
+			var weaponCategory:String = avatar.isMyAvatar ? CATEGORY_SELF_WEAPON : CATEGORY_WEAPON;
 			try {
-				stopClip(avatar.pMC.mcChar.weapon.mcWeapon, CATEGORY_WEAPON);
-				stopChildren(avatar.pMC.mcChar.weapon.mcWeapon, CATEGORY_WEAPON);
-				stopChildren(avatar.pMC.mcChar.weapon, CATEGORY_WEAPON);
+				stopClip(mc.mcChar.weapon.mcWeapon, weaponCategory);
+				stopChildren(mc.mcChar.weapon.mcWeapon, weaponCategory);
+				stopChildren(mc.mcChar.weapon, weaponCategory);
 			}
 			catch (weaponError:Error) {
 			}
 
 			try {
-				stopChildren(avatar.pMC.mcChar.weaponOff, CATEGORY_WEAPON);
+				stopChildren(mc.mcChar.weaponOff, weaponCategory);
 			}
 			catch (offhandError:Error) {
 			}
 
 			try {
-				stopClip(avatar.pMC.mcChar.head, CATEGORY_COSMETIC);
-				stopChildren(avatar.pMC.mcChar.head.helm, CATEGORY_COSMETIC);
+				stopClip(mc.mcChar.head, CATEGORY_COSMETIC);
+				stopChildren(mc.mcChar.head.helm, CATEGORY_COSMETIC);
 			}
 			catch (headError:Error) {
 			}
 
 			try {
-				stopClip(avatar.pMC.mcChar.cape, CATEGORY_COSMETIC);
-				stopChildren(avatar.pMC.mcChar.cape, CATEGORY_COSMETIC);
+				stopClip(mc.mcChar.cape, CATEGORY_COSMETIC);
+				stopChildren(mc.mcChar.cape, CATEGORY_COSMETIC);
 			}
 			catch (capeError:Error) {
 			}
@@ -114,8 +168,8 @@ package mira.module {
 
 			if (hasGroundItem(avatar)) {
 				try {
-					stopClip(avatar.pMC.cShadow, CATEGORY_COSMETIC);
-					stopChildren(avatar.pMC.cShadow, CATEGORY_COSMETIC);
+					stopClip(mc.cShadow, CATEGORY_COSMETIC);
+					stopChildren(mc.cShadow, CATEGORY_COSMETIC);
 				}
 				catch (groundError:Error) {
 				}
@@ -175,11 +229,11 @@ package mira.module {
 			}
 		}
 
-		private function restoreStoppedClips():void {
+		private function restoreStoppedClips(data:Object):void {
 			for (var key:* in stoppedClips) {
 				var clip:MovieClip = key as MovieClip;
 				var category:String = String(stoppedClips[key]);
-				if (!clip || !shouldResumeCategory(category)) {
+				if (!clip || !shouldResumeCategory(category, data)) {
 					continue;
 				}
 
@@ -191,74 +245,16 @@ package mira.module {
 			}
 		}
 
-		private function shouldResumeCategory(category:String):Boolean {
-			if (!preferencesSnapshot) {
-				return true;
-			}
-
+		private function shouldResumeCategory(category:String, data:Object):Boolean {
 			if (category == CATEGORY_MONSTER) {
-				return preferencesSnapshot.bDisMonAnim != true;
+				return !data.bDisMonAnim;
 			}
 
-			if (category == CATEGORY_WEAPON) {
-				return preferencesSnapshot.bDisWepAnim != true;
+			if (category == CATEGORY_WEAPON || category == CATEGORY_SELF_WEAPON) {
+				return !data.bDisWepAnim || (category == CATEGORY_SELF_WEAPON && data.dOptions && data.dOptions.wepSelf);
 			}
 
 			return true;
-		}
-
-		private function snapshotPreferences(game:*):void {
-			if (preferencesSnapshot) {
-				return;
-			}
-
-			var data:Object = game.litePreference.data;
-			var options:Object = ensureOptions(data);
-			preferencesSnapshot = {
-				bDisAuraAnim: data.bDisAuraAnim,
-				bDisMonAnim: data.bDisMonAnim,
-				bDisSkillAnim: data.bDisSkillAnim,
-				bDisWepAnim: data.bDisWepAnim,
-				animSelf: options["animSelf"],
-				auraAnimSelf: options["auraAnimSelf"],
-				wepSelf: options["wepSelf"]
-			};
-		}
-
-		private function applyReducedPreferences(game:*):void {
-			var data:Object = game.litePreference.data;
-			var options:Object = ensureOptions(data);
-			data.bDisAuraAnim = true;
-			data.bDisMonAnim = true;
-			data.bDisSkillAnim = true;
-			data.bDisWepAnim = true;
-			options["animSelf"] = false;
-			options["auraAnimSelf"] = false;
-			options["wepSelf"] = false;
-		}
-
-		private function restorePreferences(game:*):void {
-			if (!preferencesSnapshot) {
-				return;
-			}
-
-			var data:Object = game.litePreference.data;
-			var options:Object = ensureOptions(data);
-			data.bDisAuraAnim = preferencesSnapshot.bDisAuraAnim;
-			data.bDisMonAnim = preferencesSnapshot.bDisMonAnim;
-			data.bDisSkillAnim = preferencesSnapshot.bDisSkillAnim;
-			data.bDisWepAnim = preferencesSnapshot.bDisWepAnim;
-			options["animSelf"] = preferencesSnapshot.animSelf;
-			options["auraAnimSelf"] = preferencesSnapshot.auraAnimSelf;
-			options["wepSelf"] = preferencesSnapshot.wepSelf;
-		}
-
-		private function ensureOptions(data:Object):Object {
-			if (!data.dOptions) {
-				data.dOptions = {};
-			}
-
-			return data.dOptions;
 		}
 	}
 }
