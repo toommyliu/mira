@@ -3,9 +3,7 @@ title: Basics
 order: 1
 ---
 
-A script is a TypeScript or JavaScript file that controls a game tab with calls from the `mira` module. Save it in `~/Mira/scripts` as a `.ts`, `.mts`, `.js`, or `.mjs` file to list it in **Scripts**. Scripts are ES modules, so use `import` and `export`, not `require`.
-
-Mira runs the script's default export, a generator function. Put `yield*` before a call to wait for its result. A few calls, such as `Script.inputs`, return their value directly and don't take `yield*`.
+A Mira script controls one game tab. Save this example as `~/Mira/scripts/map.ts`.
 
 ```ts
 import { Player } from "mira";
@@ -16,11 +14,23 @@ export default function* () {
 }
 ```
 
+Export a generator function as the default. Use `yield*` to wait for a call and get its result. Synchronous calls like [`Script.inputs`](/reference/script/#inputs) return directly.
+
+## Run the script
+
+Log in, open **Scripts**, select `map.ts`, and click **Run**. Use **Add to queue** to run it later.
+
+Mira lists ES modules with the extensions `.ts`, `.mts`, `.js`, and `.mjs`.
+
+## Read script output
+
+Open **Log** in **Scripts** to see the map name. The log shows output, errors, and run times for the selected tab.
+
 ## Set up your editor
 
-Mira adds a `tsconfig.json` to `~/Mira/scripts`, each folder you add in **Scripts**, and each installed package. Editors such as VS Code and Zed read it to find the types for `mira`, `effect`, and installed packages. Mira keeps the types in sync with its version and your packages.
+Mira adds a `tsconfig.json` to each script folder and installed package. Open the folder in your editor for autocomplete and type checking.
 
-If a folder already has a `tsconfig.json`, Mira leaves it alone. To use Mira's types, add `extends` to it:
+If you already have a `tsconfig.json`, Mira leaves it alone. Add this setting and replace `you` with your macOS username.
 
 ```json
 {
@@ -30,29 +40,21 @@ If a folder already has a `tsconfig.json`, Mira leaves it alone. To use Mira's t
 
 ## Name the script
 
-Export `meta` to give the script a name and description. Mira shows the name in place of the file name everywhere it lists the script, such as the game bar and **Manager**. **Scripts** shows the description under the name. Write both values as string literals, because Mira reads them without running the script.
+Export `meta` to replace the file name in Mira and add a description in **Scripts**. Both values must be string literals.
 
 ```ts
 import type { Meta } from "mira";
 
 export const meta = {
-  name: "Hunt",
-  description: "Kills a monster until you reach the kill count.",
+  name: "Current map",
+  description: "Prints the current map name in the log.",
 } satisfies Meta;
 ```
 
-## Run the script
-
-Select the script in **Scripts**, then click **Run** or **Add to queue**.
-
-## Read script output
-
-The **Log** page in **Scripts** shows what scripts on the selected tab print with `console.log`, and when each run starts and ends. If a run fails, the log shows the error.
-
 ## Next steps
 
-- Look up calls in the [scripting API reference](/reference/).
-- Define [script inputs](/docs/scripting/inputs/) to pass values into a script from **Scripts**.
-- Share scripts and the code they have in common as [script packages](/docs/scripting/packages/).
-- Set up Mira to [run Skua's C# scripts](/docs/scripting/skua/setup/).
-- Read [Advanced](/docs/scripting/writing-scripts/advanced/) for cleanup, missing APIs, and limits.
+- [Look up a call](/reference/).
+- [Add inputs](/docs/scripting/inputs/).
+- [Share scripts in a package](/docs/scripting/packages/).
+- [Run Skua scripts](/docs/scripting/skua/setup/).
+- [Check runtime limits and cleanup rules](/docs/scripting/writing-scripts/advanced/).
