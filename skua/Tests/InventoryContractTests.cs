@@ -130,7 +130,8 @@ public class InventoryContractTests
     {
         var game = new Offline(answers: new()
         {
-            ["skua.isLoggedIn:"] = true,
+            ["auth.loggedIn"] = true,
+            ["skua.isLoggedIn:"] = "true",
             ["flash.getGameObject:world.myAvatar.items"] = """
                 [
                     {"ItemID":7,"sType":"ServerUse","sLink":"gboost"},
