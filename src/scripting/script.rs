@@ -15,8 +15,7 @@ pub(crate) enum Request {
 }
 
 pub(super) async fn serve(request: Request) -> Value {
-    match request {
-        Request::Beep { times } => crate::beep::beep(times).await,
-    }
+    let Request::Beep { times } = request;
+    crate::beep::beep(times).await;
     Value::Null
 }

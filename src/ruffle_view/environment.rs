@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
@@ -173,7 +175,7 @@ impl Taken {
 enum QuestChange {
     Take(Taken),
     Add(Vec<Registered>),
-    Edit(usize, Registered),
+    Edit(i32, Registered),
 }
 
 impl QuestChange {
@@ -181,15 +183,15 @@ impl QuestChange {
         match self {
             QuestChange::Take(taken) => *taken.flag(&mut state.config) = true,
             QuestChange::Add(quests) => state.register(quests.iter().copied()),
-            QuestChange::Edit(index, quest) => {
-                if *index < state.quests.len() {
-                    state.quests[*index] = *quest;
-                    let mut at = 0;
-                    state.quests.retain(|kept| {
-                        let duplicate = at != *index && kept.quest_id == quest.quest_id;
-                        at += 1;
-                        !duplicate
-                    });
+            QuestChange::Edit(id, quest) => {
+                if *id != quest.quest_id && state.quests.iter().any(|entry| entry.quest_id == *id) {
+                    state.unregister(&[quest.quest_id]);
+                    if let Some(entry) = state.quests.iter_mut().find(|entry| entry.quest_id == *id)
+                    {
+                        *entry = *quest;
+                    }
+                } else {
+                    state.register([*quest]);
                 }
             }
         }
@@ -676,12 +678,12 @@ impl Environment {
         }))
     }
 
-    fn edit_quest(&mut self, index: usize, text: String, cx: &mut Context<Self>) {
+    fn edit_quest(&mut self, id: i32, text: String, cx: &mut Context<Self>) {
         match read_quest(text.trim()) {
             Ok(quest) => {
                 self.unreadable = None;
                 if matches!(self.pickup, Pickup::Idle) {
-                    self.change_quests(QuestChange::Edit(index, quest), cx);
+                    self.change_quests(QuestChange::Edit(id, quest), cx);
                 }
             }
             Err(reason) => {
@@ -711,7 +713,7 @@ impl Environment {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let layout = theme.layout;
-        let state = automation.drops();
+        let state = Rc::new(automation.drops());
         let on = state.config.enabled;
         let switching = automation.clone();
         let switch = Switch::new("drops-enabled", "Drops", on).on_toggle(move |on, _, _| {
@@ -724,6 +726,7 @@ impl Environment {
                 automation.clone(),
                 self.refocus(List::Drops, cx),
             );
+            let (marked, edited, removed) = (state.clone(), state.clone(), state.clone());
             Chips::new("drops", "Drops", state.items.iter().map(item_label))
                 .scrollable(split)
                 .disabled(!on)
@@ -734,19 +737,14 @@ impl Environment {
                     state.items.iter().map(|query| state.rings(query)),
                 )
                 .on_mark(move |index, on, _, _| {
-                    marking.update_drops(|state| {
-                        if let Some(query) = state.items.get(index).cloned() {
-                            state.set_sound(&query, on);
-                        }
-                    });
+                    marking.update_drops(|state| state.set_sound(&marked.items[index], on));
                 })
                 .on_edit(move |index, text, _, _| {
+                    let query = &edited.items[index];
+                    let replacements = items(&text);
                     editing.update_drops(|state| {
-                        let rang = state
-                            .items
-                            .get(index)
-                            .is_some_and(|query| state.rings(query));
-                        let (old, new) = replace_items(&mut state.items, index, items(&text));
+                        let rang = state.rings(query);
+                        let (old, new) = replace_items(&mut state.items, query, replacements);
                         if let Some(old) = old {
                             state.set_sound(&old, false);
                         }
@@ -757,9 +755,7 @@ impl Environment {
                 })
                 .on_remove(move |index, window, cx| {
                     let left = removing.update_drops(|state| {
-                        if let Some(query) = state.items.get(index).cloned() {
-                            state.unregister(&[query]);
-                        }
+                        state.unregister(std::slice::from_ref(&removed.items[index]));
                     });
                     refocus(left.items.is_empty(), window, cx);
                 })
@@ -874,18 +870,19 @@ impl Environment {
         let chips = (!state.quests.is_empty()).then(|| {
             let (removing, refocus) = (automation.clone(), self.refocus(List::Quests, cx));
             let editing = cx.weak_entity();
-            Chips::new("quests", "Quests", state.quests.iter().map(quest_label))
+            let quests = Rc::new(state.quests);
+            let edited = quests.clone();
+            Chips::new("quests", "Quests", quests.iter().map(quest_label))
                 .scrollable(split)
                 .disabled(!on)
                 .on_edit(move |index, text, _, cx| {
-                    let _ = editing.update(cx, |this, cx| this.edit_quest(index, text, cx));
+                    let _ = editing.update(cx, |this, cx| {
+                        this.edit_quest(edited[index].quest_id, text, cx)
+                    });
                 })
                 .on_remove(move |index, window, cx| {
                     let left = removing.update_quests(|state| {
-                        if let Some(registered) = state.quests.get(index) {
-                            let quest_id = registered.quest_id;
-                            state.unregister(&[quest_id]);
-                        }
+                        state.unregister(&[quests[index].quest_id]);
                     });
                     refocus(left.quests.is_empty(), window, cx);
                 })
@@ -951,19 +948,20 @@ impl Environment {
                 automation.clone(),
                 self.refocus(List::Boosts, cx),
             );
-            Chips::new("boosts", "Boosts", state.items.iter().map(item_label))
+            let listed = Rc::new(state.items);
+            let edited = listed.clone();
+            Chips::new("boosts", "Boosts", listed.iter().map(item_label))
                 .scrollable(split)
                 .disabled(!on)
                 .on_edit(move |index, text, _, _| {
+                    let replacements = items(&text);
                     editing.update_boosts(|state| {
-                        replace_items(&mut state.items, index, items(&text));
+                        replace_items(&mut state.items, &edited[index], replacements);
                     });
                 })
                 .on_remove(move |index, window, cx| {
                     let left = removing.update_boosts(|state| {
-                        if index < state.items.len() {
-                            state.items.remove(index);
-                        }
+                        state.items.retain(|query| !query.same(&listed[index]));
                     });
                     refocus(left.items.is_empty(), window, cx);
                 })
@@ -1401,13 +1399,15 @@ fn clear(automation: &Automation, list: List) {
 
 fn replace_items(
     list: &mut Vec<ItemQuery>,
-    index: usize,
+    query: &ItemQuery,
     new: Vec<ItemQuery>,
 ) -> (Option<ItemQuery>, Vec<ItemQuery>) {
-    if index >= list.len() || new.is_empty() {
+    if new.is_empty() {
         return (None, Vec::new());
     }
-    let old = list.remove(index);
+    let index = list.iter().position(|item| item.same(query));
+    let old = index.map(|index| list.remove(index));
+    let index = index.unwrap_or(list.len());
     let mut added = Vec::new();
     for query in new {
         if !list.iter().any(|known| known.same(&query)) {
@@ -1415,7 +1415,7 @@ fn replace_items(
             added.push(query);
         }
     }
-    (Some(old), added)
+    (old, added)
 }
 
 fn positive_id(text: &str) -> Option<i32> {
@@ -1728,6 +1728,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn removing_a_script_drop_keeps_the_one_added_after_it(cx: &mut TestAppContext) {
+        let (environment, tab, cx) = open(cx);
+        let run = crate::scripting::RunId(1);
+        tab.edit_drops(Some(run), |state| {
+            register_items(&mut state.items, items("Gem"))
+        });
+        focus(&environment, List::Drops, cx);
+        typed(cx, "Ore");
+        for keys in ["enter", "tab", "cmd-left", "backspace"] {
+            press(cx, keys);
+        }
+        assert_eq!(tab.drops().items, items("Ore"));
+        tab.end_run(run);
+        assert_eq!(tab.drops().items, items("Ore"));
+    }
+
+    #[gpui::test]
     fn a_list_whose_section_is_off_can_still_be_cleared(cx: &mut TestAppContext) {
         let (environment, automation, cx) = open(cx);
         automation.update_boosts(|state| {
@@ -1901,7 +1918,7 @@ mod tests {
             quests: vec![quest(1, None), quest(2, None), quest(3, None)],
             ..quests::State::default()
         };
-        QuestChange::Edit(2, quest(1, Some(9))).apply(&mut state);
+        QuestChange::Edit(3, quest(1, Some(9))).apply(&mut state);
         assert_eq!(state.quests, [quest(2, None), quest(1, Some(9))]);
 
         let mut drops = vec![
@@ -1909,7 +1926,11 @@ mod tests {
             ItemQuery::Name("Ore".into()),
             ItemQuery::Name("Cape".into()),
         ];
-        replace_items(&mut drops, 0, items("Shard, 18927, ore"));
+        replace_items(
+            &mut drops,
+            &ItemQuery::Name("Gem".into()),
+            items("Shard, 18927, ore"),
+        );
         assert_eq!(
             drops,
             [
