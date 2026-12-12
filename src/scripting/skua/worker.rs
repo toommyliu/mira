@@ -27,7 +27,7 @@ use super::{
         limits::Clock,
         runtime::{Command, Level},
     },
-    Event, Halt,
+    Event, Halt, Program, REPAIR, Runner,
 };
 
 const PROTOCOL: u32 = 1;
@@ -114,6 +114,7 @@ pub(crate) enum Ended {
 }
 
 pub(super) struct Worker {
+    runner: Runner,
     child: Mutex<Option<Child>>,
     writer: Mutex<UnixStream>,
     state: Mutex<State>,
@@ -186,6 +187,7 @@ impl Startup {
 }
 
 pub(super) fn attach(
+    runner: Runner,
     run: RunId,
     inbox: &mpsc::Sender<Command>,
     clock: &Clock,
@@ -195,32 +197,41 @@ pub(super) fn attach(
     if clock.stop_requested() {
         return Err(Halt::Stopped);
     }
+    if let Program::Standalone(verified) = &runner.program
+        && !verified.still_installed()
+    {
+        return Err(Halt::Failed(format!(
+            "C# support changed during compilation. {REPAIR}"
+        )));
+    }
     if let Some(worker) = current.as_ref()
+        && worker.runner == runner
         && worker.admit(run, inbox)
     {
         return Ok(worker.clone());
     }
-    let setup = super::setup().map_err(Halt::Failed)?;
-    let process = super::runner(setup, &|| clock.stop_requested())?;
-    let worker = spawn(process, clock, startup).map_err(|message| {
+    let worker = spawn(runner, clock, startup).map_err(|message| {
         if clock.stop_requested() {
             Halt::Stopped
         } else {
             Halt::Failed(message)
         }
     })?;
-    worker.admit(run, inbox);
-    *current = Some(worker.clone());
+    if !worker.admit(run, inbox) {
+        return Err(Halt::Failed("The Skua runner quit while starting.".into()));
+    }
+    if let Some(previous) = current.replace(worker.clone()) {
+        let mut state = lock(&previous.state);
+        state.retire();
+        previous.settle(&mut state);
+    }
     Ok(worker)
 }
 
-fn spawn(
-    mut process: std::process::Command,
-    clock: &Clock,
-    startup: &Startup,
-) -> Result<Arc<Worker>, String> {
+fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>, String> {
     let (ours, theirs) = UnixStream::pair()
         .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+    let mut process = runner.command();
     process
         .arg("worker")
         .stdout(Stdio::piped())
@@ -238,7 +249,7 @@ fn spawn(
         .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
     let mut child = process
         .spawn()
-        .map_err(|error| super::not_started(&error))?;
+        .map_err(|error| runner.not_started(&error))?;
     drop(theirs);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let echoes = [
@@ -256,12 +267,20 @@ fn spawn(
             let stderr = text(&tail);
             match status {
                 Ok(status) if !status.success() && problem.is_none() => {
-                    super::quit(status, &stderr)
+                    runner.quit(status, &stderr)
                 }
-                _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
+                _ => {
+                    let message =
+                        problem.unwrap_or_else(|| "The Skua runner quit while starting.".into());
+                    match runner.program {
+                        Program::Standalone(_) => format!("{message} {REPAIR}"),
+                        Program::Developer { .. } => message,
+                    }
+                }
             }
         })?;
     let worker = Arc::new(Worker {
+        runner,
         child: Mutex::new(Some(child)),
         writer: Mutex::new(ours),
         state: Mutex::default(),
@@ -298,7 +317,7 @@ fn greet(reader: &mut UnixStream) -> Result<(), Option<String>> {
         Ok(Some(frame)) => match serde_json::from_value(frame) {
             Ok(Inbound::Ready { protocol }) if protocol == PROTOCOL => Ok(()),
             _ => Err(Some(
-                "This Skua runner doesn't match this copy of Mira. Reinstall Mira.".into(),
+                "This Skua runner doesn't match this copy of Mira.".into(),
             )),
         },
         Ok(None) => Err(None),
@@ -345,6 +364,13 @@ impl Worker {
     #[cfg(test)]
     pub(super) fn connected(stream: UnixStream) -> Arc<Self> {
         let worker = Arc::new(Self {
+            runner: Runner {
+                program: Program::Developer {
+                    dotnet: Default::default(),
+                    dll: Default::default(),
+                },
+                home: Default::default(),
+            },
             child: Mutex::new(None),
             writer: Mutex::new(stream.try_clone().unwrap()),
             state: Mutex::default(),
@@ -468,7 +494,7 @@ impl Worker {
             }
         };
         let message = match status {
-            Some(status) if !status.success() => super::quit(status, &text(tail)),
+            Some(status) if !status.success() => self.runner.quit(status, &text(tail)),
             _ => lost,
         };
         self.lose(&message);
