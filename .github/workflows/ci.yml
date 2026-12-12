@@ -85,11 +85,24 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Identify the embedded runtime and dashboard
+        shell: bash
+        run: |
+          hash=$(xargs git ls-files --stage -- build.rs scripts/asset-inputs < scripts/asset-inputs | shasum -a 256)
+          echo "MIRA_ASSET_CACHE=$RUNNER_TEMP/mira-assets-${hash%% *}" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: assets
+        with:
+          path: ${{ env.MIRA_ASSET_CACHE }}
+          key: assets-${{ runner.arch }}-${{ env.MIRA_ASSET_CACHE }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.assets.outputs.cache-hit != 'true'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.assets.outputs.cache-hit != 'true'
         with:
           node-version-file: .node-version
-      - run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
+      - if: steps.assets.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
