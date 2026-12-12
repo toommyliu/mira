@@ -1,17 +1,12 @@
 ---
 title: Advanced
+description: Script cleanup, available APIs, and runtime limits.
 order: 4
 ---
 
-Mira runs each script in its own [QuickJS](https://quickjs-ng.github.io/quickjs/) engine, not in Node or a browser. That affects what a run keeps, which APIs a script can use, and when Mira stops a script.
-
-## Use Effect
-
-The script runtime is built on [Effect](https://effect.website/docs). Mira bundles `effect` 4.1.2, so scripts can import it directly. Top-level modules such as `effect/Schedule` work, but nested ones such as `effect/http/HttpClient` don't.
-
 ## Every run starts fresh
 
-Mira creates a new engine for each run and discards it when the run ends. Globals, module state, timers, and listeners don't carry over, so you don't need to clear them. Packet and event subscriptions also close with the run.
+Globals, module state, timers, listeners, and subscriptions end with the run.
 
 ## Configure one run
 
@@ -53,47 +48,42 @@ Edits you make in the app or without `temporary: true` take effect immediately a
 
 ## Clean up on stop
 
-When you stop a script, Mira aborts [`Script.signal`](/reference/script/#signal), then runs `finally` blocks and Effect finalizers. `catch` blocks catch errors from calls and your own code, but not a stop or [`Script.exit`](/reference/script/#exit). Cleanup can still make calls and wait. Mira ends the run if cleanup takes more than 5 seconds.
+Stopping a script or calling [`Script.exit`](/reference/script/#exit) aborts [`Script.signal`](/reference/script/#signal) before cleanup. Neither goes through `catch`.
 
-If the script is in the middle of running code when you stop it, Mira ends it right away and skips the script's cleanup.
+On stop, `finally` blocks and Effect finalizers have up to 5 seconds to finish. If JavaScript is still executing when you stop the script, Mira can skip cleanup.
 
 ## Available globals
 
-Mira adds these globals:
-
-- `console.log`, `console.debug`, `console.info`, `console.warn`, and `console.error`, which write to the **Log** page.
-- `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`.
-- `performance.now()`, which returns the milliseconds since the run started.
-- `AbortController` and `AbortSignal`.
-- `TextEncoder` and `TextDecoder`, for UTF-8 only.
-
-QuickJS adds `atob`, `btoa`, and `queueMicrotask` to standard JavaScript.
+- The `console` methods `log`, `debug`, `info`, `warn`, and `error` write to **Log**.
+- `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`
+- `performance.now()` returns milliseconds since the run started.
+- `AbortController` and `AbortSignal`
+- `TextEncoder` and `TextDecoder` (UTF-8 only)
+- `atob`, `btoa`, and `queueMicrotask`
 
 ## Missing APIs
 
-Scripts don't have these:
+Scripts have no DOM, browser storage, `fetch`, `XMLHttpRequest`, `WebSocket`, `URL`, `URLSearchParams`, `crypto`, or `structuredClone`. Without `Intl`, `toLocaleString()` ignores the locale.
 
-- `fetch`, `XMLHttpRequest`, and `WebSocket`. Use [`mira/http`](/reference/http/) for HTTP requests.
-- `Intl`. `toLocaleString` ignores the locale, so `(1234567.5).toLocaleString()` returns `"1234567.5"`.
-- `structuredClone`, `URL`, `URLSearchParams`, and `crypto`. Use `Math.random` for random numbers.
-- Node's `require`, `process`, `Buffer`, and built-in modules such as `fs`. Use [`mira/fs`](/reference/fs/) for files.
-- `window`, `document`, `localStorage`, and the rest of the DOM.
-
-Scripts can't import from npm. They can import [`mira`](/reference/), [`mira/fs`](/reference/fs/), [`mira/http`](/reference/http/), [`mira/schema`](/reference/schema/), `effect` and its top-level modules, [installed packages](/docs/scripting/packages/), and files in their own folder.
+Node globals, built-in modules, and npm packages are unavailable. Use [`mira/fs`](/reference/fs/) for files and [`mira/http`](/reference/http/) for requests.
 
 ## TypeScript syntax
 
-Mira runs scripts without type-checking. [Set up your editor](/docs/scripting/writing-scripts/basics/#set-up-your-editor) to catch type errors as you write. Use `import type` for type-only imports.
+Mira skips type checking. [Set up your editor](/docs/scripting/writing-scripts/basics/#set-up-your-editor) to catch errors.
 
-Use syntax Mira can erase, such as type annotations and interfaces. Declaring an `enum` or `const enum` can cause load errors or incorrect values. Use an `as const` object for named values.
+Use `import type` for types. Replace `enum` and `const enum` with `as const` objects.
 
 ```ts
 const Mode = { Hunt: "hunt", Rest: "rest" } as const;
 type Mode = (typeof Mode)[keyof typeof Mode];
 ```
 
+## Use Effect
+
+Mira includes [Effect](https://effect.website/docs) 4.1.2. You can import `effect` and top-level modules like `effect/Schedule`. Nested paths like `effect/http/HttpClient` are unavailable.
+
 ## Limits
 
-Mira stops a script that goes 5 seconds without waiting on a `yield*`. A loop that only computes never waits, so add a `yield* Script.sleep("1 millis")` inside it.
+Mira stops a script after 5 seconds without a wait. In long computations, yield periodically with `yield* Script.sleep(1)`.
 
-Mira stops a script that uses more than 64 MiB of memory. The call stack is 1 MiB, so deep recursion fails sooner than in Node.
+Each run has 64 MiB of memory and a 1 MiB call stack.
