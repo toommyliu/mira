@@ -1,10 +1,15 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use futures::future::{Shared, join_all};
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use tokio::sync::watch;
 
 use crate::worker::final_saves;
@@ -16,7 +21,78 @@ pub(crate) fn seed(data: &Path) -> PathBuf {
     data.join(FOLDER)
 }
 
+#[derive(Default)]
+struct Folders(HashMap<PathBuf, Weak<Changes>>);
+
+impl Global for Folders {}
+
+#[derive(Default)]
+struct Changes {
+    closed: AtomicU64,
+    latest: Mutex<HashMap<PathBuf, u64>>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SaveOrder {
+    folder: Arc<Changes>,
+    closing: Arc<AtomicU64>,
+}
+
+impl SaveOrder {
+    fn new(path: &Path, cx: &mut App) -> Self {
+        let folders = &mut cx.default_global::<Folders>().0;
+        folders.retain(|_, changes| changes.strong_count() > 0);
+        let entry = folders.entry(path.to_owned()).or_default();
+        let folder = entry.upgrade().unwrap_or_else(|| {
+            let folder = Arc::new(Changes::default());
+            *entry = Arc::downgrade(&folder);
+            folder
+        });
+        Self {
+            folder,
+            closing: Arc::default(),
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.publish_close(|| {});
+    }
+
+    fn publish_close(&self, between: impl FnOnce()) {
+        // GPUI serializes closes. Pin this player's order before live writes
+        // can see the next one, including writes racing this transition.
+        let order = self.folder.closed.load(Ordering::SeqCst) + 1;
+        self.closing.store(order, Ordering::SeqCst);
+        between();
+        self.folder.closed.store(order, Ordering::SeqCst);
+    }
+
+    pub(crate) fn commit(
+        &self,
+        path: &Path,
+        write: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let mut latest = self.folder.latest.lock().unwrap();
+        // A live player may supersede any earlier close. A closing player keeps
+        // its place even if Ruffle flushes its shared objects much later.
+        let live = self.folder.closed.load(Ordering::SeqCst) + 1;
+        let order = match self.closing.load(Ordering::SeqCst) {
+            0 => live,
+            closed => closed,
+        };
+        if latest.get(path).is_some_and(|saved| *saved > order) {
+            return Ok(false);
+        }
+        write()?;
+        if order > 1 {
+            latest.insert(path.to_owned(), order);
+        }
+        Ok(true)
+    }
+}
+
 pub(crate) struct PlayerStorage {
+    pub(crate) writes: SaveOrder,
     pub(crate) folder: PathBuf,
     saves: Vec<Shared<Task<()>>>,
     seed: Option<Seed>,
@@ -29,9 +105,10 @@ struct Seed {
 }
 
 impl PlayerStorage {
-    pub(crate) fn new(source: PathBuf, character: Option<PathBuf>, cx: &App) -> Self {
+    pub(crate) fn new(source: PathBuf, character: Option<PathBuf>, cx: &mut App) -> Self {
         let folder = character.as_deref().map_or_else(|| source.clone(), seed);
         Self {
+            writes: SaveOrder::new(&folder, cx),
             saves: final_saves(&folder, cx),
             folder,
             seed: character.map(|character| Seed {
@@ -130,6 +207,20 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_write_during_close_cannot_supersede_the_players_own_final_save() {
+        let folder = scratch("shared-objects-closing");
+        let file = folder.join("options.sol");
+        let player = SaveOrder::default();
+        player.publish_close(|| {
+            player.commit(&file, || fs::write(&file, "early")).unwrap();
+        });
+        assert_eq!(read(&file), "early");
+        player.commit(&file, || fs::write(&file, "final")).unwrap();
+        assert_eq!(read(&file), "final");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

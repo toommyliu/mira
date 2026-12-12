@@ -9,7 +9,6 @@ pub(crate) mod view;
 
 use std::{
     num::NonZeroU32,
-    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -135,6 +134,7 @@ impl Inbox {
 pub(crate) struct Runtime {
     inbox: Inbox,
     running: Option<tokio::sync::watch::Sender<()>>,
+    writes: crate::shared_objects::SaveOrder,
     viewport: Option<Viewport>,
 }
 
@@ -162,6 +162,8 @@ impl Runtime {
         };
         let outbox = inbox.clone();
         let (running, active) = tokio::sync::watch::channel(());
+        let writes = storage.writes.clone();
+        let saving = writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = span.entered();
             let result = match futures::executor::block_on(storage.open(active)) {
@@ -170,7 +172,7 @@ impl Runtime {
                 Ok(Some(storage)) => run(
                     surface,
                     preferences,
-                    storage,
+                    Storage::new(storage, saving),
                     device,
                     rx,
                     outbox,
@@ -193,6 +195,7 @@ impl Runtime {
             Self {
                 inbox,
                 running: Some(running),
+                writes,
                 viewport: None,
             },
             worker,
@@ -200,7 +203,9 @@ impl Runtime {
     }
 
     pub(crate) fn stop(&mut self) {
-        if self.running.take().is_some() {
+        if let Some(running) = self.running.take() {
+            self.writes.close();
+            drop(running);
             self.inbox.post(Msg::Stop);
         }
     }
@@ -280,6 +285,7 @@ impl Runtime {
                 shown_at: Arc::default(),
             },
             running: Some(tokio::sync::watch::channel(()).0),
+            writes: Default::default(),
             viewport: None,
         };
         (runtime, received)
@@ -295,7 +301,7 @@ impl Drop for Runtime {
 fn run(
     surface: Surface,
     preferences: crate::settings::Player,
-    storage: PathBuf,
+    storage: Storage,
     device: reqwest::header::HeaderValue,
     rx: mpsc::Receiver<Msg>,
     inbox: Inbox,
@@ -354,7 +360,7 @@ fn run(
             outputs.clone(),
             full_screen,
         ))
-        .with_storage(Box::new(Storage::new(storage)))
+        .with_storage(Box::new(storage))
         .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
         .with_autoplay(true)
         .with_letterbox(Letterbox::On)
@@ -978,6 +984,7 @@ mod tests {
                 shown_at: Arc::default(),
             },
             running: Some(tokio::sync::watch::channel(()).0),
+            writes: Default::default(),
             viewport: None,
         };
         let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
@@ -1005,6 +1012,7 @@ mod tests {
                 shown_at: Arc::default(),
             },
             running: Some(tokio::sync::watch::channel(()).0),
+            writes: Default::default(),
             viewport: None,
         };
         let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
