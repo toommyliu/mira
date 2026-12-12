@@ -637,11 +637,12 @@ fn run(
             },
         ),
     );
+    let world = game_settings::World::new(bridge.clone());
     spawn_local(
         &inbox,
         &tasks,
         game_settings::run(
-            bridge.clone(),
+            world.clone(),
             automation.watch_game_settings(),
             {
                 let player = Arc::downgrade(&player);
@@ -905,11 +906,8 @@ fn run(
             .is_some_and(|reply| !reply.is_closed())
             && pacing.visible
             && !pacing.minimal;
-        if pacing.refresh_interface(now, rendering.mode(), preparing)
-            && automation.online()
-            && let Err(error) = bridge::settings::set_world_visible(&bridge, false)
-        {
-            tracing::debug!(%error, "couldn't hide the world behind the interface");
+        if pacing.refresh_interface(now, rendering.mode(), preparing) && automation.online() {
+            world.refresh_interface();
         }
         let mut player = player.lock().unwrap();
         stats.configure(&mut player, &pacing);

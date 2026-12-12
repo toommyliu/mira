@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -199,8 +199,43 @@ impl Settings {
     }
 }
 
+// Both the settings task and the pre-draw correction run on the player thread.
+// Only the task may change visibility. A draw can repeat an applied hide, even
+// if the requested mode changes twice before the task next runs.
+pub(crate) struct World<L> {
+    loader: L,
+    mode: Cell<Option<RenderingMode>>,
+}
+
+impl<L: Loader> World<L> {
+    pub(crate) fn new(loader: L) -> Rc<Self> {
+        Rc::new(Self {
+            loader,
+            mode: Cell::new(Some(RenderingMode::Full)),
+        })
+    }
+
+    pub(crate) fn refresh_interface(&self) {
+        if self.mode.get() == Some(RenderingMode::InterfaceOnly)
+            && let Err(error) = settings::set_world_visible(&self.loader, false)
+        {
+            tracing::debug!(%error, "couldn't hide the world behind the interface");
+        }
+    }
+
+    fn apply(&self, rendering: &Rendering) -> Result<(), CallError> {
+        // Either call can fail after changing the game. Reapply both on the
+        // next attempt, including when the user returns to the previous mode.
+        self.mode.set(None);
+        settings::set_world_visible(&self.loader, rendering.shows_world())?;
+        settings::set_aura_huds_active(&self.loader, !rendering.minimal())?;
+        self.mode.set(Some(rendering.mode()));
+        Ok(())
+    }
+}
+
 pub(crate) async fn run(
-    loader: impl Loader,
+    world: Rc<World<impl Loader>>,
     mut settings: watch::Receiver<Settings>,
     stage_frame_rate: impl Fn() -> Option<u32>,
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
@@ -225,8 +260,8 @@ pub(crate) async fn run(
         let display = *presentation.borrow_and_update();
         // AQW creates a new world and new aura panels on every login.
         if display.online && !online && !desired.rendering.shows_world() {
-            applied.rendering = Rendering::default();
-            step(&loader, &desired, &mut applied, false);
+            world.mode.set(None);
+            step(&world, &desired, &mut applied, false);
         }
         online = display.online;
         let minimal = display.online && desired.rendering.minimal();
@@ -240,11 +275,13 @@ pub(crate) async fn run(
             request = None;
         }
         stage.limit = display.frame_rate_limit(minimal);
-        stage.apply(&loader);
+        stage.apply(&world.loader);
         if let Some(fps) = stage.settled() {
             settle(fps);
         }
-        let ticking = stage.pending().is_some() || desired.needs_tick(&applied, display.online);
+        let ticking = stage.pending().is_some()
+            || desired.needs_tick(&applied, display.online)
+            || (display.online && world.mode.get().is_none());
         next_tick = ticking.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
         tokio::select! {
             changed = settings.changed() => {
@@ -253,8 +290,8 @@ pub(crate) async fn run(
                 }
                 desired = settings.borrow_and_update().clone();
                 stage.run_frame_rate = desired.run_frame_rate.take();
-                if desired != applied {
-                    step(&loader, &desired, &mut applied, false);
+                if desired != applied || world.mode.get().is_none() {
+                    step(&world, &desired, &mut applied, false);
                 }
             }
             changed = stage_frame_rate_changes.changed() => {
@@ -275,7 +312,7 @@ pub(crate) async fn run(
             }
             () = sleep_until(next_tick.unwrap_or_else(Instant::now)), if ticking => {
                 next_tick = None;
-                step(&loader, &desired, &mut applied, true);
+                step(&world, &desired, &mut applied, true);
             }
         }
     }
@@ -339,7 +376,8 @@ impl Stage {
     }
 }
 
-fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: bool) {
+fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, tick: bool) {
+    let loader = &world.loader;
     applied.anti_counter = desired.anti_counter;
     applied.anti_afk = desired.anti_afk;
     applied.auto_zone = desired.auto_zone;
@@ -397,11 +435,8 @@ fn step(loader: &impl Loader, desired: &Settings, applied: &mut Settings, tick: 
     sync(
         &desired.rendering,
         &mut applied.rendering,
-        false,
-        |rendering| {
-            settings::set_world_visible(loader, rendering.shows_world())?;
-            settings::set_aura_huds_active(loader, !rendering.minimal())
-        },
+        world.mode.get().is_none(),
+        |rendering| world.apply(rendering),
     );
     sync(
         &desired.walk_speed,
@@ -483,8 +518,9 @@ mod tests {
             ..Presentation::default()
         });
         let (applied, live) = (stage.clone(), stage.clone());
+        let world = World::new(loader.clone());
         let running = run(
-            loader.clone(),
+            world.clone(),
             receiver,
             move || *live.borrow(),
             reports,
@@ -500,6 +536,7 @@ mod tests {
             loader,
             sender,
             Rates {
+                world,
                 stage,
                 requests,
                 display,
@@ -508,6 +545,7 @@ mod tests {
     }
 
     struct Rates {
+        world: Rc<World<Rc<FakeLoader>>>,
         stage: watch::Sender<Option<u32>>,
         requests: watch::Sender<Option<u32>>,
         display: watch::Sender<Presentation>,
@@ -543,7 +581,7 @@ mod tests {
         automation.set_online(true);
         let (stage, live) = (automation.clone(), automation.watch_stage_frame_rate());
         tokio::task::spawn_local(run(
-            loader,
+            World::new(loader),
             automation.watch_game_settings(),
             move || unsampled.get().or(*live.borrow()),
             automation.watch_stage_frame_rate(),
@@ -852,6 +890,67 @@ mod tests {
         let loaded: Settings =
             serde_json::from_value(serde_json::json!({"runFrameRate": 12})).unwrap();
         assert_eq!(loaded.run_frame_rate, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draw_cannot_hide_the_world_for_an_unapplied_interface_mode() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, loader, settings, rates) =
+                    start(Rc::new(RefCell::new(true)), Settings::default());
+                tokio::task::yield_now().await;
+                let before = loader.total_calls();
+                settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
+                // A resize can break the player's message drain before the settings task runs.
+                rates.world.refresh_interface();
+                settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
+                ticks(2).await;
+                assert_eq!(loader.total_calls(), before);
+
+                settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
+                tokio::task::yield_now().await;
+                drain(&sent);
+                rates.world.refresh_interface();
+                assert_eq!(
+                    drain(&sent),
+                    [("settings.setWorldVisible", vec![Value::Bool(false)])]
+                );
+                settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
+                tokio::task::yield_now().await;
+                assert!(
+                    drain(&sent).contains(&("settings.setWorldVisible", vec![Value::Bool(true)]))
+                );
+                rates.world.refresh_interface();
+                assert!(drain(&sent).is_empty());
+            })
+            .await;
+    }
+
+    #[test]
+    fn restoring_full_after_a_failed_hud_update_restores_the_world() {
+        let visible = Rc::new(Cell::new(true));
+        let seen = visible.clone();
+        let world = World::new(FakeLoader::new(move |callback, args| {
+            match callback {
+                "player.getReadiness" => return Ok(readiness(true, true, true)),
+                "settings.setWorldVisible" => seen.set(args[0] == Value::Bool(true)),
+                "settings.setAuraHudsActive" if !seen.get() => {
+                    return Err(CallError::NotReady(callback));
+                }
+                _ => {}
+            }
+            Ok(Value::Null)
+        }));
+        let mut applied = Settings::default();
+        let minimal = Settings {
+            rendering: RenderingMode::Minimal.into(),
+            ..Settings::default()
+        };
+        step(&world, &minimal, &mut applied, false);
+        assert!(!visible.get());
+        assert_eq!(applied.rendering.mode(), RenderingMode::Full);
+        step(&world, &Settings::default(), &mut applied, false);
+        assert!(visible.get());
     }
 
     #[tokio::test(start_paused = true)]
