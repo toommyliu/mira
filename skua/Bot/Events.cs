@@ -209,9 +209,18 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         {
             // A malformed stack can hide a match in a later container.
         }
-        // Inventory was already tried first. Continue in the original order.
-        var item = script.TempInv.GetItem(id);
-        return item is null ? (null, script.Bank.GetItem(id)) : (item, null);
+
+        // Inventory was tried first. Continue in the original order.
+        if (script.TempInv.GetItem(id) is { } item)
+            return (item, null);
+        try
+        {
+            return (null, script.Bank.GetItem(id));
+        }
+        catch (InvalidCastException)
+        {
+            return default;
+        }
     }
 
     private void Added(JObject items)

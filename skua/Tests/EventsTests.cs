@@ -122,6 +122,7 @@ public class EventsTests
             "skua.findAddedItem:2" => $$"""{"inventory":{{malformed}}}""",
             "skua.findItemsById:world.myAvatar.items" => """[{"ItemID":1,"sName":"Unexpected retry"}]""",
             "skua.findItemsById:world.myAvatar.tempitems" => """[{"ItemID":2,"sName":"Gem"}]""",
+            "skua.findItemsById:world.bankinfo.items" => """[{"ItemID":1,"sName":5}]""",
             "skua.findAddedItem:3" => """{"inventory":[{"ItemID":3}]}""",
             _ => null,
         });
