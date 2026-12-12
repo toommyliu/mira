@@ -54,7 +54,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
 
     internal static JsonObject Compile(string scripts, string cache, string entry)
     {
-        var (built, core) = new Compiler(scripts, cache).CompileOnly(entry);
+        var (built, core, _) = new Compiler(scripts, cache).CompileOnly(entry);
         Prune(cache);
         return new JsonObject
         {
@@ -65,15 +65,15 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
         };
     }
 
-    internal (Built Entry, Built? Core) CompileOnly(string entry)
+    internal (Built Entry, Built? Core, string[] Sources) CompileOnly(string entry)
     {
         var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
         Built? core = null;
+        IEnumerable<string> corePaths = [];
         if (closure.Any(file => CoreFiles.Contains(file.Path)))
         {
-            var shared = snapshot is null ? BuildCore() : (snapshotCore ??= new(BuildCore)).Value;
-            core = shared.Build;
-            closure.RemoveAll(file => shared.Paths.Contains(file.Path));
+            (core, corePaths) = snapshot is null ? BuildCore() : (snapshotCore ??= new(BuildCore)).Value;
+            closure.RemoveAll(file => corePaths.Contains(file.Path));
             if (closure.Count == 0)
                 throw new Failure($"{entry} is a shared helper.");
         }
@@ -81,7 +81,7 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
             ? references
             : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
         var built = Build("Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
-        return (built, core);
+        return (built, core, [.. closure.Select(file => file.Path), .. corePaths]);
     }
 
     private (Built Build, HashSet<string> Paths) BuildCore()

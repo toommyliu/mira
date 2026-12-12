@@ -19,6 +19,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
     public int Failed => Listed - Compiled;
     public List<string> Excluded { get; init; } = [];
     [JsonRequired] public Dictionary<string, Result> Entries { get; init; } = new(StringComparer.Ordinal);
+    public HashSet<string>? CompiledSources { get; init; }
     [JsonRequired] public ApiUsage Usage { get; init; } = new();
 
     public (List<string> Regressions, List<string> Notes) Compare(Compatibility previous)
@@ -65,7 +66,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 regressions.Add($"Lost binding {signature} (previously at {old.Example}).");
             else
             {
-                if (old.Kind != current.Kind || old.Type != current.Type)
+                if (old.Kind != current.Kind || old.Results.Count == 0 && old.Type != current.Type)
                     regressions.Add($"{signature} changed from {old.Kind} {old.Type} to {current.Kind} {current.Type}.");
                 foreach (var name in old.Named.Except(current.Named))
                     regressions.Add($"{signature} lost named argument {name}.");
@@ -81,7 +82,9 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                     foreach (var call in currentLocations.Except(locations))
                     {
                         var source = call[..call.LastIndexOf(':', call.LastIndexOf(':') - 1)];
-                        var failed = previous.Entries.GetValueOrDefault(source)?.Error is not null;
+                        var failed = previous.CompiledSources is { } sources
+                            ? !sources.Contains(source)
+                            : previous.Entries.GetValueOrDefault(source)?.Error is not null;
                         gainedInFailedEntry |= failed;
                         (failed ? notes : regressions).Add($"{call} now binds to {signature}.");
                     }
@@ -97,6 +100,16 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                     var replacement = current.Bindings?.FirstOrDefault(pair => pair.Value.Contains(lost)).Key;
                     regressions.Add($"{lost} changed binding for {signature} from {binding} to {replacement ?? "none"}.");
                     bindingChanged = true;
+                }
+                foreach (var (declaration, type) in old.Results)
+                {
+                    if (current.Results.TryGetValue(declaration, out var result))
+                    {
+                        if (type != result)
+                            regressions.Add($"{signature} result for {declaration} changed from {type} to {result}.");
+                    }
+                    else if (!bindingChanged)
+                        regressions.Add($"{signature} lost declaration {declaration}.");
                 }
                 if (!bindingChanged && !current.Defaults.SetEquals(old.Defaults))
                 {
@@ -140,7 +153,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         }
         var fingerprint = Convert.ToHexStringLower(hash.GetHashAndReset());
         var unlisted = snapshot.Keys.Except(rows.Select(row => row.Path), snapshot.Comparer).ToArray();
-        var report = new Compatibility(commit, fingerprint, snapshot.Count, rows.Length, unlisted);
+        var report = new Compatibility(commit, fingerprint, snapshot.Count, rows.Length, unlisted) { CompiledSources = [] };
         foreach (var name in RunContext.Private)
         {
             using var assembly = File.OpenRead(Path.Combine(AppContext.BaseDirectory, name + ".dll"));
@@ -160,7 +173,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 else if (report.Entries.ContainsKey(path))
                     report.Excluded.Add($"{path} (duplicate)");
                 else
-                    report.Entries.Add(path, CheckEntry(compiler, path, snapshot));
+                    report.Entries.Add(path, report.CheckEntry(compiler, path, snapshot));
 
                 var visited = report.Listed + report.Excluded.Count;
                 if (visited % 250 == 0)
@@ -174,7 +187,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         return report;
     }
 
-    private static Result CheckEntry(Compiler compiler, string path, IReadOnlyDictionary<string, string> snapshot)
+    private Result CheckEntry(Compiler compiler, string path, IReadOnlyDictionary<string, string> snapshot)
     {
         for (var folder = Path.GetDirectoryName(path); !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
         {
@@ -184,7 +197,8 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         }
         try
         {
-            var (entry, _) = compiler.CompileOnly(path);
+            var (entry, _, sources) = compiler.CompileOnly(path);
+            CompiledSources!.UnionWith(sources);
             // Keep only the shared helpers on disk between entries.
             Directory.Delete(entry.Folder, recursive: true);
             return new Result(entry.Class, null, []);

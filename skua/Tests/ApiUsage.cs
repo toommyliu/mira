@@ -12,6 +12,7 @@ sealed class ApiUsage
     public sealed record Use(string Assembly, string Kind, string? Type, string Example,
         SortedDictionary<string, SortedSet<string>>? Bindings)
     {
+        public SortedDictionary<string, string> Results { get; init; } = new(StringComparer.Ordinal);
         [JsonRequired] public SortedSet<string> Named { get; init; } = new(StringComparer.Ordinal);
         [JsonRequired] public SortedSet<string> Defaults { get; init; } = new(StringComparer.Ordinal);
         [JsonPropertyName("Calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -49,7 +50,8 @@ sealed class ApiUsage
                     continue;
                 }
                 if (node is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-                    or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax))
+                    or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax
+                    or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ImplicitElementAccessSyntax))
                     continue;
                 switch (model.GetOperation(node))
                 {
@@ -65,6 +67,9 @@ sealed class ApiUsage
                     case IDynamicInvocationOperation invocation:
                         var target = (invocation.Operation as IDynamicMemberReferenceOperation)?.MemberName;
                         Dynamic.Add($"{target ?? "invoke"}({invocation.Arguments.Length}) at {Location(node)}");
+                        break;
+                    case IDynamicObjectCreationOperation creation:
+                        Dynamic.Add($"new {creation.Type}({creation.Arguments.Length}) at {Location(node)}");
                         break;
                     case IDynamicIndexerAccessOperation:
                         Dynamic.Add($"[] at {Location(node)}");
@@ -84,25 +89,25 @@ sealed class ApiUsage
         var key = symbol.ToDisplayString();
         if (IsFaultHandler(key))
             return;
-        if (!Members.TryGetValue(key, out var use))
+        var type = symbol switch
         {
-            var type = symbol switch
-            {
-                IMethodSymbol method => method.ReturnType,
-                IPropertySymbol property => property.Type,
-                IFieldSymbol field => field.Type,
-                IEventSymbol handler => handler.Type,
-                _ => null,
-            };
+            IMethodSymbol method => method.ReturnType,
+            IPropertySymbol property => property.Type,
+            IFieldSymbol field => field.Type,
+            IEventSymbol handler => handler.Type,
+            _ => null,
+        };
+        if (!Members.TryGetValue(key, out var use))
             Members[key] = use = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node),
                 new(StringComparer.Ordinal));
-        }
-        if (arguments is not null)
-            Call(use, symbol, arguments, node);
-    }
+        if (type is null)
+            return;
+        var declaration = symbol.OriginalDefinition.GetDocumentationCommentId() ?? symbol.OriginalDefinition.ToDisplayString();
+        if (!use.Results.ContainsKey(declaration))
+            use.Results.Add(declaration, type.ToDisplayString());
+        if (arguments is null)
+            return;
 
-    private void Call(Use use, ISymbol symbol, IEnumerable<IArgumentOperation> arguments, SyntaxNode node)
-    {
         var parameters = new List<string>();
         foreach (var argument in arguments)
         {
@@ -126,7 +131,6 @@ sealed class ApiUsage
             if (parameter.Ordinal == 0 && symbol.ContainingType.Name == "IFlashUtil")
                 Flash.Add($"{symbol.Name} {argument.Value.ConstantValue.Value as string ?? "<computed>"} at {Location(node)}");
         }
-        var declaration = symbol.OriginalDefinition.GetDocumentationCommentId() ?? symbol.OriginalDefinition.ToDisplayString();
         var binding = $"{declaration} [{string.Join(", ", parameters)}]";
         if (!use.Bindings!.TryGetValue(binding, out var calls))
             use.Bindings[binding] = calls = new(StringComparer.Ordinal);

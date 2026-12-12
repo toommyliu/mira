@@ -158,6 +158,28 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Overloads_with_the_same_constructed_signature_must_each_keep_their_result_type()
+    {
+        static Compatibility Options(string result) => Report($$"""
+            public interface IOptions<T>
+            {
+                bool Get(T key);
+                {{result}} Get(string name);
+            }
+            """, "IOptions<string> options", """
+            options.Get(key: "first");
+            options.Get(name: "second");
+            """);
+
+        var before = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(Options("int")))!;
+        Assert.Empty(Options("int").Compare(before).Regressions);
+        var regression = Assert.Single(Options("long").Compare(before).Regressions);
+        Assert.Contains("Get(System.String)", regression);
+        Assert.Contains("int", regression);
+        Assert.Contains("long", regression);
+    }
+
+    [Fact]
     public void An_added_overload_cannot_take_over_a_call_even_if_the_original_is_still_used()
     {
         const string calls = """wait.ForDrop("first"); wait.ForDrop((object)"second");""";
@@ -195,6 +217,49 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Gained_calls_only_fail_in_helpers_used_by_successful_entries()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            void Write(string path, string text) => File.WriteAllText(Path.Combine(root.FullName, path), text);
+            Write("scripts.json", """
+                [{"path":"Good.cs","name":"Good"}, {"path":"Bad.cs","name":"Bad"}, {"path":"Listed.cs","name":"Listed"}]
+                """);
+            Write("Good.cs", """
+                //cs_include Listed.cs
+                //cs_include CoreFarms.cs
+                public class Good { public void ScriptMain(IScriptInterface bot) { } }
+                """);
+            Write("CoreFarms.cs", "//cs_include Shared.cs");
+            Write("Bad.cs", """
+                //cs_include Unlisted.cs
+                public class Bad { public void ScriptMain(IScriptInterface bot) { Missing(); } }
+                """);
+            foreach (var name in new[] { "Listed", "Shared", "Unlisted" })
+                Write(name + ".cs", $$"""public class {{name}} { void Run(IScriptWait wait) => wait.ForDrop("item"); }""");
+
+            var current = Compatibility.Check(root.FullName, output);
+            Assert.Equal(1, current.Compiled);
+            Assert.Contains("ScriptMain", current.Entries["Listed.cs"].Error);
+            var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
+            Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources!.Order());
+            var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop(")).Value;
+            wait.Bindings!.Clear();
+
+            var (regressions, notes) = current.Compare(previous);
+            Assert.Contains(regressions, change => change.StartsWith("Listed.cs:"));
+            Assert.Contains(regressions, change => change.StartsWith("Shared.cs:"));
+            Assert.StartsWith("Unlisted.cs:", Assert.Single(notes));
+            Assert.Equal(2, regressions.Count);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Fixing_an_entry_can_add_a_call_and_its_first_omitted_default()
     {
         static Compatibility Probe(string inherits, string? error = null) => Report($$"""
@@ -226,6 +291,8 @@ public class CompatibilityTests(ITestOutputHelper output)
                 """)!,
         };
         Assert.Empty(current.Compare(baseline).Regressions);
+        var changed = WaitReport("int ForDrop(string name);");
+        Assert.Contains("int", Assert.Single(changed.Compare(baseline).Regressions));
     }
 
     [Fact]
@@ -250,6 +317,30 @@ public class CompatibilityTests(ITestOutputHelper output)
 
         var unused = Options("public Option(string name, int defaultValue, bool transient = false) { }", "Skua.Core");
         Assert.Empty(unused.Compare(before).Regressions);
+    }
+
+    [Theory]
+    [InlineData("public class Derived : Option<bool> { public Derived() : base(false) { } }", "", true)]
+    [InlineData("public class Derived() : Option<bool>(false);", "", true)]
+    [InlineData("", """new Options { ["a"] = "b" };""", true)]
+    [InlineData("public class Derived() : Option<bool>(false, false);", """new Options { ["a", false] = "b" };""", false)]
+    public void Initializers_only_depend_on_omitted_defaults(string helpers, string calls, bool omitted)
+    {
+        Compatibility Options(string transient) => Report($$"""
+            public class Option<T> { public Option(T value, bool transient = {{transient}}) { } }
+            public class Options { public string this[string key, bool transient = {{transient}}] { set { } } }
+            """, "", calls, helpers: helpers);
+
+        var before = Options("false");
+        var (regressions, _) = Options("true").Compare(before);
+        if (!omitted)
+        {
+            Assert.Empty(regressions);
+            return;
+        }
+        var regression = Assert.Single(regressions);
+        Assert.Contains("transient=false", regression);
+        Assert.Contains("transient=true", regression);
     }
 
     [Fact]
@@ -371,15 +462,18 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Inventory_counts_dynamic_arguments_and_conditional_indexers_once()
+    public void Inventory_counts_dynamic_arguments_constructors_and_conditional_indexers_once()
     {
         var usage = Inspect("""
             dynamic d = bot;
             d.Consume(d.Inner);
             _ = d?[3];
+            new Option<bool>("Keep", "Keep", "", d);
             """);
 
-        Assert.Equal(["Consume(1)", "Inner", "[]"], usage.Dynamic.Select(item => item.Split(' ')[0]));
+        Assert.Equal(["Consume(1)", "Inner", "[]", "new Skua.Core.Options.Option<bool>(4)"],
+            usage.Dynamic.Select(item => item.Split(" at ")[0]));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains(".Option("));
     }
 
     [Fact]
@@ -554,8 +648,11 @@ public class CompatibilityTests(ITestOutputHelper output)
             Assert.Contains(check.Usage.Dynamic, item => item.StartsWith("Foo("));
             Assert.Contains(check.Usage.Flash, item => item.StartsWith("Call probe"));
 
-            Compiler.Compile(root.FullName, Path.Combine(root.FullName, "cache"), "Guard.cs");
+            var cache = Path.Combine(root.FullName, "cache");
+            Compiler.Compile(root.FullName, cache, "Guard.cs");
             Assert.True(File.Exists(marker));
+            var cached = new Compiler(root.FullName, cache).CompileOnly("Guard.cs");
+            Assert.Equal(["CoreFarms.cs", "Guard.cs", "Shared.cs"], cached.Sources.Order());
         }
         finally
         {
