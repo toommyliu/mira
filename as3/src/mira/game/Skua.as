@@ -1,6 +1,7 @@
 package mira.game {
   import flash.events.MouseEvent;
   import flash.utils.Dictionary;
+  import flash.utils.clearTimeout;
   import flash.utils.setTimeout;
   import mira.Main;
 
@@ -16,20 +17,33 @@ package mira.game {
       "email-unconfirmed": "This server requires a confirmed email address."
     };
 
+    private static var pendingServer:uint;
+
     [BridgeExport]
     public static function connectToServer(server:String):String {
       var selected:Object = JSON.parse(server);
-      setTimeout(connect, 1000, selected);
+      clearTimeout(pendingServer);
+      pendingServer = setTimeout(connect, 1000, Main.Game, selected, 15);
       return "true";
     }
 
-    private static function connect(selected:Object):void {
-      var game:Object = Main.Game;
+    private static function connect(game:Object, selected:Object, attempts:int):void {
+      pendingServer = 0;
+      if (!game || Main.Game !== game) {
+        return;
+      }
+      var login:Object = Auth.getLoginInfo(game);
+      if (!login || !game.mcLogin) {
+        if (attempts > 1) {
+          pendingServer = setTimeout(connect, 1000, game, selected, attempts - 1);
+        }
+        return;
+      }
       game.showTracking("4");
       if (game.serialCmdMode) {
         return;
       }
-      var refusal:Object = Auth.serverSelectionFailure(selected, Auth.getLoginInfo(game), selected.sName);
+      var refusal:Object = Auth.serverSelectionFailure(selected, login, selected.sName);
       if (refusal) {
         game.MsgBox.notify(SERVER_NOTICE[refusal.reason]);
         return;
@@ -37,8 +51,11 @@ package mira.game {
       game.objServerInfo = selected;
       game.chatF.iChat = selected.iChat;
       var modals:Object = game.mcLogin.ModalStack;
-      while (modals.numChildren) {
-        modals.removeChildAt(modals.numChildren - 1);
+      for (var i:int = modals ? modals.numChildren - 1 : -1; i >= 0; --i) {
+        var modal:Object = modals.getChildAt(i);
+        if ("fClose" in modal && modal.fClose is Function) {
+          modal.fClose();
+        }
       }
       game.connectTo(selected.sIP, selected.iPort);
     }
@@ -49,7 +66,9 @@ package mira.game {
       var name:String = serverName.toLowerCase();
       for (var i:int = 0; i < list.numChildren; ++i) {
         var row:Object = list.getChildAt(i);
-        if (row.tName && row.tName.ti.text.toLowerCase() == name) {
+        if (row.tName && row.tName.ti.text.toLowerCase().indexOf(name) >= 0) {
+          clearTimeout(pendingServer);
+          pendingServer = 0;
           row.dispatchEvent(new MouseEvent(MouseEvent.CLICK));
           return "true";
         }
@@ -148,7 +167,7 @@ package mira.game {
 
     [BridgeExport]
     public static function skipCutscenes():void {
-      Settings.clearCutscene();
+      Settings.skipCutscenes();
     }
 
     [BridgeExport]
@@ -185,7 +204,7 @@ package mira.game {
 
     [BridgeExport]
     public static function killLag(enable:Boolean):void {
-      Main.Game.world.visible = !enable;
+      Settings.setWorldVisible(!enable);
     }
 
     private static function monsterData(avatar:Object):Object {

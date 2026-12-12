@@ -46,18 +46,15 @@ package mira.game {
 
     [BridgeExport]
     public static function skipCutscenes():void {
-      if (clearCutscene()) {
+      var game:Object = Main.Game;
+      if (!game.mcExtSWF || !game.world) {
+        return;
+      }
+      // A failed external load can leave the world hidden without attaching a child.
+      if (game.mcExtSWF.numChildren || (worldVisible && game.world.visible === false)) {
+        game.clearExternamSWF();
         applyWorldVisibility();
       }
-    }
-
-    internal static function clearCutscene():Boolean {
-      var game:Object = Main.Game;
-      if (!game.mcExtSWF || !game.mcExtSWF.numChildren) {
-        return false;
-      }
-      game.clearExternamSWF();
-      return true;
     }
 
     [BridgeExport]

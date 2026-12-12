@@ -101,6 +101,17 @@ package {
       }
     }
 
+    public function account(login:Object):void { objLogin = login; }
+
+    public function addLoginModal():void {
+      var modal:* = new MovieClip();
+      mcLogin.ModalStack.addChild(modal);
+      modal.fClose = function():void {
+        history.push("closed");
+        mcLogin.ModalStack.removeChild(modal);
+      };
+    }
+
     public function lockPotion():void {
       world.lockdownPots = true;
       world.lockdownPotsTS = new Date().time;
@@ -164,6 +175,10 @@ package {
     public function drain():Array { return history.splice(0); }
     public function showTracking(step:String):void { history.push(["track", step]); }
     public function connectTo(host:String, port:int):void { history.push(["connect", host, port]); }
-    public function clearExternamSWF():void { history.push("clear"); }
+    public function clearExternamSWF():void {
+      history.push("clear");
+      mcExtSWF.removeChildren();
+      world.visible = true;
+    }
   }
 }

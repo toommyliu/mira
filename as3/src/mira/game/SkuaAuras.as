@@ -9,7 +9,8 @@ package mira.game {
     private static const NO_MONSTER:String = "Error: Couldn't get Monster Object Tree";
 
     private static function player(name:String):* {
-      return Main.Game.world.uoTree[name.toLowerCase()];
+      var world:Object = Main.Game.world;
+      return world && world.uoTree ? world.uoTree[name.toLowerCase()] : null;
     }
 
     private static function subjectLeaf(subject:String):Object {
@@ -118,7 +119,11 @@ package mira.game {
     [BridgeExport]
     public static function GetMonsterAuraByName(monsterName:String):String {
       var wanted:String = monsterName.toLowerCase();
-      var monsters:Object = Main.Game.world.monsters;
+      var world:Object = Main.Game.world;
+      if (!world || !world.monsters || !world.monTree) {
+        return "[]";
+      }
+      var monsters:Object = world.monsters;
       for (var i:int = monsters.length - 1; i >= 0; --i) {
         var data:Object = monsters[i].objData;
         if (data && data.strMonName.toLowerCase() == wanted) {
@@ -130,7 +135,11 @@ package mira.game {
 
     [BridgeExport]
     public static function GetMonsterAuraByID(monID:int):String {
-      var leaf:Object = Main.Game.world.monTree[monID];
+      var world:Object = Main.Game.world;
+      if (!world || !world.monTree) {
+        return "[]";
+      }
+      var leaf:Object = world.monTree[monID];
       return leaf ? JSON.stringify(rebuildAuraArray(leaf.auras)) : NO_MONSTER;
     }
 
