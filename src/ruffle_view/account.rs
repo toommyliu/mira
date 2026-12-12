@@ -15,7 +15,10 @@ use crate::{
     roster,
 };
 
-pub(crate) struct Changed;
+pub(crate) enum Changed {
+    State,
+    Activity,
+}
 
 impl EventEmitter<Changed> for RuffleView {}
 
@@ -111,6 +114,7 @@ pub(crate) struct Summary {
     pub(crate) character: Option<Character>,
     pub(crate) script: Arc<ScriptStatus>,
     pub(crate) name: Option<SharedString>,
+    pub(crate) activity: Option<SharedString>,
 }
 
 #[cfg(test)]
@@ -128,6 +132,7 @@ impl Summary {
             place: None,
             character: None,
             script: Arc::new(status),
+            activity: None,
             name,
         }
     }
@@ -233,7 +238,7 @@ impl RuffleView {
         self.control_revision += 1;
         self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
-        cx.emit(Changed);
+        cx.emit(Changed::State);
         cx.notify();
     }
 
@@ -327,6 +332,7 @@ impl RuffleView {
             character,
             script,
             name,
+            activity: self.script_activity(),
         }
     }
 

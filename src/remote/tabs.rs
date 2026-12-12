@@ -421,6 +421,8 @@ struct Queue {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Script {
     name: SharedString,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<SharedString>,
     phase: Phase,
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u64>,
@@ -494,6 +496,7 @@ fn row(
             .map(|(shown, name)| Script {
                 name,
                 phase: Phase::of(&shown.phase),
+                activity: summary.activity,
                 since: shown.since.map(|since| clock.unix_ms(since)),
             }),
         queue: (script.waiting > 0).then_some(Queue {
@@ -576,6 +579,7 @@ mod tests {
         let clock = Clock::now();
         let online = Summary {
             login: Login::Online,
+            activity: Some("18/50 Bone Dust".into()),
             place: Some(Place {
                 server: Some("Artix".into()),
                 area: Some("battleon-2".into()),
@@ -616,7 +620,7 @@ mod tests {
                 "cell": "Enter",
                 "class": "ArchPaladin",
                 "level": 100,
-                "script": {"name": "Hunt", "phase": "running", "since": clock.unix_ms + 90_000},
+                "script": {"name": "Hunt", "phase": "running", "activity": "18/50 Bone Dust", "since": clock.unix_ms + 90_000},
                 "queue": {"waiting": 2},
                 "revision": 7,
                 "actions": ["stop"],
@@ -624,6 +628,7 @@ mod tests {
         );
 
         let failed = Summary {
+            activity: None,
             login: Login::Failed("Wrong password for alt@example.com".into()),
             place: None,
             character: None,

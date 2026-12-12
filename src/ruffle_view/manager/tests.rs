@@ -728,6 +728,10 @@ fn snapshot_every_card_state() {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let playing = |script: Option<ScriptState>| {
         Presence::Open(Summary {
+            activity: script
+                .as_ref()
+                .filter(|script| script.shown.phase == ScriptPhase::Running)
+                .map(|_| "18/50 Bone Dust".into()),
             place: Some(Place {
                 server: Some("Twig".into()),
                 area: Some("battleon".into()),

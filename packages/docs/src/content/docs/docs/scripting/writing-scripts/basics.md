@@ -26,6 +26,23 @@ Mira lists ES modules with the extensions `.ts`, `.mts`, `.js`, and `.mjs`.
 
 Open **Log** in **Scripts** to see the map name. The log shows output, errors, and run times for the selected tab.
 
+## Show progress while a script runs
+
+Use [`Script.status`](/reference/script/#status) to show what a script is doing without adding lines to the log.
+
+```ts
+import { Combat, Player, Script } from "mira";
+
+export default function* () {
+  yield* Script.status("Joining Battleunder B");
+  if (!(yield* Player.joinMap("battleunderb"))) return;
+  yield* Script.status("Collecting 50 Bone Dust");
+  yield* Combat.farm("Skeleton Warrior", { name: "Bone Dust", quantity: 50 });
+}
+```
+
+Each call replaces the current line. Mira displays up to 96 characters, so put important information first. Anyone viewing the paired dashboard can read this text. The line clears when the run ends. To clear it earlier, use `yield* Script.status(null)`.
+
 ## Set up your editor
 
 Mira adds a `tsconfig.json` to each script folder and installed package. Open the folder in your editor for autocomplete and type checking.

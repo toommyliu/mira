@@ -269,15 +269,17 @@ pub(crate) enum TabFact {
     Time,
     Server,
     Queue,
+    Activity,
 }
 
 impl TabFact {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Status,
         Self::Script,
         Self::Time,
         Self::Server,
         Self::Queue,
+        Self::Activity,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -287,6 +289,7 @@ impl TabFact {
             Self::Time => "Time",
             Self::Server => "Server",
             Self::Queue => "Queue",
+            Self::Activity => "Activity",
         }
     }
 
@@ -305,6 +308,7 @@ impl Default for TabRows {
             (TabFact::Status, TabLine::Name),
             (TabFact::Script, TabLine::Second),
             (TabFact::Time, TabLine::Second),
+            (TabFact::Activity, TabLine::Third),
             (TabFact::Server, TabLine::Hidden),
             (TabFact::Queue, TabLine::Hidden),
         ])
@@ -314,6 +318,7 @@ impl Default for TabRows {
 impl From<Vec<(TabFact, TabLine)>> for TabRows {
     fn from(stored: Vec<(TabFact, TabLine)>) -> Self {
         let Self(defaults) = Self::default();
+        let has_activity = stored.iter().any(|(fact, _)| *fact == TabFact::Activity);
         let mut placed: Vec<(TabFact, TabLine)> = Vec::with_capacity(defaults.len());
         for (fact, line) in stored.into_iter().chain(defaults) {
             if fact.fits(line) && placed.iter().all(|(other, _)| *other != fact) {
@@ -321,7 +326,11 @@ impl From<Vec<(TabFact, TabLine)>> for TabRows {
             }
         }
         placed.sort_by_key(|(_, line)| *line);
-        Self(std::array::from_fn(|at| placed[at]))
+        let rows = Self(std::array::from_fn(|at| placed[at]));
+        if !has_activity && rows != Self::default() {
+            return rows.without_activity();
+        }
+        rows
     }
 }
 
@@ -331,6 +340,15 @@ impl TabRows {
             .into_iter()
             .filter(move |(_, at)| *at == line)
             .map(|(fact, _)| fact)
+    }
+
+    pub(crate) fn without_activity(mut self) -> Self {
+        for (fact, line) in &mut self.0 {
+            if *fact == TabFact::Activity {
+                *line = TabLine::Hidden;
+            }
+        }
+        self
     }
 
     pub(crate) fn below_name(self) -> impl Iterator<Item = TabLine> {
@@ -382,6 +400,7 @@ struct Settings {
     quit_shortcut: QuitShortcut,
     skip_close_confirmation: bool,
     hide_sidebar: bool,
+    #[serde(rename = "tabLayout", alias = "tabRows")]
     tab_rows: TabRows,
     tab_height: TabHeight,
     appearance: Appearance,
@@ -2110,19 +2129,20 @@ mod tests {
 
     #[test]
     fn a_tab_layout_keeps_every_fact_once_in_the_order_it_was_dropped() {
-        use TabFact::{Queue, Script, Server, Status, Time};
+        use TabFact::{Activity, Queue, Script, Server, Status, Time};
         use TabLine::{Hidden, Name, Second, Third};
         let on = |rows: TabRows, line| rows.on(line).collect::<Vec<_>>();
         let rows = TabRows::default();
         assert_eq!(on(rows, Name), [Status]);
         assert_eq!(on(rows, Second), [Script, Time]);
         assert_eq!(on(rows, Hidden), [Server, Queue]);
-        assert_eq!(rows.below_name().collect::<Vec<_>>(), [Second]);
+        assert_eq!(on(rows, Third), [Activity]);
+        assert_eq!(rows.below_name().collect::<Vec<_>>(), [Second, Third]);
 
         let moved = rows.moved(Server, Second, 1).moved(Status, Third, 0);
         assert_eq!(on(moved, Name), []);
         assert_eq!(on(moved, Second), [Script, Server, Time]);
-        assert_eq!(on(moved, Third), [Status]);
+        assert_eq!(on(moved, Third), [Status, Activity]);
         assert_eq!(moved.below_name().collect::<Vec<_>>(), [Second, Third]);
         assert_eq!(
             on(moved.moved(Time, Second, 0), Second),
@@ -2146,11 +2166,38 @@ mod tests {
                 .unwrap();
         assert_eq!(on(partial, Name), [Time, Status]);
         assert_eq!(on(partial, Second), [Script]);
+        assert_eq!(on(partial, Hidden), [Activity, Server, Queue]);
+        assert_eq!(on(partial, Third), []);
         assert_eq!(
-            on(partial, Hidden),
-            [Server, Queue],
-            "a fact the saved layout doesn't know starts where the default puts it"
+            rows.without_activity().below_name().collect::<Vec<_>>(),
+            [Second]
         );
+        assert_eq!(
+            moved.without_activity().below_name().collect::<Vec<_>>(),
+            [Second, Third]
+        );
+    }
+
+    #[test]
+    fn older_tab_layouts_load_without_writing_new_facts_to_the_old_key() {
+        use TabFact::{Queue, Script, Server, Status, Time};
+        use TabLine::{Hidden, Name, Second};
+        let previous = vec![
+            (Status, Name),
+            (Script, Second),
+            (Time, Second),
+            (Server, Hidden),
+            (Queue, Hidden),
+        ];
+        let saved = serde_json::json!({"tabRows": previous, "hideSidebar": true});
+        let settings: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(settings.tab_rows, TabRows::default());
+        let saved = serde_json::to_value(settings).unwrap();
+        assert!(
+            saved.get("tabRows").is_none(),
+            "older clients reject the new fact"
+        );
+        assert_eq!(saved["hideSidebar"], true);
     }
 
     #[test]

@@ -192,6 +192,7 @@ pub(super) struct Line {
     pub(super) mood: Mood,
     pub(super) path: Option<SharedString>,
     pub(super) detail: Option<(SharedString, SharedString)>,
+    pub(super) activity: Option<SharedString>,
     pub(super) time: Option<SharedString>,
     about: About,
 }
@@ -203,6 +204,7 @@ impl Line {
             mood,
             path: None,
             detail: None,
+            activity: None,
             time: None,
             about: About::Login,
         }
@@ -460,11 +462,12 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
                 match &script.phase {
                     ScriptPhase::Starting | ScriptPhase::Running => (
                         "Running".into(),
-                        Job::Line(
-                            Line::new(name.clone(), Mood::Plain)
+                        Job::Line(Line {
+                            activity: summary.activity.clone(),
+                            ..Line::new(name.clone(), Mood::Plain)
                                 .path(&script.entry)
-                                .time(script.since.map(|since| span(now - since))),
-                        ),
+                                .time(script.since.map(|since| span(now - since)))
+                        }),
                     ),
                     ScriptPhase::Asking | ScriptPhase::NeedsInput => (
                         "Needs input".into(),
@@ -535,6 +538,7 @@ pub(super) struct Glance {
     pub(super) status: Status,
     pub(super) state: SharedString,
     pub(super) about: Option<SharedString>,
+    pub(super) activity: Option<SharedString>,
     pub(super) time: Option<SharedString>,
     pub(super) note: Option<SharedString>,
     pub(super) server: Option<SharedString>,
@@ -549,6 +553,7 @@ impl Glance {
             status: Status::Idle,
             state: state.into(),
             about: None,
+            activity: None,
             time: None,
             note: None,
             server: None,
@@ -559,13 +564,17 @@ impl Glance {
     }
 
     pub(super) fn sentence(&self) -> SharedString {
-        [Some(&self.state), self.about.as_ref(), self.time.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(SharedString::as_ref)
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into()
+        [
+            Some(&self.state),
+            self.about.as_ref(),
+            self.activity.as_ref().or(self.time.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(SharedString::as_ref)
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into()
     }
 }
 
@@ -627,6 +636,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
             .clone()
             .or_else(|| held.as_ref().map(|held| held.text.clone()))
             .or_else(|| summary.name.clone().filter(|_| online)),
+        activity: summary.activity.clone(),
         time: time.map(Into::into),
         note: line
             .as_ref()

@@ -190,7 +190,7 @@ pub struct RuffleView {
     login_captured: bool,
     servers: Vec<String>,
     bar: game_bar::BarState,
-    bar_inset: Pixels,
+    bar_layout: client::BarLayout,
     script: script::Script,
     script_log: Entity<script_log::ScriptLog>,
     account: Option<account::Link>,
@@ -377,7 +377,7 @@ impl RuffleView {
                 login_captured: false,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
-                bar_inset: Pixels::ZERO,
+                bar_layout: client::BarLayout::default(),
                 script: script::Script::default(),
                 script_log: cx.new(script_log::ScriptLog::new),
                 account: None,
@@ -734,7 +734,7 @@ impl RuffleView {
             login_captured: false,
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),
-            bar_inset: Pixels::ZERO,
+            bar_layout: client::BarLayout::default(),
             script: script::Script::default(),
             script_log: cx.new(script_log::ScriptLog::new),
             account: None,
@@ -1294,7 +1294,8 @@ fn minimal_rendering(
     let button_gap = theme.space(3.0);
     let lines = typography.body_line + typography.secondary_line;
     let shows_status = lines <= area.height;
-    let shows_button = lines + button_gap + theme.layout.control_xs <= area.height
+    let button_height = button_gap + theme.layout.control_xs;
+    let shows_button = lines + button_height <= area.height
         && text_width(
             &label,
             typography.secondary,
@@ -1328,6 +1329,28 @@ fn minimal_rendering(
                     .child(client::tab_state(theme, glance, false)),
             )
         })
+        .when_some(
+            glance.activity.as_ref().filter(|_| {
+                let reserved = if shows_button {
+                    button_height
+                } else {
+                    Pixels::ZERO
+                };
+                lines + reserved + typography.secondary_line <= area.height
+            }),
+            |panel, activity| {
+                panel.child(
+                    div()
+                        .w_full()
+                        .px(theme.space(2.0))
+                        .text_center()
+                        .truncate()
+                        .text_caption(typography)
+                        .text_color(theme.muted_foreground)
+                        .child(activity.clone()),
+                )
+            },
+        )
         .when(shows_button, |panel| {
             panel.child(
                 div()
@@ -1562,6 +1585,7 @@ mod tests {
             let theme = cx.theme().clone();
             let running = Glance {
                 status: account_card::Status::Running,
+                activity: Some("18/50 Bone Dust".into()),
                 ..Glance::quiet("Running")
             };
             let waiting = Glance {

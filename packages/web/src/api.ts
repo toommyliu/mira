@@ -43,6 +43,7 @@ export const Row = Schema.Struct({
     Schema.Struct({
       name: Schema.String,
       phase: Phase,
+      activity: Text,
       since: Schema.optionalKey(Schema.Int),
     }),
   ),

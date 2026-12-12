@@ -935,6 +935,7 @@ struct Bar {
     relogin_detail: Option<Detail>,
     attack: bool,
     script: ScriptControl,
+    activity: Option<SharedString>,
     has_inputs: bool,
     toggle_panel: Option<&'static str>,
 }
@@ -943,7 +944,12 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
     let script = script_control(view, cx);
     let available = view.player_running();
     let bar = Bar {
-        inset: view.bar_inset,
+        inset: view.bar_layout.inset,
+        activity: if view.tiled || view.bar_layout.sidebar_hidden {
+            view.script_activity()
+        } else {
+            None
+        },
         available,
         live: view.in_game(),
         relogin: available && view.automation.auto_relogin().enabled,
@@ -1021,7 +1027,23 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                 .hide_tooltip(),
             move |_, cx| script_menu(has_inputs, cx),
         )
-        .child(super::client::drag_area().flex_1())
+        .child(
+            super::client::drag_area()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .when_some(bar.activity, |space, activity| {
+                    space.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_caption(theme.typography)
+                            .text_color(theme.muted_foreground)
+                            .child(activity),
+                    )
+                }),
+        )
         .popover(
             trigger("jump", "Jump", None, None, cx).disabled(!bar.live),
             {
@@ -1069,6 +1091,7 @@ pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
         relogin_detail: None,
         attack: false,
         script: ScriptControl::Start(Some("hunt.ts".into())),
+        activity: None,
         has_inputs: true,
         toggle_panel: None,
     };
@@ -2849,6 +2872,8 @@ mod tests {
                             login_captured: true,
                             relogin_detail,
                             attack,
+                            activity: matches!(script, ScriptControl::Stop(_))
+                                .then(|| "18/50 Bone Dust".into()),
                             script,
                             has_inputs: true,
                             toggle_panel: None,
