@@ -20,6 +20,12 @@ public sealed class Drops(Game game) : IScriptDrop
 
     public IEnumerable<ItemBase> CurrentDropInfos => Items.Many<ItemBase>(game.Request("drops", "items"));
     public IEnumerable<string> CurrentDrops => CurrentDropInfos.Select(item => item.Name.Trim()).ToList();
+
+    public bool Exists(int id) => Contains(new { itemId = id });
+    public bool Exists(string name) => name is not null && name == name.Trim() && Contains(name == "*" ? null : name);
+
+    private bool Contains(object? query) => game.Request("drops", "contains", new { query })?.GetValue<bool>() == true;
+
     public bool Enabled { get; private set; }
     public int Interval { get; set; } = 1000;
     public IEnumerable<string> ToPickup => names;

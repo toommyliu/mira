@@ -61,14 +61,20 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
         {
             if (Relogin(serverName) && bot().Player.Playing)
                 return true;
-            bot().Sleep(bot().Options.ReloginTryDelay);
+            using var call = game.BeginCall();
+            MiraBot.Sleep(bot().Options.ReloginTryDelay, call.Token);
         }
         return bot().Player.Playing;
     }
 
-    public Task<bool> EnsureRelogin(CancellationToken token) => Task.Run(() => EnsureRelogin(Fallback()), token);
+    public Task<bool> EnsureRelogin(CancellationToken token) => EnsureRelogin(Fallback(), token);
 
-    public Task<bool> EnsureRelogin(string serverName, CancellationToken token) => Task.Run(() => EnsureRelogin(serverName), token);
+    public Task<bool> EnsureRelogin(string serverName, CancellationToken token) => Task.Run(() =>
+    {
+        game.DetachWait();
+        using var scope = game.ScopeCalls(token);
+        return EnsureRelogin(serverName);
+    }, token);
 
     private bool Join(string serverName)
     {

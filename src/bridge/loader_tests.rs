@@ -399,16 +399,50 @@ impl Callbacks<'_> {
 
     fn check_sparse_drops(&self) {
         self.set("litePreference.data.bCustomDrops", json!(true));
+        self.set("cDropsUI.itemCount", json!({"12": 2}));
+        self.set("cDropsUI.invTree.2.dID", json!(12));
+        let contains = |selector: Json, quantity: i32| {
+            self.call("drops.contains", json!([selector, quantity]))
+        };
         for (path, value) in [
             ("cDropsUI.invTree.length", json!(4)),
             ("cDropsUI.invTree.3", Json::Null),
         ] {
             self.set(path, value);
             let before = self.get("cDropsUI.invTree");
+            assert_eq!(contains(json!({"name": "kEy"}), 2), true);
+            assert_eq!(contains(json!({"itemId": 3}), 2), true);
+            assert_eq!(contains(json!({"itemId": 3}), 3), false);
+            assert_eq!(contains(json!({"name": "missing"}), 1), false);
             assert_eq!(self.call("skua.rejectExcept", json!(["key"])), "false");
             assert_eq!(self.history(), json!([]));
             assert_eq!(self.get("cDropsUI.invTree"), before);
         }
+        self.set("cDropsUI.invTree.2.sName", json!(" Key "));
+        assert_eq!(contains(json!({"name": "key"}), 1), true);
+        // The first custom row has no count. Only the last Key stack qualifies.
+        self.set(
+            "cDropsUI.invTree.1",
+            json!({"ItemID":3, "sName":"Key", "dID":11}),
+        );
+        self.set("cDropsUI.itemCount.11", json!(1));
+        assert_eq!(contains(Json::Null, 2), true);
+        assert_eq!(contains(json!({"name": "key"}), 2), true);
+        assert_eq!(contains(json!({"itemId": 3}), 3), false);
+        assert_eq!(contains(json!({"name": "Ore"}), 3), true);
+        self.set("cDropsUI", Json::Null);
+        assert_eq!(contains(json!({"name": "Key"}), 1), false);
+        assert_eq!(contains(json!({"name": "ORE"}), 3), true);
+        assert_eq!(contains(json!({"name": "*"}), 1), false);
+        assert_eq!(contains(Json::Null, 1), true);
+        self.set("sfc.isConnected", json!(false));
+        assert_eq!(contains(Json::Null, 1), false);
+        self.set("sfc.isConnected", json!(true));
+        self.call(
+            "flash.callGameFunction0",
+            json!(["ui.dropStack.removeChildren"]),
+        );
+        assert_eq!(contains(Json::Null, 1), false);
     }
 
     fn check_inventory(&self) {

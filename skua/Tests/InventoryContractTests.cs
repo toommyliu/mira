@@ -136,16 +136,19 @@ public class InventoryContractTests
     [Fact]
     public void A_wildcard_matches_any_drop_in_a_single_read()
     {
-        var game = new Offline(answers: new()
+        var present = true;
+        var game = new Offline((key, request) =>
         {
-            ["drops.items"] = JsonNode.Parse("""[{"itemId":2,"name":"Gem"}]"""),
+            Assert.Equal("drops.contains", key);
+            Assert.Null(request["query"]);
+            return present;
         });
-        Assert.True(game.Bot().Drops.Exists("*"));
+        var drops = game.Bot().Drops;
+        Assert.True(drops.Exists("*"));
         Assert.Single(game.Calls);
-
-        var empty = new Offline(answers: new() { ["drops.items"] = new JsonArray() });
-        Assert.False(empty.Bot().Drops.Exists("*"));
-        Assert.Single(empty.Calls);
+        present = false;
+        Assert.False(drops.Exists("*"));
+        Assert.Equal(2, game.Calls.Count);
     }
 
     [Fact]
@@ -153,6 +156,7 @@ public class InventoryContractTests
     {
         var game = new Offline(answers: new()
         {
+            ["drops.contains"] = true,
             ["drops.items"] = JsonNode.Parse("""
                 [{"itemId":2,"name":" Gem ","coins":true},{"itemId":3,"name":"Ink","coins":false}]
                 """),
@@ -169,7 +173,7 @@ public class InventoryContractTests
         var pickups = game.Calls.Where(call => call["op"]?.ToString() == "accept");
         Assert.Equal(["Gem", "Ink", "Ink", "4", "5"], pickups.Select(call =>
             call["query"] is JsonObject query ? query["itemId"]?.ToString() : call["query"]?.ToString()));
-        Assert.Equal(9, game.Calls.Count);
+        Assert.Equal(8, game.Calls.Count);
     }
 
     [Fact]

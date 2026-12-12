@@ -714,6 +714,34 @@ public class SkillServiceTests
     }
 
     [Fact]
+    public void Cancelling_the_calling_wait_does_not_interrupt_rotation_cleanup()
+    {
+        using var stop = new CancellationTokenSource();
+        var fight = new Fight();
+        var game = new Offline((key, request) =>
+        {
+            if (key == "combat.cancelAutoAttack")
+                stop.Cancel();
+            return fight.Answer(key, request);
+        });
+        var bot = game.Bot();
+        bot.Skills.SkillInterval = 60_000;
+        bot.Skills.StartAdvanced("1 | 2");
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => !fight.Used.IsEmpty, Limit));
+            Assert.True(bot.Wait.ForTrue(() => !bot.Skills.TimerRunning, bot.Skills.Stop, 0, stop.Token));
+            Assert.False(bot.Skills.TimerRunning);
+            Assert.Contains(game.Calls, call => (string?)call["op"] == "cancelTarget");
+            Assert.Equal((0, 1), bot.Skills.OverrideProvider!.GetNextSkill());
+        }
+        finally
+        {
+            bot.Skills.Stop();
+        }
+    }
+
+    [Fact]
     public void Script_cancellation_can_interrupt_timer_cleanup()
     {
         var fight = new Fight();
@@ -862,6 +890,39 @@ public class SkillServiceTests
 
         public byte[]? Ask(byte[] dialog, CancellationToken cancel) => throw new NotSupportedException();
         public void Log(string level, string text) { }
+    }
+
+    [Fact]
+    public void Stopping_skills_cancels_the_providers_pending_combat_wait()
+    {
+        var fight = new Fight();
+        using var started = new ManualResetEventSlim();
+        using var cancelled = new ManualResetEventSlim();
+        var game = new Offline((key, request, token) =>
+        {
+            if (key != "player.waitForCombatExit")
+                return fight.Answer(key, request);
+            started.Set();
+            if (token.WaitHandle.WaitOne(Limit))
+                cancelled.Set();
+            token.ThrowIfCancellationRequested();
+            return false;
+        });
+        var bot = game.Bot();
+        bot.Skills.SetProvider(new Rotation { Decide = _ => bot.Wait.ForCombatExit(0) });
+        bot.Skills.Start();
+        try
+        {
+            Assert.True(started.Wait(Limit, TestContext.Current.CancellationToken));
+            bot.Skills.Stop();
+            Assert.True(cancelled.IsSet);
+            Assert.True(bot.Player.Playing);
+            Assert.Empty(fight.Used);
+        }
+        finally
+        {
+            bot.Stop();
+        }
     }
 
     [Fact]
