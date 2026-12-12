@@ -70,6 +70,9 @@ public class CompilerTests
             var compiled = Compiler.Compile(scripts, cache, entry);
 
             Assert.Equal("Gold", compiled["class"]!.ToString());
+            Assert.Equal(
+                [Path.Combine(scripts, "Helper.cs"), Path.Combine(scripts, "Other.cs"), mine, entry],
+                compiled["sources"]!.AsArray().Select(path => path!.ToString()));
             Assert.True(File.Exists(compiled["assembly"]!.ToString()));
         }
         finally

@@ -33,23 +33,26 @@ use crate::{
 };
 
 pub(crate) type Read = Result<Declared, (&'static str, String)>;
+pub(super) type Inspected = (Read, Option<SharedString>);
 
-fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Read> {
+fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Inspected> {
     let described = match scripting::describe_skua(script, stopped) {
-        Ok(described) => Ok(described),
+        Ok((described, _)) => Ok(described),
         Err(scripting::SkuaHalt::Failed(message)) => Err(message),
         Err(scripting::SkuaHalt::Stopped) => return None,
     };
-    Some(skua_read(described).0)
+    Some(skua_read(described))
 }
 
 pub(super) fn read_for_tab(
     script: PathBuf,
     exit: crate::ruffle::PlayerExit,
     cx: &mut App,
-) -> impl Future<Output = Option<Read>> + use<> {
+) -> impl Future<Output = Option<Inspected>> + use<> {
     if !scripting::is_skua(&script) {
-        return read_static(script, cx).map(Some).left_future();
+        return read_static(script, cx)
+            .map(|read| Some((read, None)))
+            .left_future();
     }
     let (send, result) = tokio::sync::oneshot::channel();
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
@@ -57,13 +60,14 @@ pub(super) fn read_for_tab(
     })
     .map(|worker| worker.track((), None, cx));
     async move {
-        let title = "This Skua script can't start";
         if let Err(error) = started {
-            return Some(Err((title, error.to_string())));
+            return Some(skua_read(Err(error.to_string())));
         }
-        result
-            .await
-            .unwrap_or_else(|_| Some(Err((title, "The input check stopped unexpectedly.".into()))))
+        result.await.unwrap_or_else(|_| {
+            Some(skua_read(Err(
+                "The input check stopped unexpectedly.".into()
+            )))
+        })
     }
     .right_future()
 }
@@ -72,9 +76,11 @@ pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<Read> {
     if !scripting::is_skua(&script) {
         return read_static(script, cx);
     }
-    cx.background_spawn(
-        async move { read_skua(&script, &|| false).expect("nothing stops this read") },
-    )
+    cx.background_spawn(async move {
+        read_skua(&script, &|| false)
+            .expect("nothing stops this read")
+            .0
+    })
 }
 
 pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
@@ -101,9 +107,7 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
     })
 }
 
-pub(super) fn skua_read(
-    described: Result<scripting::SkuaDescribed, String>,
-) -> (Read, Option<SharedString>) {
+pub(super) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
     let (inputs, unread) = match described {
         Err(message) => return (Err(("This Skua script can't start", message)), None),
         Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
@@ -286,8 +290,8 @@ impl InputsForm {
         match &self.state {
             FormState::Broken { .. } => None,
             FormState::Plain { unread: None } => Some(Values::new()),
+            _ if self.unreadable(cx) => None,
             FormState::Plain { unread: Some(_) } => Some(self.saved.clone().unwrap_or_default()),
-            FormState::Fields { .. } if self.unreadable(cx) => None,
             FormState::Fields {
                 definition, drafts, ..
             } => values(definition, drafts),
@@ -550,6 +554,20 @@ fn show_drafts(
     }
 }
 
+pub(super) fn unreadable_alert() -> Alert {
+    Alert::new(
+        "inputs-unreadable",
+        Tone::Warning,
+        "Saved inputs couldn't be read",
+    )
+    .body("Start fresh to back up the file and use each script's defaults.")
+    .action(
+        Button::new("inputs-start-fresh", "Start fresh")
+            .size(Size::Small)
+            .on_click(|_, _, cx| script_inputs::start_fresh(cx)),
+    )
+}
+
 pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
     let layout = theme.layout;
     let inputs = form.read(cx);
@@ -575,17 +593,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
     let (store, stale) = inputs.leading(cx);
     let store = store.then(|| {
         if script_inputs::unreadable(cx) {
-            Alert::new(
-                "inputs-unreadable",
-                Tone::Warning,
-                "Saved inputs couldn't be read",
-            )
-            .body("Start fresh to back up the file and use each script's defaults.")
-            .action(
-                Button::new("inputs-start-fresh", "Start fresh")
-                    .size(Size::Small)
-                    .on_click(|_, _, cx| script_inputs::start_fresh(cx)),
-            )
+            unreadable_alert()
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
                 .body("They apply until Mira quits. Your next change tries saving them again.")
@@ -751,6 +759,9 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
 pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
     match unread {
         None => div()
+            .id("no-inputs")
+            .role(gpui::Role::Status)
+            .aria_label("No inputs")
             .flex()
             .flex_1()
             .items_center()

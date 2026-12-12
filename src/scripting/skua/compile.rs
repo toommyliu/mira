@@ -26,6 +26,7 @@ pub(crate) struct Compiled {
     pub(super) assembly: PathBuf,
     pub(super) core: Option<PathBuf>,
     pub(super) class: String,
+    pub(super) sources: Vec<PathBuf>,
     pub(crate) definition: Definition,
     pub(super) unread: Option<String>,
 }
@@ -90,12 +91,16 @@ fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
     (root, entry.strip_prefix(root).unwrap_or(entry))
 }
 
-pub(crate) fn describe(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Described, Halt> {
+pub(crate) fn describe(
+    entry: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Described, Vec<PathBuf>), Halt> {
     let compiled = compile(entry, stopped)?;
-    Ok(match compiled.unread {
+    let described = match compiled.unread {
         Some(reason) => Described::Unread(reason),
         None => Described::Inputs(compiled.has_inputs().then_some(compiled.definition)),
-    })
+    };
+    Ok((described, compiled.sources))
 }
 
 fn finish(
@@ -151,6 +156,8 @@ struct Raw {
     assembly: PathBuf,
     core: Option<PathBuf>,
     class: String,
+    #[serde(default)]
+    sources: Vec<PathBuf>,
     options: RawOptions,
 }
 
@@ -219,6 +226,7 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
         assembly: raw.assembly,
         core: raw.core,
         class: raw.class,
+        sources: raw.sources,
         definition: Definition::new(fields),
         unread: raw.options.unread,
     })

@@ -53,9 +53,10 @@ static class Compiler
         var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
         var references = new Lazy<List<MetadataReference>>(References);
         Built? core = null;
+        List<Source> coreSources = [];
         if (closure.Any(file => CoreFiles.Contains(file.Path)))
         {
-            var coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
+            coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
             core = Build(cache, RunContext.Core, coreSources, references, "the Skua core scripts");
             closure = closure.Where(file => !coreSources.Any(shared => shared.Path == file.Path)).ToList();
         }
@@ -69,6 +70,8 @@ static class Compiler
             ["assembly"] = built.Assembly,
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
+            ["sources"] = new JsonArray(closure.Concat(coreSources)
+                .Select(source => JsonValue.Create(Path.Combine(scripts, source.Path))).ToArray()),
             ["options"] = Describe(built, core),
         };
     }

@@ -921,6 +921,7 @@ struct Bar {
     attack: bool,
     script: ScriptControl,
     has_inputs: bool,
+    loading_options: bool,
     toggle_panel: Option<&'static str>,
 }
 
@@ -937,6 +938,7 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
         attack: available && view.automation.auto_attack().enabled,
         script,
         has_inputs: view.script.has_inputs(),
+        loading_options: view.script.loading_options,
         toggle_panel: view.bar.toggle_panel.take(),
     };
     menubar(bar, cx.weak_entity(), cx)
@@ -999,6 +1001,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
         .button(script_button(bar.script, this.clone()).joined(Joined::Next))
         .menu(
             Button::icon("script-menu", Icon::ChevronDown, "Script options")
+                .busy(bar.loading_options)
                 .disabled(!bar.available)
                 .variant(Variant::Ghost)
                 .size(Size::Small)
@@ -1063,6 +1066,7 @@ pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
         attack: false,
         script: ScriptControl::Start(Some("hunt.ts".into())),
         has_inputs: true,
+        loading_options: false,
         toggle_panel: None,
     };
     menubar(bar, WeakEntity::new_invalid(), cx)
@@ -2776,6 +2780,7 @@ mod tests {
                             attack,
                             script,
                             has_inputs: true,
+                            loading_options: false,
                             toggle_panel: None,
                         };
                         let now = Instant::now();
@@ -2785,12 +2790,15 @@ mod tests {
                         };
                         vec![
                             bar(false, None, false, ScriptControl::Start(None)),
-                            bar(
-                                true,
-                                None,
-                                true,
-                                ScriptControl::Start(Some("hunt.ts".into())),
-                            ),
+                            Bar {
+                                loading_options: true,
+                                ..bar(
+                                    true,
+                                    None,
+                                    true,
+                                    ScriptControl::Start(Some("Daily.cs".into())),
+                                )
+                            },
                             bar(
                                 true,
                                 Some(Detail::Counting("Waiting".into(), countdown)),

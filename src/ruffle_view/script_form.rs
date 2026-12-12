@@ -186,11 +186,14 @@ fn parse_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
-pub(super) fn shown(field: &Field, value: &Json) -> SharedString {
+pub(super) fn shown(field: Option<&Field>, value: &Json) -> SharedString {
     match value {
         Json::Bool(true) => "On".into(),
         Json::Bool(false) => "Off".into(),
-        Json::String(text) if text.is_empty() && matches!(field.kind, Kind::Text { .. }) => {
+        Json::String(text)
+            if text.is_empty()
+                && field.is_none_or(|field| matches!(field.kind, Kind::Text { .. })) =>
+        {
             "Empty".into()
         }
         Json::String(text) => text.clone().into(),
@@ -220,7 +223,7 @@ fn shown_values<'a>(
 
 pub(super) fn rows(definition: &Definition, values: &Values) -> Vec<(SharedString, SharedString)> {
     shown_values(definition, values)
-        .map(|(field, value)| (field.label.clone().into(), shown(field, &value)))
+        .map(|(field, value)| (field.label.clone().into(), shown(Some(field), &value)))
         .collect()
 }
 
