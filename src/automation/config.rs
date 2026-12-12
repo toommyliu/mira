@@ -5,25 +5,6 @@ use super::{
     game_settings::{RenderingMode, Settings},
     quests,
 };
-use crate::domain::inventory::ItemQuery;
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RunConfig {
-    pub(super) settings: Option<SettingsPatch>,
-    pub(super) drops: Option<Registry<ItemQuery, DropPatch>>,
-    pub(super) quests: Option<Registry<quests::Registered, QuestPatch>>,
-    pub(super) boosts: Option<Registry<ItemQuery, BoostPatch>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Registry<T, C> {
-    #[serde(default = "Vec::new")]
-    pub(super) register: Vec<T>,
-    #[serde(flatten)]
-    pub(super) config: C,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -195,6 +195,13 @@ export type BoostConfig = {
   /** False pauses using boosts. Registrations stay. */
   readonly enabled: boolean;
 };
+export type TemporaryOptions = {
+  /**
+   * Limit this change to the current run, even if the script fails or is forced to stop.
+   * Later edits in the app or without this option survive the run. Defaults to `false`.
+   */
+  readonly temporary?: boolean;
+};
 export type CellOptions = { readonly cell?: string; readonly pad?: string };
 export type PadOptions = { readonly pad?: string };
 export type WalkOptions = { readonly speed?: number };
@@ -285,20 +292,27 @@ export const Player = {
    * ```
    */
   follow: (username: string): Effect.Effect<Following> => followPlayer(username),
-  /** Registrations and config last until the session closes, after scripts end. */
+  /** Use registered boosts automatically. */
   boosts: {
     isActive: (kind: Boost) => player<boolean>("hasBoost", { kind }),
     /**
      * Uses a registered item from the inventory whenever its kind of boost isn't active. Items of
-     * the same kind are used in the order they were registered.
+     * the same kind are used in the order they were registered. Registrations last for the
+     * session, or just this run with `{ temporary: true }`. Returns `void`. Use `unregister`
+     * or `unregisterAll` to remove entries from the session.
      */
-    register: (items: readonly ItemQuery[]) => boostRegistry<void>("register", { items }),
+    register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
+      boostRegistry<void>("register", { items, temporary: options?.temporary }),
     unregister: (items: readonly ItemQuery[]) => boostRegistry<void>("unregister", { items }),
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
     getConfig: () => boostRegistry<BoostConfig>("config"),
-    /** Changes only the given fields and returns the current config. */
-    configure: (changes: Partial<BoostConfig>) => boostRegistry<BoostConfig>("configure", changes),
+    /**
+     * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+     * Returns the full config in effect, including temporary changes.
+     */
+    configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
+      boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
   },
   factions: {
     /** All factions in your reputation list. */
@@ -925,18 +939,27 @@ export const Quests = {
     quests<boolean>("fakeComplete", { questId, ...options }),
   /**
    * Accepts each quest whenever it's available and completes it with as many turn-ins as the items
-   * allow. Registering a quest again replaces its `rewardItemId`; a quest with `choice` rewards
-   * isn't completed without one. Registrations and config last until the session closes, after
-   * scripts end.
+   * allow. Registering a quest again replaces its `rewardItemId`. Pass just the quest ID to
+   * clear the choice. A quest with `choice` rewards isn't completed without one.
+   * Registrations last for the session, or just this run with `{ temporary: true }`.
+   * Returns `void`. Use `unregister` with quest IDs or `unregisterAll` to remove entries
+   * from the session.
    */
-  register: (quests: readonly QuestRegistration[]) =>
-    questRegistry<void>("register", { quests: quests.map(wireQuestRegistration) }),
+  register: (quests: readonly QuestRegistration[], options?: TemporaryOptions) =>
+    questRegistry<void>("register", {
+      quests: quests.map(wireQuestRegistration),
+      temporary: options?.temporary,
+    }),
   unregister: (questIds: readonly number[]) => questRegistry<void>("unregister", { questIds }),
   unregisterAll: () => questRegistry<void>("unregisterAll"),
   getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
   getConfig: () => questRegistry<QuestConfig>("config"),
-  /** Changes only the given fields and returns the current config. */
-  configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
+  /**
+   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+   * Returns the full config in effect, including temporary changes.
+   */
+  configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
+    questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
 
 // Installed 0.4 scripts still call load. Keep it out of the public types and enumeration.
@@ -968,16 +991,22 @@ export const Drops = {
   accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
   reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
   /**
-   * Accepts these items whenever they're in the drop list. Registrations and config last until the
-   * session closes, after scripts end.
+   * Accepts these items whenever they're in the drop list. Registrations last for the session,
+   * or just this run with `{ temporary: true }`. Returns `void`. Use `unregister` or
+   * `unregisterAll` to remove entries from the session.
    */
-  register: (items: readonly ItemQuery[]) => dropRegistry<void>("register", { items }),
+  register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
+    dropRegistry<void>("register", { items, temporary: options?.temporary }),
   unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
   getConfig: () => dropRegistry<DropConfig>("config"),
-  /** Changes only the given fields and returns the current config. */
-  configure: (changes: Partial<DropConfig>) => dropRegistry<DropConfig>("configure", changes),
+  /**
+   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
+   * Returns the full config in effect, including temporary changes.
+   */
+  configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
+    dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
 
 /**
@@ -1071,10 +1100,10 @@ export type GameSettings = {
   readonly walkSpeed: number;
   /**
    * The game's current frame rate, from 1 to 60, or `null` before the game loads.
-   * Setting 30, 48, 60 or the game's own rate with `Settings.update` also changes its
-   * Max FPS option. Other rates last until the game or Mira changes them again.
-   * Minimal rendering ignores frame rate changes from `Settings.update` and caps the
-   * rate at 2 FPS once the world is ready, even when `Script.configure` requests more.
+   * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option unless
+   * you pass `{ temporary: true }`. Other rates last until the game or Mira changes them.
+   * Minimal rendering ignores ordinary frame rate changes and caps even temporary rates
+   * at 2 FPS once the world is ready.
    */
   readonly frameRate: number | null;
   /** Shown only to this client. `null` restores the character's own name. */
@@ -1104,10 +1133,12 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 export const Settings = {
   get: () => settings<GameSettings>("get"),
   /**
-   * Changes only the given fields and returns the current settings, including temporary changes.
-   * Mira rounds fractions and clamps out-of-range values.
+   * Changes only the given fields. Changes outlast the script unless you pass
+   * `{ temporary: true }` to limit them to this run. Returns all settings in effect,
+   * including temporary changes. Mira rounds fractions and clamps out-of-range values.
    */
-  update: (patch: SettingsPatch) => settings<GameSettings>("update", patch),
+  update: (patch: SettingsPatch, options?: TemporaryOptions) =>
+    settings<GameSettings>("update", { ...patch, temporary: options?.temporary }),
 };
 
 export type ExitOptions = { readonly logout?: boolean; readonly closeTab?: boolean };
@@ -1223,31 +1254,8 @@ export type ScriptOptionsPatch = {
     : ScriptOptions[K];
 };
 
-export type ScriptConfig = {
-  readonly settings?: SettingsPatch;
-  readonly drops?: Partial<DropConfig> & { readonly register?: readonly ItemQuery[] };
-  readonly quests?: Partial<QuestConfig> & { readonly register?: readonly QuestRegistration[] };
-  readonly boosts?: Partial<BoostConfig> & { readonly register?: readonly ItemQuery[] };
-};
-
 /** Read inputs and control the current script run. */
 export const Script = {
-  /**
-   * Each call overrides only the fields you pass and adds to existing registrations without
-   * duplicates. The latest registration for a quest sets its reward choice. Mira removes
-   * these changes when the run ends, even on a forced stop.
-   */
-  configure: (config: ScriptConfig) => {
-    const { quests } = config;
-    return call<null>({
-      domain: "script",
-      op: "configure",
-      config: {
-        ...config,
-        quests: quests && { ...quests, register: quests.register?.map(wireQuestRegistration) },
-      },
-    }).pipe(Effect.asVoid);
-  },
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
     /** Saves the given fields for the logged-in character and returns the stored options. */

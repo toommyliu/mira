@@ -404,7 +404,7 @@ mod tests {
         let tab = Automation::default();
         let run = RunId(1);
         let configure =
-            |settings| tab.configure_run(run, from_value(json!({ "settings": settings })).unwrap());
+            |settings| tab.update_game_settings_for_run(run, from_value(settings).unwrap());
         configure(json!({ "hidePlayers": false, "customName": null }));
         configure(json!({ "walkSpeed": 20, "rendering": "minimal", "frameRate": 48 }));
         tab.settle_frame_rate(48);
@@ -464,12 +464,9 @@ mod tests {
     fn signing_in_does_not_revive_run_settings_replaced_by_session_edits() {
         let tab = Automation::default();
         let run = RunId(1);
-        tab.configure_run(
+        tab.update_game_settings_for_run(
             run,
-            from_value(json!({
-                "settings": { "walkSpeed": 20, "frameRate": 48, "antiAfk": true }
-            }))
-            .unwrap(),
+            from_value(json!({ "walkSpeed": 20, "frameRate": 48, "antiAfk": true })).unwrap(),
         );
         tab.update_game_settings(|settings| settings.walk_speed = 12);
         tab.set_frame_rate(40);

@@ -11,7 +11,7 @@ use super::{
     Launch, Level, Limit, Limits, Outcome, Run, Supplied, ToPlayer, Values,
     auth::Request as A,
     automation::{
-        ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
+        Change, ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
     },
     bank::Request as B,
     calls::{Call, Reply, Request, RunId},
@@ -2466,14 +2466,17 @@ export default function* () {
                 backoff_cap_seconds: None,
             }),
             Request::Settings(GS::Get),
-            Request::Settings(GS::Update(SettingsPatch {
-                hide_players: Some(true),
-                walk_speed: Some(12),
-                custom_guild: Some(None),
-                anti_counter: Some(false),
-                anti_afk: Some(true),
-                auto_zone: Some(true),
-                ..Default::default()
+            Request::Settings(GS::Update(Change {
+                temporary: false,
+                patch: SettingsPatch {
+                    hide_players: Some(true),
+                    walk_speed: Some(12),
+                    custom_guild: Some(None),
+                    anti_counter: Some(false),
+                    anti_afk: Some(true),
+                    auto_zone: Some(true),
+                    ..Default::default()
+                }
             })),
         ]
     );
@@ -2682,30 +2685,45 @@ export default function* () {
 }
 
 #[test]
-fn script_config_lasts_until_the_run_returns_fails_or_is_forced_to_stop() {
+fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run() {
     use crate::automation::settings::Automation;
 
-    let automation = Automation::default();
-    let mut calls = super::Calls::new(
-        Arc::new(|task| {
-            task.run();
-        }),
-        automation.clone(),
-    );
-    for end in ["return", "throw new Error('failed')", "while (true) {}"] {
-        let source = r#"import { Script } from "mira";
+    let temporary = "{ temporary: true }";
+    for (options, end) in [
+        ("undefined", "return"),
+        ("{}", "return"),
+        ("{ temporary: false }", "return"),
+        (temporary, "return"),
+        (temporary, "yield* Script.exit()"),
+        (temporary, "throw new Error('failed')"),
+        (temporary, "yield* Script.sleep('1 minute')"),
+        (temporary, "while (true) {}"),
+    ] {
+        let automation = Automation::default();
+        let mut calls = super::Calls::new(
+            Arc::new(|task| {
+                task.run();
+            }),
+            automation.clone(),
+        );
+        let source = r#"import { Settings, Drops, Quests, Player, Script } from "mira";
 
 export default function* () {
-  const result = yield* Script.configure({
-    settings: { hidePlayers: true, frameRate: 75 },
-    drops: { register: ["Gem"], rejectOthers: true },
-    quests: { register: [7, { questId: 8, rewardItemId: 50 }] },
-    boosts: { register: ["XP Boost"], enabled: false },
-  });
-  if (result !== undefined) throw new Error("unexpected result");
+  const options = OPTIONS;
+  const settings = yield* Settings.update({ hidePlayers: true, frameRate: 75 }, options);
+  yield* Drops.register(["Gem"], options);
+  const drops = yield* Drops.configure({ rejectOthers: true }, options);
+  yield* Quests.register([7, { questId: 8, rewardItemId: 50 }], options);
+  const quests = yield* Quests.configure({ acceptRewards: true }, options);
+  yield* Player.boosts.register(["XP Boost"], options);
+  const boosts = yield* Player.boosts.configure({ enabled: false }, options);
+  if (settings.frameRate !== 60 || settings.walkSpeed !== 8 || !settings.hidePlayers ||
+      !drops.enabled || !drops.rejectOthers || !quests.enabled || !quests.acceptRewards ||
+      boosts.enabled !== false) throw new Error("unexpected config");
   END
 }
 "#
+        .replace("OPTIONS", options)
         .replace("END", end);
         let folder = Folder::new(&[("main.ts", &source)]);
         let (player, messages) = mpsc::channel();
@@ -2716,41 +2734,67 @@ export default function* () {
             Box::new(move |msg| player.send(msg).unwrap()),
         );
         let next = || messages.recv_timeout(Duration::from_secs(10)).unwrap();
-        let tab = automation.clone();
-        calls.handle(next(), |call, _| async move {
-            let Request::Script(request) = call.request else {
-                panic!("expected one configure call");
-            };
-            let result = super::script::serve(&tab, call.run, request).await;
-            call.reply.send(Ok(result));
-        });
-        assert!(automation.game_settings().hide_players);
-        assert_eq!(automation.game_settings().run_frame_rate, Some(60));
-        assert!(automation.drops().config.reject_others);
-        assert_eq!(json!(automation.drops().items), json!(["Gem"]));
-        assert_eq!(
-            json!(automation.quests().quests),
-            json!([
-                { "questId": 7, "rewardItemId": null },
-                { "questId": 8, "rewardItemId": 50 }
-            ])
-        );
-        assert!(!automation.boosts().config.enabled);
-        assert_eq!(json!(automation.boosts().items), json!(["XP Boost"]));
+        for _ in 0..7 {
+            let tab = automation.clone();
+            calls.handle(next(), |call, _| async move {
+                let reply = match call.request {
+                    Request::Settings(r) => super::automation::serve_settings(&tab, call.run, r),
+                    Request::QuestRegistry(r) => {
+                        super::environment::serve_quests(&tab, call.run, r)
+                    }
+                    Request::DropRegistry(r) => super::environment::serve_drops(&tab, call.run, r),
+                    Request::BoostRegistry(r) => {
+                        super::environment::serve_boosts(&tab, call.run, r)
+                    }
+                    request => panic!("unexpected request {request:?}"),
+                };
+                call.reply.send(reply);
+            });
+        }
+        let check_edits = || {
+            let game = automation.game_settings();
+            assert!(game.hide_players);
+            assert_eq!(automation.effective_frame_rate(&game), Some(60));
+            assert!(automation.drops().config.reject_others);
+            assert_eq!(json!(automation.drops().items), json!(["Gem"]));
+            assert_eq!(
+                json!(automation.quests().quests),
+                json!([
+                    { "questId": 7, "rewardItemId": null },
+                    { "questId": 8, "rewardItemId": 50 }
+                ])
+            );
+            assert!(automation.quests().config.accept_rewards);
+            assert!(!automation.boosts().config.enabled);
+            assert_eq!(json!(automation.boosts().items), json!(["XP Boost"]));
+        };
+        check_edits();
         match end {
             "return" => assert_eq!(started.finish().outcome, Outcome::Completed),
+            "yield* Script.exit()" => {
+                assert!(matches!(started.finish().outcome, Outcome::Exited { .. }))
+            }
             "throw new Error('failed')" => {
                 assert_eq!(failure(&started.finish().outcome).0, "failed")
+            }
+            "yield* Script.sleep('1 minute')" => {
+                started.run.stop();
+                assert_eq!(started.finish().outcome, Outcome::Stopped);
             }
             _ => drop(started.run),
         }
         let ended = next();
         assert!(matches!(ended, ToPlayer::Ended(_)));
         calls.handle(ended, |_, _| async { unreachable!() });
-        assert_eq!(automation.game_settings(), Default::default());
-        assert_eq!(automation.drops(), Default::default());
-        assert_eq!(automation.quests(), Default::default());
-        assert_eq!(automation.boosts(), Default::default());
+        if options == temporary {
+            assert_eq!(automation.game_settings(), Default::default());
+            assert_eq!(automation.frame_rate(), None);
+            assert_eq!(automation.drops(), Default::default());
+            assert_eq!(automation.quests(), Default::default());
+            assert_eq!(automation.boosts(), Default::default());
+        } else {
+            check_edits();
+        }
     }
 }
 
@@ -2846,8 +2890,8 @@ export default function* () {
   yield* Quests.unregisterAll();
   yield* Quests.getRegistered();
   yield* Quests.getConfig();
-  yield* Quests.configure({ acceptRewards: true });
-  yield* Drops.register(["Gem", { itemId: 5 }]);
+  yield* Quests.configure({ acceptRewards: true }, {});
+  yield* Drops.register(["Gem", { itemId: 5 }], { temporary: false });
   yield* Drops.unregister(["Gem"]);
   yield* Drops.unregisterAll();
   yield* Drops.getRegistered();
@@ -2859,7 +2903,7 @@ export default function* () {
   yield* Player.boosts.unregisterAll();
   yield* Player.boosts.getRegistered();
   yield* Player.boosts.getConfig();
-  yield* Player.boosts.configure({ enabled: false });
+  yield* Player.boosts.configure({ enabled: false }, { temporary: false });
 }
 "#,
     )]);
@@ -2886,6 +2930,7 @@ export default function* () {
         requests,
         [
             Request::QuestRegistry(QR::Register {
+                temporary: false,
                 quests: vec![
                     Registered {
                         quest_id: 4432,
@@ -2903,32 +2948,45 @@ export default function* () {
             Request::QuestRegistry(QR::UnregisterAll),
             Request::QuestRegistry(QR::Registered),
             Request::QuestRegistry(QR::Config),
-            Request::QuestRegistry(QR::Configure(QuestPatch {
-                accept_rewards: Some(true),
-                ..Default::default()
+            Request::QuestRegistry(QR::Configure(Change {
+                temporary: false,
+                patch: QuestPatch {
+                    accept_rewards: Some(true),
+                    ..Default::default()
+                }
             })),
             Request::DropRegistry(DR::Register {
+                temporary: false,
                 items: vec![gem(), ItemQuery::ItemId { item_id: 5 }],
             }),
             Request::DropRegistry(DR::Unregister { items: vec![gem()] }),
             Request::DropRegistry(DR::UnregisterAll),
             Request::DropRegistry(DR::Registered),
             Request::DropRegistry(DR::Config),
-            Request::DropRegistry(DR::Configure(DropPatch {
-                accept_ac: Some(true),
-                reject_others: Some(true),
-                ..Default::default()
+            Request::DropRegistry(DR::Configure(Change {
+                temporary: false,
+                patch: DropPatch {
+                    accept_ac: Some(true),
+                    reject_others: Some(true),
+                    ..Default::default()
+                }
             })),
             Request::Player(P::HasBoost {
                 kind: crate::domain::player::Boost::Xp,
             }),
-            Request::BoostRegistry(BR::Register { items: boost() }),
+            Request::BoostRegistry(BR::Register {
+                items: boost(),
+                temporary: false
+            }),
             Request::BoostRegistry(BR::Unregister { items: boost() }),
             Request::BoostRegistry(BR::UnregisterAll),
             Request::BoostRegistry(BR::Registered),
             Request::BoostRegistry(BR::Config),
-            Request::BoostRegistry(BR::Configure(BoostPatch {
-                enabled: Some(false),
+            Request::BoostRegistry(BR::Configure(Change {
+                temporary: false,
+                patch: BoostPatch {
+                    enabled: Some(false),
+                }
             })),
         ]
     );

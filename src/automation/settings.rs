@@ -1,14 +1,13 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
 use tokio::sync::watch;
 
 use super::{
-    auto_attack, auto_relogin, boosts,
-    config::{RunConfig, SettingsPatch},
-    drops, game_settings, quests, register_items, scripts, spammer,
+    auto_attack, auto_relogin, boosts, config::SettingsPatch, drops, game_settings, quests,
+    scripts, spammer,
 };
 use crate::scripting::RunId;
 
@@ -50,38 +49,25 @@ pub(crate) struct Automation {
 }
 
 impl Automation {
-    pub(crate) fn configure_run(&self, run: RunId, config: RunConfig) {
+    fn session_for(&self, run: Option<RunId>) -> MutexGuard<'_, Session> {
         let mut session = self.session.lock().unwrap();
-        if session.run.is_some_and(|active| active != run) {
-            self.restore(&mut session);
+        if let Some(run) = run {
+            if session.run.is_some_and(|active| active != run) {
+                self.restore(&mut session);
+            }
+            session.run = Some(run);
         }
-        session.run = Some(run);
-        if let Some(patch) = config.settings {
-            let game = session.game.get_or_insert_with(|| RunSettings {
-                saved: self.game_settings(),
-                ..RunSettings::default()
-            });
-            game.configure(patch);
-            publish(&self.game, game.effective());
-        }
-        if let Some(quests) = config.quests {
-            apply_for_run(&self.quests, &mut session.quests, |state| {
-                state.register(quests.register);
-                quests.config.apply(&mut state.config);
-            });
-        }
-        if let Some(drops) = config.drops {
-            apply_for_run(&self.drops, &mut session.drops, |state| {
-                register_items(&mut state.items, drops.register);
-                drops.config.apply(&mut state.config);
-            });
-        }
-        if let Some(boosts) = config.boosts {
-            apply_for_run(&self.boosts, &mut session.boosts, |state| {
-                register_items(&mut state.items, boosts.register);
-                boosts.config.apply(&mut state.config);
-            });
-        }
+        session
+    }
+
+    pub(crate) fn update_game_settings_for_run(&self, run: RunId, patch: SettingsPatch) {
+        let mut session = self.session_for(Some(run));
+        let game = session.game.get_or_insert_with(|| RunSettings {
+            saved: self.game_settings(),
+            ..RunSettings::default()
+        });
+        game.configure(patch);
+        publish(&self.game, game.effective());
     }
 
     pub(crate) fn end_run(&self, run: RunId) {
@@ -186,6 +172,25 @@ impl Automation {
         game.saved.clone()
     }
 
+    fn edit_registry<T: Clone + PartialEq, R>(
+        &self,
+        run: Option<RunId>,
+        live: &watch::Sender<T>,
+        registry: impl FnOnce(&mut Session) -> &mut Option<T>,
+        change: impl FnOnce(&mut T) + Clone,
+        read: impl FnOnce(&T) -> R,
+    ) -> R {
+        let mut session = self.session_for(run);
+        let saved = registry(&mut session);
+        if run.is_some() {
+            return modify(live, Some(saved), change, read);
+        }
+        if let Some(saved) = saved {
+            change.clone()(saved);
+        }
+        modify(live, None, change, read)
+    }
+
     pub(crate) fn quests(&self) -> quests::State {
         self.quests.borrow().clone()
     }
@@ -198,10 +203,20 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut quests::State) + Clone,
     ) -> quests::State {
-        edit_session_and_live(
+        self.edit_registry(None, &self.quests, |s| &mut s.quests, change, Clone::clone)
+    }
+
+    pub(crate) fn edit_quests(
+        &self,
+        run: Option<RunId>,
+        change: impl FnOnce(&mut quests::State) + Clone,
+    ) -> quests::Config {
+        self.edit_registry(
+            run,
             &self.quests,
-            &mut self.session.lock().unwrap().quests,
+            |s| &mut s.quests,
             change,
+            |state| state.config,
         )
     }
 
@@ -217,7 +232,21 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut drops::State) + Clone,
     ) -> drops::State {
-        edit_session_and_live(&self.drops, &mut self.session.lock().unwrap().drops, change)
+        self.edit_registry(None, &self.drops, |s| &mut s.drops, change, Clone::clone)
+    }
+
+    pub(crate) fn edit_drops(
+        &self,
+        run: Option<RunId>,
+        change: impl FnOnce(&mut drops::State) + Clone,
+    ) -> drops::Config {
+        self.edit_registry(
+            run,
+            &self.drops,
+            |s| &mut s.drops,
+            change,
+            |state| state.config,
+        )
     }
 
     pub(crate) fn quest_items(&self) -> Vec<String> {
@@ -248,10 +277,20 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut boosts::State) + Clone,
     ) -> boosts::State {
-        edit_session_and_live(
+        self.edit_registry(None, &self.boosts, |s| &mut s.boosts, change, Clone::clone)
+    }
+
+    pub(crate) fn edit_boosts(
+        &self,
+        run: Option<RunId>,
+        change: impl FnOnce(&mut boosts::State) + Clone,
+    ) -> boosts::Config {
+        self.edit_registry(
+            run,
             &self.boosts,
-            &mut self.session.lock().unwrap().boosts,
+            |s| &mut s.boosts,
             change,
+            |state| state.config,
         )
     }
 
@@ -360,6 +399,15 @@ impl Automation {
         *self.frame_rate.borrow()
     }
 
+    pub(crate) fn effective_frame_rate(&self, settings: &game_settings::Settings) -> Option<u32> {
+        let Some(fps) = settings.run_frame_rate else {
+            return self.frame_rate();
+        };
+        let display = *self.presentation.borrow();
+        let limit = display.frame_rate_limit(display.online && settings.rendering.minimal());
+        Some(limit.map_or(fps, |limit| fps.min(limit)))
+    }
+
     pub(crate) fn watch_frame_rate(&self) -> watch::Receiver<Option<u32>> {
         self.frame_rate.subscribe()
     }
@@ -455,33 +503,6 @@ impl RunSettings {
     }
 }
 
-fn apply_for_run<T: Clone + PartialEq>(
-    live: &watch::Sender<T>,
-    session: &mut Option<T>,
-    change: impl FnOnce(&mut T),
-) {
-    live.send_if_modified(|current| {
-        let before = current.clone();
-        change(current);
-        if *current == before {
-            return false;
-        }
-        session.get_or_insert(before);
-        true
-    });
-}
-
-fn edit_session_and_live<T: Clone + PartialEq>(
-    live: &watch::Sender<T>,
-    session: &mut Option<T>,
-    change: impl FnOnce(&mut T) + Clone,
-) -> T {
-    if let Some(session) = session {
-        change.clone()(session);
-    }
-    update(live, change)
-}
-
 fn restore<T: PartialEq>(live: &watch::Sender<T>, session: Option<T>) {
     if let Some(session) = session {
         publish(live, session);
@@ -497,14 +518,29 @@ fn publish<T: PartialEq>(live: &watch::Sender<T>, next: T) {
 }
 
 fn update<T: Clone + PartialEq>(sender: &watch::Sender<T>, change: impl FnOnce(&mut T)) -> T {
-    let mut stored = None;
+    modify(sender, None, change, Clone::clone)
+}
+
+fn modify<T: Clone + PartialEq, R>(
+    sender: &watch::Sender<T>,
+    snapshot: Option<&mut Option<T>>,
+    change: impl FnOnce(&mut T),
+    read: impl FnOnce(&T) -> R,
+) -> R {
+    let mut result = None;
     sender.send_if_modified(|current| {
         let before = current.clone();
         change(current);
-        stored = Some(current.clone());
-        *current != before
+        result = Some(read(current));
+        if *current == before {
+            return false;
+        }
+        if let Some(snapshot) = snapshot {
+            snapshot.get_or_insert(before);
+        }
+        true
     });
-    stored.expect("send_if_modified always runs its closure")
+    result.expect("send_if_modified always runs its closure")
 }
 
 #[cfg(test)]
@@ -512,42 +548,52 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{automation::quests::Registered, domain::inventory::ItemQuery};
+    use crate::{
+        automation::{quests::Registered, register_items},
+        domain::inventory::ItemQuery,
+    };
 
     #[test]
-    fn script_config_accumulates_and_keeps_session_edits_separate() {
+    fn temporary_changes_accumulate_and_keep_session_edits_separate() {
         let tab = Automation::default();
         let run = RunId(1);
-        let configure = |value| tab.configure_run(run, serde_json::from_value(value).unwrap());
+        let configure =
+            |value| tab.update_game_settings_for_run(run, serde_json::from_value(value).unwrap());
         tab.update_game_settings(|game| {
             game.custom_name = Some("Original".into());
             game.rendering
                 .set(game_settings::RenderingMode::InterfaceOnly);
         });
-        tab.update_quests(|state| {
-            state.register([Registered {
-                quest_id: 7,
-                reward_item_id: Some(5),
-            }])
-        });
-        tab.update_drops(|state| {
-            register_items(&mut state.items, vec![ItemQuery::Name("Gem".into())])
-        });
+        let quest = |reward| Registered {
+            quest_id: 7,
+            reward_item_id: Some(reward),
+        };
+        let drops = |run, items| {
+            tab.edit_drops(run, |state| {
+                register_items(&mut state.items, serde_json::from_value(items).unwrap());
+            })
+        };
+        tab.update_quests(|state| state.register([quest(5)]));
+        drops(None, json!(["Gem"]));
         configure(json!({
-            "settings": { "rendering": "minimal", "customName": null, "walkSpeed": 15.8, "frameRate": 30 },
-            "drops": { "register": ["gem", "Cape"], "rejectOthers": true },
-            "quests": { "register": [{ "questId": 7, "rewardItemId": 6 }], "acceptRewards": true },
-            "boosts": { "register": ["XP Boost"] }
+            "rendering": "minimal", "customName": null, "walkSpeed": 15.8, "frameRate": 30
         }));
-        configure(json!({
-            "settings": { "hidePlayers": true },
-            "drops": { "register": [" cape ", { "itemId": 9 }] },
-            "quests": { "register": [{ "questId": 7, "rewardItemId": 8 }] },
-            "boosts": { "enabled": false }
-        }));
+        drops(Some(run), json!(["gem", "Cape"]));
+        tab.edit_drops(Some(run), |state| state.config.reject_others = true);
+        tab.edit_quests(Some(run), |state| {
+            state.register([quest(6)]);
+            state.config.accept_rewards = true;
+        });
+        tab.edit_boosts(Some(run), |state| {
+            register_items(&mut state.items, vec![ItemQuery::Name("XP Boost".into())]);
+        });
+        configure(json!({ "hidePlayers": true }));
+        drops(Some(run), json!([" cape ", { "itemId": 9 }]));
+        tab.edit_quests(Some(run), |state| state.register([quest(8)]));
+        tab.edit_boosts(Some(run), |state| state.config.enabled = false);
         let changes = tab.watch_drops();
-        configure(json!({}));
-        configure(json!({ "drops": { "register": ["gem"], "rejectOthers": true } }));
+        drops(Some(run), json!(["gem"]));
+        tab.edit_drops(Some(run), |state| state.config.reject_others = true);
         assert!(!changes.has_changed().unwrap());
         assert!(tab.minimal_rendering());
         assert_eq!(tab.game_settings().walk_speed, 16);
@@ -579,9 +625,7 @@ mod tests {
         );
         tab.set_frame_rate(45);
         assert_eq!(tab.game_settings().run_frame_rate, None);
-        tab.update_drops(|state| {
-            register_items(&mut state.items, vec![ItemQuery::Name("Ore".into())])
-        });
+        drops(None, json!(["Ore"]));
 
         let target = Automation::default();
         target.copy_environment_from(&tab);
@@ -601,13 +645,13 @@ mod tests {
     #[test]
     fn an_old_run_ending_cannot_clear_the_next_runs_config() {
         let tab = Automation::default();
-        tab.configure_run(
+        tab.update_game_settings_for_run(
             RunId(1),
-            serde_json::from_value(json!({"settings": {"hidePlayers": true}})).unwrap(),
+            serde_json::from_value(json!({"hidePlayers": true})).unwrap(),
         );
-        tab.configure_run(
+        tab.update_game_settings_for_run(
             RunId(2),
-            serde_json::from_value(json!({"settings": {"walkSpeed": 20}})).unwrap(),
+            serde_json::from_value(json!({"walkSpeed": 20})).unwrap(),
         );
         tab.end_run(RunId(1));
         assert!(!tab.game_settings().hide_players);

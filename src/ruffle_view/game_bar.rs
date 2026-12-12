@@ -2299,10 +2299,9 @@ mod tests {
             (RunId(1), Setting::CustomName, "Temporary", name),
             (RunId(2), Setting::FrameRate, "30", rate),
         ] {
-            automation.configure_run(
+            automation.update_game_settings_for_run(
                 run,
-                serde_json::from_str(r#"{"settings":{"customName":"Temporary","frameRate":30}}"#)
-                    .unwrap(),
+                serde_json::from_str(r#"{"customName":"Temporary","frameRate":30}"#).unwrap(),
             );
             automation.settle_frame_rate(30);
             let input = tab.update(cx, |view, cx| {

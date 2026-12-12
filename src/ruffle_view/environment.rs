@@ -1731,11 +1731,9 @@ mod tests {
     fn removing_a_script_drop_keeps_the_one_added_after_it(cx: &mut TestAppContext) {
         let (environment, tab, cx) = open(cx);
         let run = crate::scripting::RunId(1);
-        tab.configure_run(
-            run,
-            serde_json::from_value(serde_json::json!({ "drops": { "register": ["Gem"] } }))
-                .unwrap(),
-        );
+        tab.edit_drops(Some(run), |state| {
+            register_items(&mut state.items, items("Gem"))
+        });
         focus(&environment, List::Drops, cx);
         typed(cx, "Ore");
         for keys in ["enter", "tab", "cmd-left", "backspace"] {

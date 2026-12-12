@@ -254,11 +254,11 @@ async fn serve(
         }
         Request::Auth(request) => auth::serve(bridge, logins, request).await,
         Request::AutoRelogin(request) => automation::serve_relogin(automation, request),
-        Request::Settings(request) => automation::serve_settings(automation, request),
+        Request::Settings(request) => automation::serve_settings(automation, run, request),
         Request::ScriptOptions(request) => automation::serve_script_options(automation, request),
-        Request::QuestRegistry(request) => environment::serve_quests(automation, request),
-        Request::DropRegistry(request) => environment::serve_drops(automation, request),
-        Request::BoostRegistry(request) => environment::serve_boosts(automation, request),
+        Request::QuestRegistry(request) => environment::serve_quests(automation, run, request),
+        Request::DropRegistry(request) => environment::serve_drops(automation, run, request),
+        Request::BoostRegistry(request) => environment::serve_boosts(automation, run, request),
         Request::Packets(request) => packets::serve(
             bridge,
             |wants| bridge.subscribe_unbounded(wants),
@@ -275,7 +275,7 @@ async fn serve(
         Request::Flash(request) => flash::serve(bridge, request),
         Request::Fs(request) => Ok(fs::serve(&state.files, request).await),
         Request::Http(request) => Ok(http::serve(&state.http, request).await),
-        Request::Script(request) => Ok(script::serve(automation, run, request).await),
+        Request::Script(request) => Ok(script::serve(request).await),
         Request::Session(request) => Ok(session::serve(roster, request).await),
         Request::Skua(request) => skua::serve(
             bridge,
@@ -387,6 +387,23 @@ mod tests {
     }
 
     #[test]
+    fn temporary_edits_reject_unknown_fields_and_invalid_registrations() {
+        for request in [
+            json!({ "domain": "settings", "op": "update", "temporary": true, "walk": 14 }),
+            json!({ "domain": "dropRegistry", "op": "register", "temporary": true, "items": [1] }),
+            json!({ "domain": "questRegistry", "op": "register", "temporary": true, "quests": [7] }),
+            json!({ "domain": "boostRegistry", "op": "configure", "temporary": true, "acceptRewards": false }),
+            json!({ "domain": "questRegistry", "op": "configure", "temporary": "yes" }),
+            json!({ "domain": "dropRegistry", "op": "unregister", "items": [], "temporary": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(request.clone()).is_err(),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
     fn completed_calls_are_released_without_waiting_for_another_call() {
         let (schedule, ready) = mpsc::channel();
         let mut calls = Calls::new(
@@ -422,9 +439,9 @@ mod tests {
             }),
             tab.clone(),
         );
-        tab.configure_run(
+        tab.update_game_settings_for_run(
             RunId(1),
-            serde_json::from_value(json!({ "settings": { "hidePlayers": true } })).unwrap(),
+            serde_json::from_value(json!({ "hidePlayers": true })).unwrap(),
         );
         let first = start(&mut calls, call(1, 1).0);
         let second = start(&mut calls, call(1, 2).0);

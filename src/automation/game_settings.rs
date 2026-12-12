@@ -124,7 +124,7 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
-    fn frame_rate_limit(self, minimal: bool) -> Option<u32> {
+    pub(super) fn frame_rate_limit(self, minimal: bool) -> Option<u32> {
         if minimal {
             Some(MINIMAL_FPS)
         } else {
@@ -760,11 +760,13 @@ mod tests {
                 let (sent, automation) = frame_rates(|| true);
                 let run = crate::scripting::RunId(1);
                 let configure = || {
-                    let config = serde_json::from_value(serde_json::json!({
-                        "settings": { "frameRate": 60 }
-                    }))
-                    .unwrap();
-                    automation.configure_run(run, config);
+                    automation.update_game_settings_for_run(
+                        run,
+                        crate::automation::config::SettingsPatch {
+                            frame_rate: Some(60),
+                            ..Default::default()
+                        },
+                    );
                 };
                 automation.observe_frame_rate(15.0);
                 configure();
