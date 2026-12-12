@@ -7,7 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Child, Command as Process, ExitStatus, Stdio},
-    sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 
 pub(crate) use compile::{Compiled, Described, Halt, compile, describe};
 pub(crate) use worker::Inbound;
+pub(super) use worker::Startup;
 use worker::{Ended, Worker};
 
 use super::{
@@ -31,6 +32,7 @@ use crate::bridge::{
     self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
 };
 
+const POLL: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const NO_DOTNET: &str = "Skua scripts need .NET 10 or later. Install it from dot.net.";
 const RUNTIME: &str = "Microsoft.NETCore.App ";
@@ -63,11 +65,29 @@ fn setup() -> Result<&'static Setup, String> {
     SETUP.get().ok_or_else(|| NO_RUNNER.to_owned())
 }
 
-fn runner(setup: &Setup) -> Result<Process, String> {
-    if !setup.runner.is_file() {
-        return Err(NO_RUNNER.into());
+fn lock_while_running<'a, T>(
+    mutex: &'a Mutex<T>,
+    stopped: &dyn Fn() -> bool,
+) -> Option<MutexGuard<'a, T>> {
+    while !stopped() {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => thread::sleep(POLL),
+        }
     }
-    let dotnet = dotnet().ok_or(NO_DOTNET)?;
+    None
+}
+
+fn runner(setup: &Setup, stopped: &dyn Fn() -> bool) -> Result<Process, Halt> {
+    if !setup.runner.is_file() {
+        return Err(Halt::Failed(NO_RUNNER.into()));
+    }
+    let found = dotnet(stopped);
+    if stopped() {
+        return Err(Halt::Stopped);
+    }
+    let dotnet = found.ok_or_else(|| Halt::Failed(NO_DOTNET.into()))?;
     let mut process = Process::new(dotnet);
     process
         .arg(&setup.runner)
@@ -76,26 +96,31 @@ fn runner(setup: &Setup) -> Result<Process, String> {
     Ok(process)
 }
 
-fn dotnet() -> Option<PathBuf> {
-    let mut found = DOTNET.lock().unwrap_or_else(PoisonError::into_inner);
+fn dotnet(stopped: &dyn Fn() -> bool) -> Option<PathBuf> {
+    let mut found = lock_while_running(&DOTNET, stopped)?;
     if !found.as_ref().is_some_and(|dotnet| dotnet.is_file()) {
         let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
         *found = usable(
             on_path(env::var_os("PATH"))
                 .into_iter()
-                .chain(std::iter::once_with(|| from_login_shell(&shell)).flatten()),
+                .chain(std::iter::once_with(|| from_login_shell(&shell, stopped)).flatten()),
+            stopped,
         );
     }
     found.clone()
 }
 
-fn usable(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+fn usable(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    stopped: &dyn Fn() -> bool,
+) -> Option<PathBuf> {
     candidates
         .into_iter()
-        .find(|dotnet| dotnet.is_file() && runs_skua(dotnet, PROBE_WAIT))
+        .take_while(|_| !stopped())
+        .find(|dotnet| dotnet.is_file() && runs_skua(dotnet, PROBE_WAIT, stopped))
 }
 
-fn runs_skua(dotnet: &Path, wait: Duration) -> bool {
+fn runs_skua(dotnet: &Path, wait: Duration, stopped: &dyn Fn() -> bool) -> bool {
     let listed = env::temp_dir().join(format!("mira-dotnet-runtimes-{}", std::process::id()));
     let spawned = fs::File::create(&listed).and_then(|output| {
         Process::new(dotnet)
@@ -106,7 +131,7 @@ fn runs_skua(dotnet: &Path, wait: Duration) -> bool {
             .spawn()
     });
     let finished = spawned.is_ok_and(|mut child| {
-        exited(&mut child, Instant::now() + wait).is_some_and(|status| status.success())
+        exited(&mut child, Instant::now() + wait, stopped).is_some_and(|status| status.success())
     });
     let text = fs::read_to_string(&listed);
     let _ = fs::remove_file(&listed);
@@ -119,11 +144,11 @@ fn runs_skua(dotnet: &Path, wait: Duration) -> bool {
         })
 }
 
-fn exited(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+fn exited(child: &mut Child, deadline: Instant, stopped: &dyn Fn() -> bool) -> Option<ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            Ok(None) if !stopped() && Instant::now() < deadline => thread::sleep(POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -140,8 +165,11 @@ fn on_path(path: Option<OsString>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn from_login_shell(shell: &OsStr) -> Vec<PathBuf> {
-    which_all(shell)
+fn from_login_shell(shell: &OsStr, stopped: &dyn Fn() -> bool) -> Vec<PathBuf> {
+    if stopped() {
+        return Vec::new();
+    }
+    which_all(shell, stopped)
         .unwrap_or_default()
         .lines()
         .map(|line| PathBuf::from(line.trim()))
@@ -149,7 +177,7 @@ fn from_login_shell(shell: &OsStr) -> Vec<PathBuf> {
         .collect()
 }
 
-fn which_all(shell: &OsStr) -> Option<String> {
+fn which_all(shell: &OsStr, stopped: &dyn Fn() -> bool) -> Option<String> {
     let answer = env::temp_dir().join(format!("mira-dotnet-{}", std::process::id()));
     let mut child = Process::new(shell)
         .args([
@@ -164,7 +192,7 @@ fn which_all(shell: &OsStr) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let status = exited(&mut child, Instant::now() + SHELL_WAIT);
+    let status = exited(&mut child, Instant::now() + SHELL_WAIT, stopped);
     let text = fs::read_to_string(&answer);
     let _ = fs::remove_file(&answer);
     status?.success().then_some(())?;
@@ -282,6 +310,7 @@ pub(super) fn execute(
     log: Log,
     link: Link,
     has_inputs: tokio::sync::oneshot::Sender<bool>,
+    startup: &Startup,
 ) -> Outcome {
     let display = launch.entry.file_name().map_or_else(
         || launch.entry.display().to_string(),
@@ -308,12 +337,10 @@ pub(super) fn execute(
         Ok(options) => options,
         Err(message) => return failed(message),
     };
-    if clock.stop_requested() {
-        return Outcome::Stopped;
-    }
-    let worker = match worker::attach(link.run, &link.commands) {
+    let worker = match worker::attach(link.run, &link.commands, clock, startup) {
         Ok(worker) => worker,
-        Err(message) => return failed(message),
+        Err(Halt::Stopped) => return Outcome::Stopped,
+        Err(Halt::Failed(message)) => return failed(message),
     };
     Session {
         worker,
@@ -348,6 +375,10 @@ impl Session {
         commands: &mpsc::Receiver<Command>,
     ) -> Outcome {
         let run = self.link.run;
+        if clock.stop_requested() {
+            self.worker.leave(run);
+            return Outcome::Stopped;
+        }
         let sent = self.worker.send(&json!({
             "type": "start",
             "run": run.0,

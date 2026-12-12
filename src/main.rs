@@ -34,6 +34,7 @@ mod single_window;
 #[cfg(any(test, feature = "storyboard"))]
 mod storyboard;
 mod updates;
+mod worker;
 
 use std::{iter, path::PathBuf};
 
@@ -62,12 +63,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
             // AppKit termination does not unwind main's stack.
-            let mut logging = Some(logging);
-            cx.on_app_quit(move |_| {
-                let logging = logging.take();
-                async move { drop(logging) }
-            })
-            .detach();
+            worker::on_quit(cx, move || drop(logging));
             mira_ui::init(cx);
             app_menu::init(cx);
             quit::init(cx);
