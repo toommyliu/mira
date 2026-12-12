@@ -18,12 +18,9 @@
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptKill.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptHunt.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptSkill.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptInventoryHelper.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptLite.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptFaction.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Scripts/ScriptMonster.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptTempInv.cs" />
-    <Compile Include="../vendor/Skua/Skua.Core/Scripts/Inventory/ScriptHouseInv.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Flash/FlashArray.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Flash/FlashObject.cs" />
     <Compile Include="../vendor/Skua/Skua.Core/Skills/AdvancedSkillCommand.cs" />

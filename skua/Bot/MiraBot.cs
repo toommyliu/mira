@@ -30,11 +30,11 @@ public sealed class MiraBot : IScriptInterface
         Map = new Members.Map(game, paths, flash, () => this);
         Monsters = new ScriptMonster(new(() => Flash), new(() => Map), new(() => Player));
         Inventory = new Members.Inventory(game, flash, paths, () => this);
-        Bank = new Members.Bank(game, flash, paths, () => this);
-        TempInv = new ScriptTempInv(new(() => Flash));
-        House = new ScriptHouseInv(new(() => Flash), new(() => Send!), new(() => Options), new(() => Wait!), new(() => Map),
-            new(() => status), new(() => Player), new(() => Inventory));
-        InvHelper = new ScriptInventoryHelper(new(() => Inventory), new(() => House), new(() => TempInv), new(() => Bank));
+        var bank = new Members.Bank(game, flash, paths, () => this);
+        Bank = bank;
+        TempInv = new Members.TempInventory(flash);
+        House = new Members.House(flash, paths, this);
+        InvHelper = new Members.InventoryHelper(Inventory, bank, TempInv, House);
         Reputation = new ScriptFaction(new(() => Flash));
         Lite = new ScriptLite(new(() => Flash));
         Quests = new Members.Quests(game, paths, () => this);
