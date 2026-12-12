@@ -1,0 +1,151 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Mira.Skua.Protocol;
+using Skua.Core.Options;
+using Skua.Core.ViewModels;
+
+namespace Mira.Skua.Tests;
+
+public class ScriptOptionsAndDialogsTests
+{
+    [Fact]
+    public void Options_keep_the_declared_type_and_use_the_current_display_name()
+    {
+        var count = new Option<int>(name: "Count", displayName: "", description: "Items", transient: true);
+        Assert.Equal("Options", count.Category);
+        Assert.Equal("Count", count.ToString());
+        Assert.Equal(0, count.DefaultValue);
+        Assert.True(count.Transient);
+        Assert.Null(new Option<string>("Name", "", "").DefaultValue);
+        var flag = new Option<bool>("Enabled", "", "");
+        Assert.False(Assert.IsType<bool>(flag.DefaultValue));
+        Assert.False(flag.Transient);
+
+        count.Name = "Total";
+        Assert.Equal("Total", count.ToString());
+        count.DisplayName = " ";
+        count.DefaultValue = "12";
+        Assert.Equal(" ", count.ToString());
+        Assert.Equal(typeof(int), count.Type);
+    }
+
+    [Fact]
+    public void Described_fields_and_supplied_values_share_the_same_category_keys()
+    {
+        const string source = """
+            public class Plan
+            {
+                public enum Route { First_Stop, Last_Stop }
+                public string OptionsStorage = "itinerary";
+                public List<IOption> Options = [
+                    new Option<bool>("SkipOption", "", ""),
+                    new Option<int>("Count", "Visits", "Number of visits", defaultValue: 2),
+                    new Option<string>("Note", "", " ", transient: true)
+                ];
+                public string[] MultiOptions = ["Return_Trip"];
+                public List<IOption> Return_Trip = [
+                    new Option<int>("Count", "", ""),
+                    new Option<Route>("Start", "Start at", "", Route.First_Stop)
+                ];
+
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var config = bot.Config;
+                    bot.Log($"{config.Storage} {config.Get<bool>("SkipOption")} {config.Get<int>("Count")} {config.Get<string>("Note")}");
+                    bot.Log($"{config.Get<int>("Return_Trip", "Count")} {config.Get<Route>(Return_Trip[1])}");
+                    config.Set(Return_Trip[0], 7);
+                    bot.Log($"{config.GetDirect(Return_Trip[0])} {config.Get<int>("Options", "Count")}");
+                    config.SetDefaults();
+                    bot.Log($"{config.Get<int>("Count")} {config.Get<int>(Return_Trip[0])} {config.Get<Route>("Return_Trip", "Start")}");
+                }
+            }
+            """;
+        var (game, fields) = Run(source, """{"Count":4,"Note":"hello","Return_Trip:Count":5,"Return_Trip:Start":"Last Stop"}""");
+
+        var expected = JsonNode.Parse("""
+            [
+              {"key":"Count","group":null,"label":"Visits","description":"Number of visits","kind":"integer","default":2},
+              {"key":"Note","group":null,"label":"Note","description":null,"kind":"text","default":null},
+              {"key":"Return_Trip:Count","group":"Return Trip","label":"Count","description":null,"kind":"integer","default":0},
+              {"key":"Return_Trip:Start","group":"Return Trip","label":"Start at","description":null,"kind":"select","default":"First Stop","options":["First Stop","Last Stop"]}
+            ]
+            """);
+        Assert.True(JsonNode.DeepEquals(expected, fields), fields.ToJsonString());
+        Assert.Equal(["itinerary True 4 hello", "5 Last_Stop", "7 4", "2 0 First_Stop"], game.Logs.Select(log => log.Text));
+        Assert.Empty(game.Asks);
+    }
+
+    [Fact]
+    public void Dialog_overloads_distinguish_omitted_and_explicit_numeric_mode()
+    {
+        InputDialogViewModel[] inputs = [
+            new("A"), new("B", "Hint"), new("C", "Hint", "Units"),
+            new("D", true), new("E", "Hint", false), new("F", "Hint", "Units", false)
+        ];
+        Assert.Equal([
+            ("A", "", "Quantity", true), ("B", "Hint", "Quantity", true), ("C", "Hint", "Units", true),
+            ("D", "", "", true), ("E", "Hint", "", false), ("F", "Hint", "Units", false)
+        ], inputs.Select(input => (input.Title, input.DialogHint, input.TextBoxHint, input.NumberOnly)));
+        Assert.All(inputs, input => Assert.Equal("", input.DialogTextInput));
+    }
+
+    [Fact]
+    public void Prompts_retry_invalid_numbers_trim_answers_and_preserve_text_on_cancel()
+    {
+        const string source = """
+            using Skua.Core.ViewModels;
+
+            public class Booking
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var service = Ioc.Default.GetRequiredService<IDialogService>();
+                    var seats = new InputDialogViewModel("Seats", "How many?", numericInputOnly: true) { DialogTextInput = "1" };
+                    seats.PropertyChanged += (_, e) => bot.Log($"{e.PropertyName}={seats.DialogTextInput}");
+                    bot.Log($"{service.ShowDialog(seats)} {seats.DialogTextInput}");
+                    var note = new InputDialogViewModel(title: "Note", dialogHint: "", textBoxHint: "Message", numericInputOnly: false);
+                    bot.Log($"{service.ShowDialog(note)} {note.DialogTextInput}");
+                    bot.Log($"{service.ShowDialog(note, input => bot.Log(input.DialogTextInput))} {note.DialogTextInput}");
+                }
+            }
+            """;
+        var (game, _) = Run(source, "{}", " nope ", " 42 ", " hello ", null);
+
+        Assert.Equal([
+            ("prompt", "Seats", "How many?", "1"), ("prompt", "Seats", "How many?", "nope"),
+            ("prompt", "Note", "Message", ""), ("prompt", "Note", "Message", "hello")
+        ], game.Asks.Select(ask => ((string?)ask["op"], (string?)ask["title"], (string?)ask["message"], (string?)ask["default"])));
+        Assert.Equal(["DialogTextInput=nope", "DialogTextInput=42", "True 42", "True hello", "hello", "False hello"],
+            game.Logs.Select(log => log.Text));
+    }
+
+    private static (Offline Game, JsonArray Fields) Run(string source, string options, params string?[] answers)
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-options-");
+        var context = new RunContext("test-options", null);
+        try
+        {
+            var scripts = root.CreateSubdirectory("Scripts").FullName;
+            File.WriteAllText(Path.Combine(scripts, "Test.cs"), source);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Test.cs");
+            var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(),
+                "Test.cs", Encoding.UTF8.GetBytes(options));
+            var replies = new Queue<string?>(answers);
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return null;
+            })
+            { Answer = _ => replies.Dequeue() };
+
+            Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
+            return (game, compiled["options"]!["fields"]!.AsArray());
+        }
+        finally
+        {
+            context.Unload();
+            root.Delete(recursive: true);
+        }
+    }
+}
