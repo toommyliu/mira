@@ -1,7 +1,7 @@
 use std::{
     ffi::CString,
     fs::{self, File},
-    io,
+    io::{self, Write as _},
     os::unix::{
         ffi::OsStrExt as _,
         fs::{MetadataExt as _, OpenOptionsExt as _},
@@ -51,7 +51,7 @@ impl Receipt {
                 "The download doesn't match the Skua install record.",
             ));
         }
-        fs::write(package.join(RECEIPT), serde_json::to_vec_pretty(self)?)
+        File::create_new(package.join(RECEIPT))?.write_all(&serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -163,6 +163,16 @@ impl Store {
         &self.root
     }
 
+    pub(super) fn check_root(&self) -> io::Result<()> {
+        if self.kind == Kind::Skua && self.root.is_symlink() {
+            return Err(io::Error::other(format!(
+                "The Skua folder at {} is a symbolic link. Restore the original folder there and try again.",
+                self.root.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn package(&self, dir: &str) -> PathBuf {
         self.root.join(dir)
     }
@@ -190,6 +200,7 @@ impl Store {
     }
 
     pub(crate) fn sweep(&self) -> io::Result<()> {
+        self.check_root()?;
         let items = match fs::read_dir(self.root.join(STAGING)) {
             Ok(items) => items,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -202,6 +213,7 @@ impl Store {
     }
 
     pub(crate) fn stage(&self) -> io::Result<Staged> {
+        self.check_root()?;
         Staged::new(self.root.join(STAGING).join(random_name()?))
     }
 
@@ -211,6 +223,7 @@ impl Store {
         dir: &str,
         receipt: &Receipt,
     ) -> Result<PathBuf, StoreError> {
+        self.check_root()?;
         receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
         match staged.publish(&target) {
@@ -244,6 +257,7 @@ impl Store {
             }
             Ok(())
         };
+        self.check_root()?;
         receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
         original.check(&target)?;
@@ -254,6 +268,7 @@ impl Store {
     }
 
     pub(crate) fn uninstall(&self, dir: &str) -> io::Result<()> {
+        self.check_root()?;
         if matches!(dir, "" | "." | "..") || dir.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

@@ -303,6 +303,40 @@ async fn existing_builds_install_only_scripts_and_current_updates_check_support(
 }
 
 #[gpui::test]
+async fn support_can_join_after_a_scripts_only_update_has_started(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let root = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap()
+        .root;
+    let runner = fixture.runner();
+    let (send, receive) = oneshot::channel();
+    let mut send = Some(send);
+    let _observer = cx.update(|cx| {
+        cx.observe(&packages, move |entity, cx| {
+            let state = entity.read(cx);
+            if let Some(Activity::Updating(path)) = state.activity()
+                && state.status(path) == Some(&Status::Current)
+                && let Some(send) = send.take()
+            {
+                let _ =
+                    send.send(entity.update(cx, |p, cx| p.install_skua(SkuaInstall::Support, cx)));
+            }
+        })
+    });
+    let result = packages.update(cx, |p, cx| p.update(root, false, cx)).await;
+    assert_eq!(result, Ok(Updated::Current));
+    assert_eq!(
+        receive.await.unwrap().await.unwrap().root,
+        runner.directory()
+    );
+    assert_eq!(&fixture.requests()[5..], [RELEASE, ASSET]);
+}
+
+#[gpui::test]
 async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let runner = fixture.runner();
@@ -1048,6 +1082,10 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
     let moved = fixture.root.join("moved");
     fs::rename(store, &moved).unwrap();
     symlink(&moved, store).unwrap();
+    let interrupted = moved.join(".staging/interrupted");
+    fs::write(&interrupted, b"keep").unwrap();
+    assert!(packages.read_with(cx, |p, _| p.skua.sweep()).is_err());
+    assert_eq!(fs::read(interrupted).unwrap(), b"keep");
     for message in [
         install(cx).await.unwrap_err().to_string(),
         packages

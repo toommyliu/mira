@@ -52,12 +52,16 @@ impl SkuaSetup {
         })
     }
 
+    fn requested(&self) -> bool {
+        !self.collection.is_closed() || !self.support.is_closed() || !self.update.is_closed()
+    }
+
     async fn cancelled(&self) {
         loop {
             self.collection.closed().await;
             self.support.closed().await;
             self.update.closed().await;
-            if self.collection.is_closed() && self.support.is_closed() && self.update.is_closed() {
+            if !self.requested() {
                 return;
             }
         }
@@ -336,40 +340,46 @@ impl Packages {
         self.skua_install = Some(setup.clone());
         self.activity = Some(Activity::Installing);
         cx.notify();
-        let demand = setup.clone();
+        let subscriptions = setup.clone();
         let store = self.skua.clone();
         let source = self.runner();
         let api = self.api.clone();
         let token = self.token.clone();
         cx.spawn(async move |this, cx| {
-            let setup = demand;
             let previous = if setup.collection.is_closed() && setup.update.is_closed() {
                 Ok(None)
             } else {
                 let store = store.clone();
                 cx.background_spawn(async move { skua::receipt(&store) }).await
             };
-            let explicit = !setup.support.is_closed() || !setup.collection.is_closed();
-            let support = if let Err(error) = &previous && setup.support.is_closed() {
-                Err(error.clone())
-            } else {
+            if let Err(error) = &previous && setup.support.is_closed() {
+                setup.collection.send_replace(Some(Err(error.clone().into())));
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(update) = this.skua_update.take() {
+                        let _ = update.result.send(Err(error.clone()));
+                    }
+                    this.finish(cx);
+                });
+                return;
+            }
+            let prepare = |explicit| {
                 let demand = setup.clone();
-                cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
+                let source = source.clone();
+                download(api.clone(), token.clone(), async move |github| {
                     tokio::select! {
                         biased;
                         _ = demand.cancelled() => Err("Cancelled.".into()),
                         result = service::ensure_support(&github, source, explicit) => result,
                     }
-                })).await
+                })
             };
-            if (previous.is_ok() || !setup.support.is_closed()) && (!setup.support.is_closed() || !setup.collection.is_closed() || !setup.update.is_closed()) {
+            let explicit = !setup.support.is_closed() || !setup.collection.is_closed();
+            let support = cx.background_spawn(prepare(explicit)).await;
+            let skipped = !explicit && support.as_ref().is_ok_and(|s| s.runner.is_none());
+            if !skipped && setup.requested() {
                 let _ = this.update(cx, |this, cx| this.record_support(&support, cx));
+                setup.support.send_replace(Some(service::Support::result(&support)));
             }
-            let support_result = match &support {
-                Ok(support) => support.installed(),
-                Err(message) => Err(Failure::Other(message.clone())),
-            };
-            setup.support.send_replace(Some(support_result));
             if !setup.collection.is_closed() {
                 let collection = match (previous, support.clone()) {
                     (Err(message), _) | (_, Err(message)) => Err(Failure::Other(message)),
@@ -391,39 +401,28 @@ impl Packages {
                 setup.collection.send_replace(Some(collection));
             }
             let update = this.update(cx, |this, _| this.skua_update.take());
-            if let Ok(Some(ScriptUpdate { overwrite_edits, mut result })) = update {
-                let work = cx.background_spawn(async move {
-                    let sender = &mut result;
-                    let outcome = download(api, token, |github| async move {
-                        tokio::select! {
-                            biased;
-                            _ = sender.closed() => Err("Cancelled.".into()),
-                            update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, Some(support)) => update,
-                        }
-                    }).await;
-                    (result, outcome)
-                });
-                let (result, outcome) = work.await;
-                let _ = this.update(cx, |this, cx| {
-                    if !result.is_closed() {
-                        if let Ok(update) = &outcome {
-                            if let Some(Err(error)) = &update.support {
-                                this.support_error = Some(Status::Failed(error.clone()));
-                                if matches!(update.scripts, Ok(Updated::Replaced)) {
-                                    cx.emit(SkuaChanged);
-                                }
-                            }
-                        }
-                        this.record_update(this.skua_scripts(), &outcome, cx);
+            if let Ok(Some(ScriptUpdate { overwrite_edits, result })) = update {
+                let demand = setup.clone();
+                let outcome = cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
+                    tokio::select! {
+                        biased;
+                        _ = demand.update.closed() => Err("Cancelled.".into()),
+                        update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, Some(support)) => update,
                     }
-                    this.finish(cx);
-                });
+                })).await;
+                if !result.is_closed() {
+                    let _ = this.update(cx, |this, cx| this.record_update(this.skua_scripts(), &outcome, cx));
+                }
+                if skipped && !setup.support.is_closed() {
+                    let requested = cx.background_spawn(prepare(true)).await;
+                    let _ = this.update(cx, |this, cx| this.record_support(&requested, cx));
+                    setup.support.send_replace(Some(service::Support::result(&requested)));
+                }
                 let _ = result.send(outcome.and_then(service::Update::result));
-            } else {
-                let _ = this.update(cx, |this, cx| this.finish(cx));
             }
+            let _ = this.update(cx, |this, cx| this.finish(cx));
         }).detach();
-        Some(setup)
+        Some(subscriptions)
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
@@ -544,6 +543,14 @@ impl Packages {
         result: &Result<service::Update, String>,
         cx: &mut Context<Self>,
     ) {
+        if let Ok(update) = result
+            && let Some(Err(error)) = &update.support
+        {
+            self.support_error = Some(Status::Failed(error.clone()));
+            if matches!(update.scripts, Ok(Updated::Replaced)) {
+                cx.emit(SkuaChanged);
+            }
+        }
         let scripts = result.as_ref().and_then(|update| update.scripts.as_ref());
         let status = match scripts {
             Ok(Updated::Edited(_)) => return,

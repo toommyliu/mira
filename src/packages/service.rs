@@ -78,11 +78,18 @@ pub(super) async fn install_skua(
 #[derive(Clone, Default)]
 pub(super) struct Support {
     pub(super) changed: bool,
-    runner: Option<std::sync::Arc<runner::Runner>>,
+    pub(super) runner: Option<std::sync::Arc<runner::Runner>>,
 }
 
 impl Support {
-    pub(super) fn installed(&self) -> Result<Installed, Failure> {
+    pub(super) fn result(support: &Result<Self, String>) -> Result<Installed, Failure> {
+        match support {
+            Ok(support) => support.installed(),
+            Err(message) => Err(Failure::Other(message.clone())),
+        }
+    }
+
+    fn installed(&self) -> Result<Installed, Failure> {
         Ok(Installed {
             root: self
                 .runner

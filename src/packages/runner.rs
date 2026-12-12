@@ -74,6 +74,7 @@ pub(crate) struct Runner {
     manifest: Manifest,
 }
 
+#[derive(Clone)]
 pub(crate) struct Source {
     pub(super) trash: Trash,
     pub(super) resources: Option<PathBuf>,
@@ -194,10 +195,12 @@ impl Runner {
     }
 
     fn staging(&self) -> Result<PathBuf> {
+        let mut available = None;
         for name in [".staging", ".installing"] {
             let path = self.root.join(name);
             let Some(metadata) = path.symlink_metadata().map(Some).or_else(missing)? else {
-                return Ok(path);
+                available.get_or_insert(path);
+                continue;
             };
             if !metadata.is_dir() {
                 continue;
@@ -223,13 +226,15 @@ impl Runner {
                         path.display()
                     )
                 })?;
-                return Ok(path);
+                available.get_or_insert(path);
             }
         }
-        anyhow::bail!(
-            "Move the unrecognized staging folders out of {} and try again.",
-            self.root.display()
-        )
+        available.with_context(|| {
+            format!(
+                "Move the unrecognized staging folders out of {} and try again.",
+                self.root.display()
+            )
+        })
     }
 
     pub(crate) async fn ensure(&self, github: &GitHub) -> Result<bool> {

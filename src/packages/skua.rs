@@ -87,12 +87,7 @@ pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
             root.display()
         )
     };
-    if store.root().is_symlink() {
-        return Err(format!(
-            "The Skua folder at {} is a symbolic link. Restore the original folder there and try again.",
-            store.root().display()
-        ));
-    }
+    store.check_root().map_err(|error| error.to_string())?;
     match root.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(metadata) if metadata.is_dir() => {}
