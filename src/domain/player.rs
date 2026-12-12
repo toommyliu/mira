@@ -201,10 +201,48 @@ pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, CallErro
         .collect())
 }
 
-#[derive(Deserialize)]
 pub(crate) struct MoveToAreaPacket {
-    #[serde(rename = "strMapName", default, deserialize_with = "wire::text")]
     pub(crate) map: String,
+    pub(super) area_id: Option<u32>,
+    pub(super) room: Option<u32>,
+    pub(super) monmap: Option<Box<serde_json::value::RawValue>>,
+}
+
+impl<'de> Deserialize<'de> for MoveToAreaPacket {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields<'a> {
+            #[serde(rename = "strMapName", default, deserialize_with = "wire::text")]
+            map: String,
+            #[serde(rename = "areaName", default, deserialize_with = "wire::text")]
+            area: String,
+            #[serde(rename = "areaId", default, deserialize_with = "wire::integer")]
+            area_id: Option<u32>,
+            #[serde(default, borrow)]
+            monmap: Option<&'a serde_json::value::RawValue>,
+        }
+
+        const MAX_LAYOUT_BYTES: usize = 256 * 1024;
+        let fields = Fields::deserialize(input)?;
+        let room = world::room_in(&fields.area);
+        let map = if fields.map.is_empty() {
+            match fields.area.rsplit_once('-') {
+                Some((name, _)) if room.is_some() => name.to_owned(),
+                _ => fields.area,
+            }
+        } else {
+            fields.map
+        };
+        Ok(Self {
+            map,
+            area_id: fields.area_id.filter(|id| *id > 0),
+            room,
+            monmap: fields
+                .monmap
+                .filter(|rows| rows.get().len() <= MAX_LAYOUT_BYTES)
+                .map(ToOwned::to_owned),
+        })
+    }
 }
 
 impl Packet for MoveToAreaPacket {

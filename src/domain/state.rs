@@ -5,7 +5,7 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::server_clock::LoginResponse;
+use super::{server_clock::LoginResponse, world::WorldState};
 use crate::bridge::{Event, Format};
 
 #[derive(Clone, Debug)]
@@ -35,6 +35,7 @@ impl Session {
 #[derive(Default)]
 pub(crate) struct TabState {
     session: RefCell<Rc<Session>>,
+    pub(crate) world: WorldState,
 }
 
 impl TabState {
@@ -50,6 +51,7 @@ impl TabState {
         let previous = self.session.replace(next);
         previous.ended.set(true);
         previous.closed.notify_waiters();
+        self.world.reset();
     }
 
     pub(crate) fn reset(&self) {
@@ -60,6 +62,7 @@ impl TabState {
         match event {
             Event::Connection { .. } | Event::Loaded => {
                 self.reset();
+                return;
             }
             Event::ExtensionResponse { packet } => {
                 if matches!(packet.command(), Some("loginResponse" | "loginIterator")) {
@@ -77,14 +80,18 @@ impl TabState {
             }
             _ => {}
         }
+        self.world.observe(event);
     }
 
     pub(crate) fn before_call(&self, callback: &str) {
-        if matches!(
-            callback,
-            "auth.logout" | "auth.login" | "auth.connectTo" | "skua.connectToServer"
-        ) {
-            self.reset();
+        match callback {
+            "auth.logout" | "auth.login" | "auth.connectTo" | "skua.connectToServer" => {
+                self.reset()
+            }
+            "flash.setGameObject" | "flash.setGameObjectKey" | "flash.setArrayObject" => {
+                self.world.reset()
+            }
+            _ => {}
         }
     }
 }
