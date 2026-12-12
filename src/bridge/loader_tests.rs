@@ -126,6 +126,7 @@ fn loader_callbacks() {
         verify_callbacks(game, advance);
         game.check_failed_cutscene("settings.skipCutscenes");
         game.check_classic_drop_names();
+        game.check_requested_pad(advance);
         game.check_arrival_guards(advance);
     });
     with_game(&root, loader, |game, _| {
@@ -336,6 +337,10 @@ impl Callbacks<'_> {
         );
     }
 
+    fn position(&self) -> Json {
+        self.call("player.getPosition", json!([]))
+    }
+
     fn start_jump(&self, client_only: bool) {
         self.call("flash.callGameFunction0", json!(["enterMap"]));
         self.call(
@@ -361,12 +366,12 @@ impl Callbacks<'_> {
             self.set("world.bitWalk", json!(true));
             advance(200 / TICK_MS);
             assert_eq!(self.history(), json!([]));
-            assert_eq!(self.get("world.myAvatar.pMC.x"), 480);
+            assert_eq!(self.position(), json!([480.0, 275.0]));
             self.call("flash.callGameFunction", json!(["land", bound]));
-            self.set(&format!("world.map.{pad}.x"), json!(813));
             advance(44);
             assert_eq!(self.history(), json!([["jump", "r2", pad, client_only]]));
-            assert_eq!(self.get("world.myAvatar.pMC.x"), 813);
+            let x = if pad == "Right" { 813.0 } else { 147.0 };
+            assert_eq!(self.position(), json!([x, 310.0]));
         }
 
         for (names, bound, plain, expected) in [
@@ -384,6 +389,12 @@ impl Callbacks<'_> {
             );
             self.set("world.bitWalk", json!(true));
             advance(44);
+            let position = if expected.is_some() {
+                [147.0, 310.0]
+            } else {
+                [480.0, 275.0]
+            };
+            assert_eq!(self.position(), json!(position));
             let moves =
                 expected.map_or_else(|| json!([]), |pad| json!([["jump", "r2", pad, true]]));
             assert_eq!(
@@ -394,43 +405,108 @@ impl Callbacks<'_> {
         }
     }
 
-    fn check_arrival_guards(&self, advance: &mut dyn FnMut(u32)) {
-        for (gate, blocked, ready) in [
-            ("world.bitWalk", false, true),
-            ("world.map.playing", true, false),
-        ] {
-            self.start_jump(false);
-            advance(2);
-            self.call("flash.callGameFunction0", json!(["land"]));
-            self.set("world.bitWalk", json!(true));
-            self.set(gate, json!(blocked));
-            advance(5);
-            assert_eq!(self.history(), json!([]));
-            self.set(gate, json!(ready));
-            advance(2);
-            assert_eq!(self.history(), json!([["jump", "r2", "Left", false]]));
+    fn check_requested_pad(&self, advance: &mut dyn FnMut(u32)) {
+        for client_only in [true, false] {
+            for pads in ["Right", "Left,Right"] {
+                self.start_jump(client_only);
+                assert_eq!(self.position(), json!([480.0, 275.0]));
+                self.call("flash.callGameFunction", json!(["land", pads]));
+                self.set("world.bitWalk", json!(true));
+                advance(2);
+                assert_eq!(self.position(), json!([813.0, 310.0]));
+                self.set("world.map.label", json!("r2"));
+                self.set("world.bitWalk", json!(true));
+                advance(42);
+                assert_eq!(
+                    self.history(),
+                    json!([["jump", "r2", "Right", client_only]])
+                );
+                assert_eq!(self.get("world.map.scans"), 0);
+            }
         }
 
-        self.call("flash.callGameFunction0", json!(["enterMap"]));
-        self.call("flash.callGameFunction", json!(["land", "Right"]));
-        self.set("world.map.Right.x", json!(813));
-        self.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
-        self.set("world.map.label", json!("r2"));
-        self.set("world.bitWalk", json!(true));
-        advance(44);
-        assert_eq!(self.history(), json!([["jump", "r2", "Right", false]]));
-        assert_eq!(self.get("world.myAvatar.pMC.x"), 813);
-        assert_eq!(self.get("world.map.scans"), 0);
+        for plain in [true, false] {
+            self.call("flash.callGameFunction0", json!(["enterMap"]));
+            self.set("world.strFrame", json!("r2"));
+            self.call(
+                "flash.callGameFunction",
+                json!(["land", "Left,Right", true, plain]),
+            );
+            self.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
+            self.set("world.map.label", json!("r2"));
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            assert_eq!(self.history(), json!([["jump", "r2", "Right", false]]));
+            assert_eq!(self.position(), json!([813.0, 310.0]));
+            assert_eq!(self.get("world.map.scans"), 0);
+        }
+
+        for from in ["r1", "r2"] {
+            self.call("flash.callGameFunction0", json!(["enterMap"]));
+            self.set("world.strFrame", json!(from));
+            self.call("flash.callGameFunction", json!(["land", "Right"]));
+            self.set("world.map.Right.y", json!(200));
+            self.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
+            assert_eq!(self.position(), json!([813.0, 200.0]));
+            if from == "r1" {
+                self.set("world.map.label", json!("r2"));
+                self.set("world.map.Right.y", json!(310));
+            } else {
+                self.call("flash.callGameFunction", json!(["land", "Right"]));
+            }
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            assert_eq!(self.position(), json!([813.0, 310.0]));
+            assert_eq!(
+                self.history(),
+                json!([
+                    ["jump", "r2", "Right", false],
+                    ["jump", "r2", "Right", false]
+                ])
+            );
+        }
 
         for client_only in [true, false] {
             self.start_jump(client_only);
             advance(4);
             self.call("flash.callGameFunction", json!(["land", "Left,Right"]));
+            self.call("flash.callGameFunction", json!(["placePlayer", -5, 4]));
             self.set("world.bitWalk", json!(true));
             advance(44);
             assert_eq!(self.history(), json!([]));
+            assert_eq!(self.position(), json!([808.0, 314.0]));
             assert_eq!(self.get("world.map.scans"), 0);
         }
+    }
+
+    fn check_arrival_guards(&self, advance: &mut dyn FnMut(u32)) {
+        for (gate, blocked, ready) in [
+            ("world.bitWalk", json!(false), json!(true)),
+            ("world.map.playing", json!(true), json!(false)),
+            ("world.map.label", json!("Blank"), json!("r2")),
+        ] {
+            self.start_jump(false);
+            advance(2);
+            self.call("flash.callGameFunction", json!(["land", "Left,Right"]));
+            self.set("world.bitWalk", json!(true));
+            self.set(gate, blocked);
+            advance(5);
+            assert_eq!(self.history(), json!([]));
+            assert_eq!(self.position(), json!([480.0, 275.0]));
+            self.set(gate, ready);
+            advance(44);
+            assert_eq!(self.history(), json!([["jump", "r2", "Right", false]]));
+            assert_eq!(self.position(), json!([813.0, 310.0]));
+        }
+
+        self.call("flash.callGameFunction0", json!(["enterMap"]));
+        self.call("skua.jumpCorrectRoom", json!(["r2", "None"]));
+        self.call("flash.callGameFunction0", json!(["land"]));
+        self.set("world.bitWalk", json!(true));
+        advance(44);
+        assert_eq!(self.history(), json!([["jump", "r2", "None", false]]));
+        assert_eq!(self.position(), json!([480.0, 275.0]));
+        assert_eq!(self.get("world.map.scans"), 0);
 
         for replacement in ["replaceWorld", "enterMap"] {
             self.start_jump(false);
@@ -439,6 +515,7 @@ impl Callbacks<'_> {
             self.call("flash.callGameFunction0", json!([replacement]));
             advance(44);
             assert_eq!(self.history(), json!([]), "{replacement}");
+            assert_eq!(self.position(), json!([480.0, 275.0]));
         }
 
         for field in ["world.strFrame", "world.strPad", "world.strMapName"] {
@@ -448,6 +525,7 @@ impl Callbacks<'_> {
             self.set("world.bitWalk", json!(true));
             advance(44);
             assert_eq!(self.history(), json!([]), "{field}");
+            assert_eq!(self.position(), json!([480.0, 275.0]));
         }
 
         for (name, args, client_only) in [
@@ -466,11 +544,23 @@ impl Callbacks<'_> {
             self.call("flash.callGameFunction", json!(["land", "Right"]));
             self.set("world.bitWalk", json!(true));
             advance(44);
+            assert_eq!(self.position(), json!([480.0, 275.0]));
             assert_eq!(
                 self.history(),
                 json!([["jump", "r2", "Right", client_only]])
             );
         }
+
+        self.start_jump(false);
+        self.call("skua.jumpCorrectRoom", json!(["r2", "Right", true, true]));
+        self.call("flash.callGameFunction", json!(["land", "Right"]));
+        self.set("world.bitWalk", json!(true));
+        advance(44);
+        assert_eq!(self.position(), json!([813.0, 310.0]));
+        assert_eq!(
+            self.history(),
+            json!([["jump", "r2", "Right", true], ["jump", "r2", "Right", true]])
+        );
 
         for (ready_after, pad) in [(0, "Right"), (24, "Left"), (44, "Left")] {
             self.start_jump(false);
@@ -481,6 +571,7 @@ impl Callbacks<'_> {
             self.call("flash.callGameFunction", json!(["land", pad]));
             advance(3);
             assert_eq!(self.history(), json!([]));
+            assert_eq!(self.position(), json!([480.0, 275.0]));
             if ready_after == 0 {
                 assert_eq!(self.get("world.map.scans"), 40);
             }

@@ -145,10 +145,16 @@ package {
         history.push(["jump", cell, pad, clientOnly]);
         world.strFrame = cell;
         world.strPad = pad;
-        world.myAvatar.pMC.x = world.map[pad] ? world.map[pad].x : 480;
+        placePlayer();
         world.bitWalk = false;
         world.map.label = "Blank";
       };
+    }
+
+    public function placePlayer(dx:int = 0, dy:int = 0):void {
+      var pad:Object = world.map[world.strPad];
+      world.myAvatar.pMC.x = pad ? int(pad.x + dx) : 480;
+      world.myAvatar.pMC.y = pad ? int(pad.y + dy) : 275;
     }
 
     public function land(names:String = "Left", bound:Boolean = true, plain:Boolean = false):void {
@@ -156,6 +162,8 @@ package {
       for each (var name:String in names.split(",")) {
         var pad:MovieClip = plain ? new MovieClip() : new Pad_1();
         pad.name = name;
+        pad.x = name == "Right" ? 813 : 147;
+        pad.y = 310;
         if (bound) {
           world.map[name] = pad;
         }

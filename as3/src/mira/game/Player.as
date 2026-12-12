@@ -49,6 +49,7 @@ package mira.game {
       var world:Object = Main.Game.world;
       var map:Object = world.map;
       var mapName:String = world.strMapName;
+      var initialPad:Object = correct && map && map.currentLabel == cell && pad in map ? map[pad] : null;
       world.moveToCell(cell, pad, clientOnly);
       if (!correct || !map || !map.stage || pad.toLowerCase() == "none") {
         return;
@@ -56,7 +57,6 @@ package mira.game {
 
       // The timeline, bitWalk and pad bindings can settle after the last display-list event.
       var attempts:int = 40;
-      var landedWithoutPad:Boolean = false;
       arrival = setInterval(function():void {
         if (!Main.Game || Main.Game.world !== world || world.map !== map || world.strMapName != mapName ||
             !map.stage || world.mapLoadInProgress || world.strFrame != cell || world.strPad != pad) {
@@ -64,20 +64,28 @@ package mira.game {
           return;
         }
         if (world.bitWalk && !map.isPlaying && map.currentLabel == cell) {
-          var destination:String = pad in map && map[pad] ? pad : fallbackPad(map);
+          var requested:Object = pad in map ? map[pad] : null;
+          var destination:String = requested ? pad : fallbackPad(map);
           if (destination) {
             cancelArrival();
-            if (destination != pad || landedWithoutPad) {
+            if (!requested || (requested !== initialPad && !atPad(world, requested))) {
               world.moveToCell(cell, destination, clientOnly);
             }
             return;
           }
-          landedWithoutPad = true;
+          initialPad = null;
         }
         if (--attempts == 0) {
           cancelArrival();
         }
       }, 50);
+    }
+
+    private static function atPad(world:Object, pad:Object):Boolean {
+      var movie:Object = world.myAvatar ? world.myAvatar.pMC : null;
+      // AQW's updateUserDisplay can place the avatar asynchronously with a -5 to +4 pixel offset per axis.
+      return movie && movie.x >= int(pad.x - 5) && movie.x <= int(pad.x + 4) &&
+        movie.y >= int(pad.y - 5) && movie.y <= int(pad.y + 4);
     }
 
     private static function fallbackPad(map:Object):String {
