@@ -297,6 +297,9 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
                                 .filter((part) => part !== undefined && part !== null)
                                 .join(" · ")}
                             </span>
+                            <Show when={tab().script?.activity}>
+                              {(activity) => <span class="tab-activity">{activity()}</span>}
+                            </Show>
                           </span>
                         </ListboxItem>
                       )}
@@ -396,6 +399,14 @@ function Detail(props: {
             </div>
           )}
         </For>
+        <Show when={props.row.script?.activity}>
+          {(activity) => (
+            <div class="fact activity">
+              <dt>Activity</dt>
+              <dd>{activity()}</dd>
+            </div>
+          )}
+        </Show>
       </dl>
       {props.controls}
       <h2 class="log-title">Script log</h2>

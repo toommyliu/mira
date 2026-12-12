@@ -39,6 +39,7 @@ impl EventEmitter<Finished> for RuffleView {}
 #[derive(Default)]
 pub(super) struct Script {
     jobs: Jobs<Run>,
+    activity: Option<SharedString>,
     dialogs: Option<Dialogs>,
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
@@ -72,6 +73,7 @@ struct Dialogs {
 impl Script {
     pub(super) fn disable(&mut self, cx: &mut App) -> Option<PathBuf> {
         self.walk = None;
+        self.activity = None;
         self.forget_reads();
         if let Some(inputs) = self.inputs.take() {
             inputs.view.update(cx, |view, cx| view.close(cx));
@@ -509,6 +511,7 @@ impl RuffleView {
         match started {
             Ok((run, skua_inputs, worker)) => {
                 worker.track((), None, cx);
+                let updates = Self::watch_activity(&run, cx);
                 let dialogs = self.script_dialogs(cx);
                 dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
                 let inputs = match skua_inputs {
@@ -532,6 +535,7 @@ impl RuffleView {
                         message: "The script stopped without reporting how it ended.".into(),
                         stack: None,
                     });
+                    drop(updates);
                     let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
                 })
                 .detach();
@@ -549,6 +553,38 @@ impl RuffleView {
                 Err(error.to_string())
             }
         }
+    }
+
+    pub(super) fn script_activity(&self) -> Option<SharedString> {
+        self.script
+            .activity
+            .clone()
+            .filter(|_| self.watched_run().is_some())
+    }
+
+    fn watch_activity(run: &Run, cx: &mut Context<Self>) -> Task<()> {
+        let mut messages = run.activity.clone();
+        cx.spawn(async move |this, cx| {
+            while messages.changed().await.is_ok() {
+                let next = messages.borrow_and_update().clone().map(SharedString::from);
+                let result = this.update(cx, |this, cx| {
+                    if this.script.activity == next {
+                        return;
+                    }
+                    this.script.activity = next;
+                    if this.watched_run().is_some() {
+                        cx.emit(super::Changed::Activity);
+                        cx.notify();
+                    }
+                });
+                if result.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+        })
     }
 
     fn script_dialogs(&mut self, cx: &mut Context<Self>) -> Entity<ScriptDialogs> {
@@ -573,6 +609,7 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        self.script.activity = None;
         if self.session.closing() {
             return;
         }
@@ -1691,6 +1728,73 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.signed_in(Status::Offline, cx);
             assert_eq!(shown(tab, cx), Some(("hunt.ts".into(), ScriptPhase::Held)));
         });
+    }
+
+    #[gpui::test]
+    fn script_status_follows_the_running_tab_and_clears_on_stop(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let (session, player) = crate::ruffle::Runtime::observed();
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(
+            &hunt,
+            r#"import { Player, Script } from "mira";
+export default function* () {
+  yield* Script.status("Starting");
+  yield* Player.getMap();
+  for (let n = 1; n <= 18; n++) yield* Script.status(String(n) + "/50 Bone Dust");
+  yield* Player.getMap();
+}"#,
+        )
+        .unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.start_script(with_no_inputs(hunt.clone()), cx);
+        });
+        let next_call = || loop {
+            if let Msg::Script(scripting::ToPlayer::Call(call)) =
+                player.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                break call;
+            }
+        };
+        settle(&tab, cx, |tab, _| {
+            !tab.script.has_inputs() && tab.script_activity().as_deref() == Some("Starting")
+        });
+        let revision = tab.read_with(cx, |tab, _| tab.control_revision());
+        next_call().reply.send(Ok(json!("battleunderb")));
+        let _pending = next_call();
+        cx.run_until_parked();
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.script_activity()).as_deref(),
+            Some("Starting")
+        );
+        cx.executor().advance_clock(Duration::from_millis(100));
+        settle(&tab, cx, |tab, _| {
+            tab.script_activity().as_deref() == Some("18/50 Bone Dust")
+        });
+        tab.update(cx, |tab, cx| {
+            let shown = readers(tab, cx);
+            assert_eq!(shown.dashboard["script"]["activity"], "18/50 Bone Dust");
+            assert_eq!(shown.dashboard["script"]["phase"], "running");
+            assert_eq!(shown.dashboard["revision"], revision);
+            assert_eq!(shown.roster.as_deref(), Some("hunt.ts"));
+            assert_eq!(shown.sidebar, "Running · hunt.ts · 18/50 Bone Dust");
+            tab.script.jobs.ask(true);
+            let waiting = crate::remote::sent(tab, cx);
+            assert!(waiting["script"].get("activity").is_none());
+            assert_eq!(waiting["script"]["phase"], "needsInput");
+            tab.script.jobs.ask(false);
+            assert_eq!(tab.script_activity().as_deref(), Some("18/50 Bone Dust"));
+            tab.stop_script(cx);
+            assert!(tab.script_activity().is_none());
+        });
+        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(hunt), cx));
+        settle(&tab, cx, |tab, _| tab.watched_run().is_some());
+        assert!(tab.read_with(cx, |tab, _| tab.script_activity().is_none()));
+        end_runs(&tab, cx);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 
 import { drive } from "./drive.ts";
 import { inputs } from "./inputs.ts";
+import { publishStatus } from "./native.ts";
 import { exited, exiting, failed, stopping } from "./run.ts";
 import { ask, call } from "./call.ts";
 
@@ -1239,6 +1240,8 @@ export const Script = {
   /** Cancel returns `null`. Submitting an empty field returns `""`. */
   prompt: (message: string, { title, default: initial, placeholder }: PromptOptions = {}) =>
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
+  /** Shown in Mira and on paired dashboards. `null` clears it. */
+  status: (message: string | null) => Effect.sync(() => publishStatus(message)),
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
   /**
    * Call without `yield*`. Pass the exported `inputs` to infer the return type.

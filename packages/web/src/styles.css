@@ -312,6 +312,7 @@ ol {
 }
 
 .tab-title,
+.tab-activity,
 .tab-meta,
 .fact dd {
   overflow: hidden;
@@ -323,6 +324,11 @@ ol {
 .fact dt,
 .log-title {
   color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.tab-activity {
   font-size: 11px;
   line-height: 16px;
 }
@@ -369,6 +375,15 @@ ol {
 .fact {
   display: grid;
   min-width: 0;
+}
+
+.fact.activity {
+  grid-column: 1 / -1;
+}
+
+.fact.activity dd {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .log-title {

@@ -260,13 +260,19 @@ impl SessionTab {
         let Glance {
             status,
             note,
+            activity,
             server,
             script,
             queued,
             error,
             ..
         } = &self.glance;
-        if note.is_none() && server.is_none() && script.is_none() && error.is_none() {
+        if note.is_none()
+            && server.is_none()
+            && script.is_none()
+            && activity.is_none()
+            && error.is_none()
+        {
             return tab;
         }
         let mut card = HoverCard::new(("tab-card", self.number), self.title.clone())
@@ -283,6 +289,9 @@ impl SessionTab {
         }
         if let Some(script) = script {
             card = card.path_row("Script", script.clone());
+        }
+        if let Some(activity) = activity {
+            card = card.row("Activity", activity.clone(), Tone::Neutral);
         }
         match queued {
             0 => {}
@@ -310,6 +319,10 @@ impl SessionTab {
                 .about
                 .as_ref()
                 .map(|about| text(about, voice(theme, glance, self.unseen).about)),
+            TabFact::Activity => glance
+                .activity
+                .as_ref()
+                .map(|message| text(message, theme.foreground)),
             TabFact::Time => glance.time.clone().map(|time| tab_figure(theme, time)),
             TabFact::Server => glance
                 .server
@@ -341,8 +354,8 @@ impl SessionTab {
                 continue;
             };
             let (gives, least) = match (fact, ends) {
-                (TabFact::Script | TabFact::Server, false) => (4000.0, floor),
-                (TabFact::Script | TabFact::Server, true) => (1000.0, floor),
+                (TabFact::Script | TabFact::Activity | TabFact::Server, false) => (4000.0, floor),
+                (TabFact::Script | TabFact::Activity | TabFact::Server, true) => (1000.0, floor),
                 (TabFact::Status | TabFact::Time | TabFact::Queue, _) => (1.0, px(0.0)),
             };
             let style = drawn.style();
@@ -492,6 +505,7 @@ fn tab_preview(
                 time: time.map(Into::into),
                 server: Some("Twig".into()),
                 queued: if status == Status::Running { 2 } else { 0 },
+                activity: (status == Status::Running).then(|| "18/50 Bone Dust".into()),
                 ..Glance::quiet(state)
             }
         };
@@ -1338,9 +1352,9 @@ impl Client {
         };
         let view = view?;
         let player = self.single_area(window, cx);
-        let inset = bar_inset(window, self.sidebar, cx.theme());
+        let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
-            view.bar_inset = inset;
+            view.bar_layout = bar;
             view.seed_layout(player, window);
         });
         let selects = attention.selects_new_tab(self.sessions.len());
@@ -2427,8 +2441,11 @@ impl Client {
     fn sidebar(&self, glances: Vec<Glance>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let layout = theme.layout;
-        let tab_rows = settings::tab_rows(cx);
+        let mut tab_rows = settings::tab_rows(cx);
         let tab_height = settings::tab_height(cx);
+        if tab_height == TabHeight::Same && glances.iter().all(|tab| tab.activity.is_none()) {
+            tab_rows = tab_rows.without_activity();
+        }
         let rows: Rc<[SessionTab]> = self
             .sessions
             .iter()
@@ -2862,11 +2879,20 @@ fn traffic_lights_inset(window: &Window) -> Pixels {
     }
 }
 
-fn bar_inset(window: &Window, sidebar: Sidebar, theme: &Theme) -> Pixels {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct BarLayout {
+    pub(super) inset: Pixels,
+    pub(super) sidebar_hidden: bool,
+}
+
+fn bar_layout(window: &Window, sidebar: Sidebar, theme: &Theme) -> BarLayout {
     let lights = traffic_lights_inset(window);
-    match sidebar {
-        Sidebar::Hidden => lights + CONTROL_SM * 2.0 + theme.layout.space(0.5),
-        Sidebar::Full => (lights + CONTROL_SM - theme.layout.sidebar).max(BAR_PADDING),
+    BarLayout {
+        inset: match sidebar {
+            Sidebar::Hidden => lights + CONTROL_SM * 2.0 + theme.layout.space(0.5),
+            Sidebar::Full => (lights + CONTROL_SM - theme.layout.sidebar).max(BAR_PADDING),
+        },
+        sidebar_hidden: sidebar == Sidebar::Hidden,
     }
 }
 
@@ -2928,10 +2954,10 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let inset = bar_inset(window, self.sidebar, cx.theme());
+        let bar = bar_layout(window, self.sidebar, cx.theme());
         for session in &self.sessions {
-            if session.view.read(cx).bar_inset != inset {
-                session.view.update(cx, |view, _| view.bar_inset = inset);
+            if session.view.read(cx).bar_layout != bar {
+                session.view.update(cx, |view, _| view.bar_layout = bar);
             }
         }
         let tiled = self.layout == Layout::Grid && !self.sessions.is_empty();
@@ -4860,7 +4886,7 @@ mod tests {
 
     const TABS_DIALOG: gpui::Size<Pixels> = gpui::size(px(860.0), px(480.0));
     const SERVER_CHIP: (f32, f32) = (262.0, 240.0);
-    const THIRD_LINE: (f32, f32) = (300.0, 198.0);
+    const THIRD_LINE_START: (f32, f32) = (250.0, 198.0);
     const SECOND_LINE_START: (f32, f32) = (250.0, 156.0);
     const STATUS_CHIP: (f32, f32) = (250.0, 114.0);
     const HIDDEN_LINE_START: (f32, f32) = (250.0, 240.0);
@@ -4908,7 +4934,7 @@ mod tests {
     fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
         let folder = crate::storyboard::scratch("client-customize-tabs-drop");
         let left = Some(MouseButton::Left);
-        let (from, to) = (SERVER_CHIP, THIRD_LINE);
+        let (from, to) = (SERVER_CHIP, THIRD_LINE_START);
         mira_ui::snapshot_with(
             "client-customize-tabs-dragging",
             TABS_DIALOG,
@@ -4947,7 +4973,7 @@ mod tests {
                 let rows = cx.update(|cx| settings::tab_rows(cx));
                 assert_eq!(
                     rows.on(TabLine::Third).collect::<Vec<_>>(),
-                    [TabFact::Server]
+                    [TabFact::Server, TabFact::Activity]
                 );
                 assert_eq!(
                     rows.on(TabLine::Hidden).collect::<Vec<_>>(),
@@ -5303,7 +5329,13 @@ mod tests {
                 glance: Glance {
                     server: Some("Twig".into()),
                     script: Some("~/Mira/scripts/daily.ts".into()),
-                    ..glance(account_card::Status::Idle, "Online", None, None)
+                    activity: Some("18/50 Bone Dust".into()),
+                    ..glance(
+                        account_card::Status::Running,
+                        "Running",
+                        Some("daily.ts"),
+                        Some("14m"),
+                    )
                 },
                 unseen: false,
                 rows: TabRows::default(),
@@ -5366,6 +5398,7 @@ mod tests {
         TabRows::default()
             .moved(TabFact::Script, TabLine::Hidden, 0)
             .moved(TabFact::Time, TabLine::Hidden, 0)
+            .moved(TabFact::Activity, TabLine::Hidden, 0)
     }
 
     struct StatusRows {
@@ -5455,6 +5488,12 @@ mod tests {
                 glance: Glance {
                     server: Some(if index % 2 == 0 { "Twig" } else { "Yorumi" }.into()),
                     queued: [2, 1].get(index).copied().unwrap_or(0),
+                    activity: [
+                        "18/50 Bone Dust",
+                        "2,146/10,000 Dark Spirit Orbs for the Blinding Light of Destiny",
+                    ]
+                    .get(index)
+                    .map(|msg| (*msg).into()),
                     ..glance
                 },
                 unseen,
@@ -5471,12 +5510,12 @@ mod tests {
     fn snapshot_session_statuses() {
         use TabHeight::{Fit, Same};
         for (name, rows, height, tall) in [
-            ("session-statuses", TabRows::default(), Fit, 630.0),
+            ("session-statuses", TabRows::default(), Fit, 676.0),
             (
                 "session-statuses-same-height",
                 TabRows::default(),
                 Same,
-                630.0,
+                840.0,
             ),
             ("session-statuses-three-lines", three_lines(), Fit, 840.0),
             ("session-statuses-one-line", one_line(), Fit, 380.0),
@@ -5843,7 +5882,7 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let unsettled = self.1;
             let (inset, start) = self.0.update(cx, |client, cx| {
-                let inset = bar_inset(window, client.sidebar, cx.theme());
+                let inset = bar_layout(window, client.sidebar, cx.theme()).inset;
                 (inset, client.bar_start(unsettled, window, cx))
             });
             div()
@@ -5997,7 +6036,7 @@ mod tests {
                             shortcut: keys_for(&SelectSession(number - 1), cx),
                         };
                         let mut tabs = vec![
-                            tab("Artix", "Running · hunt.ts · 14m", 1),
+                            tab("Artix", "Running · hunt.ts · 18/50 Bone Dust", 1),
                             tab("Zorbak", "Logging in 2/3", 2),
                             tab("Warlic", "Twig", 3),
                         ];

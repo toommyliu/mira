@@ -16,7 +16,7 @@ use rquickjs::{
     CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Module, Object, Persistent,
     Promise, Runtime, function::Opt, promise::PromiseState,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     calls::{self, Call, CallId, Replier, Reply, Request, RunId, ToPlayer},
@@ -75,6 +75,7 @@ pub(super) struct Link {
     pub(super) run: RunId,
     pub(super) player: Rc<dyn Fn(ToPlayer)>,
     pub(super) dialogs: Rc<dyn Fn(ToDialogs)>,
+    pub(super) activity: watch::Sender<Option<String>>,
     pub(super) commands: mpsc::Sender<Command>,
 }
 
@@ -85,6 +86,7 @@ pub(crate) struct Launch {
 }
 
 pub(crate) struct Run {
+    pub(crate) activity: watch::Receiver<Option<String>>,
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
@@ -122,6 +124,7 @@ impl Run {
                 ((report, startup.clone()), inputs)
             })
             .unzip();
+        let (publish, activity) = watch::channel(None);
         let span = tracing::Span::current();
         let worker = crate::worker::Worker::spawn("mira-script", move || {
             let _span = span.entered();
@@ -129,6 +132,7 @@ impl Run {
                 run,
                 player: Rc::new(player),
                 dialogs: Rc::new(dialogs),
+                activity: publish,
                 commands: replies,
             };
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -158,6 +162,7 @@ impl Run {
             finish(outcome);
         })?;
         let run = Self {
+            activity,
             commands,
             clock,
             refusing,
@@ -424,6 +429,18 @@ impl Hooks {
     }
 }
 
+fn activity_line(message: &str) -> Option<String> {
+    let mut line: String = message
+        .split_whitespace()
+        .flat_map(|word| word.chars().chain([' ']))
+        .take(96)
+        .collect();
+    if line.ends_with(' ') {
+        line.pop();
+    }
+    (!line.is_empty()).then_some(line)
+}
+
 fn setup<'js>(
     ctx: &Ctx<'js>,
     entry: &str,
@@ -464,6 +481,21 @@ fn setup<'js>(
                 _ => Level::Info,
             };
             log(level, &message);
+        }),
+    )
+    .catch(ctx)?;
+    let activity = link.activity.clone();
+    host.set(
+        "status",
+        Function::new(ctx.clone(), move |message: Option<String>| {
+            let next = message.as_deref().and_then(activity_line);
+            activity.send_if_modified(|current| {
+                if *current == next {
+                    return false;
+                }
+                *current = next;
+                true
+            });
         }),
     )
     .catch(ctx)?;
