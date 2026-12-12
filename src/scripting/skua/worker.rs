@@ -19,13 +19,15 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::{
     super::{
         calls::RunId,
+        limits::Clock,
         runtime::{Command, Level},
     },
-    Event,
+    Event, Halt,
 };
 
 const PROTOCOL: u32 = 1;
@@ -140,27 +142,85 @@ impl State {
     }
 }
 
-static CURRENT: Mutex<Option<Arc<Worker>>> = Mutex::new(None);
+static CURRENT: AsyncMutex<Option<Arc<Worker>>> = AsyncMutex::const_new(None);
 static DRAINING: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) fn attach(run: RunId, inbox: &mpsc::Sender<Command>) -> Result<Arc<Worker>, String> {
-    let mut current = lock(&CURRENT);
+#[derive(Default)]
+pub(in crate::scripting) struct Startup {
+    cancelled: Notify,
+    socket: Mutex<Option<UnixStream>>,
+}
+
+impl Startup {
+    pub(in crate::scripting) fn interrupt(&self) {
+        self.cancelled.notify_one();
+        if let Some(socket) = lock(&self.socket).take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    async fn current(&self) -> Result<tokio::sync::MutexGuard<'static, Option<Arc<Worker>>>, Halt> {
+        // Another run may hold CURRENT for the entire handshake.
+        tokio::select! {
+            biased;
+            _ = self.cancelled.notified() => Err(Halt::Stopped),
+            current = CURRENT.lock() => Ok(current),
+        }
+    }
+
+    fn wait(
+        &self,
+        socket: UnixStream,
+        clock: &Clock,
+        read: impl FnOnce() -> Result<(), Option<String>>,
+    ) -> Result<UnixStream, Option<String>> {
+        *lock(&self.socket) = Some(socket);
+        let result = if clock.stop_requested() {
+            Err(None)
+        } else {
+            read()
+        };
+        let socket = lock(&self.socket).take().ok_or(None)?;
+        result.map(|()| socket)
+    }
+}
+
+pub(super) fn attach(
+    run: RunId,
+    inbox: &mpsc::Sender<Command>,
+    clock: &Clock,
+    startup: &Startup,
+) -> Result<Arc<Worker>, Halt> {
+    let mut current = futures::executor::block_on(startup.current())?;
+    if clock.stop_requested() {
+        return Err(Halt::Stopped);
+    }
     if let Some(worker) = current.as_ref()
         && worker.admit(run, inbox)
     {
         return Ok(worker.clone());
     }
-    let worker = spawn()?;
+    let setup = super::setup().map_err(Halt::Failed)?;
+    let process = super::runner(setup, &|| clock.stop_requested())?;
+    let worker = spawn(process, clock, startup).map_err(|message| {
+        if clock.stop_requested() {
+            Halt::Stopped
+        } else {
+            Halt::Failed(message)
+        }
+    })?;
     worker.admit(run, inbox);
     *current = Some(worker.clone());
     Ok(worker)
 }
 
-fn spawn() -> Result<Arc<Worker>, String> {
-    let setup = super::setup()?;
+fn spawn(
+    mut process: std::process::Command,
+    clock: &Clock,
+    startup: &Startup,
+) -> Result<Arc<Worker>, String> {
     let (ours, theirs) = UnixStream::pair()
         .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
-    let mut process = super::runner(setup)?;
     process
         .arg("worker")
         .stdout(Stdio::piped())
@@ -171,6 +231,11 @@ fn spawn() -> Result<Arc<Worker>, String> {
     unsafe {
         process.pre_exec(move || inherit(fd));
     }
+    ours.set_write_timeout(Some(WRITE_WAIT))
+        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+    let mut reader = ours
+        .try_clone()
+        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
     let mut child = process
         .spawn()
         .map_err(|error| super::not_started(&error))?;
@@ -180,24 +245,22 @@ fn spawn() -> Result<Arc<Worker>, String> {
         echo(child.stdout.take(), tail.clone()),
         echo(child.stderr.take(), tail.clone()),
     ];
-    ours.set_write_timeout(Some(WRITE_WAIT))
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
-    let mut reader = ours
-        .try_clone()
-        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
-    let greeted = greet(&mut reader);
-    if let Err(problem) = greeted {
-        let _ = child.kill();
-        let status = child.wait();
-        for echo in echoes {
-            let _ = echo.join();
-        }
-        let stderr = text(&tail);
-        return Err(match status {
-            Ok(status) if !status.success() && problem.is_none() => super::quit(status, &stderr),
-            _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
-        });
-    }
+    let ours = startup
+        .wait(ours, clock, || greet(&mut reader))
+        .map_err(|problem| {
+            let _ = child.kill();
+            let status = child.wait();
+            for echo in echoes {
+                let _ = echo.join();
+            }
+            let stderr = text(&tail);
+            match status {
+                Ok(status) if !status.success() && problem.is_none() => {
+                    super::quit(status, &stderr)
+                }
+                _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
+            }
+        })?;
     let worker = Arc::new(Worker {
         child: Mutex::new(Some(child)),
         writer: Mutex::new(ours),
@@ -514,4 +577,49 @@ pub(super) fn write(stream: &mut impl Write, frame: &Json) -> io::Result<()> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_waiting_run_can_stop_while_another_run_starts_the_worker() {
+        let _starting = CURRENT.lock().await;
+        let startup = Startup::default();
+        let waiting = startup.current();
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        startup.interrupt();
+        assert!(matches!(
+            futures::poll!(waiting),
+            std::task::Poll::Ready(Err(Halt::Stopped))
+        ));
+    }
+
+    #[test]
+    fn stopping_interrupts_an_incomplete_greeting() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        let mut reader = socket.try_clone().unwrap();
+        runner.write_all(&[0, 0]).unwrap();
+        let startup = Startup::default();
+        let clock = Clock::new();
+        let (reading, ready) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let result = startup.wait(socket, &clock, || {
+                    reading.send(()).unwrap();
+                    greet(&mut reader)
+                });
+                done.send(result.is_err()).unwrap();
+            });
+            ready.recv().unwrap();
+            clock.stop_now();
+            startup.interrupt();
+            let interrupted = finished.recv_timeout(Duration::from_secs(2));
+            drop(runner);
+            assert_eq!(interrupted, Ok(true));
+        });
+    }
 }

@@ -71,6 +71,7 @@ struct Finished {
 
 struct Started {
     run: Run,
+    worker: crate::worker::Worker,
     outcome: mpsc::Receiver<Outcome>,
     logs: Arc<Mutex<Vec<String>>>,
     started: Instant,
@@ -84,6 +85,7 @@ impl Started {
             .expect("the script finished");
         let elapsed = self.started.elapsed();
         drop(self.run);
+        futures::executor::block_on(self.worker.join());
         let logs = self.logs.lock().unwrap().clone();
         Finished {
             outcome,
@@ -116,7 +118,7 @@ fn start_with(
     let sink = logs.clone();
     let (finished, outcome) = mpsc::channel();
     let started = Instant::now();
-    let (run, _) = Run::start(
+    let (run, _, worker) = Run::start(
         Launch {
             entry: folder.0.join(entry),
             inputs,
@@ -141,6 +143,7 @@ fn start_with(
     .unwrap();
     Started {
         run,
+        worker,
         outcome,
         logs,
         started,
@@ -1144,6 +1147,47 @@ export default function* () {{
             "{resumed} logged out"
         );
     }
+}
+
+#[test]
+fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"
+        import { Effect } from "effect";
+        export default function* () {
+            console.log("ready");
+            yield* Effect.never;
+        }
+    "#,
+    )]);
+    let (entered, ready) = mpsc::channel();
+    let (resume, stalled) = mpsc::channel();
+    let (finished, outcome) = mpsc::channel();
+    let (run, _, worker) = Run::start(
+        Launch {
+            entry: folder.0.join("main.js"),
+            inputs: Supplied::Values(Values::new()),
+        },
+        folder.0.join("packages"),
+        Limits::default(),
+        Box::new(move |_, _| {
+            entered.send(()).unwrap();
+            stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+        }),
+        Box::new(drop),
+        Box::new(drop),
+        move |result| finished.send(result).unwrap(),
+    )
+    .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(run);
+    resume.send(()).unwrap();
+    assert_eq!(
+        outcome.recv_timeout(Duration::from_secs(5)),
+        Ok(Outcome::Stopped)
+    );
+    futures::executor::block_on(worker.join());
 }
 
 #[test]

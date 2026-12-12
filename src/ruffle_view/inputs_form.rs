@@ -1,5 +1,10 @@
-use std::{fs, path::PathBuf, rc::Rc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
+use futures::FutureExt as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
@@ -29,15 +34,44 @@ use crate::{
 
 pub(crate) type Read = Result<Declared, (&'static str, String)>;
 
+fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Read> {
+    let described = match scripting::describe_skua(script, stopped) {
+        Ok(described) => Ok(described),
+        Err(scripting::SkuaHalt::Failed(message)) => Err(message),
+        Err(scripting::SkuaHalt::Stopped) => return None,
+    };
+    Some(skua_read(described).0)
+}
+
+pub(super) fn read_for_tab(
+    script: PathBuf,
+    running: tokio::sync::watch::Receiver<()>,
+    cx: &mut App,
+) -> impl Future<Output = Option<Read>> + use<> {
+    if !scripting::is_skua(&script) {
+        return read(script, cx).map(Some).left_future();
+    }
+    let (send, result) = tokio::sync::oneshot::channel();
+    let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
+        let _ = send.send(read_skua(&script, &|| running.has_changed().is_err()));
+    })
+    .map(|worker| worker.track((), None, cx));
+    async move {
+        let title = "This Skua script can't start";
+        if let Err(error) = started {
+            return Some(Err((title, error.to_string())));
+        }
+        result
+            .await
+            .unwrap_or_else(|_| Some(Err((title, "The input check stopped unexpectedly.".into()))))
+    }
+    .right_future()
+}
+
 pub(crate) fn read(script: PathBuf, cx: &App) -> Task<Read> {
     cx.background_spawn(async move {
         if scripting::is_skua(&script) {
-            let described = match scripting::describe_skua(&script, &|| false) {
-                Ok(described) => Ok(described),
-                Err(scripting::SkuaHalt::Failed(message)) => Err(message),
-                Err(scripting::SkuaHalt::Stopped) => unreachable!("nothing stops this read"),
-            };
-            return skua_read(described).0;
+            return read_skua(&script, &|| false).expect("nothing stops this read");
         }
         let display = file_name(&script);
         let text = fs::read_to_string(&script).map_err(|error| {

@@ -315,16 +315,12 @@ fn a_start_too_large_to_send_fails_the_run() {
 }
 
 #[test]
-fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
+fn a_stop_during_startup_never_sends_start_to_the_worker() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    theirs
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
     let worker = Worker::connected(ours);
     let harness = harness(worker.clone(), STOP_GRACE);
     let clock = Clock::new();
     clock.stop_now();
-    harness.inbox.send(Command::Stop).unwrap();
     let outcome = harness.session.run(
         &compiled(),
         Path::new("/x.cs"),
@@ -333,7 +329,34 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
         &harness.commands,
     );
     assert_eq!(outcome, Outcome::Stopped);
-    let _start = next(&mut theirs);
+    worker.send(&json!({"type": "next"})).unwrap();
+    assert_eq!(next(&mut theirs), json!({"type": "next"}));
+}
+
+#[test]
+fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    theirs
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let worker = Worker::connected(ours);
+    let harness = harness(worker.clone(), STOP_GRACE);
+    let clock = Clock::new();
+    let outcome = thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(next(&mut theirs)["type"], "start");
+            clock.stop_now();
+            harness.inbox.send(Command::Stop).unwrap();
+        });
+        harness.session.run(
+            &compiled(),
+            Path::new("/x.cs"),
+            Values::new(),
+            &clock,
+            &harness.commands,
+        )
+    });
+    assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
     frame(
         &mut theirs,
@@ -886,6 +909,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         }),
         link,
         tokio::sync::oneshot::channel().0,
+        &Startup::default(),
     );
     let logs: Vec<String> = logs.try_iter().collect();
     assert_eq!(outcome, Outcome::Completed, "{logs:#?}");
@@ -935,16 +959,39 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
     let next = fake("next", "Microsoft.NETCore.App 11.0.0 [/x]\\n");
     let path =
         std::env::join_paths([temp.join("empty"), temp.join("old"), temp.join("current")]).unwrap();
-    assert_eq!(usable(on_path(Some(path))), Some(current));
-    assert_eq!(usable([old.clone(), next.clone()]), Some(next));
-    assert_eq!(usable([old]), None);
+    assert_eq!(usable(on_path(Some(path)), &|| false), Some(current));
+    assert_eq!(usable([old.clone(), next.clone()], &|| false), Some(next));
+    assert_eq!(usable([old], &|| false), None);
     let hung = temp.join("hung/dotnet");
     std::fs::create_dir_all(hung.parent().unwrap()).unwrap();
     std::fs::write(&hung, "#!/bin/sh\nexec sleep 30\n").unwrap();
     std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
     let probing = Instant::now();
-    assert!(!runs_skua(&hung, Duration::from_millis(200)));
+    assert!(!runs_skua(&hung, Duration::from_millis(200), &|| false));
     assert!(probing.elapsed() < Duration::from_secs(5));
+
+    let started = hung.with_extension("started");
+    std::fs::write(&hung, "#!/bin/sh\n: > \"$0.started\"\nexec sleep 30\n").unwrap();
+    for login_shell in [false, true] {
+        let (session, _) = crate::ruffle::Runtime::observed();
+        let running = session.until_stop().unwrap();
+        let session = RefCell::new(session);
+        let stopped = || {
+            if started.exists() {
+                session.borrow_mut().stop();
+            }
+            running.has_changed().is_err()
+        };
+        let probing = Instant::now();
+        if login_shell {
+            assert!(from_login_shell(hung.as_os_str(), &stopped).is_empty());
+        } else {
+            assert!(usable([hung.clone(), temp.join("current/dotnet")], &stopped).is_none());
+        }
+        assert!(session.borrow().stopped());
+        assert!(probing.elapsed() < Duration::from_secs(2));
+        std::fs::remove_file(&started).unwrap();
+    }
 
     let mise = temp.join("mise/dotnet-root");
     std::fs::create_dir_all(&mise).unwrap();
@@ -966,7 +1013,7 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(mise.join("dotnet"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
-        from_login_shell(shell.as_os_str()).first(),
+        from_login_shell(shell.as_os_str(), &|| false).first(),
         Some(&mise.join("dotnet"))
     );
     std::fs::remove_dir_all(temp).unwrap();
