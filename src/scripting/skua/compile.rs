@@ -82,7 +82,7 @@ pub(crate) fn compile(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<Compil
     parse(&stdout).map_err(Halt::Failed)
 }
 
-fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
+pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a Path) {
     let root = entry
         .ancestors()
         .skip(1)

@@ -13,6 +13,8 @@ To edit [script inputs](/docs/scripting/inputs/), choose **Load options** in the
 
 You can browse and queue scripts without loading options. When you run a script, Mira uses its saved values and defaults. Each queue entry keeps its own values. A compile that runs longer than two minutes stops.
 
+If the script, an included file, or the folder Mira uses for `CoreBots.cs` changes, choose **Load options** again to edit the inputs. Mira restores unfinished edits when the options still match. If Mira couldn't read the options, use the same button to retry.
+
 Mira shows a script's message boxes as dialogs. When a run ends, Mira undoes the changes the run made to drops, quests, boosts, and game settings.
 
 ## Run Skua scripts from your own folders

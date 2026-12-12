@@ -945,7 +945,7 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
 }
 
 fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
-    let has_inputs = bar.has_inputs;
+    let can_edit = bar.has_inputs && !bar.loading_options;
     let theme = cx.theme();
     let layout = theme.layout;
     let menubar = Menubar::new(("game-bar", this.entity_id()), "Game")
@@ -1001,7 +1001,6 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
         .button(script_button(bar.script, this.clone()).joined(Joined::Next))
         .menu(
             Button::icon("script-menu", Icon::ChevronDown, "Script options")
-                .busy(bar.loading_options)
                 .disabled(!bar.available)
                 .variant(Variant::Ghost)
                 .size(Size::Small)
@@ -1013,10 +1012,17 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                     let skua = this
                         .read_with(cx, |view, _| view.script.skua_selected())
                         .unwrap_or(false);
-                    script_menu(has_inputs, skua, cx)
+                    script_menu(can_edit, skua, cx)
                 }
             },
         )
+        .when(bar.loading_options, |bar| {
+            bar.child(
+                Spinner::new("loading-options")
+                    .size(px(14.0))
+                    .label("Loading options"),
+            )
+        })
         .child(super::client::drag_area().flex_1())
         .popover(
             trigger("jump", "Jump", None, None, cx).disabled(!bar.live),
@@ -1089,7 +1095,7 @@ fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button 
     }
 }
 
-fn script_menu(has_inputs: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
+fn script_menu(can_edit: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
@@ -1104,7 +1110,7 @@ fn script_menu(has_inputs: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     } else {
         MenuItem::action("Edit inputs…", edit)
     };
-    vec![load, inputs.disabled(!has_inputs)]
+    vec![load, inputs.disabled(!can_edit)]
 }
 
 fn windows_menu(cx: &App) -> Vec<MenuItem> {
@@ -1851,6 +1857,66 @@ fn jump_panel(
 mod tests {
     use super::*;
     use crate::{automation::game_settings::RenderingMode, ruffle_view::ScriptPhase};
+
+    #[gpui::test]
+    fn loading_skua_options_keeps_load_script_on_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            RuffleView::detached(window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        tab.update(cx, |view, cx| {
+            view.load_script("Daily.cs".into(), false, cx);
+            view.script.loading_options = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selected = |focus: &str, cx: &mut gpui::VisualTestContext| {
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json())
+                    .unwrap(),
+            )
+            .unwrap();
+            tree[focus]
+                .as_str()
+                .and_then(|node| tree["nodes"][node]["aria"]["label"].as_str())
+                .map(str::to_owned)
+        };
+        for _ in 0..16 {
+            if selected("gpui_focus", cx).as_deref() == Some("Script options") {
+                break;
+            }
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            selected("gpui_focus", cx).as_deref(),
+            Some("Script options")
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            selected("active_descendant_focus", cx).as_deref(),
+            Some("Load script…")
+        );
+        tab.update(cx, |view, cx| {
+            view.script.loading_options = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(
+            selected("active_descendant_focus", cx).as_deref(),
+            Some("Load options…")
+        );
+    }
 
     #[gpui::test]
     fn stop_closes_the_question_a_start_is_asking(cx: &mut gpui::TestAppContext) {

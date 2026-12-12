@@ -109,7 +109,7 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
 
 pub(super) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
     let (inputs, unread) = match described {
-        Err(message) => return (Err(("This Skua script can't start", message)), None),
+        Err(message) => return (Err(("Couldn't load Skua options", message)), None),
         Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
         Ok(scripting::SkuaDescribed::Unread(reason)) => (None, Some(reason.into())),
     };
@@ -144,6 +144,12 @@ pub(super) struct InputsForm {
     saved: Option<Values>,
     touched: bool,
     _store: Option<Subscription>,
+}
+
+pub(super) struct Unfinished {
+    definition: Definition,
+    drafts: Vec<FieldDraft>,
+    saved: Option<Values>,
 }
 
 pub(super) struct Edited(pub(super) Option<Values>);
@@ -460,6 +466,43 @@ impl InputsForm {
 
     pub(super) fn holds_edits(&self) -> bool {
         self.touched && self.edited() != self.saved
+    }
+
+    pub(super) fn detach(&mut self) -> Option<Unfinished> {
+        self._store = None;
+        let FormState::Fields {
+            definition, drafts, ..
+        } = std::mem::replace(&mut self.state, FormState::Plain { unread: None })
+        else {
+            return None;
+        };
+        if !self.touched
+            || (self.script.is_none() || self.saved.is_some())
+                && values(&definition, &drafts).is_some()
+        {
+            return None;
+        }
+        Some(Unfinished {
+            definition,
+            drafts,
+            saved: self.saved.take(),
+        })
+    }
+
+    pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut App) {
+        if let FormState::Fields {
+            definition,
+            drafts,
+            texts,
+            ..
+        } = &mut self.state
+            && *definition == unfinished.definition
+            && self.saved == unfinished.saved
+        {
+            *drafts = unfinished.drafts;
+            self.touched = true;
+            show_drafts(definition, drafts, texts, cx);
+        }
     }
 
     fn store(&mut self, cx: &mut Context<Self>) {
