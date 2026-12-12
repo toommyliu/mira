@@ -45,7 +45,12 @@ impl Receipt {
         }
     }
 
-    fn write(&self, package: &Path) -> io::Result<()> {
+    fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
+        if kind == Kind::Skua && !super::skua::recognizes(self) {
+            return Err(io::Error::other(
+                "The download doesn't match the Skua install record.",
+            ));
+        }
         fs::write(package.join(RECEIPT), serde_json::to_vec_pretty(self)?)
     }
 }
@@ -141,7 +146,7 @@ pub(super) enum ReplaceError {
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
-    trash: Trash,
+    pub(super) trash: Trash,
     kind: Kind,
 }
 
@@ -206,7 +211,7 @@ impl Store {
         dir: &str,
         receipt: &Receipt,
     ) -> Result<PathBuf, StoreError> {
-        receipt.write(&staged.unpacked())?;
+        receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
         match staged.publish(&target) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -239,15 +244,12 @@ impl Store {
             }
             Ok(())
         };
-        receipt.write(&staged.unpacked())?;
+        receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
         original.check(&target)?;
         verify(&target)?;
         staged.swap(&target, original, verify)?;
-        if let Err(error) = (self.trash)(&staged.unpacked()) {
-            tracing::warn!(%error, path = %staged.dir.display(), "couldn't move the previous copy to the Trash");
-            staged.kept = true;
-        }
+        staged.trash_previous(&self.trash);
         Ok(())
     }
 
@@ -360,6 +362,17 @@ impl Staged {
 
     pub(crate) fn unpacked(&self) -> PathBuf {
         self.dir.join(UNPACKED)
+    }
+
+    pub(super) fn trash_previous(&mut self, trash: &Trash) {
+        if let Err(error) = self
+            .unpacked
+            .check(&self.unpacked())
+            .and_then(|()| trash(&self.unpacked()))
+        {
+            tracing::warn!(%error, path = %self.dir.display(), "couldn't move the previous copy to the Trash");
+            self.kept = true;
+        }
     }
 
     pub(crate) fn file(&self, name: &str) -> PathBuf {

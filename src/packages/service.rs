@@ -66,45 +66,63 @@ pub(super) async fn install_skua(
         SkuaInstall::Collection => skua::receipt(store)?,
         SkuaInstall::Support => None,
     };
-    let support = ensure_support(github, source).await?;
+    let support = ensure_support(github, source, true).await?;
     match target {
         SkuaInstall::Support => support.installed(),
-        SkuaInstall::Collection => {
-            install_collection(github, store, previous, support.changed).await
-        }
+        SkuaInstall::Collection => install_collection(github, store, previous, &support).await,
     }
 }
 
+#[derive(Clone, Default)]
 pub(super) struct Support {
     pub(super) changed: bool,
-    root: Option<PathBuf>,
+    runner: Option<std::sync::Arc<runner::Runner>>,
 }
 
 impl Support {
     pub(super) fn installed(&self) -> Result<Installed, Failure> {
         Ok(Installed {
-            root: self.root.clone().ok_or_else(|| {
-                Failure::Other("This build of Mira doesn’t provide standalone C# support.".into())
-            })?,
+            root: self
+                .runner
+                .as_deref()
+                .map(runner::Runner::directory)
+                .ok_or_else(|| {
+                    Failure::Other(
+                        "This build of Mira doesn’t provide standalone C# support.".into(),
+                    )
+                })?,
             name: "C# support".into(),
         })
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        if let Some(runner) = &self.runner
+            && runner
+                .ready()
+                .map_err(|error| format!("Couldn’t verify C# support: {error:#}"))?
+                .is_none()
+        {
+            return Err("C# support changed during setup. Try again to repair it.".into());
+        }
+        Ok(())
     }
 }
 
 pub(super) async fn ensure_support(
     github: &GitHub,
     source: runner::Source,
+    install: bool,
 ) -> Result<Support, String> {
     let message = |error: anyhow::Error| format!("Couldn’t install C# support: {error:#}");
     let Some(runner) = source.load().map_err(message)? else {
-        return Ok(Support {
-            changed: false,
-            root: None,
-        });
+        return Ok(Support::default());
     };
+    if !install && !runner.managed().map_err(message)? {
+        return Ok(Support::default());
+    }
     Ok(Support {
         changed: runner.ensure(github).await.map_err(message)?,
-        root: Some(runner.directory()),
+        runner: Some(std::sync::Arc::new(runner)),
     })
 }
 
@@ -112,21 +130,26 @@ pub(super) async fn install_collection(
     github: &GitHub,
     store: &Store,
     previous: Option<Receipt>,
-    repaired: bool,
+    support: &Support,
 ) -> Result<Installed, Failure> {
-    if let Some(receipt) = previous {
+    let result = if let Some(receipt) = previous {
         verify_collection(store, &receipt)?;
         let root = store.package(skua::FOLDER);
-        return if repaired {
+        if support.changed {
             Ok(Installed {
                 root,
                 name: skua::NAME.into(),
             })
         } else {
             Err(Failure::AlreadyInstalled(root))
-        };
+        }
+    } else {
+        install(github, store, &skua::locator()).await
+    };
+    if !matches!(result, Err(Failure::Other(_))) {
+        support.verify()?;
     }
-    install(github, store, &skua::locator()).await
+    result
 }
 
 fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
@@ -231,7 +254,9 @@ pub(crate) async fn check(
     receipt: &Receipt,
 ) -> Result<Option<Head>, String> {
     let head = latest(github, store, receipt).await?.map(|(_, head)| head);
-    verify_collection(store, receipt)?;
+    if head.is_none() {
+        verify_collection(store, receipt)?;
+    }
     Ok(head)
 }
 
@@ -292,6 +317,10 @@ pub(crate) async fn update(
     overwrite_edits: bool,
     support: Option<runner::Source>,
 ) -> Result<Updated, String> {
+    let support = match support {
+        Some(source) => Some(ensure_support(github, source, false).await),
+        None => None,
+    };
     update_components(github, store, dir, overwrite_edits, support)
         .await?
         .result()
@@ -302,7 +331,7 @@ pub(super) async fn update_components(
     store: &Store,
     dir: &str,
     overwrite_edits: bool,
-    support: Option<runner::Source>,
+    mut support: Option<Result<Support, String>>,
 ) -> Result<Update, String> {
     if store.kind() == Kind::Skua && dir != skua::FOLDER {
         return Err("Mira can only update Skua in its Scripts folder.".into());
@@ -314,11 +343,13 @@ pub(super) async fn update_components(
         Kind::Mira => Receipt::read(&package)?,
     }
     .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
-    let support = match support {
-        Some(source) => Some(ensure_support(github, source).await),
-        None => None,
-    };
     let scripts = update_scripts(github, store, dir, original, receipt, overwrite_edits).await;
+    if matches!(scripts, Ok(Updated::Current | Updated::Replaced))
+        && let Some(Ok(installed)) = &support
+        && let Err(error) = installed.verify()
+    {
+        support = Some(Err(error));
+    }
     Ok(Update { support, scripts })
 }
 
@@ -1009,6 +1040,15 @@ mod tests {
         );
         assert!(world.packages().is_empty());
 
+        let wrong_case = [
+            ("corebots.cs", "class CoreBots { }"),
+            ("scripts.json", r#"[{"name":"Intro","path":"Intro.cs"}]"#),
+            ("Intro.cs", "class Intro {}"),
+        ];
+        world.serve_root(FIRST, &wrong_case);
+        assert!(install(&github, &world.store, &root).await.is_err());
+        assert!(world.packages().is_empty());
+
         world.serve_root(
             FIRST,
             &[
@@ -1031,6 +1071,15 @@ mod tests {
             fs::read_to_string(installed.join("Story/Intro.cs")).unwrap(),
             "class Intro {}"
         );
+
+        let receipt = fs::read(installed.join(RECEIPT)).unwrap();
+        world.serve_root(SECOND, &wrong_case);
+        assert!(
+            update(&github, &world.store, "Scripts", false, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(installed.join(RECEIPT)).unwrap(), receipt);
 
         world.serve_root(
             SECOND,

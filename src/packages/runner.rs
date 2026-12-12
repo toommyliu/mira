@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, Permissions},
     io::{self, Write as _},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
@@ -19,7 +19,7 @@ use super::{
     PackagePath,
     archive::{self, Files, Layout, Limits},
     github::GitHub,
-    store::{self, Directory, Staged},
+    store::{Directory, Staged, Trash},
 };
 
 const ASSET: &str = "Mira.Skua-osx-arm64.zip";
@@ -63,16 +63,19 @@ struct Manifest {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    directory: Option<u64>,
     manifest: Manifest,
     files: Files,
 }
 
 pub(crate) struct Runner {
+    trash: Trash,
     root: PathBuf,
     manifest: Manifest,
 }
 
 pub(crate) struct Source {
+    pub(super) trash: Trash,
     pub(super) resources: Option<PathBuf>,
     pub(super) data: PathBuf,
 }
@@ -117,6 +120,7 @@ impl Source {
             "Mira's C# support manifest is incompatible"
         );
         Ok(Some(Runner {
+            trash: self.trash.clone(),
             root: self.data.join("runners/skua"),
             manifest,
         }))
@@ -128,11 +132,24 @@ impl Runner {
         self.root.join(&self.manifest.sha256)
     }
 
+    pub(super) fn managed(&self) -> Result<bool> {
+        self.check_root()?;
+        Ok(self
+            .directory()
+            .symlink_metadata()
+            .map(Some)
+            .or_else(missing)?
+            .is_some())
+    }
+
     fn check_root(&self) -> Result<()> {
-        ensure!(
-            !self.root.parent().unwrap().is_symlink() && !self.root.is_symlink(),
-            "Mira can’t use a symbolic link for C# support"
-        );
+        for path in [self.root.parent().unwrap(), &self.root] {
+            ensure!(
+                !path.is_symlink(),
+                "The C# support folder at {} is a symbolic link. Restore the original folder there and try again.",
+                path.display()
+            );
+        }
         Ok(())
     }
 
@@ -146,7 +163,7 @@ impl Runner {
         let Some(files) = self.record(&dir)? else {
             return Ok(None);
         };
-        Ok(inspect(&dir, &files, Inspection::Readiness)?.then(|| dir.join(HOST)))
+        Ok(inspect(&dir, &files)?.then(|| dir.join(HOST)))
     }
 
     fn record(&self, dir: &Path) -> Result<Option<Files>> {
@@ -160,7 +177,59 @@ impl Runner {
         let Ok(record) = serde_json::from_slice::<Record>(&fs::read(path)?) else {
             return Ok(None);
         };
-        Ok((record.manifest == self.manifest && complete(&record.files)).then_some(record.files))
+        if record.manifest != self.manifest || !complete(&record.files) {
+            return Ok(None);
+        }
+        let owned = match record.directory {
+            Some(inode) => dir.symlink_metadata()?.ino() == inode,
+            None => REQUIRED.iter().any(|name| {
+                let file = dir.join(name);
+                file.symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= LIMITS.file)
+                    && archive::hash(&file)
+                        .is_ok_and(|hash| record.files[&PackagePath::parse(name).unwrap()] == hash)
+            }),
+        };
+        Ok(owned.then_some(record.files))
+    }
+
+    fn staging(&self) -> Result<PathBuf> {
+        for name in [".staging", ".installing"] {
+            let path = self.root.join(name);
+            let Some(metadata) = path.symlink_metadata().map(Some).or_else(missing)? else {
+                return Ok(path);
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            let folder = Directory::open(&path)?;
+            let marker = path.join(".mira-stage");
+            let archive = path.join(ASSET);
+            let marked = marker
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 20)
+                && fs::read_to_string(&marker).is_ok_and(|s| s == metadata.ino().to_string());
+            let pinned = || {
+                archive
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == self.manifest.bytes)
+                    && archive::hash(&archive).is_ok_and(|hash| hash == self.manifest.sha256)
+            };
+            if marked || pinned() {
+                folder.check(&path)?;
+                (self.trash)(&path).with_context(|| {
+                    format!(
+                        "Couldn’t move the interrupted C# download at {} to the Trash",
+                        path.display()
+                    )
+                })?;
+                return Ok(path);
+            }
+        }
+        anyhow::bail!(
+            "Move the unrecognized staging folders out of {} and try again.",
+            self.root.display()
+        )
     }
 
     pub(crate) async fn ensure(&self, github: &GitHub) -> Result<bool> {
@@ -176,40 +245,24 @@ impl Runner {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
         root.check(&self.root)?;
-        let staging = self.root.join(".staging");
-        if staging
-            .symlink_metadata()
-            .map(Some)
-            .or_else(missing)?
-            .is_some()
-        {
-            // A crash after RENAME_SWAP can leave the previous installation here.
-            let recovery = self
-                .root
-                .join(format!(".recovered-{}", store::random_name()?));
-            store::rename(&staging, &recovery, libc::RENAME_EXCL)?;
-            tracing::warn!(path = %recovery.display(), "preserved interrupted C# installation");
-        }
+        let staging = self.staging()?;
         let target = self.directory();
         let original = Directory::open(&target).map(Some).or_else(missing)?;
         if let Some(original) = &original {
-            if self.ready()?.is_some() {
-                original.check(&target)?;
-                return Ok(false);
-            }
             let files = self.record(&target)?.with_context(|| {
                 format!(
-                    "Mira can’t replace an unmanaged folder at {}",
+                    "Mira can’t replace an unmanaged folder at {}. Move it aside and try again.",
                     target.display()
                 )
             })?;
-            ensure!(
-                inspect(&target, &files, Inspection::Ownership)?,
-                "Mira can’t verify the previous C# installation at {}",
-                target.display()
-            );
+            if inspect(&target, &files)? {
+                original.check(&target)?;
+                return Ok(false);
+            }
         }
-        let mut staged = Staged::new(staging)?;
+        let mut staged = Staged::new(staging.clone())?;
+        let mut marker = File::create_new(staged.file(".mira-stage"))?;
+        write!(marker, "{}", staging.symlink_metadata()?.ino())?;
         let archive = staged.file(ASSET);
         crate::updates::download_pinned(
             github,
@@ -243,10 +296,11 @@ impl Runner {
         tokio::task::yield_now().await;
         let mut record = File::create_new(dir.join(RECORD))?;
         ensure!(
-            inspect(&dir, &files, Inspection::Readiness)?,
+            inspect(&dir, &files)?,
             "The C# runner files changed during verification"
         );
         let verified = Record {
+            directory: Some(dir.symlink_metadata()?.ino()),
             manifest: self.manifest.clone(),
             files,
         };
@@ -257,8 +311,7 @@ impl Runner {
         if let Some(original) = original {
             let owned = |path: &Path| -> Result<()> {
                 ensure!(
-                    self.record(path)?.as_ref() == Some(&verified.files)
-                        && inspect(path, &verified.files, Inspection::Ownership)?,
+                    self.record(path)?.as_ref() == Some(&verified.files),
                     "Mira can’t verify the previous C# installation at {}",
                     path.display()
                 );
@@ -267,6 +320,7 @@ impl Runner {
             original.check(&target)?;
             owned(&target)?;
             staged.swap(&target, original, owned)?;
+            staged.trash_previous(&self.trash);
         } else {
             staged
                 .publish(&target)
@@ -351,13 +405,7 @@ fn complete(files: &Files) -> bool {
             .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
 }
 
-#[derive(PartialEq)]
-enum Inspection {
-    Ownership,
-    Readiness,
-}
-
-fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
+fn inspect(dir: &Path, files: &Files) -> io::Result<bool> {
     let mut folders = vec![dir.to_owned()];
     let mut found = 0;
     let mut bytes = 0;
@@ -393,20 +441,11 @@ fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
                 }
                 return Ok(false);
             };
-            if check == Inspection::Ownership {
-                if found == 0
-                    && metadata.is_file()
-                    && metadata.len() <= LIMITS.file
-                    && REQUIRED.contains(&path.as_str())
-                    && archive::hash(&file)? == *hash
-                {
-                    found += 1;
-                }
-                continue;
-            }
+            let readable = metadata.is_file()
+                && metadata.len() <= LIMITS.file
+                && metadata.permissions().mode() & 0o444 != 0;
             let mode = if executable(&path) { 0o111 } else { 0 };
-            if !metadata.is_file()
-                || metadata.len() > LIMITS.file
+            if !readable
                 || bytes + metadata.len() > LIMITS.unpacked
                 || metadata.permissions().mode() & 0o7111 != mode
                 || archive::hash(&file)? != *hash
@@ -417,8 +456,5 @@ fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
             found += 1;
         }
     }
-    Ok(match check {
-        Inspection::Ownership => found > 0,
-        Inspection::Readiness => found == files.len(),
-    })
+    Ok(found == files.len())
 }

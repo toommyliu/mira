@@ -105,6 +105,7 @@ impl Fixture {
         runner::Source {
             resources: Some(self.root.join("Resources")),
             data: self.root.join("data"),
+            trash: Bin::new(&self.root).1,
         }
     }
 
@@ -284,14 +285,47 @@ async fn existing_builds_install_only_scripts_and_current_updates_check_support(
     assert_eq!(fixture.requests().len(), 3);
     assert!(!fixture.root.join("data/runners").exists());
     let runner = fixture.runner();
+    fixture.newer_scripts();
+    let update = packages.update(cx, |state, cx| {
+        state.update(installed.root.clone(), false, cx)
+    });
+    assert_eq!(update.await, Ok(Updated::Replaced));
+    assert!(!fixture.root.join("data/runners").exists());
+    assert_eq!(fixture.requests().len(), 6);
     let repair = packages.update(cx, |state, cx| state.install_skua(SkuaInstall::Support, cx));
     assert_eq!(repair.await.unwrap().root, runner.directory());
-    assert_eq!(&fixture.requests()[3..], [RELEASE, ASSET]);
+    assert_eq!(&fixture.requests()[6..], [RELEASE, ASSET]);
     fs::write(runner.directory().join("Mira.Skua.dll"), "corrupt").unwrap();
     let update = packages.update(cx, |state, cx| state.update(installed.root, false, cx));
     assert_eq!(update.await, Ok(Updated::Current));
     assert!(runner.ready().unwrap().is_some());
-    assert_eq!(&fixture.requests()[5..7], [RELEASE, ASSET]);
+    assert_eq!(&fixture.requests()[8..10], [RELEASE, ASSET]);
+}
+
+#[gpui::test]
+async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let runner = fixture.runner();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let dir = runner.directory();
+    let listener = cx.update(|cx| {
+        cx.subscribe(&packages, move |_, _: &SkuaChanged, _| {
+            fs::rename(&dir, dir.with_file_name("backup")).unwrap();
+        })
+    });
+    let install = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+    };
+    assert!(matches!(install(cx).await, Err(Failure::Other(_))));
+    drop(listener);
+    let root = fixture.root.join("skua/Scripts");
+    let receipt = fs::read(root.join(RECEIPT)).unwrap();
+    let before = fixture.requests().len();
+    assert_eq!(install(cx).await.unwrap().root, root);
+    assert_eq!(&fixture.requests()[before..], [RELEASE, ASSET]);
+    assert!(runner.ready().unwrap().is_some());
+    assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), receipt);
 }
 
 #[gpui::test]
@@ -412,11 +446,20 @@ async fn concurrent_repairs_share_a_download_and_recover_from_disk() {
     let runner = fixture.runner();
     let staging = fixture.root.join("data/runners/skua/.staging");
     fs::create_dir_all(&staging).unwrap();
-    fs::write(staging.join("partial"), "interrupted").unwrap();
+    fs::create_dir(staging.join("unpacked")).unwrap();
+    fs::write(staging.join("unpacked/Mira.Skua.dll"), "interrupted").unwrap();
+    fs::copy(
+        fixture.root.join("runner.zip"),
+        staging.join("Mira.Skua-osx-arm64.zip"),
+    )
+    .unwrap();
     let (a, b) = tokio::join!(runner.ensure(&github), runner.ensure(&github));
     assert_ne!(a.unwrap(), b.unwrap());
     assert_eq!(fixture.requests(), [RELEASE, ASSET]);
     assert!(!staging.exists());
+    let (bin, _) = Bin::new(&fixture.root);
+    assert!(bin.contents().contains(&b"interrupted".to_vec()));
+    assert_eq!(fs::read_dir(staging.parent().unwrap()).unwrap().count(), 1);
     let host = runner.ready().unwrap().unwrap();
     fs::set_permissions(&host, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(runner.ready().unwrap().is_none());
@@ -547,6 +590,52 @@ async fn redirected_roots_and_unmanaged_folders_are_left_alone() {
 }
 
 #[tokio::test]
+async fn repair_preserves_unreadable_files_and_extras_even_when_all_libraries_are_damaged() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    runner.ensure(&github).await.unwrap();
+    let dir = runner.directory();
+    let library = dir.join("libcoreclr.dylib");
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(runner.ready().unwrap().is_none());
+    assert!(runner.ensure(&github).await.unwrap());
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert_eq!(fs::read(&library).unwrap(), b"runtime");
+
+    fs::write(dir.join("crash.log"), "diagnostics").unwrap();
+    for item in fs::read_dir(&dir).unwrap() {
+        let path = item.unwrap().path();
+        if path.is_file() && !path.ends_with(".mira-runner.json") && !path.ends_with("crash.log") {
+            fs::write(path, "damaged").unwrap();
+        }
+    }
+    assert!(runner.ensure(&github).await.unwrap());
+    assert!(runner.ready().unwrap().is_some());
+    let (bin, _) = Bin::new(&fixture.root);
+    let saved: Vec<_> = fs::read_dir(bin.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().any(|path| {
+        fs::metadata(path.join("libcoreclr.dylib"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+            == 0
+    }));
+    assert!(saved.iter().any(|path| {
+        fs::read(path.join("crash.log")).is_ok_and(|contents| contents == b"diagnostics")
+    }));
+    assert_eq!(
+        fixture.requests(),
+        [RELEASE, ASSET, RELEASE, ASSET, RELEASE, ASSET]
+    );
+}
+
+#[tokio::test]
 async fn a_repair_cannot_claim_a_replacement_directory_even_with_the_same_record() {
     let fixture = Fixture::new();
     let github = GitHub::at(&fixture.api.url(), None).unwrap();
@@ -584,9 +673,7 @@ async fn retry_preserves_unidentified_files_displaced_by_an_interrupted_repair()
     fs::write(old.join("personal"), "mine").unwrap();
     runner.ensure(&github).await.unwrap();
     assert!(!runner.ensure(&github).await.unwrap());
-    assert!(fs::read_dir(root).unwrap().flatten().any(|entry| {
-        fs::read(entry.path().join("unpacked/personal")).is_ok_and(|bytes| bytes == b"mine")
-    }));
+    assert_eq!(fs::read(old.join("personal")).unwrap(), b"mine");
 }
 
 #[tokio::test]
@@ -666,6 +753,28 @@ async fn damaged_scripts_do_not_hide_a_runner_repair_or_count_as_current(cx: &mu
     packages.read_with(cx, |p, _| {
         assert!(matches!(p.status(&root), Some(Status::Failed(_))))
     });
+    fs::remove_file(root.join("CoreBots.cs")).unwrap();
+    fixture.newer_scripts();
+    assert_eq!(
+        packages
+            .update(cx, |p, cx| p.check(true, cx))
+            .await
+            .unwrap()
+            .available,
+        1
+    );
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+    });
+    let update = |overwrite, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
+    };
+    assert!(matches!(update(false, cx).await, Ok(Updated::Edited(_))));
+    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert_eq!(
+        fs::read(root.join("Example.cs")).unwrap(),
+        b"class Example {}"
+    );
 }
 
 #[gpui::test]
@@ -815,6 +924,23 @@ async fn script_updates_survive_support_failure_and_repair_keeps_upstream_status
     fixture.newer_scripts();
     fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
     fixture.api.route(ASSET, Reply::status(503));
+    assert!(
+        packages
+            .update(cx, |p, cx| p.install_skua(SkuaInstall::Support, cx))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        packages
+            .update(cx, |p, cx| p.check(false, cx))
+            .await
+            .unwrap()
+            .available,
+        1
+    );
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+    });
     let error = packages
         .update(cx, |p, cx| p.update(root.clone(), false, cx))
         .await
@@ -877,4 +1003,89 @@ async fn repairing_support_reports_a_change_even_when_scripts_are_current(cx: &m
     packages.read_with(cx, |p, _| {
         assert_eq!(p.status(&root), Some(&Status::Current))
     });
+}
+
+#[gpui::test]
+async fn support_and_update_share_one_repair_in_either_order(cx: &mut TestAppContext) {
+    for support_first in [false, true] {
+        let fixture = Fixture::new();
+        fixture.scripts();
+        let runner = fixture.runner();
+        let packages = fixture.packages(cx);
+        let root = packages
+            .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+            .await
+            .unwrap()
+            .root;
+        fs::remove_file(runner.directory().join("Mira.Skua")).unwrap();
+        fixture.newer_scripts();
+        let (update, support) = packages.update(cx, |p, cx| {
+            let first = support_first.then(|| p.install_skua(SkuaInstall::Support, cx));
+            let update = p.update(root.clone(), false, cx);
+            let support = first.unwrap_or_else(|| p.install_skua(SkuaInstall::Support, cx));
+            (update, support)
+        });
+        assert_eq!(update.await, Ok(Updated::Replaced));
+        assert_eq!(support.await.unwrap().root, runner.directory());
+        assert!(runner.ready().unwrap().is_some());
+        assert_eq!(fixture.requests().iter().filter(|r| *r == ASSET).count(), 2);
+        packages.read_with(cx, |p, _| {
+            assert_eq!(p.status(&root), Some(&Status::Current))
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let install = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+    };
+    let root = install(cx).await.unwrap().root;
+    let store = root.parent().unwrap();
+    let moved = fixture.root.join("moved");
+    fs::rename(store, &moved).unwrap();
+    symlink(&moved, store).unwrap();
+    for message in [
+        install(cx).await.unwrap_err().to_string(),
+        packages
+            .update(cx, |p, cx| p.update(root.clone(), true, cx))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(message.contains("symbolic link") && message.contains(store.to_str().unwrap()));
+    }
+    assert!(moved.join("Scripts/CoreBots.cs").exists());
+    assert_eq!(fixture.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn an_interrupted_swap_is_recoverable_when_trash_becomes_available() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    fixture.runner();
+    let (bin, trash) = Bin::new(&fixture.root);
+    let runner = runner::Source {
+        trash,
+        ..fixture.source()
+    }
+    .load()
+    .unwrap()
+    .unwrap();
+    runner.ensure(&github).await.unwrap();
+    fs::write(runner.directory().join("crash.log"), "keep this").unwrap();
+    *bin.broken.lock().unwrap() = true;
+    assert!(runner.ensure(&github).await.unwrap());
+    let stage = fixture.root.join("data/runners/skua/.staging");
+    assert_eq!(
+        fs::read(stage.join("unpacked/crash.log")).unwrap(),
+        b"keep this"
+    );
+    *bin.broken.lock().unwrap() = false;
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert!(!stage.exists());
+    assert!(bin.contents().contains(&b"keep this".to_vec()));
+    assert_eq!(fixture.requests(), [RELEASE, ASSET, RELEASE, ASSET]);
 }
