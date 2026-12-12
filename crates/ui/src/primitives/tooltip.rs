@@ -6,19 +6,20 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Global, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Size, Stateful,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, Role, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, canvas, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 
 use super::{Align, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN};
-use crate::{ActiveTheme as _, Theme, motion, motion::From};
+use crate::{ActiveTheme as _, Theme, motion, motion::From, nav};
 
 #[derive(IntoElement)]
 pub struct Tooltip {
     id: ElementId,
     label: SharedString,
     trigger: AnyElement,
+    focus_label: Option<SharedString>,
     placement: Placement,
 }
 
@@ -32,8 +33,14 @@ impl Tooltip {
             id: id.into(),
             label: label.into(),
             trigger: trigger.into_any_element(),
+            focus_label: None,
             placement: Placement::new(Side::Top, Align::Center),
         }
+    }
+
+    pub fn focusable(mut self, label: impl Into<SharedString>) -> Self {
+        self.focus_label = Some(label.into());
+        self
     }
 
     pub fn align_start(mut self) -> Self {
@@ -49,17 +56,30 @@ impl Tooltip {
 
 impl RenderOnce for Tooltip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let trigger = div()
+        let mut trigger = div()
             .id(self.id.clone())
             .relative()
             .min_w_0()
             .aria_description(self.label.clone())
             .child(self.trigger);
+        let mut focused = false;
+        if let Some(label) = self.focus_label {
+            let focus = nav::focus_handle((self.id.clone(), "focus"), window, cx);
+            focused = nav::keyboard_focused(&focus, window, cx);
+            trigger = trigger
+                .role(Role::Group)
+                .aria_label(label)
+                .track_focus(&focus.tab_stop(true))
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .when(focused, |trigger| {
+                    trigger.child(cx.theme().focus_ring(cx.theme().radius.small))
+                });
+        }
         hover(
             trigger,
             (self.id, "tooltip").into(),
             Help::Label(self.label),
-            false,
+            focused,
             self.placement,
             window,
             cx,

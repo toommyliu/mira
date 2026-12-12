@@ -45,7 +45,7 @@ fn show_about() {
     let Some(main) = objc2::MainThreadMarker::new() else {
         return;
     };
-    let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
+    let version = NSString::from_str(&crate::updates::about_version());
     let keys = unsafe {
         [
             NSAboutPanelOptionApplicationVersion,
