@@ -90,7 +90,7 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public Quest? EnsureLoad(int id)
     {
-        game.Request("quests", "load", new { questId = id });
+        Load(id);
         return Loaded(id);
     }
 
