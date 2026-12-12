@@ -42,6 +42,118 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Inventory_records_omitted_defaults_for_the_bound_types()
+    {
+        var usage = Inspect("""
+            bot.Flash.GetGameObject<bool>("enabled");
+            bot.Flash.GetGameObject<int>("count");
+            bot.Flash.GetGameObject<string>("label");
+            bot.Flash.GetGameObject<DateTime>("time");
+            void Read<T>() => bot.Flash.GetGameObject<T>("value");
+            bot.Map.ClearMapItemsCache();
+            new Option<bool>("Keep", "Keep", "");
+            """);
+
+        string Default(string method) =>
+            Assert.Single(Assert.Single(usage.Members, item => item.Key.Contains(method)).Value.Defaults);
+        Assert.Equal("def=false", Default(".GetGameObject<bool>("));
+        Assert.Equal("def=0", Default(".GetGameObject<int>("));
+        Assert.Equal("def=null", Default(".GetGameObject<string>("));
+        Assert.Equal("def=default(System.DateTime)", Default(".GetGameObject<System.DateTime>("));
+        Assert.Equal("def=default(T?)", Default(".GetGameObject<T>("));
+        Assert.Equal("specificMap=null", Default(".ClearMapItemsCache("));
+        var option = Assert.Single(usage.Members, item => item.Key.Contains("Option<bool>.Option("));
+        Assert.Equal(["defaultValue=false", "transient=false"], option.Value.Defaults);
+    }
+
+    [Fact]
+    public void Inventory_counts_dynamic_arguments_and_conditional_indexers_once()
+    {
+        var usage = Inspect("""
+            dynamic d = bot;
+            d.Consume(d.Inner);
+            _ = d?[3];
+            """);
+
+        Assert.Equal(["Consume(1)", "Inner", "[]"], usage.Dynamic.Select(item => item.Split(' ')[0]));
+    }
+
+    [Fact]
+    public void Inventory_combines_extension_and_static_calls_with_the_same_inferred_type()
+    {
+        var usage = Inspect("""
+            int[] items = [1, 2];
+            items.Swap(indexA: 0, 1);
+            EnumerableExtensions.Swap(items, 0, indexB: 1);
+            """);
+
+        var swap = Assert.Single(usage.Members, item => item.Key.Contains(".Swap"));
+        Assert.StartsWith("Skua.Core.Utils.EnumerableExtensions.Swap<int>(", swap.Key);
+        Assert.Equal("System.Collections.Generic.IList<int>", swap.Value.Type);
+        Assert.Equal(["indexA", "indexB"], swap.Value.Named);
+    }
+
+    private static ApiUsage Inspect(string body)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            var usage = new ApiUsage();
+            var snapshot = new Dictionary<string, string>
+            {
+                ["Probe.cs"] = $$"""
+                    public class Probe
+                    {
+                        public void ScriptMain(IScriptInterface bot)
+                        {
+                            {{body}}
+                        }
+                    }
+                    """,
+            };
+            new Compiler(cache.FullName, cache.FullName, snapshot, usage.Inspect).CompileOnly("Probe.cs");
+            return usage;
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_nested_scripts_root_cannot_compile_against_the_outer_helpers()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            root.CreateSubdirectory("Nested/Sub");
+            void Write(string path, string text) => File.WriteAllText(Path.Combine(root.FullName, path), text);
+            Write("scripts.json", """
+                [{"path":"Outer.cs","name":"Outer"}, {"path":"Nested/Sub/Inner.cs","name":"Inner"}]
+                """);
+            Write("CoreBots.cs", "");
+            Write("Nested/CoreBots.cs", "");
+            Write("Helper.cs", "public class Helper { }");
+            const string script = """
+                //cs_include Scripts/Helper.cs
+                public class Probe : Helper { public void ScriptMain(IScriptInterface bot) { } }
+                """;
+            Write("Outer.cs", script);
+            Write("Nested/Sub/Inner.cs", script);
+
+            var report = Compatibility.Check(root.FullName, output);
+
+            Assert.Equal("Probe", report.Entries["Outer.cs"].Class);
+            Assert.Contains("Nested/CoreBots.cs", report.Entries["Nested/Sub/Inner.cs"].Error);
+            Assert.DoesNotContain("Nested/Sub/Inner.cs", report.Usage.Sources);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Checking_a_collection_compiles_the_helpers_and_never_runs_script_code()
     {
         var root = Directory.CreateTempSubdirectory();

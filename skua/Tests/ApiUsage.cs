@@ -35,11 +35,12 @@ sealed class ApiUsage
                         Record(symbol, name);
                     else if (name.Parent is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax
                         && model.GetOperation(name.Parent) is IDynamicMemberReferenceOperation member
-                        && member.Parent is not IDynamicInvocationOperation)
+                        && (member.Parent is not IDynamicInvocationOperation parent || parent.Operation != member))
                         Dynamic.Add($"{member.MemberName} at {Location(node)}");
                     continue;
                 }
-                if (node is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ElementAccessExpressionSyntax))
+                if (node is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+                    or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax))
                     continue;
                 switch (model.GetOperation(node))
                 {
@@ -75,7 +76,11 @@ sealed class ApiUsage
             if (argument.Syntax is ArgumentSyntax { NameColon: not null })
                 use.Named.Add(parameter.Name);
             if (argument.ArgumentKind == ArgumentKind.DefaultValue && parameter.HasExplicitDefaultValue)
-                use.Defaults.Add($"{parameter.Name}={JsonSerializer.Serialize(parameter.ExplicitDefaultValue)}");
+            {
+                var constant = argument.Value.ConstantValue;
+                var value = constant.HasValue ? JsonSerializer.Serialize(constant.Value) : $"default({parameter.Type})";
+                use.Defaults.Add($"{parameter.Name}={value}");
+            }
             if (parameter.Ordinal == 0 && symbol.ContainingType.Name == "IFlashUtil")
                 Flash.Add($"{symbol.Name} {argument.Value.ConstantValue.Value as string ?? "<computed>"} at {Location(node)}");
         }
@@ -86,8 +91,9 @@ sealed class ApiUsage
         if (symbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol)
             || symbol.ContainingAssembly?.Name is not { } assembly || !RunContext.Private.Contains(assembly))
             return null;
-        var key = symbol is IMethodSymbol { ReducedFrom: { } extension }
-            ? $"{symbol} via {extension.ContainingType}" : symbol.ToDisplayString();
+        if (symbol is IMethodSymbol reduced && reduced.GetConstructedReducedFrom() is { } extension)
+            symbol = extension;
+        var key = symbol.ToDisplayString();
         if (Members.TryGetValue(key, out var use))
             return use;
         var type = symbol switch

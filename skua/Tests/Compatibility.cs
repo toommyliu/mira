@@ -63,7 +63,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 else if (report.Entries.ContainsKey(path))
                     report.Excluded.Add($"{path} (duplicate)");
                 else
-                    report.Entries.Add(path, CheckEntry(compiler, path));
+                    report.Entries.Add(path, CheckEntry(compiler, path, snapshot));
 
                 var visited = report.Listed + report.Excluded.Count;
                 if (visited % 250 == 0)
@@ -77,8 +77,14 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         return report;
     }
 
-    private static Result CheckEntry(Compiler compiler, string path)
+    private static Result CheckEntry(Compiler compiler, string path, IReadOnlyDictionary<string, string> snapshot)
     {
+        for (var folder = Path.GetDirectoryName(path); !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+        {
+            var core = Path.Combine(folder, "CoreBots.cs");
+            if (snapshot.ContainsKey(core))
+                return new Result(null, $"The compatibility check doesn't support the nested scripts root at {core}.", []);
+        }
         try
         {
             var (entry, _) = compiler.CompileOnly(path);
