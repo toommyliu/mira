@@ -286,6 +286,8 @@ function setupReport(sent: SetupSent): string {
       return "";
     case "gone":
       return "This setup was renamed or deleted.";
+    case "stale":
+      return "This setup's work changed. Check it before stopping it again.";
     case "script":
       return "This setup has no script. Choose one in Mira's Manager.";
     case "broken":
@@ -312,6 +314,7 @@ export function SetupControls(props: {
   const [asking, setAsking] = createSignal<{ names: readonly string[]; mode: StartMode } | null>(
     null,
   );
+  let stopRevision: Setup["revision"];
   let fade: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(fade));
   const send = async (order: SetupOrder) => {
@@ -336,22 +339,29 @@ export function SetupControls(props: {
             </Button>
           )}
         </Show>
-        <Show when={props.setup.running + (props.setup.waiting ?? 0) > 0}>
-          <AlertDialog>
+        <Show when={props.setup.revision}>
+          <AlertDialog
+            onOpenChange={(open) => {
+              if (open) stopRevision = props.setup.revision;
+            }}
+          >
             <AlertDialogTrigger>Stop</AlertDialogTrigger>
             <AlertDialogBackdrop />
             <AlertDialogContent class="confirm">
               <AlertDialogTitle>Stop {props.setup.name}?</AlertDialogTitle>
               <AlertDialogDescription>
-                This stops {props.setup.script ?? "its script"} on every account in the setup,
-                including ones waiting to start. The accounts stay logged in.
+                This stops running and queued scripts for this setup. Shared scripts continue for
+                other setups. The accounts stay logged in.
               </AlertDialogDescription>
               <div class="dialog-actions">
                 <AlertDialogClose>Cancel</AlertDialogClose>
                 <AlertDialogClose
                   value="confirm"
                   class="danger"
-                  action={() => send({ action: "stop" })}
+                  action={() => {
+                    if (stopRevision !== undefined)
+                      return send({ action: "stop", revision: stopRevision });
+                  }}
                 >
                   Stop
                 </AlertDialogClose>

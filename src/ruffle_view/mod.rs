@@ -22,6 +22,7 @@ mod packets;
 mod profile_form;
 mod profiles;
 mod queue;
+mod requests;
 mod script;
 mod script_dialog;
 mod script_form;
@@ -94,6 +95,8 @@ pub(crate) use inputs_form::read as read_inputs;
 #[cfg(test)]
 pub(crate) use jobs::ScriptStatus;
 pub(crate) use jobs::{ScriptPhase, Shown};
+#[cfg(test)]
+use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{

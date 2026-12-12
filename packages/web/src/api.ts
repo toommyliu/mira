@@ -65,11 +65,12 @@ export const Setup = Schema.Struct({
   running: Schema.Int,
   waiting: Schema.optionalKey(Schema.Int),
   done: Schema.Int,
+  revision: Schema.optionalKey(Schema.String.pipe(Schema.brand("SetupRevision"))),
 });
 export type Setup = typeof Setup.Type;
 
 export const Snapshot = Schema.Struct({
-  api: Schema.Literal(2),
+  api: Schema.Literal(3),
   revision: Schema.Int,
   tabs: Schema.Array(Row),
   setups: Schema.optionalKey(Schema.Array(Setup)),
@@ -230,10 +231,10 @@ export type StartMode = "continue" | "fresh";
 
 export type SetupOrder =
   | { action: "start"; mode: StartMode; conflicts?: "replace" | "skip" }
-  | { action: "stop" };
+  | { action: "stop"; revision: NonNullable<Setup["revision"]> };
 
 export type SetupSent =
-  | { kind: "sent" | "signedOut" | "gone" | "failed" }
+  | { kind: "sent" | "signedOut" | "gone" | "stale" | "failed" }
   | { kind: "script" | "broken" | "inputs" | "players" | "window" | "accounts" }
   | { kind: "conflicts"; names: readonly string[] };
 
@@ -255,6 +256,8 @@ export async function setupCommand(
       return { kind: "signedOut" };
     case 404:
       return { kind: "gone" };
+    case 412:
+      return { kind: "stale" };
     case 409:
     case 422:
     case 500: {

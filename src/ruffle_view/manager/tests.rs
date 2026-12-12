@@ -64,7 +64,38 @@ fn script(name: &str) -> PathBuf {
 fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
     let id = manager.id_of(setup);
     let script = manager.setup_by(id).unwrap().script.clone().unwrap();
-    cx.global_mut::<Runs>().start(id, script, at);
+    use crate::ruffle_view::{queue::EntryId, requests::Progress};
+    let fake = cx.global::<Fake>();
+    let states: Vec<_> = manager
+        .setup_by(id)
+        .unwrap()
+        .members
+        .iter()
+        .filter_map(|member| {
+            let account = member.id();
+            let progress = if let Some(time) = fake
+                .finished
+                .get(&(account.clone(), script.clone()))
+                .filter(|time| **time >= at)
+            {
+                Progress::Finished(*time)
+            } else {
+                let presence = fake.presences.get(&account)?;
+                if presence.running() == Some(&script) {
+                    Progress::Running(EntryId::next())
+                } else if presence.queued() == Some(&script) {
+                    Progress::Waiting(EntryId::next())
+                } else {
+                    return None;
+                }
+            };
+            Some((account, progress))
+        })
+        .collect();
+    let (run, _) = cx.global_mut::<Runs>().begin(id, &script, true, at);
+    for (account, progress) in states {
+        run.fixture(account, progress);
+    }
 }
 
 fn id(username: &str) -> AccountId {
@@ -2060,7 +2091,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         assert_eq!(setups[0]["name"], "Daily");
         assert!(setups[0].get("waiting").is_none());
         assert_eq!(setups[1]["name"], "Warlord farm");
-        setups[1]["waiting"].clone()
+        setups[1].clone()
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
@@ -2078,9 +2109,18 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         panic!("the setup should start");
     };
     assert!(app.foreground_executor().block_test(started));
-    assert_eq!(waiting(app), 2);
+    let first = waiting(app);
+    assert_eq!(first["waiting"], 2);
+    assert!(first["revision"].is_string());
+    app.update(|cx| start_one(farm, &saved, cx));
+    let restarted = waiting(app);
+    assert_eq!(restarted["waiting"], 2);
+    assert!(restarted["revision"].is_string());
+    assert_ne!(first["revision"], restarted["revision"]);
     app.update(|cx| super::stop_saved_setup(farm, cx));
-    assert_eq!(waiting(app), serde_json::Value::Null);
+    let stopped = waiting(app);
+    assert!(stopped.get("waiting").is_none());
+    assert!(stopped.get("revision").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2437,6 +2477,50 @@ fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_stale_dashboard_stop_is_refused_when_a_member_joins_manual_work(
+    cx: &mut gpui::TestAppContext,
+) {
+    let scheduled = dashboard_farm("dashboard-stop-joined", cx);
+    let saved = Accounts::open(scheduled.dir.join("accounts.json")).unwrap();
+    let setup = saved.setup(scheduled.farm).unwrap();
+    cx.update(|cx| start_one(setup, &saved, cx));
+    cx.run_until_parked();
+    let pending = queued("alt2", cx).unwrap();
+    let mut stale = cx.update(|cx| {
+        assert_eq!(super::setup_at_work(setup, cx), (0, 2));
+        let stop = crate::remote::stop_setup(setup.id(), &setup.name, cx);
+        pending
+            .0
+            .update(cx, |client, window, cx| {
+                client.run_script(
+                    saved.get(&id("alt2")).unwrap(),
+                    super::Asked {
+                        script: scheduled.warlord.clone(),
+                        values: crate::scripting::Values::new(),
+                        replace: true,
+                        claim: None,
+                    },
+                    Attention::Background,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(super::setup_at_work(setup, cx), (0, 1));
+        stop
+    });
+    cx.run_until_parked();
+    assert_eq!(stale.reply(), Some(Err("Stale".into())));
+    assert!(queued("main", cx).is_some());
+    let mut current = cx.update(|cx| crate::remote::stop_setup(setup.id(), &setup.name, cx));
+    cx.run_until_parked();
+    assert_eq!(current.reply(), Some(Ok(())));
+    assert_eq!(queued("main", cx), None);
+    assert_eq!(queued("alt2", cx), Some(pending));
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
 fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::TestAppContext) {
     let scheduled = dashboard_farm("dashboard-stop-reuse", cx);
     let replacement = SetupId::numbered(41);
@@ -2455,6 +2539,17 @@ fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::T
     let mut stale = cx.update(|cx| crate::remote::stop_setup(scheduled.farm, "Warlord farm", cx));
     cx.run_until_parked();
     assert_eq!(stale.reply(), Some(Err("Gone".into())));
+    assert_eq!(queued("alt3", cx), Some(pending.clone()));
+
+    let saved = Accounts::open(scheduled.dir.join("accounts.json")).unwrap();
+    let setup = saved.setup(replacement).unwrap();
+    let mut stale = cx.update(|cx| {
+        let stop = crate::remote::stop_setup(replacement, "Warlord farm", cx);
+        start_one(setup, &saved, cx);
+        stop
+    });
+    cx.run_until_parked();
+    assert_eq!(stale.reply(), Some(Err("Stale".into())));
     assert_eq!(queued("alt3", cx), Some(pending));
 
     let mut current = cx.update(|cx| crate::remote::stop_setup(replacement, "Warlord farm", cx));
@@ -4187,7 +4282,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     assert!(failed.starts_with("couldn't save the setups"), "{failed}");
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
-        manager.stop_now(Vec::new(), cx);
+        manager.stop_now(super::Stop::Accounts(Vec::new()), cx);
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), Some(failed));
@@ -4264,4 +4359,353 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     manager.update(cx, |manager, cx| manager.remove(&id("renamed"), cx));
     assert!(!root.join("renamed").exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn overlapping_setups(
+    name: &str,
+    cx: &mut gpui::TestAppContext,
+    check: impl FnOnce(
+        &[crate::setups::Setup; 2],
+        &Accounts,
+        &gpui::Entity<Manager>,
+        &mut gpui::VisualTestContext,
+    ),
+) {
+    let (manager, cx, dir) = open_manager(name, Some("Daily"), cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| {
+        unfake(cx);
+        cx.set_global(client::DetachedTabs);
+        crate::characters::init(dir.join("characters"), cx);
+        client::open(Home::Shared, false, Attention::Front, cx).detach();
+    });
+    cx.run_until_parked();
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let setups = ["Daily", "Warlord farm"].map(|name| {
+        let mut setup = saved.setup_named(name).unwrap().clone();
+        setup.members.truncate(1);
+        setup.launch.new_window = false;
+        setup
+    });
+    check(&setups, &saved, &manager, cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn start_one(setup: &crate::setups::Setup, saved: &Accounts, cx: &mut gpui::App) {
+    let started = super::start_saved_setup(
+        setup,
+        saved,
+        Start::Fresh,
+        Conflicts::Ask,
+        Attention::Background,
+        cx,
+    );
+    assert!(started.is_ok());
+}
+
+fn open_main(cx: &mut gpui::App) -> gpui::Entity<crate::ruffle_view::RuffleView> {
+    client::holding(&id("main"), cx)
+        .unwrap()
+        .update(cx, |client, _, _| {
+            let [tab] = client.views().try_into().expect("one tab opened");
+            tab
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::TestAppContext) {
+    overlapping_setups("overlap", cx, |[first, second], saved, _, cx| {
+        cx.update(|_, cx| {
+            let work = |cx: &gpui::App| {
+                (
+                    super::setup_at_work(first, cx),
+                    super::setup_at_work(second, cx),
+                )
+            };
+            start_one(first, saved, cx);
+            start_one(second, saved, cx);
+            assert_eq!(work(cx), ((0, 1), (0, 1)));
+            super::stop_saved_setup(second, cx);
+            assert_eq!(work(cx), ((0, 1), (0, 0)));
+            assert!(client::holding(&id("main"), cx).is_some());
+            super::stop_saved_setup(first, cx);
+            assert!(client::holding(&id("main"), cx).is_none());
+
+            start_one(first, saved, cx);
+            start_one(second, saved, cx);
+            super::stop_saved_setup(first, cx);
+            assert_eq!(work(cx), ((0, 0), (0, 1)));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let tab = open_main(cx);
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(Some(&entries[0].script), second.script.as_ref());
+            super::stop_saved_setup(second, cx);
+            assert!(tab.read(cx).script.entries().is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn setup_stop_during_an_account_read_only_withdraws_the_requested_job(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::accounts::READS;
+
+    overlapping_setups("overlap-read", cx, |[first, second], saved, _, cx| {
+        let before = READS.get();
+        cx.update(|_, cx| {
+            start_one(first, saved, cx);
+            start_one(second, saved, cx);
+        });
+        while READS.get() == before {
+            assert!(cx.executor().tick());
+        }
+        cx.update(|_, cx| {
+            assert_eq!(client::open_tabs(cx), 0);
+            super::stop_saved_setup(first, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let entries = open_main(cx).read(cx).script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(Some(&entries[0].script), second.script.as_ref());
+            assert_eq!(super::setup_at_work(second, cx), (0, 1));
+        });
+        assert_eq!(READS.get() - before, 1);
+    });
+}
+
+#[gpui::test]
+fn setup_job_changing_script_keeps_its_login_position(cx: &mut gpui::TestAppContext) {
+    overlapping_setups("changed-script", cx, |[first, second], saved, _, cx| {
+        cx.update(|_, cx| {
+            let main = id("main");
+            start_one(first, saved, cx);
+            let game = client::holding(&main, cx).unwrap();
+            game.update(cx, |client, window, cx| {
+                client.launch(
+                    saved.get(&id("alt2")).unwrap(),
+                    Attention::Background,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+            let mut changed = first.clone();
+            changed.script.clone_from(&second.script);
+            start_one(&changed, saved, cx);
+            assert_eq!(game.read(cx).unwrap().waiting(&main), Some((1, 2)));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let tab = open_main(cx);
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(Some(&entries[0].script), second.script.as_ref());
+        });
+    });
+}
+
+#[gpui::test]
+fn setup_stop_follows_a_waiting_entry_into_the_tab_and_spares_the_other_entry(
+    cx: &mut gpui::TestAppContext,
+) {
+    overlapping_setups(
+        "stop-after-transfer",
+        cx,
+        |[first, second], saved, manager, cx| {
+            cx.update(|_, cx| {
+                start_one(second, saved, cx);
+                start_one(first, saved, cx);
+                manager.update(cx, |manager, cx| manager.stop_setup(cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let tab = open_main(cx);
+                assert_eq!(tab.read(cx).script.entries().len(), 2);
+                manager.update(cx, |manager, cx| manager.confirm(true, window, cx));
+                let entries = tab.read(cx).script.entries();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(Some(&entries[0].script), second.script.as_ref());
+                assert!(tab.read(cx).script.status().playing);
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
+    cx: &mut gpui::TestAppContext,
+) {
+    overlapping_setups("stale-stop", cx, |[first, _], saved, manager, cx| {
+        cx.update(|window, cx| {
+            start_one(first, saved, cx);
+            manager.update(cx, |manager, cx| {
+                manager.stop_setup(cx);
+                assert!(manager.confirm.as_ref().unwrap().open);
+            });
+            start_one(first, saved, cx);
+            manager.update(cx, |manager, cx| manager.confirm(true, window, cx));
+            assert_eq!(super::setup_at_work(first, cx), (0, 1));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let tab = open_main(cx);
+            assert_eq!(tab.read(cx).script.entries().len(), 1);
+        });
+    });
+}
+
+#[gpui::test]
+fn setup_stop_releases_only_its_share_of_a_script_and_preserves_an_explicit_login(
+    cx: &mut gpui::TestAppContext,
+) {
+    overlapping_setups("share-login", cx, |[first, second], saved, _, cx| {
+        cx.update(|_, cx| {
+            let mut second = second.clone();
+            second.script.clone_from(&first.script);
+            for login in [false, true] {
+                start_one(first, saved, cx);
+                start_one(&second, saved, cx);
+                let main = id("main");
+                let game = client::holding(&main, cx).unwrap();
+                if login {
+                    game.update(cx, |client, window, cx| {
+                        client.launch(saved.get(&main).unwrap(), Attention::Front, window, cx);
+                    })
+                    .unwrap();
+                }
+                super::stop_saved_setup(first, cx);
+                assert_eq!(super::setup_at_work(first, cx), (0, 0));
+                assert_eq!(super::setup_at_work(&second, cx), (0, 1));
+                assert_eq!(client::holding(&main, cx), Some(game));
+                super::stop_saved_setup(&second, cx);
+                assert_eq!(client::holding(&main, cx).is_some(), login);
+            }
+        });
+    });
+}
+
+#[gpui::test]
+fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
+    cx: &mut gpui::TestAppContext,
+) {
+    overlapping_setups(
+        "remove-member",
+        cx,
+        |[first, second], saved, manager, cx| {
+            cx.update(|_, cx| {
+                let mut second = second.clone();
+                second.script.clone_from(&first.script);
+                let main = id("main");
+                let account = saved.get(&main).unwrap();
+                for shared in [true, false] {
+                    start_one(first, saved, cx);
+                    if shared {
+                        start_one(&second, saved, cx);
+                    }
+                    manager.update(cx, |manager, cx| {
+                        manager.toggle_member(first.id(), account, cx);
+                    });
+                    assert_eq!(client::holding(&main, cx).is_some(), shared);
+                    if shared {
+                        assert_eq!(super::setup_at_work(&second, cx), (0, 1));
+                        super::stop_saved_setup(&second, cx);
+                        assert!(client::holding(&main, cx).is_none());
+                    }
+                    manager.update(cx, |manager, cx| {
+                        manager.toggle_member(first.id(), account, cx);
+                    });
+                    assert_eq!(super::setup_at_work(first, cx), (0, 0));
+                }
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::TestAppContext) {
+    overlapping_setups(
+        "failed-removal",
+        cx,
+        |[first, second], saved, manager, cx| {
+            cx.update(|window, cx| {
+                let main = id("main");
+                start_one(first, saved, cx);
+                start_one(second, saved, cx);
+                let blocker = saved.path().with_extension("json.tmp");
+                std::fs::create_dir(&blocker).unwrap();
+                manager.update(cx, |manager, cx| {
+                    manager.toggle_member(first.id(), saved.get(&main).unwrap(), cx);
+                });
+                assert_eq!(super::setup_at_work(first, cx), (0, 1));
+                std::fs::remove_dir(&blocker).unwrap();
+                manager.update(cx, |manager, cx| {
+                    manager.delete_setup(first.id(), window, cx)
+                });
+                assert_eq!(super::setup_at_work(second, cx), (0, 1));
+                super::stop_saved_setup(second, cx);
+                assert!(client::holding(&main, cx).is_none());
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn setup_stop_before_a_second_start_reads_accounts_does_not_cancel_the_new_run(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_, cx, dir) = open_manager("restart-opening", None, cx);
+    init_client(&dir, cx);
+    let path = dir.join("accounts.json");
+    let saved = Accounts::open(path.clone()).unwrap();
+    let farm = saved.setup_named("Warlord farm").unwrap();
+    let first = cx.update(|_, cx| {
+        unfake(cx);
+        cx.set_global(client::DetachedTabs);
+        crate::characters::init(dir.join("characters"), cx);
+        start_one(farm, &saved, cx);
+        let first = super::join_saved_setup(farm.id(), cx).unwrap().reached;
+        super::stop_saved_setup(farm, cx);
+        first
+    });
+    let Ok(restarted) = join_start(&path, farm.id(), Attention::Background, first.clone(), cx)
+    else {
+        panic!("the setup should start again");
+    };
+    assert!(!restarted.ptr_eq(&first));
+    assert!(cx.foreground_executor().block_test(restarted));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(super::setup_at_work(farm, cx), (0, 2));
+        super::stop_saved_setup(farm, cx);
+        assert_eq!(super::setup_at_work(farm, cx), (0, 0));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn setup_stop_while_the_window_opens_withdraws_the_launch(cx: &mut gpui::TestAppContext) {
+    let (_manager, cx, dir) = open_manager("withdraw-opening", None, cx);
+    init_client(&dir, cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let setup = saved.setup_named("Warlord farm").unwrap();
+    cx.update(|_, cx| {
+        unfake(cx);
+        start_one(setup, &saved, cx);
+        assert_eq!(super::setup_at_work(setup, cx), (0, 2));
+        super::stop_saved_setup(setup, cx);
+        assert!(!cx.global::<Runs>().openings().contains_key(&setup.id()));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(super::setup_at_work(setup, cx), (0, 0));
+        assert!(client::holding(&id("main"), cx).is_none());
+        assert!(client::holding(&id("alt2"), cx).is_none());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

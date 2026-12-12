@@ -1,6 +1,7 @@
 use std::{
     mem,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -9,6 +10,7 @@ use gpui::SharedString;
 
 use super::{
     queue::{Entry, EntryId, State},
+    requests::{Claim, Progress},
     script_log::Event as Logged,
 };
 use crate::{
@@ -22,8 +24,16 @@ struct Job {
     id: EntryId,
     script: PathBuf,
     inputs: Inputs,
-    for_account: bool,
+    origin: Origin,
+    claims: Vec<Rc<Claim>>,
     ahead: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Origin {
+    Tab,
+    Account,
+    Setup,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +49,8 @@ impl Job {
             id: EntryId::next(),
             script,
             inputs,
-            for_account: false,
+            origin: Origin::Tab,
+            claims: Vec::new(),
             ahead: false,
         }
     }
@@ -48,12 +59,35 @@ impl Job {
         Self::new(script, Inputs::Listed(Some(values)))
     }
 
-    fn asked(script: PathBuf, values: Values, ahead: bool) -> Self {
-        Self {
-            for_account: true,
-            ahead,
-            ..Self::added(script, values)
+    fn publish(&self, progress: Progress) {
+        let progress = match (self.origin, progress) {
+            (
+                Origin::Tab | Origin::Account,
+                Progress::Waiting(_) | Progress::Running(_) | Progress::Held(_),
+            ) => Progress::Joined(self.id),
+            _ => progress,
+        };
+        for claim in &self.claims {
+            claim.update(progress);
         }
+    }
+
+    fn merge(&mut self, other: &mut Job) -> bool {
+        if self.script != other.script {
+            return false;
+        }
+        if self.origin == Origin::Setup || other.origin == Origin::Account {
+            self.origin = other.origin;
+        }
+        self.claims.retain(|claim| claim.wanted());
+        self.claims.append(&mut other.claims);
+        self.publish(Progress::Waiting(self.id));
+        true
+    }
+
+    fn unclaimed(&mut self) -> bool {
+        self.claims.retain(|claim| claim.wanted());
+        self.origin == Origin::Setup && self.claims.is_empty()
     }
 
     fn listed(&self) -> bool {
@@ -87,6 +121,23 @@ pub(super) struct Asked {
     pub(super) script: PathBuf,
     pub(super) values: Values,
     pub(super) replace: bool,
+    pub(super) claim: Option<Rc<Claim>>,
+}
+
+impl From<Asked> for Job {
+    fn from(asked: Asked) -> Self {
+        let origin = if asked.claim.is_some() {
+            Origin::Setup
+        } else {
+            Origin::Account
+        };
+        Self {
+            origin,
+            ahead: asked.replace,
+            claims: asked.claim.into_iter().collect(),
+            ..Self::added(asked.script, asked.values)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -102,31 +153,35 @@ impl Queue {
     }
 
     pub(super) fn ask(&mut self, asked: Asked) {
-        let Asked {
-            script,
-            values,
-            replace,
-        } = asked;
-        if replace {
-            self.waiting.retain(|job| job.script != script);
-            self.insert(0, Job::asked(script, values, true));
-        } else if !self.claim(&script) {
-            self.insert(self.waiting.len(), Job::asked(script, values, false));
+        self.enqueue(asked.into());
+    }
+
+    fn enqueue(&mut self, mut job: Job) {
+        if job.ahead {
+            self.waiting.retain_mut(|listed| !job.merge(listed));
+            self.insert(0, job);
+        } else if !self.waiting.iter_mut().any(|listed| listed.merge(&mut job)) {
+            self.insert(self.waiting.len(), job);
         }
         self.play();
     }
 
-    fn claim(&mut self, script: &Path) -> bool {
-        let listed = self.waiting.iter_mut().find(|job| job.script == script);
-        listed.map(|job| job.for_account = true).is_some()
+    pub(super) fn withdraw(&mut self, id: EntryId) -> bool {
+        let before = self.waiting.len();
+        self.waiting
+            .retain_mut(|job| job.id != id || !job.unclaimed());
+        self.waiting.len() < before
     }
 
-    pub(super) fn take(&mut self, asked: Queue) {
-        let (ahead, mut behind): (Vec<Job>, Vec<Job>) =
+    pub(super) fn take(&mut self, mut asked: Queue) {
+        if self.playing {
+            asked.play();
+        }
+        let (mut ahead, mut behind): (Vec<Job>, Vec<Job>) =
             asked.waiting.into_iter().partition(|job| job.ahead);
         self.waiting
-            .retain(|job| !ahead.iter().any(|asked| asked.script == job.script));
-        behind.retain(|job| !self.claim(&job.script));
+            .retain_mut(|job| !ahead.iter_mut().any(|asked| asked.merge(job)));
+        behind.retain_mut(|job| !self.waiting.iter_mut().any(|listed| listed.merge(job)));
         self.waiting.splice(0..0, ahead);
         self.waiting.append(&mut behind);
         self.play();
@@ -135,7 +190,7 @@ impl Queue {
     fn release(&mut self) -> Queue {
         let (asked, own) = mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|job| job.for_account);
+            .partition(|job| job.origin != Origin::Tab || !job.claims.is_empty());
         self.waiting = own;
         Queue {
             waiting: asked,
@@ -149,16 +204,25 @@ impl Queue {
 
     fn insert(&mut self, at: usize, job: Job) -> EntryId {
         let id = job.id;
+        job.publish(Progress::Waiting(id));
         self.waiting.insert(at, job);
         id
     }
 
     pub(super) fn play(&mut self) {
+        if !self.playing {
+            for job in &self.waiting {
+                job.publish(Progress::Waiting(job.id));
+            }
+        }
         self.playing = !self.waiting.is_empty();
     }
 
     fn pause(&mut self) {
         self.playing = false;
+        for job in &self.waiting {
+            job.publish(Progress::Paused(job.id));
+        }
     }
 
     pub(super) fn set_values(&mut self, id: EntryId, values: Option<Values>) {
@@ -256,6 +320,16 @@ impl<R> Current<R> {
             | Current::Stopping { job, .. }
             | Current::Held { job, .. }
             | Current::Ended(Ending { job, .. }) => Some(job),
+        }
+    }
+
+    fn active_job(&mut self) -> Option<(&mut Job, Option<&AccountId>)> {
+        match self {
+            Self::Starting { job, character, .. }
+            | Self::Running { job, character, .. }
+            | Self::Stopping { job, character, .. } => Some((job, character.as_ref())),
+            Self::Held { job, character, .. } => Some((job, Some(character))),
+            _ => None,
         }
     }
 
@@ -674,8 +748,87 @@ impl<R> Jobs<R> {
         &self.status
     }
 
+    fn kept_job(&mut self) -> Option<&mut Job> {
+        let (job, character) = self.current.as_mut()?.active_job()?;
+        (self.status.keeps && (character.is_none() || character == self.owner.as_ref()))
+            .then_some(job)
+    }
+
+    pub(super) fn needs_login(&mut self) -> bool {
+        (self.queue.playing && !self.queue.waiting.is_empty()) || self.kept_job().is_some()
+    }
+
+    fn join_current(&mut self, job: &mut Job) -> bool {
+        job.origin == Origin::Setup && self.kept_job().is_some_and(|current| current.merge(job))
+    }
+
+    pub(super) fn take(&mut self, mut asked: Queue, tab: &Tab) -> Vec<Effect> {
+        asked.waiting.retain_mut(|job| !self.join_current(job));
+        if asked.waiting.is_empty() {
+            self.publish_claims();
+            return Vec::new();
+        }
+        self.edit(|queue| queue.take(asked), tab)
+    }
+
+    pub(super) fn enqueue(&mut self, asked: Asked, tab: &Tab) -> Vec<Effect> {
+        let mut job = Job::from(asked);
+        if !job.ahead && self.join_current(&mut job) {
+            self.publish_claims();
+            return Vec::new();
+        }
+        let skips = job.ahead && !self.status.can_run;
+        let mut effects = self.edit(|queue| queue.enqueue(job), tab);
+        if skips {
+            effects.extend(self.handle(Event::Skip, tab));
+        }
+        effects
+    }
+
+    pub(super) fn withdraw(&mut self, id: EntryId, tab: &Tab) -> Vec<Effect> {
+        if let Some((job, _)) = self.current.as_mut().and_then(Current::active_job)
+            && job.id == id
+        {
+            if !job.unclaimed() {
+                return Vec::new();
+            }
+            let stop = if self.queue.waiting.is_empty() {
+                Event::Stop
+            } else {
+                Event::Skip
+            };
+            return self.handle(stop, tab);
+        }
+        let keeps_playing = self.kept_job().is_some_and(|job| job.listed());
+        self.edit(
+            |queue| {
+                if queue.withdraw(id) && !keeps_playing && queue.waiting.is_empty() {
+                    queue.pause();
+                }
+            },
+            tab,
+        )
+    }
+
+    fn publish_claims(&self) {
+        if let Some(job) = self.current.as_ref().and_then(Current::job)
+            && !job.claims.is_empty()
+        {
+            job.publish(if self.status.engaged {
+                Progress::Running(job.id)
+            } else if self.status.keeps {
+                Progress::Held(job.id)
+            } else if matches!(self.current, Some(Current::Ended(_))) {
+                Progress::Failed
+            } else {
+                Progress::Inactive
+            });
+        }
+    }
+
     fn publish(&mut self) {
         self.status = Arc::new(self.fresh());
+        self.publish_claims();
     }
 
     fn fresh(&self) -> ScriptStatus {
@@ -846,9 +999,16 @@ impl<R> Jobs<R> {
     fn start_loaded(&mut self, again: bool, tab: &Tab, effects: &mut Vec<Effect>) {
         let who = self.online_as(tab);
         match self.current.take() {
-            Some(Current::Ended(Ending { job, .. })) if again => {
+            Some(Current::Ended(Ending { mut job, .. })) if again => {
                 let inputs = job.supplied().map_or(Inputs::Saved, Inputs::Given);
-                let job = Job::new(job.script, inputs);
+                if job.unclaimed() {
+                    job.origin = Origin::Tab;
+                }
+                let job = Job {
+                    id: EntryId::next(),
+                    inputs,
+                    ..job
+                };
                 self.start(job, who, None, tab, effects);
             }
             Some(Current::Ended(ending)) => {
@@ -1192,12 +1352,18 @@ impl<R> Jobs<R> {
 
     fn end(
         &mut self,
-        job: Job,
+        mut job: Job,
         outcome: Outcome,
         took: Option<Duration>,
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
+        if matches!(outcome, Outcome::Completed | Outcome::Exited { .. }) {
+            job.publish(Progress::Finished(tab.now));
+        }
+        if !matches!(outcome, Outcome::Failed { .. } | Outcome::Killed(_)) {
+            job.claims.clear();
+        }
         if let Some(took) = took {
             let ended = Logged::Ended {
                 outcome: outcome.clone(),
@@ -1256,6 +1422,25 @@ impl<R> Jobs<R> {
         let Some(from) = self.owner.replace(to.clone()) else {
             return false;
         };
+        if let Some((job, _)) = self.current.as_mut().and_then(Current::active_job) {
+            job.claims.clear();
+        }
+        if let Some(
+            Current::Ended(ending)
+            | Current::Starting {
+                step:
+                    Step::Checking {
+                        after: Some(ending),
+                    }
+                    | Step::Asking {
+                        after: Some(ending),
+                    },
+                ..
+            },
+        ) = &mut self.current
+        {
+            ending.job.claims.clear();
+        }
         let asked = self.queue.release();
         if asked.next().is_some() {
             effects.push(Effect::Return {
@@ -2460,6 +2645,7 @@ mod tests {
 
     fn asked(script: &str, count: u32, replace: bool) -> Asked {
         Asked {
+            claim: None,
             script: script.into(),
             values: kills(count),
             replace,
@@ -2476,6 +2662,299 @@ mod tests {
             .iter()
             .map(|job| (job.script.to_str().unwrap(), listed(job)))
             .collect()
+    }
+
+    #[test]
+    fn setup_job_promoted_to_the_front_keeps_existing_requests() {
+        use crate::ruffle_view::requests::Receipt;
+        for carried in [false, true] {
+            for manual in [false, true] {
+                let (first, earlier) = Receipt::new();
+                let (second, later) = Receipt::new();
+                let mut queue = Queue::default();
+                queue.ask(asked("other.ts", 1, false));
+                queue.ask(Asked {
+                    claim: (!manual).then_some(earlier),
+                    ..asked("hunt.ts", 2, false)
+                });
+                let replace = Asked {
+                    claim: Some(later),
+                    ..asked("hunt.ts", 3, true)
+                };
+                if carried {
+                    let mut launch = Queue::default();
+                    launch.ask(replace);
+                    queue.take(launch);
+                } else {
+                    queue.ask(replace);
+                }
+                queue.withdraw(second.target().cancel().unwrap());
+                assert_eq!(
+                    waiting(&queue),
+                    [("hunt.ts", Some(kills(3))), ("other.ts", Some(kills(1)))]
+                );
+                if !manual {
+                    queue.withdraw(first.target().cancel().unwrap());
+                    assert_eq!(waiting(&queue), [("other.ts", Some(kills(1)))]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn setup_job_joining_an_unnamed_manual_run_only_finishes_for_the_right_account() {
+        for who in ["main", "alt"] {
+            let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+            let mut tab = Scene::offline();
+            tab.send(Event::SigningIn(AccountId::of("main")));
+            tab.run("hunt.ts");
+            let request = Asked {
+                claim: Some(claim),
+                ..asked("hunt.ts", 1, false)
+            };
+            assert!(tab.jobs.enqueue(request, &tab.tab).is_empty());
+            tab.come_online(who);
+            assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
+            tab.end(Outcome::Completed);
+            assert_eq!(tab.runs, 1);
+            assert_eq!(
+                matches!(receipt.progress(), Progress::Finished(_)),
+                who == "main"
+            );
+        }
+    }
+
+    #[test]
+    fn setup_job_adopted_over_another_characters_held_run_stays_queued() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut tab = Scene::online("alt");
+        tab.run("hunt.ts");
+        tab.lose_connection();
+        tab.end(Outcome::Stopped);
+
+        let mut pending = Queue::default();
+        pending.ask(Asked {
+            claim: Some(claim),
+            ..asked("hunt.ts", 1, false)
+        });
+        tab.send(Event::Identified(AccountId::of("main")));
+        tab.send(Event::SigningIn(AccountId::of("main")));
+        let effects = tab.jobs.take(pending, &tab.tab);
+        tab.carry_out(effects);
+        tab.tab.online = true;
+        tab.send(Event::Online);
+        assert_eq!(tab.rows(), ["hunt.ts waiting"]);
+        assert!(matches!(receipt.progress(), Progress::Paused(_)));
+
+        tab.edit(Queue::play);
+        tab.end(Outcome::Completed);
+        assert!(matches!(receipt.progress(), Progress::Finished(_)));
+    }
+
+    #[test]
+    fn setup_job_returned_from_a_paused_tab_can_be_stopped_in_a_playing_queue() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut tab = Scene::offline();
+        tab.send(Event::SigningIn(AccountId::of("main")));
+        tab.edit(|queue| {
+            queue.ask(Asked {
+                claim: Some(claim),
+                ..asked("hunt.ts", 1, false)
+            })
+        });
+        tab.send(Event::Stop);
+        tab.come_online("alt");
+        let Some(Effect::Return {
+            asked: returned, ..
+        }) = tab.done.pop()
+        else {
+            panic!("the job should return to the original account");
+        };
+        let mut pending = Queue::default();
+        pending.ask(asked("other.ts", 1, false));
+        pending.take(returned);
+        assert!(pending.withdraw(receipt.target().cancel().unwrap()));
+        assert_eq!(waiting(&pending), [("other.ts", Some(kills(1)))]);
+    }
+
+    #[test]
+    fn setup_job_returning_a_replacement_joins_the_new_tabs_matching_run() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut first = Scene::offline();
+        first.send(Event::SigningIn(AccountId::of("main")));
+        first.edit(|queue| {
+            queue.ask(Asked {
+                claim: Some(claim),
+                ..asked("hunt.ts", 1, true)
+            })
+        });
+        first.come_online("alt");
+        let Some(Effect::Return { account, asked }) = first.done.pop() else {
+            panic!("the job should return to the original account");
+        };
+        assert_eq!(account, AccountId::of("main"));
+        let mut next = Scene::online("main");
+        next.run("hunt.ts");
+        assert!(next.jobs.take(asked, &next.tab).is_empty());
+        next.end(Outcome::Completed);
+        assert_eq!(next.runs, 1);
+        assert!(matches!(receipt.progress(), Progress::Finished(_)));
+    }
+
+    #[test]
+    fn setup_job_restoring_a_failure_after_switching_accounts_drops_its_claims() {
+        for asking in [false, true] {
+            let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+            let mut tab = Scene::online("main");
+            tab.edit(|queue| {
+                queue.ask(Asked {
+                    claim: Some(claim),
+                    ..asked("hunt.ts", 1, false)
+                })
+            });
+            tab.end(Outcome::Killed(Limit::Turn));
+            tab.send(Event::Start { again: false });
+            if asking {
+                tab.answer_check(None);
+            }
+            tab.come_online("alt");
+            assert!(tab.jobs.status.can_retry);
+            tab.send(Event::Start { again: true });
+            tab.end(Outcome::Completed);
+            assert_eq!(receipt.progress(), Progress::Inactive);
+        }
+    }
+
+    #[test]
+    fn setup_job_retry_expires_old_confirmations_and_stays_with_its_account() {
+        for who in ["main", "alt"] {
+            let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+            let mut tab = Scene::online("main");
+            tab.edit(|queue| {
+                queue.ask(Asked {
+                    claim: Some(claim),
+                    ..asked("hunt.ts", 1, false)
+                });
+            });
+            let stale = receipt.target();
+            tab.end(Outcome::Killed(Limit::Turn));
+            tab.come_online(who);
+            tab.send(Event::Start { again: true });
+            assert_eq!(stale.cancel(), None);
+            assert_eq!(tab.runs, 2);
+            if who == "main" {
+                let id = receipt.target().cancel().unwrap();
+                assert_eq!(tab.jobs.withdraw(id, &tab.tab), [Effect::Stop]);
+            } else {
+                assert_eq!(receipt.target().cancel(), None);
+                tab.end(Outcome::Completed);
+                assert_eq!(receipt.progress(), Progress::Inactive);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_job_stopped_offline_only_resumes_work_still_queued_at_stop() {
+        use crate::ruffle_view::requests::Receipt;
+
+        for (queued, withdrawn) in [(false, false), (true, false), (true, true)] {
+            let (first, current) = Receipt::new();
+            let (second, next) = Receipt::new();
+            let mut tab = Scene::online("main");
+            tab.edit(|queue| {
+                queue.ask(Asked {
+                    claim: Some(current),
+                    ..asked("first.ts", 1, false)
+                });
+                if queued {
+                    queue.ask(Asked {
+                        claim: Some(next),
+                        ..asked("second.ts", 1, false)
+                    });
+                }
+            });
+            tab.lose_connection();
+            let id = first.target().cancel().unwrap();
+            tab.jobs.withdraw(id, &tab.tab);
+            if withdrawn {
+                let id = second.target().cancel().unwrap();
+                tab.jobs.withdraw(id, &tab.tab);
+            }
+            tab.end(Outcome::Stopped);
+            tab.edit(|queue| {
+                queue.add("manual.ts".into(), Values::new());
+            });
+            tab.come_online("main");
+            if queued && !withdrawn {
+                assert_eq!(
+                    tab.rows(),
+                    ["first.ts ended", "second.ts running", "manual.ts waiting"]
+                );
+            } else {
+                assert_eq!(tab.rows(), ["first.ts ended", "manual.ts waiting"]);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_job_withdrawing_the_last_waiter_keeps_the_running_list_playing() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut tab = Scene::offline();
+        tab.edit(|queue| {
+            queue.ask(asked("first.ts", 1, false));
+            queue.ask(Asked {
+                claim: Some(claim),
+                ..asked("second.ts", 1, false)
+            });
+        });
+        tab.come_online("main");
+        let id = receipt.target().cancel().unwrap();
+        assert!(tab.jobs.withdraw(id, &tab.tab).is_empty());
+        assert!(tab.jobs.status.can_skip);
+        tab.edit(|queue| {
+            queue.add("third.ts".into(), Values::new());
+        });
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.rows(), ["first.ts ended", "third.ts running"]);
+    }
+
+    #[test]
+    fn stopping_one_running_setup_advances_to_the_next_job() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut tab = Scene::online("main");
+        tab.edit(|queue| {
+            queue.ask(Asked {
+                claim: Some(claim),
+                ..asked("first.ts", 1, false)
+            });
+            queue.ask(asked("next.ts", 1, false));
+        });
+        let id = receipt.target().cancel().unwrap();
+        let effects = tab.jobs.withdraw(id, &tab.tab);
+        assert_eq!(effects, [Effect::Stop]);
+        tab.end(Outcome::Stopped);
+        assert_eq!(tab.rows(), ["first.ts ended", "next.ts running"]);
+    }
+
+    #[test]
+    fn a_launch_merging_into_a_manual_entry_cannot_cancel_it_or_claim_its_later_completion() {
+        let (receipt, claim) = crate::ruffle_view::requests::Receipt::new();
+        let mut tab = Scene::offline();
+        let mut launch = Queue::default();
+        launch.ask(Asked {
+            claim: Some(claim),
+            ..asked("same.ts", 1, false)
+        });
+        tab.edit(|queue| {
+            queue.add("same.ts".into(), kills(2));
+            queue.take(launch);
+        });
+        let id = receipt.target().cancel().unwrap();
+        assert!(tab.jobs.withdraw(id, &tab.tab).is_empty());
+        tab.come_online("main");
+        assert_eq!(tab.rows(), ["same.ts running"]);
+        tab.end(Outcome::Completed);
+        assert_eq!(receipt.progress(), Progress::Inactive);
     }
 
     #[test]
@@ -3148,6 +3627,7 @@ mod tests {
 
         fn ask(&mut self) {
             let asked = Asked {
+                claim: None,
                 script: self.dice.script(),
                 values: self.values(),
                 replace: self.dice.chance(1, 2),
@@ -3193,6 +3673,7 @@ mod tests {
             let mut carried = Queue::default();
             for _ in 0..=self.dice.roll(2) {
                 carried.ask(Asked {
+                    claim: None,
                     script: self.dice.script(),
                     values: self.values(),
                     replace: self.dice.chance(1, 3),

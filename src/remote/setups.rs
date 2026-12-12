@@ -31,7 +31,9 @@ pub(super) enum Order {
         mode: Mode,
         conflicts: Option<Conflicts>,
     },
-    Stop,
+    Stop {
+        revision: String,
+    },
 }
 
 pub(super) struct Command {
@@ -45,6 +47,7 @@ pub(super) struct Command {
 pub(super) enum Refusal {
     Revoked,
     Gone,
+    Stale,
     NoScript,
     PlayersFailed,
     Conflicts(Vec<String>),
@@ -86,7 +89,9 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         name: &command.name,
     };
     let (mode, conflicts) = match command.order {
-        Order::Stop => return cx.update(|cx| stop(&command.device, setup, accounts, cx)),
+        Order::Stop { revision } => {
+            return cx.update(|cx| stop(&command.device, setup, &revision, accounts, cx));
+        }
         Order::Start { mode, conflicts } => (mode, conflicts),
     };
     let start = match mode {
@@ -125,9 +130,18 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     reached.await.then_some(()).ok_or(Refusal::Window)
 }
 
+fn revision(setup: SetupId, cx: &App) -> Option<String> {
+    let version = cx
+        .try_global::<ruffle_view::SetupRuns>()?
+        .latest_request_revision(setup)?;
+    let instance = &cx.try_global::<Remote>()?.instance;
+    Some(format!("{instance}-{version}"))
+}
+
 fn stop(
     device: &DeviceId,
     setup: SavedSetup<'_>,
+    seen: &str,
     accounts: &Path,
     cx: &mut App,
 ) -> Result<(), Refusal> {
@@ -139,6 +153,9 @@ fn stop(
         Refusal::Unreadable
     })?;
     let setup = setup.of(&accounts).ok_or(Refusal::Gone)?;
+    if revision(setup.id(), cx).as_deref() != Some(seen) {
+        return Err(Refusal::Stale);
+    }
     ruffle_view::stop_saved_setup(setup, cx);
     Ok(())
 }
@@ -173,7 +190,8 @@ pub(crate) fn start_fresh(id: SetupId, name: &str, cx: &mut App) -> Sent {
 
 #[cfg(test)]
 pub(crate) fn stop_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    send(id, name, Order::Stop, cx)
+    let revision = revision(id, cx).unwrap_or_default();
+    send(id, name, Order::Stop { revision }, cx)
 }
 
 #[cfg(test)]
@@ -201,6 +219,8 @@ pub(super) struct Row {
     #[serde(skip_serializing_if = "is_zero")]
     waiting: usize,
     done: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -225,6 +245,11 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
                 running,
                 waiting,
                 done,
+                revision: if running + waiting > 0 {
+                    revision(setup.id(), cx)
+                } else {
+                    None
+                },
             }
         })
         .collect()

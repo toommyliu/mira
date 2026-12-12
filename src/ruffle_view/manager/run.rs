@@ -11,6 +11,8 @@ use gpui::{Global, Task};
 use super::super::{
     account_card::{Presence, Status},
     client::Home,
+    queue::EntryId,
+    requests::{Claim, Progress, Receipt, Target},
 };
 use crate::{
     accounts::AccountId,
@@ -28,12 +30,73 @@ pub(crate) struct Runs {
 pub(crate) struct Run {
     pub(super) script: PathBuf,
     pub(super) started: Instant,
+    members: HashMap<AccountId, Receipt>,
+}
+
+impl Run {
+    #[cfg(test)]
+    pub(super) fn fixture(&mut self, member: AccountId, progress: Progress) {
+        self.members.insert(member, Receipt::at(progress));
+    }
+
+    pub(super) fn request(&mut self, member: AccountId) -> (Rc<Claim>, Option<EntryId>) {
+        let (receipt, claim) = Receipt::new();
+        let previous = self.members.insert(member, receipt);
+        (claim, previous.as_ref().and_then(Receipt::queued))
+    }
+
+    pub(super) fn queued(&self, account: &AccountId) -> Option<EntryId> {
+        self.members.get(account)?.queued()
+    }
+
+    pub(super) fn into_queued(self) -> Vec<(AccountId, EntryId)> {
+        self.members
+            .into_iter()
+            .filter_map(|(account, receipt)| Some((account, receipt.queued()?)))
+            .collect()
+    }
+
+    pub(super) fn finished(&self, member: &AccountId) -> Option<Instant> {
+        match self.members.get(member)?.progress() {
+            Progress::Finished(at) => Some(at),
+            _ => None,
+        }
+    }
+
+    pub(super) fn work(&self, setup: &Setup) -> Stoppable {
+        let mut found = Stoppable::default();
+        for member in &setup.members {
+            let id = member.id();
+            let Some(receipt) = self.members.get(&id) else {
+                continue;
+            };
+            match receipt.progress() {
+                Progress::Running(_) => found.running.push(id),
+                Progress::Waiting(_) | Progress::Held(_) | Progress::Opening => {
+                    found.waiting.push(id)
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    pub(super) fn targets(&self, accounts: Vec<AccountId>) -> Vec<(AccountId, Target)> {
+        accounts
+            .into_iter()
+            .map(|id| {
+                let target = self.members[&id].target();
+                (id, target)
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Starting {
     pub(super) home: Home,
     pub(super) reached: Reached,
+    pub(super) attempt: Rc<()>,
 }
 
 impl Global for Runs {}
@@ -47,20 +110,57 @@ impl Runs {
         self.run(setup).map(|run| run.started)
     }
 
-    pub(super) fn start(&mut self, setup: SetupId, script: PathBuf, now: Instant) {
-        let started = now;
-        self.started.insert(setup, Run { script, started });
+    pub(crate) fn latest_request_revision(&self, setup: SetupId) -> Option<u64> {
+        self.run(setup)?
+            .members
+            .values()
+            .map(Receipt::revision)
+            .max()
     }
 
-    pub(super) fn begin(&mut self, setup: SetupId, script: &Path, fresh: bool, now: Instant) {
-        let continues = !fresh && self.run(setup).is_some_and(|run| run.script == script);
-        if !continues {
-            self.start(setup, script.to_path_buf(), now);
+    pub(super) fn begin(
+        &mut self,
+        setup: SetupId,
+        script: &Path,
+        fresh: bool,
+        now: Instant,
+    ) -> (&mut Run, Option<Run>) {
+        let previous = if fresh || self.run(setup).is_some_and(|run| run.script != script) {
+            self.forget(setup)
+        } else {
+            None
+        };
+        let run = self.started.entry(setup).or_insert_with(|| Run {
+            script: script.to_owned(),
+            started: now,
+            members: HashMap::new(),
+        });
+        (run, previous)
+    }
+
+    pub(super) fn forget(&mut self, setup: SetupId) -> Option<Run> {
+        if self.starting.contains_key(&setup) {
+            Rc::make_mut(&mut self.starting).remove(&setup);
         }
+        self.started.remove(&setup)
     }
 
-    pub(super) fn forget(&mut self, setup: SetupId) {
-        self.started.remove(&setup);
+    pub(super) fn remove_member(&mut self, setup: SetupId, member: &AccountId) -> Option<EntryId> {
+        let receipt = self.started.get_mut(&setup)?.members.remove(member)?;
+        self.cancel_if_stopped(setup);
+        receipt.queued()
+    }
+
+    pub(super) fn cancel_if_stopped(&mut self, setup: SetupId) {
+        if self.starting.contains_key(&setup)
+            && self.run(setup).is_none_or(|run| {
+                !run.members
+                    .values()
+                    .any(|request| request.progress() == Progress::Opening)
+            })
+        {
+            Rc::make_mut(&mut self.starting).remove(&setup);
+        }
     }
 
     pub(crate) fn openings(&self) -> Rc<HashMap<SetupId, Starting>> {
@@ -71,8 +171,14 @@ impl Runs {
         Rc::make_mut(&mut self.starting).insert(setup, starting);
     }
 
-    pub(super) fn land(&mut self, setup: SetupId) {
-        Rc::make_mut(&mut self.starting).remove(&setup);
+    pub(super) fn land(&mut self, setup: SetupId, attempt: &Rc<()>) {
+        if self
+            .starting
+            .get(&setup)
+            .is_some_and(|start| Rc::ptr_eq(&start.attempt, attempt))
+        {
+            Rc::make_mut(&mut self.starting).remove(&setup);
+        }
     }
 }
 
@@ -93,7 +199,7 @@ pub(crate) enum Conflicts {
 pub(super) struct Plan {
     pub(super) start: Vec<AccountId>,
     pub(super) conflicts: Vec<AccountId>,
-    pub(super) login: Vec<AccountId>,
+    pub(super) join: Vec<AccountId>,
 }
 
 pub(super) fn plan(
@@ -117,8 +223,7 @@ pub(super) fn plan(
         match reach(presence, script) {
             Reach::Start => plan.start.push(id),
             Reach::Replace(_) => plan.conflicts.push(id),
-            Reach::LogIn => plan.login.push(id),
-            Reach::Leave => {}
+            Reach::LogIn | Reach::Leave => plan.join.push(id),
         }
     }
     plan
@@ -219,35 +324,16 @@ impl Stoppable {
 
 pub(super) fn stoppable<'a>(
     presences: impl IntoIterator<Item = (AccountId, &'a Presence)>,
-    script: Option<&Path>,
 ) -> Stoppable {
     let mut found = Stoppable::default();
     for (id, presence) in presences {
-        let matches = |entry: &Path| script.is_none_or(|script| script == entry);
-        if presence.running().is_some_and(matches) {
+        if presence.running().is_some() {
             found.running.push(id);
-        } else if presence.queued().is_some_and(matches) {
+        } else if presence.queued().is_some() {
             found.waiting.push(id);
         }
     }
     found
-}
-
-pub(super) fn setup_work(
-    setup: &Setup,
-    script: Option<&Path>,
-    presences: &HashMap<AccountId, Presence>,
-) -> Stoppable {
-    let Some(script) = script else {
-        return Stoppable::default();
-    };
-    stoppable(
-        setup
-            .members
-            .iter()
-            .filter_map(|member| Some((member.id(), presences.get(&member.id())?))),
-        Some(script),
-    )
 }
 
 #[cfg(test)]
@@ -304,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_leaves_the_same_script_alone_and_asks_about_another() {
+    fn starting_joins_the_same_script_and_asks_about_another() {
         let setup = setup(&["main", "alt1", "alt2", "alt3"]);
         let Presence::Open(mut dropped) = online("/s/daily.ts", ScriptPhase::Running) else {
             unreachable!()
@@ -321,7 +407,7 @@ mod tests {
             Plan {
                 start: vec![id("alt3")],
                 conflicts: vec![id("alt1")],
-                login: vec![id("alt2")],
+                join: vec![id("main"), id("alt2")],
             }
         );
     }
@@ -357,13 +443,13 @@ mod tests {
             Plan {
                 start: vec![id("main"), id("alt1"), id("alt4")],
                 conflicts: vec![id("alt3"), id("alt6")],
-                login: vec![id("alt2")],
+                join: vec![id("alt2"), id("alt5")],
             }
         );
     }
 
     #[test]
-    fn stopping_a_setup_targets_its_own_script_including_ones_still_waiting_to_start() {
+    fn account_stop_includes_any_running_or_waiting_script() {
         let waiting = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
         let queued = online("/s/daily.ts", ScriptPhase::Queued);
         let other = online("/s/hunt.ts", ScriptPhase::Running);
@@ -376,18 +462,15 @@ mod tests {
             (id("alt3"), other),
             (id("alt4"), idle),
         ]);
-        let daily = setup(&["main", "alt1", "alt2", "alt3", "alt4"]);
+        let all = ["main", "alt1", "alt2", "alt3", "alt4"]
+            .map(|username| (id(username), &presences[&id(username)]));
         assert_eq!(
-            setup_work(&daily, daily.script.as_deref(), &presences),
+            stoppable(all),
             Stoppable {
-                running: vec![id("main")],
+                running: vec![id("main"), id("alt3")],
                 waiting: vec![id("alt1"), id("alt2")],
             }
         );
-        assert!(setup_work(&daily, None, &presences).is_empty());
-        let all = ["main", "alt1", "alt2", "alt3", "alt4"]
-            .map(|username| (id(username), &presences[&id(username)]));
-        assert_eq!(stoppable(all, None).running, [id("main"), id("alt3")]);
     }
 
     #[test]
