@@ -326,10 +326,15 @@ impl RuffleView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, Read, bool, &mut Context<Self>) + 'static,
     ) {
+        let Some(running) = self.session.until_stop() else {
+            return;
+        };
         let issued = self.script.next_read();
-        let read = inputs_form::read(entry.clone(), cx);
+        let read = inputs_form::read_for_tab(entry.clone(), running, cx);
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let Some(read) = read.await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
                 if !this.ensure_player(cx) {
                     return;
@@ -411,6 +416,9 @@ impl RuffleView {
     }
 
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
+        if self.session.stopped() {
+            return Err("The tab is closing.".into());
+        }
         #[cfg(test)]
         if launch.entry.ends_with(tests::UNLAUNCHABLE) {
             return Err("couldn't spawn the script thread".into());
@@ -456,7 +464,8 @@ impl RuffleView {
             )
         });
         match started {
-            Ok((run, skua_inputs)) => {
+            Ok((run, skua_inputs, worker)) => {
+                worker.track((), None, cx);
                 let dialogs = self.script_dialogs(cx);
                 dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
                 let inputs = match skua_inputs {
@@ -521,6 +530,9 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        if self.session.stopped() {
+            return;
+        }
         if let Some(dialogs) = &self.script.dialogs {
             dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
@@ -897,6 +909,49 @@ export default function* () {
     fn with_no_inputs(entry: PathBuf) -> Launch {
         let inputs = Supplied::Values(Values::new());
         Launch { entry, inputs }
+    }
+
+    #[gpui::test]
+    async fn closing_a_tab_cancels_its_pending_skua_input_check(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (tab, folder, cx) = tab(cx);
+        let read = tab.update(cx, |tab, cx| {
+            let running = tab.session.until_stop().unwrap();
+            tab.shutdown();
+            inputs_form::read_for_tab(folder.join("hunt.cs"), running, cx)
+        });
+        assert!(read.await.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn quitting_stops_a_live_script_and_player_even_if_the_tab_is_retained(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app = cx.clone();
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("hunt.ts");
+        std::fs::write(&entry, FOREVER).unwrap();
+        let (runtime, player) = crate::ruffle::Runtime::observed();
+        tab.update(cx, |tab, cx| {
+            tab.session = runtime;
+            tab.start_script(with_no_inputs(entry), cx);
+        });
+        assert!(tab.read_with(cx, |tab, _| tab.script.status().live));
+        app.update(|cx| {
+            crate::worker::on_quit(cx, move || {
+                let messages: Vec<_> = player.try_iter().collect();
+                assert!(messages.iter().any(|msg| matches!(msg, Msg::Stop)));
+                assert!(
+                    messages
+                        .iter()
+                        .any(|msg| matches!(msg, Msg::Script(scripting::ToPlayer::Ended(_))))
+                );
+            })
+        });
+        app.quit();
+        drop(tab);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

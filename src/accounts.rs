@@ -1,10 +1,14 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt, fs, io,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
+use gpui::{AppContext as _, AsyncApp, Global};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
 use crate::{
     data_file,
@@ -135,15 +139,87 @@ struct File<'a> {
     next_setup_id: u64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Accounts {
     path: PathBuf,
     list: Vec<Account>,
+    by_id: HashMap<AccountId, usize>,
     setups: Setups,
     unsaved_ids: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Revision {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Revision {
+    fn of(path: &Path) -> Result<Option<Self>, String> {
+        match fs::metadata(path) {
+            Ok(file) => Ok(Some(Self {
+                device: file.dev(),
+                inode: file.ino(),
+                size: file.len(),
+                modified: (file.mtime(), file.mtime_nsec()),
+                changed: (file.ctime(), file.ctime_nsec()),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("couldn't read {}: {error}", path.display())),
+        }
+    }
+}
+
+struct Snapshot {
+    revision: Revision,
+    accounts: Rc<Accounts>,
+}
+
+#[derive(Default)]
+struct LaunchAccounts(Rc<Mutex<Option<Snapshot>>>);
+
+impl Global for LaunchAccounts {}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Accounts {
+    pub(crate) async fn for_launch(path: &Path, cx: &AsyncApp) -> Result<Option<Rc<Self>>, String> {
+        let cache = cx.update(|cx| cx.default_global::<LaunchAccounts>().0.clone());
+        let mut saved = cache.lock().await;
+        loop {
+            let Some(revision) = Revision::of(path)? else {
+                *saved = None;
+                return Ok(None);
+            };
+            if let Some(snapshot) = &*saved
+                && snapshot.accounts.path() == path
+                && snapshot.revision == revision
+            {
+                return Ok(Some(snapshot.accounts.clone()));
+            }
+            *saved = None;
+            let file = path.to_owned();
+            let loaded = cx.background_spawn(async move { Self::open(file) }).await;
+            if Revision::of(path)? == Some(revision) {
+                let accounts = Rc::new(loaded?);
+                *saved = Some(Snapshot {
+                    revision,
+                    accounts: accounts.clone(),
+                });
+                return Ok(Some(accounts));
+            }
+        }
+    }
+
     pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         let (list, (setups, unsaved_ids)) = match fs::read(&path) {
             Ok(bytes) => {
                 let file = serde_json::from_slice::<Saved>(&bytes)
@@ -158,6 +234,7 @@ impl Accounts {
         };
         Ok(Self {
             path,
+            by_id: index(&list),
             list,
             setups,
             unsaved_ids,
@@ -214,6 +291,21 @@ impl Accounts {
         })
     }
 
+    pub(crate) fn save_chosen_script(
+        &mut self,
+        saved: &Self,
+        id: SetupId,
+        script: PathBuf,
+    ) -> io::Result<()> {
+        let mut updated = saved.clone();
+        updated.setups.keep_ahead_of(&self.setups);
+        updated.setups.edit(id, |setup| setup.script = Some(script));
+        write(&updated.path, &updated.list, &updated.setups)?;
+        updated.unsaved_ids = false;
+        *self = updated;
+        Ok(())
+    }
+
     pub(crate) fn duplicate_setup(&mut self, id: SetupId) -> io::Result<Option<SetupId>> {
         if self.setup(id).is_none() {
             return Ok(None);
@@ -253,6 +345,7 @@ impl Accounts {
         let changed = change(&mut setups)?;
         write(&self.path, list.as_deref().unwrap_or(&self.list), &setups)?;
         if let Some(list) = list {
+            self.by_id = index(&list);
             self.list = list;
         }
         self.setups = setups;
@@ -261,7 +354,11 @@ impl Accounts {
     }
 
     pub(crate) fn get(&self, id: &AccountId) -> Option<&Account> {
-        self.list.iter().find(|account| &account.id() == id)
+        self.by_id.get(id).map(|&index| &self.list[index])
+    }
+
+    pub(crate) fn named(&self, ids: &[AccountId]) -> Vec<Account> {
+        ids.iter().filter_map(|id| self.get(id).cloned()).collect()
     }
 
     pub(crate) fn check(&self, editing: Option<&AccountId>, draft: &Draft) -> Result<(), Invalid> {
@@ -302,7 +399,7 @@ impl Accounts {
             .filter(|editing| **editing != id)
             .map(|old| (old, account.username.clone()));
         let mut list = self.list.clone();
-        match editing.and_then(|editing| list.iter().position(|account| &account.id() == editing)) {
+        match editing.and_then(|editing| self.by_id.get(editing).copied()) {
             Some(index) => list[index] = account,
             None => list.push(account),
         }
@@ -341,6 +438,14 @@ impl Accounts {
             Ok(())
         })
     }
+}
+
+fn index(list: &[Account]) -> HashMap<AccountId, usize> {
+    let mut by_id = HashMap::with_capacity(list.len());
+    for (index, account) in list.iter().enumerate() {
+        by_id.entry(account.id()).or_insert(index);
+    }
+    by_id
 }
 
 fn server_name(server: Option<String>) -> Option<String> {

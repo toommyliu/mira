@@ -238,6 +238,9 @@ impl RuffleView {
     }
 
     pub(super) fn publish_status(&mut self, cx: &App) {
+        if self.session.stopped() {
+            return;
+        }
         let server = match self.login_status() {
             Err(_) => return self.seat.publish(None),
             Ok(Some(Status::Online { server, .. })) => server.clone(),

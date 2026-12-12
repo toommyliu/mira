@@ -9,7 +9,6 @@ pub(crate) mod view;
 
 use std::{
     num::NonZeroU32,
-    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
@@ -176,7 +175,8 @@ impl Drop for PlayerCalls<'_> {
 pub(crate) struct Runtime {
     inbox: Inbox,
     pub(crate) failure: PlayerFailure,
-    thread: Option<thread::JoinHandle<()>>,
+    running: Option<tokio::sync::watch::Sender<()>>,
+    writes: crate::shared_objects::SaveOrder,
     viewport: Option<Viewport>,
 }
 
@@ -184,7 +184,7 @@ impl Runtime {
     pub(crate) fn spawn(
         surface: Surface,
         preferences: crate::settings::Player,
-        storage: PathBuf,
+        storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
         exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
         outputs: async_channel::Sender<Output>,
@@ -196,7 +196,7 @@ impl Runtime {
         armies: Armies,
         roster: Viewer,
         span: tracing::Span,
-    ) -> std::io::Result<Self> {
+    ) -> std::io::Result<(Self, crate::worker::Worker)> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox {
             messages: tx,
@@ -205,14 +205,18 @@ impl Runtime {
         let outbox = inbox.clone();
         let failure = PlayerFailure::default();
         let failed = failure.clone();
-        let thread = thread::Builder::new()
-            .name("mira-player".into())
-            .spawn(move || {
-                let _session = span.entered();
-                let result = run(
+        let (running, active) = tokio::sync::watch::channel(());
+        let writes = storage.writes.clone();
+        let saving = writes.clone();
+        let worker = crate::worker::Worker::spawn("mira-player", move || {
+            let _session = span.entered();
+            let result = match futures::executor::block_on(storage.open(active)) {
+                Ok(None) => Ok(Shutdown),
+                Err(error) => Err(error.into()),
+                Ok(Some(storage)) => run(
                     surface,
                     preferences,
-                    storage,
+                    Storage::new(storage, saving),
                     device,
                     &rx,
                     &failed,
@@ -225,19 +229,40 @@ impl Runtime {
                     profiles,
                     armies,
                     roster,
-                );
-                if let Err(error) = &result {
-                    failed.record(error);
-                    tracing::error!(%error, "player failed");
-                }
-                let _ = exited.send(result);
-            })?;
-        Ok(Self {
-            inbox,
-            failure,
-            thread: Some(thread),
-            viewport: None,
-        })
+                ),
+            };
+            if let Err(error) = &result {
+                failed.record(error);
+                tracing::error!(%error, "player failed");
+            }
+            let _ = exited.send(result);
+        })?;
+        Ok((
+            Self {
+                inbox,
+                failure,
+                running: Some(running),
+                writes,
+                viewport: None,
+            },
+            worker,
+        ))
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(running) = self.running.take() {
+            self.writes.close();
+            drop(running);
+            self.inbox.post(Msg::Stop);
+        }
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.running.is_none()
+    }
+
+    pub(crate) fn until_stop(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.running.as_ref().map(|running| running.subscribe())
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
@@ -270,7 +295,9 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        self.inbox.post(Msg::Command(command));
+        if !self.stopped() {
+            self.inbox.post(Msg::Command(command));
+        }
     }
 
     pub(crate) fn set_full_screen(&self, full: bool) {
@@ -319,7 +346,8 @@ impl Runtime {
                 messages,
                 shown_at: Arc::default(),
             },
-            thread: None,
+            running: Some(tokio::sync::watch::channel(()).0),
+            writes: Default::default(),
             viewport: None,
         };
         (runtime, received)
@@ -328,17 +356,14 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.inbox.post(Msg::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.stop();
     }
 }
 
 fn run(
     surface: Surface,
     preferences: crate::settings::Player,
-    storage: PathBuf,
+    storage: Storage,
     device: reqwest::header::HeaderValue,
     rx: &mpsc::Receiver<Msg>,
     failure: &PlayerFailure,
@@ -398,7 +423,7 @@ fn run(
             outputs.clone(),
             full_screen,
         ))
-        .with_storage(Box::new(Storage::new(storage)))
+        .with_storage(Box::new(storage))
         .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
         .with_autoplay(true)
         .with_letterbox(Letterbox::On)
@@ -1062,7 +1087,7 @@ mod tests {
             messages,
             shown_at: Arc::default(),
         };
-        thread::scope(|scope| {
+        std::thread::scope(|scope| {
             for _ in 0..8 {
                 let inbox = &inbox;
                 scope.spawn(move || {

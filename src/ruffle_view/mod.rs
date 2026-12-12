@@ -196,11 +196,13 @@ pub struct RuffleView {
     full_screen: bool,
     control_revision: u64,
     _subscriptions: [Subscription; 5],
+    _quit: Subscription,
+    outputs: Option<gpui::Task<()>>,
 }
 
 impl RuffleView {
     pub fn new(
-        storage: std::path::PathBuf,
+        storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
         armies: crate::army::Armies,
         roster: &crate::roster::Roster,
@@ -219,7 +221,8 @@ impl RuffleView {
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
-        let session = Runtime::spawn(
+        let folder = storage.folder.clone();
+        let (session, worker) = Runtime::spawn(
             native.surface(),
             preferences,
             storage,
@@ -235,6 +238,11 @@ impl RuffleView {
             seat.viewer(),
             span.clone(),
         )?;
+        worker.track(
+            native.player_views(),
+            session.until_stop().map(|running| (folder, running)),
+            cx,
+        );
         let inbox = session.inbox();
         native.connect_frames(move |shown_at| inbox.request_frame(shown_at));
         let inbox = session.inbox();
@@ -290,7 +298,8 @@ impl RuffleView {
             })
             .detach();
             let packets = cx.new(|cx| packet_log::PacketLog::new(captured, cx));
-            Self::watch_player(session.failure.clone(), exited, outputs, stats, window, cx);
+            let outputs =
+                Self::watch_player(session.failure.clone(), exited, outputs, stats, window, cx);
             let full_screen = window.is_fullscreen();
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
@@ -373,6 +382,8 @@ impl RuffleView {
                 full_screen,
                 control_revision: 0,
                 _subscriptions: subscriptions,
+                _quit: Self::stop_on_quit(cx),
+                outputs: Some(outputs),
             }
         }))
     }
@@ -384,7 +395,7 @@ impl RuffleView {
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> gpui::Task<()> {
         let stats_failure = failure.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
@@ -616,15 +627,14 @@ impl RuffleView {
             };
             let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
         })
-        .detach();
     }
 
     pub(crate) fn player_running(&self) -> bool {
-        self.session.failure.get().is_none()
+        !self.session.stopped() && self.session.failure.get().is_none()
     }
 
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.status.is_err() {
+        if self.session.stopped() || self.status.is_err() {
             return false;
         }
         if let Some(error) = self.session.failure.get() {
@@ -721,7 +731,29 @@ impl RuffleView {
             full_screen: false,
             control_revision: 0,
             _subscriptions: std::array::from_fn(|_| Subscription::new(|| {})),
+            _quit: Self::stop_on_quit(cx),
+            outputs: None,
         }
+    }
+
+    fn stop_on_quit(cx: &Context<Self>) -> Subscription {
+        cx.on_app_quit(|this, _| {
+            this.shutdown();
+            async {}
+        })
+    }
+
+    fn shutdown(&mut self) {
+        if self.session.stopped() {
+            return;
+        }
+        self.outputs = None;
+        self.settings_account = None;
+        self.script = script::Script::default();
+        self.session.stop();
+        self.seat.publish(None);
+        self.sync_frame = SyncFrame::Idle;
+        self.native.detach();
     }
 
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
