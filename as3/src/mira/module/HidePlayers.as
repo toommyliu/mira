@@ -9,12 +9,16 @@ package mira.module {
 		}
 
 		private function reconcilePlayers(game:*):void {
+			var world:* = game.world;
+			if (!world) {
+				return;
+			}
+
 			// The game's Hide Players option can change while Mira is hiding everyone.
 			var data:Object = enabled ? null : game.litePreference.data;
 			var visible:Boolean = !enabled && !data.bHidePlayers;
 			var options:Object = data && data.bHidePlayers ? data.dOptions : null;
-			for (var id:* in game.world.avatars) {
-				var player:* = game.world.avatars[id];
+			for each (var player:* in world.avatars) {
 				reconcilePlayer(player, visible, options);
 			}
 		}

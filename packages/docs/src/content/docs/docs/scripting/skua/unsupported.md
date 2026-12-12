@@ -25,6 +25,19 @@ Mira supports the string, collection, and reflection extensions in `Skua.Core.Ut
 - `RangedObservableCollection<T>`, `SynchronizedList<T>`, and `TimeLimiter`.
 - `IDecamelizer`, `Decamelizer` and its options, `DefaultProvider`, `ITypedValueProvider`, `DefaultTypedValueProvider`, and `UnixDateTimeConverter`.
 
+### Direct Flash calls
+
+If a custom script calls one of these names through `Bot.Flash.Call`, Mira stops the script because the loader no longer exposes that callback.
+
+| Removed callbacks                                                                    | What to use                                                           |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `attackMonsterID`, `attackMonsterName`                                               | `Bot.Combat.Attack` with the ID or name                               |
+| `buyItemByID`, `buyItemByName`, `getShopItem`, `getShopItemByID`                     | `Bot.Shops` for the loaded shop and `Bot.Shops.BuyItem` for purchases |
+| `clickServer`, `connectToServer`                                                     | `Bot.Servers.Relogin` to change servers                               |
+| `disableFX`, `hidePlayers`, `infiniteRange`, `killLag`, `magnetize`, `skipCutscenes` | `Bot.Options` for game settings                                       |
+| `getSubjectAuras`, `rebuildAuraArray`, `rebuildmonTree`, `rebuilduoTree`             | `Bot.Self` and `Bot.Target` for aura queries                          |
+| `gender`, `getAvatar`, `getLoadouts`                                                 | No direct replacement                                                 |
+
 ### Desktop client types
 
 Mira supports `Skua.Core.Models.GitHub.ScriptInfo` for reading script metadata and checking local files. Custom scripts that reference any of the following desktop types won't compile.

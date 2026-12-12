@@ -1,39 +1,9 @@
 package mira.game {
   import flash.events.MouseEvent;
-  import flash.utils.Dictionary;
   import mira.Main;
 
   [BridgeNamespace("skua")]
   public class Skua {
-    [BridgeExport]
-    public static function connectToServer(server:String):String {
-      var name:*;
-      try {
-        name = JSON.parse(server).sName;
-      } catch (error:Error) {
-        return "false";
-      }
-      var game:Object = Main.Game;
-      if (!(name is String) || !game || game.serialCmdMode || !Auth.getLoginInfo(game)) {
-        return "false";
-      }
-      return String(Auth.connectTo(name).ok);
-    }
-
-    [BridgeExport]
-    public static function clickServer(serverName:String):String {
-      var list:Object = Main.Game.mcLogin.sl.iList;
-      var name:String = serverName.toLowerCase();
-      for (var i:int = 0; i < list.numChildren; ++i) {
-        var row:Object = list.getChildAt(i);
-        if (row.tName && row.tName.ti.text.toLowerCase().indexOf(name) >= 0) {
-          row.dispatchEvent(new MouseEvent(MouseEvent.CLICK));
-          return "true";
-        }
-      }
-      return "false";
-    }
-
     [BridgeExport]
     public static function isLoggedIn():String {
       return String(Auth.isLoggedIn());
@@ -60,22 +30,14 @@ package mira.game {
 
     [BridgeExport]
     public static function attackPlayer(name:String):String {
-      return approach(Main.Game.world.getAvatarByUserName(name));
-    }
-
-    [BridgeExport]
-    public static function getAvatar(id:int):String {
-      return JSON.stringify(Main.Game.world.avatars[id].objData);
-    }
-
-    [BridgeExport]
-    public static function getLoadouts():String {
-      return JSON.stringify(Main.Game.world.objInfo.customs.loadouts);
-    }
-
-    [BridgeExport]
-    public static function gender():String {
-      return JSON.stringify(Player.getGender());
+      var world:Object = Main.Game.world;
+      var avatar:Object = world.getAvatarByUserName(name);
+      if (!avatar || !avatar.pMC) {
+        return "false";
+      }
+      world.setTarget(avatar);
+      world.approachTarget();
+      return "true";
     }
 
     [BridgeExport]
@@ -128,48 +90,6 @@ package mira.game {
       Main.Game.userPreference.data.bDeathAd = !enable;
     }
 
-    [BridgeExport]
-    public static function skipCutscenes():void {
-      Settings.skipCutscenes();
-    }
-
-    [BridgeExport]
-    public static function hidePlayers(enabled:Boolean):void {
-      var world:Object = Main.Game.world;
-      for each (var avatar:Object in world.avatars) {
-        if (!avatar || !avatar.pnm || avatar.isMyAvatar) {
-          continue;
-        }
-        if (enabled) {
-          avatar.hideMC();
-        } else if (avatar.strFrame == world.strFrame) {
-          avatar.showMC();
-        }
-      }
-    }
-
-    private static const effects:Dictionary = new Dictionary(true);
-
-    [BridgeExport]
-    public static function disableFX(enabled:Boolean):void {
-      for each (var avatar:Object in Main.Game.world.avatars) {
-        var root:Object = avatar.rootClass;
-        if (enabled) {
-          if (avatar.pMC.spFX) {
-            effects[avatar] = root.spFX;
-          }
-          root.spFX = null;
-        } else {
-          root.spFX = effects[avatar];
-        }
-      }
-    }
-
-    [BridgeExport]
-    public static function killLag(enable:Boolean):void {
-      Settings.setWorldVisible(!enable);
-    }
-
     private static function monsterData(avatar:Object):Object {
       var data:Object = {};
       for (var field:String in avatar.objData) {
@@ -188,17 +108,13 @@ package mira.game {
       return monster && monster.objData && monster.objData.strMonName is String;
     }
 
-    private static function inCell(monster:Object, cell:String):Boolean {
-      return hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell;
-    }
-
     [BridgeExport]
     public static function availableMonsters():String {
       var world:Object = Main.Game.world;
       var cell:String = world.strFrame;
       var rows:Array = [];
       for each (var monster:Object in world.monsters) {
-        if (inCell(monster, cell)) {
+        if (hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell) {
           rows.push(monsterData(monster));
         }
       }
@@ -249,89 +165,14 @@ package mira.game {
       return false;
     }
 
-    private static function approach(avatar:Object):String {
-      if (!avatar || !avatar.pMC) {
-        return "false";
-      }
-      var world:Object = Main.Game.world;
-      world.setTarget(avatar);
-      world.approachTarget();
-      return "true";
-    }
-
-    [BridgeExport]
-    public static function attackMonsterName(name:String):String {
-      return attackMonster(name.toLowerCase(), 0);
-    }
-
-    [BridgeExport]
-    public static function attackMonsterID(id:int):String {
-      return attackMonster(null, id);
-    }
-
-    private static function attackMonster(search:String, id:int):String {
-      var best:Object;
-      var bestAlive:Boolean;
-      var bestHP:int;
-      var bestMapID:int;
-      var world:Object = Main.Game.world;
-      var cell:String = world.strFrame;
-      for each (var monster:Object in world.monsters) {
-        if (!inCell(monster, cell)) {
-          continue;
-        }
-        var data:Object = monster.objData;
-        var matches:Boolean = search == null
-          ? data.MonMapID == id || data.MonID == id
-          : search == "*" || data.strMonName.toLowerCase().indexOf(search) >= 0;
-        if (!matches) {
-          continue;
-        }
-
-        var leaf:Object = monster.dataLeaf;
-        var hp:int = leaf.intHP;
-        var alive:Boolean = hp > 0 && leaf.intState > 0;
-        var mapID:int = data.MonMapID;
-        if (!best || (alive != bestAlive ? alive : hp < bestHP || (hp == bestHP && mapID < bestMapID))) {
-          best = monster;
-          bestAlive = alive;
-          bestHP = hp;
-          bestMapID = mapID;
-        }
-      }
-      return approach(best);
-    }
-
     [BridgeExport]
     public static function canUseSkill(index:int, ignoreTarget:Boolean = false):String {
-      var actions:Object = Main.Game.world.actions;
-      var skill:Object = actions && actions.active ? actions.active[index] : null;
-      var me:Object = Main.Game.world.myAvatar;
-      if (!skill || !me || !me.dataLeaf || !me.dataLeaf.sta || !skill.isOK || skill.lock || skill.skillLock ||
-          Combat.potionUnavailable(Main.Game.world, skill) || Combat.cooldown(skill) > 0) {
-        return "false";
-      }
-      var leaf:Object = me.dataLeaf;
-      if ((skill.mp && Math.round(skill.mp * leaf.sta.$cmc) > leaf.intMP) || Combat.isDisabled(Main.Game.world, leaf)) {
-        return "false";
-      }
-      return String(ignoreTarget || skill.tgt == "s" || skill.tgt == "f" ||
-        Boolean(me.target && me.target.dataLeaf && me.target.dataLeaf.intHP > 0));
+      return String(Combat.skillReady(index, ignoreTarget));
     }
 
     [BridgeExport]
     public static function globalCooldownRemaining():String {
       return String(Combat.globalCooldown(Main.Game.world, new Date().time));
-    }
-
-    [BridgeExport]
-    public static function infiniteRange():void {
-      Settings.setInfiniteRange(true);
-    }
-
-    [BridgeExport]
-    public static function magnetize():void {
-      Settings.magnetize(false);
     }
   }
 }
