@@ -18,7 +18,7 @@ use gpui::{
 use reqwest::header::HeaderValue;
 
 pub(crate) use self::run::{Conflicts, Reached, Runs, Start};
-use self::run::{Filter, Run, Starting, Stoppable, plan, setup_work, stoppable};
+use self::run::{Filter, Run, Starting, Stoppable, plan, stoppable};
 pub(super) use self::run::{Reach, reach};
 use self::schedule::ScheduleForm;
 use super::{
@@ -27,6 +27,8 @@ use super::{
     client::{self, Attention, Home, Layout},
     clock,
     jobs::Asked,
+    queue::EntryId,
+    requests::Target,
     script_names,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
@@ -256,6 +258,12 @@ struct Confirming {
 }
 
 #[derive(Clone)]
+enum Stop {
+    Accounts(Vec<AccountId>),
+    Setup(SetupId, Vec<(AccountId, Target)>),
+}
+
+#[derive(Clone)]
 enum Ask {
     Start {
         setup: SetupId,
@@ -271,7 +279,7 @@ enum Ask {
         conflicts: Vec<(String, String)>,
     },
     Stop {
-        targets: Vec<AccountId>,
+        targets: Stop,
         title: String,
         description: String,
         many: bool,
@@ -342,7 +350,6 @@ pub(crate) struct Work {
     home: Home,
     grid: bool,
     runs: Vec<(Account, bool)>,
-    logins: Vec<Account>,
 }
 
 #[cfg(test)]
@@ -359,31 +366,50 @@ pub(crate) fn start_saved_setup(
 }
 
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
-    let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    stop_accounts(&work_of(setup, &presences, cx).all(), cx);
+    if let Some(run) = setup_run(setup.id(), cx) {
+        stop_requests(setup.id(), run.targets(run.work(setup).all()), cx);
+    }
+}
+
+fn stop_requests(setup: SetupId, requests: Vec<(AccountId, Target)>, cx: &mut App) {
+    for (account, request) in requests {
+        if let Some(id) = request.cancel() {
+            withdraw(&account, id, false, cx);
+        }
+    }
+    cx.global_mut::<Runs>().cancel_if_stopped(setup);
+}
+
+fn withdraw(account: &AccountId, id: EntryId, restarting: bool, cx: &mut App) {
+    if let Some(game) = client::holding(account, cx) {
+        let _ = game.update(cx, |client, _, cx| {
+            client.withdraw_script(account, id, restarting, cx)
+        });
+    }
 }
 
 pub(crate) fn setup_activity<'a>(
     setups: &'a [Setup],
     cx: &App,
 ) -> impl Iterator<Item = (&'a Setup, usize, usize)> {
-    let members = setups
-        .iter()
-        .flat_map(|setup| &setup.members)
-        .map(Member::id);
-    let presences = presences_of(members, cx);
     setups.iter().map(move |setup| {
-        let work = work_of(setup, &presences, cx);
+        let work = work_of(setup, cx);
         (setup, work.running.len(), work.waiting.len())
     })
 }
 
-fn work_of(setup: &Setup, presences: &HashMap<AccountId, Presence>, cx: &App) -> Stoppable {
-    let script = match setup_run(setup.id(), cx) {
-        Some(run) => Some(run.script.as_path()),
-        None => setup.script.as_deref(),
-    };
-    setup_work(setup, script, presences)
+#[cfg(test)]
+pub(super) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
+    let (_, running, waiting) = setup_activity(std::slice::from_ref(setup), cx)
+        .next()
+        .unwrap();
+    (running, waiting)
+}
+
+fn work_of(setup: &Setup, cx: &App) -> Stoppable {
+    setup_run(setup.id(), cx)
+        .map(|run| run.work(setup))
+        .unwrap_or_default()
 }
 
 pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
@@ -394,7 +420,7 @@ pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
         .members
         .iter()
         .map(Member::id)
-        .filter(|id| finished_at(id, &run.script, cx).is_some_and(|at| at >= run.started))
+        .filter(|id| run.finished(id).is_some())
         .collect()
 }
 
@@ -404,15 +430,6 @@ fn done_with_saved_script(setup: &Setup, cx: &App) -> HashSet<AccountId> {
         Some(run) if saved == Some(run.script.as_path()) => setup_done(setup, cx),
         _ => HashSet::new(),
     }
-}
-
-fn finished_at(account: &AccountId, script: &Path, cx: &App) -> Option<Instant> {
-    #[cfg(test)]
-    if let Some(fake) = cx.try_global::<Fake>() {
-        let run = (account.clone(), script.to_path_buf());
-        return fake.finished.get(&run).copied();
-    }
-    client::finished_at(account, script, cx)
 }
 
 pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
@@ -451,7 +468,7 @@ fn home_of(setup: &Setup) -> Home {
 
 impl Starting {
     pub(crate) fn join(self, attention: Attention, cx: &mut App) -> Reached {
-        let Self { home, reached } = self;
+        let Self { home, reached, .. } = self;
         if attention == Attention::Background {
             return reached;
         }
@@ -488,12 +505,18 @@ pub(crate) fn prepare_saved_setup(
         Conflicts::Ask | Conflicts::Leave => Vec::new(),
         Conflicts::Replace => accounts.named(&plan.conflicts),
     };
-    let runs: Vec<(Account, bool)> = accounts
+    let mut runs: Vec<(Account, bool)> = accounts
         .named(&plan.start)
         .into_iter()
         .map(|account| (account, false))
         .chain(replaced.into_iter().map(|account| (account, true)))
         .collect();
+    runs.extend(
+        accounts
+            .named(&plan.join)
+            .into_iter()
+            .map(|account| (account, false)),
+    );
     let values = asked_values(&script, !runs.is_empty(), cx)?;
     Ok(Work {
         setup: setup.id(),
@@ -503,7 +526,6 @@ pub(crate) fn prepare_saved_setup(
         home: home_of(setup),
         grid: setup.launch.grid,
         runs,
-        logins: accounts.named(&plan.login),
     })
 }
 
@@ -515,8 +537,9 @@ fn asked_values(script: &Path, runs: bool, cx: &App) -> Result<Values, Unstartab
 }
 
 pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> Reached {
-    cx.default_global::<Runs>()
-        .begin(work.setup, &work.script, work.fresh, Instant::now());
+    let (run, previous) =
+        cx.default_global::<Runs>()
+            .begin(work.setup, &work.script, work.fresh, Instant::now());
     let Work {
         setup,
         script,
@@ -524,35 +547,47 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         home,
         grid,
         runs,
-        logins,
         ..
     } = work;
-    let replacing: HashMap<AccountId, bool> = runs
-        .iter()
-        .map(|(account, replace)| (account.id(), *replace))
-        .collect();
+    let mut requests = HashMap::new();
+    let changed = previous.as_ref().is_some_and(|run| run.script != script);
+    let mut queued = previous.map(Run::into_queued).unwrap_or_default();
     let targets = runs
         .into_iter()
-        .map(|(account, _)| account)
-        .chain(logins)
+        .map(|(account, replace)| {
+            let (claim, previous) = run.request(account.id());
+            if let Some(id) = previous {
+                queued.push((account.id(), id));
+            }
+            requests.insert(account.id(), (claim, replace));
+            account
+        })
         .collect();
+    if changed {
+        for (account, id) in queued.drain(..) {
+            withdraw(&account, id, requests.contains_key(&account), cx);
+        }
+    }
     let acted = act_on(
         targets,
         Some(home.clone()),
         attention,
         move |cx| setup_started(setup, cx).is_some(),
         move |client, account, window, cx| {
-            match replacing.get(&account.id()) {
-                Some(&replace) => {
-                    let asked = Asked {
-                        script: script.clone(),
-                        values: values.clone(),
-                        replace,
-                    };
-                    client.run_script(account, asked, attention, window, cx)
-                }
-                None => client.launch(account, attention, window, cx),
+            let id = account.id();
+            let Some((claim, replace)) = requests.remove(&id) else {
+                return;
+            };
+            if !claim.wanted() {
+                return;
             }
+            let asked = Asked {
+                claim: Some(claim),
+                script: script.clone(),
+                values: values.clone(),
+                replace,
+            };
+            client.run_script(account, asked, attention, window, cx);
             if grid
                 && (attention == Attention::Front
                     || !client::was_shown(window.window_handle().window_id(), cx))
@@ -562,18 +597,26 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
         },
         cx,
     );
+    for (account, id) in queued {
+        if setup_run(setup, cx).and_then(|run| run.queued(&account)) != Some(id) {
+            withdraw(&account, id, false, cx);
+        }
+    }
     if acted.is_ready() {
         return acted.shared();
     }
+    let attempt = Rc::new(());
+    let opening = attempt.clone();
     let reached = cx
         .spawn(async move |cx| {
             let reached = acted.await;
-            cx.update(|cx| cx.global_mut::<Runs>().land(setup));
+            cx.update(|cx| cx.global_mut::<Runs>().land(setup, &opening));
             reached
         })
         .shared();
     let starting = Starting {
         home,
+        attempt,
         reached: reached.clone(),
     };
     cx.global_mut::<Runs>().open(setup, starting);
@@ -585,7 +628,7 @@ fn act_on(
     home: Option<Home>,
     attention: Attention,
     wanted: impl Fn(&App) -> bool + 'static,
-    act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
+    mut act: impl FnMut(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
     cx: &mut App,
 ) -> Task<bool> {
     if attention == Attention::Front
@@ -599,7 +642,7 @@ fn act_on(
         let game =
             client::holding(&account.id(), cx).or_else(|| client::home_window(home.as_ref()?, cx));
         match game {
-            Some(game) => reached &= act_in(game, &account, attention, &act, cx),
+            Some(game) => reached &= act_in(game, &account, attention, &mut act, cx),
             None => waiting.push(account),
         }
     }
@@ -621,7 +664,7 @@ fn act_on(
             }
             waiting.iter().fold(reached, |reached, account| {
                 let game = client::holding(&account.id(), cx).unwrap_or(opened);
-                act_in(game, account, attention, &act, cx) && reached
+                act_in(game, account, attention, &mut act, cx) && reached
             })
         })
     })
@@ -631,7 +674,7 @@ fn act_in(
     game: WindowHandle<Client>,
     account: &Account,
     attention: Attention,
-    act: &impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>),
+    act: &mut impl FnMut(&mut Client, &Account, &mut Window, &mut Context<Client>),
     cx: &mut App,
 ) -> bool {
     if attention == Attention::Front {
@@ -740,6 +783,7 @@ impl Manager {
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<Runs>(|_, cx| cx.notify()).detach();
         cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
             .detach();
         let focus = cx.focus_handle();
@@ -1031,6 +1075,7 @@ impl Manager {
             move |client, account, window, cx| {
                 if runs.contains(&account.id()) {
                     let asked = Asked {
+                        claim: None,
                         script: script.clone(),
                         values: values.clone(),
                         replace: true,
@@ -1060,7 +1105,6 @@ impl Manager {
             targets
                 .iter()
                 .filter_map(|account| Some((account.id(), presences.get(&account.id())?))),
-            None,
         );
         self.ask_stop(found, None, &presences, cx);
     }
@@ -1070,7 +1114,7 @@ impl Manager {
             return;
         };
         let presences = self.presences(cx);
-        let found = work_of(&setup, &presences, cx);
+        let found = work_of(&setup, cx);
         self.ask_stop(found, Some(&setup), &presences, cx);
     }
 
@@ -1118,21 +1162,31 @@ impl Manager {
             description.push_str(&match (running, waiting) {
                 (0, waiting) => {
                     format!(
-                        "This stops {} waiting to start. ",
+                        "This setup has {} waiting to start. ",
                         plural(waiting, "script")
                     )
                 }
-                (running, 0) => format!("This stops {}. ", plural(running, "running script")),
+                (running, 0) => format!("This setup has {}. ", plural(running, "running script")),
                 (running, waiting) => format!(
-                    "This stops {} and {waiting} waiting to start. ",
+                    "This setup has {} and {waiting} waiting to start. ",
                     plural(running, "running script")
                 ),
             });
+            description.push_str("Shared scripts continue for other setups. ");
         }
         description.push_str(&match &one {
             Some(name) => format!("{name} stays logged in."),
             None => "The accounts stay logged in.".to_owned(),
         });
+        let targets = match setup {
+            Some(setup) => {
+                let Some(run) = setup_run(setup.id(), cx) else {
+                    return;
+                };
+                Stop::Setup(setup.id(), run.targets(targets))
+            }
+            None => Stop::Accounts(targets),
+        };
         self.ask(
             Ask::Stop {
                 targets,
@@ -1144,8 +1198,11 @@ impl Manager {
         );
     }
 
-    fn stop_now(&mut self, targets: Vec<AccountId>, cx: &mut Context<Self>) {
-        stop_accounts(&targets, cx);
+    fn stop_now(&mut self, targets: Stop, cx: &mut Context<Self>) {
+        match targets {
+            Stop::Accounts(accounts) => stop_accounts(&accounts, cx),
+            Stop::Setup(setup, requests) => stop_requests(setup, requests, cx),
+        }
         self.settle(Topic::Actions);
         cx.notify();
     }
@@ -1795,12 +1852,17 @@ impl Manager {
         cx.notify();
     }
 
-    fn change_setup(&mut self, id: SetupId, cx: &mut Context<Self>, edit: impl FnOnce(&mut Setup)) {
+    fn change_setup(
+        &mut self,
+        id: SetupId,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Setup),
+    ) -> bool {
         let Ok(accounts) = &mut self.accounts else {
-            return;
+            return false;
         };
         let saved = accounts.edit_setup(id, edit);
-        self.report_setup_edit(saved, cx);
+        self.report_setup_edit(saved, cx)
     }
 
     fn report_setup_edit(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) -> bool {
@@ -1850,11 +1912,13 @@ impl Manager {
         let member = self
             .setup_by(setup)
             .is_some_and(|setup| setup.member(&id).is_some());
-        if member {
-            self.checked.remove(&id);
-            self.change_setup(setup, cx, |setup| setup.remove(&[id]));
-        } else {
+        if !member {
             self.add_to_setup(setup, vec![account.clone()], cx);
+        } else if self.change_setup(setup, cx, |setup| setup.remove(std::slice::from_ref(&id))) {
+            self.checked.remove(&id);
+            if let Some(entry) = cx.global_mut::<Runs>().remove_member(setup, &id) {
+                withdraw(&id, entry, false, cx);
+            }
         }
     }
 
@@ -1895,7 +1959,11 @@ impl Manager {
         };
         match accounts.remove_setup(id) {
             Ok(()) => {
-                cx.global_mut::<Runs>().forget(id);
+                if let Some(run) = cx.global_mut::<Runs>().forget(id) {
+                    for (account, entry) in run.into_queued() {
+                        withdraw(&account, entry, false, cx);
+                    }
+                }
                 self.report_schedule_change(schedules::forget(id, cx));
                 if self
                     .editing
