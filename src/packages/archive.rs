@@ -20,6 +20,11 @@ pub(crate) struct Limits {
 
 pub(crate) type Files = BTreeMap<PackagePath, String>;
 
+pub(super) enum Layout<'a> {
+    GitHub(&'a PackagePath),
+    Runner,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ArchiveError {
     #[error("the download isn't a zip file Mira can read")]
@@ -44,34 +49,59 @@ pub(crate) enum ArchiveError {
     Io(#[from] io::Error),
 }
 
-pub(crate) fn extract(
+pub(super) fn extract(
     zip: &Path,
-    folder: &PackagePath,
+    layout: Layout<'_>,
     into: &Path,
     limits: Limits,
 ) -> Result<Files, ArchiveError> {
     let mut archive = ZipArchive::new(File::open(zip)?).map_err(|_| ArchiveError::Unreadable)?;
+    if matches!(layout, Layout::Runner) && archive.len() > limits.files {
+        return Err(ArchiveError::TooManyFiles(limits.files));
+    }
     let mut top: Option<String> = None;
     let mut files = Files::new();
     let mut unpacked = 0;
+    let mut buffer = vec![0; 64 * 1024];
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|_| ArchiveError::Unreadable)?;
-        let name = entry.name().to_owned();
-        let (first, rest) = name.split_once('/').unwrap_or((&name, ""));
-        match &top {
-            None => top = Some(first.to_owned()),
-            Some(top) if top != first => return Err(ArchiveError::Unreadable),
-            Some(_) => {}
-        }
-        let rest = rest.strip_suffix('/').unwrap_or(rest);
-        if rest.is_empty() {
-            continue;
-        }
-        let path = PackagePath::parse(rest).ok_or_else(|| ArchiveError::Unsafe(rest.to_owned()))?;
-        let Some(path) = path.strip_prefix(folder).filter(|path| !path.is_root()) else {
-            continue;
+        let name = entry.name();
+        let path = match layout {
+            Layout::GitHub(folder) => {
+                let (first, rest) = name.split_once('/').unwrap_or((name, ""));
+                match &top {
+                    None => top = Some(first.to_owned()),
+                    Some(top) if top != first => return Err(ArchiveError::Unreadable),
+                    Some(_) => {}
+                }
+                let rest = rest.strip_suffix('/').unwrap_or(rest);
+                let path =
+                    PackagePath::parse(rest).ok_or_else(|| ArchiveError::Unsafe(rest.into()))?;
+                let Some(path) = path.strip_prefix(folder).filter(|path| !path.is_root()) else {
+                    continue;
+                };
+                path
+            }
+            Layout::Runner => {
+                let path = name.strip_suffix('/').unwrap_or(name);
+                let expected = if entry.is_dir() { 0o040000 } else { 0o100000 };
+                if entry
+                    .unix_mode()
+                    .is_some_and(|mode| mode & 0o170000 != expected && mode & 0o170000 != 0)
+                {
+                    return Err(ArchiveError::Unsafe(name.into()));
+                }
+                PackagePath::parse(path)
+                    .filter(|p| {
+                        !p.is_root()
+                            && path.len() <= 512
+                            && p.segments().count() <= 8
+                            && !path.contains(':')
+                    })
+                    .ok_or_else(|| ArchiveError::Unsafe(name.into()))?
+            }
         };
         if entry.is_symlink() {
             return Err(ArchiveError::Link(path));
@@ -102,7 +132,6 @@ pub(crate) fn extract(
         };
         let mut hasher = Sha256::new();
         let mut size = 0;
-        let mut buffer = vec![0; 64 * 1024];
         loop {
             let read = entry
                 .read(&mut buffer)
@@ -196,7 +225,12 @@ pub(crate) mod tests {
         write_zip(&zip, items);
         let into = scratch.join("unpacked");
         fs::create_dir(&into).unwrap();
-        let result = extract(&zip, &PackagePath::parse(folder).unwrap(), &into, limits);
+        let result = extract(
+            &zip,
+            Layout::GitHub(&PackagePath::parse(folder).unwrap()),
+            &into,
+            limits,
+        );
         (scratch, result)
     }
 
@@ -313,7 +347,7 @@ pub(crate) mod tests {
         fs::write(scratch.join("download.zip"), b"<html>not a zip</html>").unwrap();
         let result = extract(
             &scratch.join("download.zip"),
-            &PackagePath::default(),
+            Layout::GitHub(&PackagePath::default()),
             &scratch,
             ROOMY,
         );
