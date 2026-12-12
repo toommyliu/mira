@@ -7488,6 +7488,7 @@ fi"#;
         scripting::init_skua_runner(
             crate::packages::runner::Source::new(Some(temp.join("Resources")), temp.clone()),
             temp.join("skua"),
+            temp.join("packages"),
             temp.join("cache"),
         );
         Some(temp)

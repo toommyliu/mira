@@ -32,7 +32,10 @@ use super::{
 use crate::bridge::{
     self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
 };
-use crate::packages::runner::{Source, Verified};
+use crate::packages::{
+    SkuaScripts,
+    runner::{Source, Verified},
+};
 
 const POLL: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(10);
@@ -51,16 +54,18 @@ const CALLABLE: [&str; 2] = ["skua.", "flash."];
 struct Setup {
     source: Source,
     home: PathBuf,
+    packages: PathBuf,
     cache: PathBuf,
 }
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 static DOTNET: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-pub(crate) fn init(source: Source, home: PathBuf, cache: PathBuf) {
+pub(crate) fn init(source: Source, home: PathBuf, packages: PathBuf, cache: PathBuf) {
     let _ = SETUP.set(Setup {
         source,
         home,
+        packages,
         cache,
     });
 }
@@ -396,7 +401,7 @@ pub(super) fn execute(
         || launch.entry.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let (runner, compiled) = match compile(&launch.entry, &|| clock.stop_requested()) {
+    let (runner, compiled, files) = match compile(&launch.entry, &|| clock.stop_requested()) {
         Ok(compiled) => compiled,
         Err(Halt::Stopped) => return Outcome::Stopped,
         Err(Halt::Failed(message)) => {
@@ -423,6 +428,7 @@ pub(super) fn execute(
         Err(Halt::Failed(message)) => return failed(message),
     };
     Session {
+        files: Some(files),
         worker,
         link,
         log,
@@ -439,15 +445,31 @@ fn options(display: &str, compiled: &Compiled, supplied: &Supplied) -> Result<Va
 }
 
 struct Session {
+    files: Option<SkuaScripts>,
     worker: Arc<Worker>,
     link: Link,
     log: Log,
     grace: Duration,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.abandon(Instant::now());
+        }
+    }
+}
+
 impl Session {
+    fn abandon(&mut self, since: Instant) {
+        if let Some(files) = self.files.take() {
+            self.worker
+                .abandon(self.link.run, since + self.grace, files);
+        }
+    }
+
     fn run(
-        self,
+        mut self,
         compiled: &Compiled,
         entry: &Path,
         options: Values,
@@ -513,8 +535,7 @@ impl Session {
                 Err(_) => break,
             }
         }
-        let since = stopping.unwrap_or_else(Instant::now);
-        self.worker.abandon(run, since + self.grace);
+        self.abandon(stopping.unwrap_or_else(Instant::now));
         Outcome::Stopped
     }
 
