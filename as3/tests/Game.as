@@ -42,10 +42,14 @@ package {
       addDrop("Gem");
       addDrop("Ore x3");
       cDropsUI = {
-        invTree: [{sName: "Gem"}, null, {sName: "Ore"}, {sName: "Key"}],
+        invTree: [{ItemID: 1, sName: "Gem"}, {ItemID: 2, sName: "Ore"}, {ItemID: 3, sName: "Key"}],
         onBtNo: function(item:Object):void {
           history.push("decline " + item.sName);
-          cDropsUI.invTree.splice(cDropsUI.invTree.indexOf(item), 1);
+          for (var i:int = cDropsUI.invTree.length - 1; i >= 0; --i) {
+            if (cDropsUI.invTree[i].ItemID == item.ItemID) {
+              cDropsUI.invTree.splice(i, 1);
+            }
+          }
         }
       };
 
@@ -69,7 +73,7 @@ package {
       var rat:Object = {
         npcType: "monster", pMC: {x: 45, y: 55},
         objData: {MonID: 52, MonMapID: 9, strMonName: "Rat", extra: "obj"},
-        dataLeaf: {MonMapID: 9, intHP: 90, intHPMax: 100, intState: 1, auras: [{nam: "Weak", val: 4}]}
+        dataLeaf: {strFrame: "Enter", MonMapID: 9, intHP: 90, intHPMax: 100, intState: 1, auras: [{nam: "Weak", val: 4}]}
       };
       me.target = rat;
 
@@ -84,10 +88,15 @@ package {
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
         invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [null, ring]},
         questTree: {42: {QuestID: 42, sName: "Daily", sField: "id0", iIndex: 5}},
+        getQuestValue: function(index:int):int { history.push(["quest", index]); return 0; },
         isQuestInProgress: function(id:int):Boolean { return world.questTree[id].status != null; },
         getAchievement: function(field:String, index:int):int { return field == "id0" && index == 5 ? 1 : 0; },
         objInfo: {customs: {loadouts: {Test: {ar: 123}}}}, actions: {active: []}, GCD: 0, GCDTS: 0,
-        getMonstersByCell: function(cell:String):Array { return world.monsters; },
+        getMonstersByCell: function(cell:String):Array {
+          return world.monsters.filter(function(monster:Object, index:int, all:Array):Boolean {
+            return monster.dataLeaf != null && monster.dataLeaf.strFrame == cell;
+          });
+        },
         getAvatarByUserName: function(name:String):Object { return name.toLowerCase() == "guest" ? guest : null; },
         moveRequest: function(move:Object):void { history.push(["move", move.tx, move.ty, move.sp]); },
         moveToCell: record("jump"), cancelTarget: record("cancel"),
@@ -136,6 +145,7 @@ package {
         history.push(["jump", cell, pad, clientOnly]);
         world.strFrame = cell;
         world.strPad = pad;
+        world.myAvatar.pMC.x = world.map[pad] ? world.map[pad].x : 480;
         world.bitWalk = false;
         world.map.label = "Blank";
       };

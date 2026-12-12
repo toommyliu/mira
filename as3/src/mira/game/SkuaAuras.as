@@ -75,7 +75,7 @@ package mira.game {
     [BridgeExport]
     public static function GetAuraRuleStacks(subject:String, auraName:String):String {
       var leaf:Object = subjectLeaf(subject);
-      if (!leaf) {
+      if (!leaf || auraName == null) {
         return "0";
       }
       var wanted:String = auraName.toLowerCase();
@@ -126,9 +126,8 @@ package mira.game {
       var monsters:Object = world.monsters;
       for (var i:int = monsters.length - 1; i >= 0; --i) {
         var monster:Object = monsters[i];
-        var data:Object = monster ? monster.objData : null;
-        if (data && data.strMonName.toLowerCase() == wanted) {
-          return GetMonsterAuraByID(data.MonMapID);
+        if (Skua.hasMonsterData(monster) && monster.objData.strMonName.toLowerCase() == wanted) {
+          return GetMonsterAuraByID(monster.objData.MonMapID);
         }
       }
       return NO_MONSTER;

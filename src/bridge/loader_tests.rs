@@ -123,11 +123,14 @@ fn loader_callbacks() {
         std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
     let root = game_fixture(true);
     with_game(&root, loader, |game, advance| {
-        game.set("world.monsters.1", Json::Null);
         verify_callbacks(game, advance);
         game.check_failed_cutscene("settings.skipCutscenes");
         game.check_classic_drop_names();
         game.check_arrival_guards(advance);
+    });
+    with_game(&root, loader, |game, _| {
+        game.check_sparse_monsters();
+        game.check_sparse_drops();
     });
     if let Some(bytes) = &baseline {
         with_game(&root, bytes, verify_callbacks);
@@ -346,14 +349,25 @@ impl Callbacks<'_> {
     }
 
     fn check_pad_choices(&self, advance: &mut dyn FnMut(u32)) {
-        self.start_jump(false);
-        self.set("world.map.label", json!("r2"));
-        self.set("world.bitWalk", json!(true));
-        advance(200 / TICK_MS);
-        assert_eq!(self.history(), json!([]));
-        self.call("flash.callGameFunction0", json!(["land"]));
-        advance(44);
-        assert_eq!(self.history(), json!([["jump", "r2", "Left", false]]));
+        for (bound, pad, client_only) in [
+            ("Left", "Left", false),
+            ("Right", "Right", true),
+            ("Right", "Right", false),
+            ("Left,Right", "Right", true),
+            ("Left,Right", "Right", false),
+        ] {
+            self.start_jump(client_only);
+            self.set("world.map.label", json!("r2"));
+            self.set("world.bitWalk", json!(true));
+            advance(200 / TICK_MS);
+            assert_eq!(self.history(), json!([]));
+            assert_eq!(self.get("world.myAvatar.pMC.x"), 480);
+            self.call("flash.callGameFunction", json!(["land", bound]));
+            self.set(&format!("world.map.{pad}.x"), json!(813));
+            advance(44);
+            assert_eq!(self.history(), json!([["jump", "r2", pad, client_only]]));
+            assert_eq!(self.get("world.myAvatar.pMC.x"), 813);
+        }
 
         for (names, bound, plain, expected) in [
             ("Left", true, true, None),
@@ -397,11 +411,26 @@ impl Callbacks<'_> {
             assert_eq!(self.history(), json!([["jump", "r2", "Left", false]]));
         }
 
-        self.start_jump(false);
-        self.call("flash.callGameFunction", json!(["land", "Left,Right"]));
+        self.call("flash.callGameFunction0", json!(["enterMap"]));
+        self.call("flash.callGameFunction", json!(["land", "Right"]));
+        self.set("world.map.Right.x", json!(813));
+        self.call("skua.jumpCorrectRoom", json!(["r2", "Right"]));
+        self.set("world.map.label", json!("r2"));
         self.set("world.bitWalk", json!(true));
         advance(44);
-        assert_eq!(self.history(), json!([]));
+        assert_eq!(self.history(), json!([["jump", "r2", "Right", false]]));
+        assert_eq!(self.get("world.myAvatar.pMC.x"), 813);
+        assert_eq!(self.get("world.map.scans"), 0);
+
+        for client_only in [true, false] {
+            self.start_jump(client_only);
+            advance(4);
+            self.call("flash.callGameFunction", json!(["land", "Left,Right"]));
+            self.set("world.bitWalk", json!(true));
+            advance(44);
+            assert_eq!(self.history(), json!([]));
+            assert_eq!(self.get("world.map.scans"), 0);
+        }
 
         for replacement in ["replaceWorld", "enterMap"] {
             self.start_jump(false);
@@ -430,9 +459,11 @@ impl Callbacks<'_> {
             ("player.jump", json!(["r2", "Right"]), false),
         ] {
             self.start_jump(false);
+            self.set("world.map.label", json!("r2"));
+            self.set("world.bitWalk", json!(true));
             advance(2);
             self.call(name, args);
-            self.call("flash.callGameFunction0", json!(["land"]));
+            self.call("flash.callGameFunction", json!(["land", "Right"]));
             self.set("world.bitWalk", json!(true));
             advance(44);
             assert_eq!(
@@ -441,15 +472,18 @@ impl Callbacks<'_> {
             );
         }
 
-        for ready_after in [24, 44] {
+        for (ready_after, pad) in [(0, "Right"), (24, "Left"), (44, "Left")] {
             self.start_jump(false);
             advance(ready_after);
             self.set("world.map.label", json!("r2"));
             self.set("world.bitWalk", json!(true));
             advance(44 - ready_after);
-            self.call("flash.callGameFunction0", json!(["land"]));
+            self.call("flash.callGameFunction", json!(["land", pad]));
             advance(3);
             assert_eq!(self.history(), json!([]));
+            if ready_after == 0 {
+                assert_eq!(self.get("world.map.scans"), 40);
+            }
         }
     }
 
@@ -492,13 +526,30 @@ impl Callbacks<'_> {
         }
     }
 
+    fn check_sparse_drops(&self) {
+        self.set("litePreference.data.bCustomDrops", json!(true));
+        for (path, value) in [
+            ("cDropsUI.invTree.length", json!(4)),
+            ("cDropsUI.invTree.3", Json::Null),
+        ] {
+            self.set(path, value);
+            let before = self.get("cDropsUI.invTree");
+            assert_eq!(self.call("skua.rejectExcept", json!(["key"])), "false");
+            assert_eq!(self.history(), json!([]));
+            assert_eq!(self.get("cDropsUI.invTree"), before);
+        }
+    }
+
     fn check_inventory(&self) {
         assert_eq!(self.call("skua.rejectExcept", json!(["gem"])), "true");
         assert_eq!(self.history(), json!(["click Ore x3"]));
         self.set("litePreference.data.bCustomDrops", json!(true));
         assert_eq!(self.call("skua.rejectExcept", json!(["key"])), "true");
         assert_eq!(self.history(), json!(["decline Gem", "decline Ore"]));
-        assert_eq!(self.get("cDropsUI.invTree"), json!([null, {"sName":"Key"}]));
+        assert_eq!(
+            self.get("cDropsUI.invTree"),
+            json!([{"ItemID":3,"sName":"Key"}])
+        );
         self.set("cDropsUI", Json::Null);
         assert_eq!(self.call("skua.rejectExcept", json!([""])), "false");
         assert_eq!(self.history(), json!([]));
@@ -535,6 +586,22 @@ impl Callbacks<'_> {
             self.json_text("skua.getUnmetPurchaseRequirements", json!([14, 21, 4])),
             json!(["Missing 5 x Ore in inventory."])
         );
+        self.set("world.shopinfo.items.1.iQSvalue", json!(5));
+        self.set("world.shopinfo.items.1.iQSindex", Json::Null);
+        assert_eq!(
+            self.json_text("skua.getUnmetPurchaseRequirements", json!([14, 21, 4])),
+            json!(["Missing 5 x Ore in inventory."])
+        );
+        assert_eq!(self.history(), json!([]));
+        self.set("world.shopinfo.items.1.iQSindex", json!(0));
+        assert_eq!(
+            self.json_text("skua.getUnmetPurchaseRequirements", json!([14, 21, 4])),
+            json!([
+                "Quest requirement not met.",
+                "Missing 5 x Ore in inventory."
+            ])
+        );
+        assert_eq!(self.history(), json!([["quest", 0]]));
         self.call("skua.buyItemByID", json!([14, 21]));
         self.call("skua.buyItemByName", json!(["ring", 3]));
         assert_eq!(self.history(), json!([["buy", 21], ["buy", 21, 3, 1]]));
@@ -629,16 +696,60 @@ impl Callbacks<'_> {
         }
     }
 
+    fn check_sparse_monsters(&self) {
+        let leaf = json!({"strFrame":"Enter","intHP":1,"intState":1});
+        self.set("world.monsters.1", Json::Null);
+        self.set(
+            "world.monsters.2",
+            json!({"pMC":{},"dataLeaf":leaf,"objData":null}),
+        );
+        self.set(
+            "world.monsters.3",
+            json!({
+                "pMC":{}, "dataLeaf":leaf, "objData":{"MonID":52,"MonMapID":8}
+            }),
+        );
+        let before = self.get("world.monsters");
+        let rat = self.json_text("skua.getTargetMonster", json!([]));
+        for name in ["skua.availableMonsters", "skua.getMonsters"] {
+            assert_eq!(self.json_text(name, json!([])), json!([rat]));
+        }
+        for (name, query) in [
+            ("skua.attackMonsterID", json!(52)),
+            ("skua.attackMonsterName", json!("rat")),
+            ("skua.attackMonsterName", json!("*")),
+        ] {
+            assert_eq!(self.call(name, json!([query])), "true");
+            assert_eq!(self.history(), json!([9, ["approach"]]));
+        }
+        assert_eq!(self.call("skua.attackMonsterID", json!([8])), "false");
+        assert_eq!(self.history(), json!([]));
+        assert_eq!(
+            self.json_text("skua.GetMonsterAuraByName", json!(["rat"])),
+            json!([{"nam":"Weak","val":4}])
+        );
+        assert_eq!(self.get("world.monsters"), before);
+    }
+
     fn check_monster_choices(&self) {
         let rat = |id, hp| {
             json!({
                 "pMC":{}, "objData":{"MonID":52,"MonMapID":id,"strMonName":"Rat"},
-                "dataLeaf":{"MonMapID":id,"intHP":hp,"intState":1}
+                "dataLeaf":{"strFrame":"Enter","MonMapID":id,"intHP":hp,"intState":1}
             })
         };
+        let mut away = rat(4, 1);
+        away["dataLeaf"]["strFrame"] = json!("r2");
         self.set(
             "world.monsters",
-            json!([rat(1, 0), rat(2, 80), rat(9, 20), rat(6, 20), rat(7, 50)]),
+            json!([
+                away,
+                rat(1, 0),
+                rat(2, 80),
+                rat(9, 20),
+                rat(6, 20),
+                rat(7, 50)
+            ]),
         );
         for (name, query) in [
             ("skua.attackMonsterID", json!(52)),
@@ -697,6 +808,10 @@ impl Callbacks<'_> {
         assert_eq!(
             self.call("skua.GetAuraRuleStacks", json!(["Self", "ward"])),
             "3"
+        );
+        assert_eq!(
+            self.call("skua.GetAuraRuleStacks", json!(["Self", null])),
+            "0"
         );
         assert_eq!(
             self.call("skua.HasAnyActiveAura", json!(["Self", "other, Ward"])),

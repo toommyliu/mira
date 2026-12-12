@@ -135,11 +135,20 @@ package mira.game {
         if (!drops || !(drops.invTree is Array)) {
           return "false";
         }
-        // onBtNo removes matching entries from invTree synchronously.
-        for each (var item:Object in drops.invTree.slice()) {
-          if (item && keep.indexOf(item.sName.toLowerCase()) < 0) {
-            drops.onBtNo(item);
+        // onBtNo reads every ItemID and splices invTree synchronously.
+        var items:Array = drops.invTree;
+        var reject:Array = [];
+        for (var index:int = 0; index < items.length; ++index) {
+          var item:Object = items[index];
+          if (!item || item.ItemID == null || !(item.sName is String)) {
+            return "false";
           }
+          if (keep.indexOf(item.sName.toLowerCase()) < 0) {
+            reject.push(item);
+          }
+        }
+        for each (var drop:Object in reject) {
+          drops.onBtNo(drop);
         }
       } else {
         var stack:Object = Main.Game.ui.dropStack;
@@ -224,16 +233,21 @@ package mira.game {
       return data;
     }
 
-    private static function cellMonsters():Array {
-      var world:Object = Main.Game.world;
-      return world.getMonstersByCell(world.strFrame);
+    internal static function hasMonsterData(monster:Object):Boolean {
+      return monster && monster.objData && monster.objData.strMonName is String;
+    }
+
+    private static function inCell(monster:Object, cell:String):Boolean {
+      return hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell;
     }
 
     [BridgeExport]
     public static function availableMonsters():String {
+      var world:Object = Main.Game.world;
+      var cell:String = world.strFrame;
       var rows:Array = [];
-      for each (var monster:Object in cellMonsters()) {
-        if (monster && monster.pMC) {
+      for each (var monster:Object in world.monsters) {
+        if (inCell(monster, cell)) {
           rows.push(monsterData(monster));
         }
       }
@@ -244,7 +258,7 @@ package mira.game {
     public static function getMonsters():String {
       var rows:Array = [];
       for each (var monster:Object in Main.Game.world.monsters) {
-        if (monster) {
+        if (hasMonsterData(monster)) {
           rows.push(monsterData(monster));
         }
       }
@@ -309,8 +323,10 @@ package mira.game {
       var bestAlive:Boolean;
       var bestHP:int;
       var bestMapID:int;
-      for each (var monster:Object in cellMonsters()) {
-        if (!monster || !monster.pMC) {
+      var world:Object = Main.Game.world;
+      var cell:String = world.strFrame;
+      for each (var monster:Object in world.monsters) {
+        if (!inCell(monster, cell)) {
           continue;
         }
         var data:Object = monster.objData;
@@ -322,7 +338,7 @@ package mira.game {
         }
 
         var leaf:Object = monster.dataLeaf;
-        var hp:int = leaf ? leaf.intHP : 0;
+        var hp:int = leaf.intHP;
         var alive:Boolean = hp > 0 && leaf.intState > 0;
         var mapID:int = data.MonMapID;
         if (!best || (alive != bestAlive ? alive : hp < bestHP || (hp == bestHP && mapID < bestMapID))) {

@@ -112,7 +112,7 @@ package mira.game {
 
       var world:Object = Main.Game.world;
       var missing:Array = [];
-      if (item.iQSindex >= 0 && world.getQuestValue(item.iQSindex) < item.iQSvalue) {
+      if (item.iQSindex != null && item.iQSindex >= 0 && world.getQuestValue(item.iQSindex) < item.iQSvalue) {
         missing.push("Quest requirement not met.");
       }
 
