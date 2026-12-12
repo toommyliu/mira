@@ -1219,7 +1219,7 @@ fn bundled_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
         &resources,
         r#"#!/bin/sh
 case "$1" in
-    compile) printf '{"ok":{"assembly":"%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" ;;
+    compile) printf '{"ok":{"assembly":"%s/%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" "$MIRA_SKUA_COMPILER_ID" ;;
     worker)
         echo "$0" >> "$MIRA_SKUA_DIR/workers"
         printf '\000\000\000\035{"type":"ready","protocol":1}' >&3
