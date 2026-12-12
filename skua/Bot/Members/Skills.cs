@@ -286,7 +286,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         var cancel = current.Cancellation.Token;
         using var registration = game.Stopping.UnsafeRegister(_ => Stop(scriptStopping: true), null);
         game.WorkerCalls = cancel;
-        AdvancedSkillProvider.WorkerStopping = cancel;
+        AdvancedSkillProvider.Worker = (cancel, resumed);
         while (!cancel.IsCancellationRequested)
         {
             int delay;
@@ -297,7 +297,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
                 if (!resumed.IsSet)
                     continue;
                 delay = Turn(current, cancel);
-                if (delay == TargetChanged && Enabled(cancel))
+                if (delay == TargetChanged && CanContinue(cancel))
                     delay = Turn(current, cancel);
             }
             catch (Exception)
@@ -333,8 +333,8 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
             current.Rank = rank;
         }
         int delay = TrySkills(provider, current.Slots, ignoreTarget, cancel);
-        if (delay == TargetChanged)
-            return TargetChanged;
+        if (delay == TargetChanged || !resumed.IsSet)
+            return delay;
         global = GlobalCooldownRemaining();
         return global > 0 ? Math.Min(global, Interval) : delay;
     }
@@ -342,14 +342,18 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     private bool Ready(int skill, bool ignoreTarget) =>
         ignoreTarget ? bot.Flash.Call<bool>("canUseSkill", skill, true) : CanUseSkill(skill);
 
-    private bool Enabled(CancellationToken cancel) => !cancel.IsCancellationRequested && resumed.IsSet && !bot.Combat.StopAttacking;
+    private bool CanContinue(CancellationToken cancel)
+    {
+        resumed.Wait(cancel);
+        return !bot.Combat.StopAttacking;
+    }
 
     private int TrySkills(ISkillProvider provider, SkillInfo[] slots, bool ignoreTarget, CancellationToken cancel)
     {
         bool wait = SkillUseMode == SkillUseMode.WaitForCooldown;
         int delay = Interval;
         int count = Math.Max(1, provider.SkillCount);
-        for (int attempt = 0; attempt < count && Enabled(cancel); attempt++)
+        for (int attempt = 0; attempt < count && CanContinue(cancel); attempt++)
         {
             if (attempt > 0 && provider.OnTargetReset())
                 return TargetChanged;
@@ -383,13 +387,16 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     private int Cast(ISkillProvider provider, int skill, bool ignoreTarget, bool wait, CancellationToken cancel)
     {
         long start = wait ? Environment.TickCount64 : 0;
-        while (Enabled(cancel))
+        while (CanContinue(cancel) && ReferenceEquals(provider, active))
         {
             if (wait && provider.OnTargetReset())
                 return TargetChanged;
-            if (Ready(skill, ignoreTarget))
+            bool ready = Ready(skill, ignoreTarget);
+            if (!resumed.IsSet)
+                continue;
+            if (ready)
             {
-                if (Enabled(cancel))
+                if (!bot.Combat.StopAttacking)
                     UseSkill(skill);
                 return Interval;
             }

@@ -349,6 +349,52 @@ public class SkillServiceTests
         }
     }
 
+    [Theory]
+    [InlineData("2 | 3", SkillUseMode.WaitForCooldown)]
+    [InlineData("2 WW40 | 3", SkillUseMode.UseIfAvailable)]
+    [InlineData("2 WW40 WW1 | 3", SkillUseMode.UseIfAvailable)]
+    public void Pausing_during_a_wait_keeps_the_selected_skill(string rotation, SkillUseMode mode)
+    {
+        var fight = new Fight();
+        bool cooldown = mode == SkillUseMode.WaitForCooldown;
+        if (cooldown)
+            fight.Unusable[2] = true;
+        using var paused = new ManualResetEventSlim();
+        bool selected = false;
+        IScriptSkill? skills = null;
+        var game = new Offline((key, request) =>
+        {
+            if (key == "combat.canUseSkill")
+                selected = true;
+            if (!paused.IsSet && selected && key == (cooldown ? "combat.skillCooldown" : "player.state"))
+            {
+                skills!.Pause();
+                paused.Set();
+                if (cooldown)
+                    return 40;
+            }
+            return fight.Answer(key, request);
+        });
+        skills = game.Bot().Skills;
+        skills.SkillInterval = 20;
+        skills.StartAdvanced(rotation, -1, mode);
+        try
+        {
+            Assert.True(paused.Wait(Limit, TestContext.Current.CancellationToken));
+            int calls = game.Calls.Count;
+            bool polled = SpinWait.SpinUntil(() => game.Calls.Count > calls, 150);
+            fight.Unusable.Clear();
+            skills.Resume();
+            Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 2, Limit));
+            Assert.Equal([2, 3], fight.Used.Take(2));
+            Assert.False(polled);
+        }
+        finally
+        {
+            skills.Stop();
+        }
+    }
+
     [Fact]
     public void A_paused_timer_resumes_and_can_be_stopped_while_paused()
     {
