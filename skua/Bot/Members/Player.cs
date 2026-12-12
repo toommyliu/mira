@@ -42,7 +42,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScrip
             }
         }
     }
-    public bool LoggedIn => flash.Call<bool>("isLoggedIn");
+    public bool LoggedIn => game.Request("auth", "loggedIn")?.GetValue<bool>() ?? false;
     public bool Playing => Self.Alive;
     public string Username => paths.Static<string>("loginInfo.strUsername", null!);
     public string Password => paths.Static<string>("loginInfo.strPassword", null!);

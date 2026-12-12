@@ -1,6 +1,8 @@
 mod decode;
 mod game_action;
 mod generated;
+#[cfg(test)]
+mod loader_tests;
 mod moves;
 #[cfg(test)]
 pub(crate) mod packet_bench;

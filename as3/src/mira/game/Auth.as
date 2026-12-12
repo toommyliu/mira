@@ -150,7 +150,7 @@ package mira.game
       return Main.resolvePath(currentGame, ["mcLogin", "sl", "iList"], true);
     }
 
-    private static function getLoginInfo(currentGame:*):Object
+    internal static function getLoginInfo(currentGame:*):Object
     {
       var login:Object = Main.resolvePath(currentGame, ["objLogin"], true);
       if (login != null)
@@ -202,7 +202,7 @@ package mira.game
       return null;
     }
 
-    private static function serverSelectionFailure(selected:Object, login:Object, serverName:String):Object
+    internal static function serverSelectionFailure(selected:Object, login:Object, serverName:String):Object
     {
       if (selected.bOnline == 0)
       {

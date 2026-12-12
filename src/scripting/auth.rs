@@ -97,6 +97,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn login_state_reads_the_connection_once() {
+        for connected in [false, true] {
+            let loader = FakeLoader::new(move |_, _| Ok(Value::Bool(connected)));
+            assert_eq!(
+                serve(&loader, &Logins::default(), Request::LoggedIn).await,
+                Ok(json!(connected))
+            );
+            assert_eq!(loader.calls(), ["auth.isLoggedIn"]);
+        }
+    }
+
+    #[tokio::test]
     async fn the_current_server_is_null_while_logged_out() {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(false)),
