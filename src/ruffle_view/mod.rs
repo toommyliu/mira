@@ -824,7 +824,8 @@ impl RuffleView {
     }
 
     fn pointer_ready(&self) -> bool {
-        matches!(&self.display, Display::Ready {surface, attached: true} if self.native.displays(surface))
+        matches!(&self.display, Display::Ready {surface, attached: true}
+            if !self.native.needs_apply(Some(self.player_bounds), Some(surface)))
     }
 
     fn prepare(

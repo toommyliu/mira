@@ -119,6 +119,7 @@ pub struct Client {
     active: usize,
     layout: Layout,
     layout_change: Option<Layout>,
+    grid_move: Option<(usize, usize)>,
     sidebar: Sidebar,
     sidebar_change: Option<Sidebar>,
     presentation: Presentation,
@@ -1193,6 +1194,7 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
+                grid_move: None,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
@@ -1268,6 +1270,7 @@ impl Client {
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
+                grid_move: None,
                 sidebar: Sidebar::Hidden,
                 sidebar_change: None,
                 presentation: Presentation::Idle,
@@ -2208,10 +2211,18 @@ impl Client {
         false
     }
 
+    fn layout_pending(&self) -> bool {
+        self.layout_change.is_some() || self.sidebar_change.is_some() || self.grid_move.is_some()
+    }
+
     fn prepare_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout_change.is_none() && self.sidebar_change.is_none() {
+        if !self.layout_pending() {
             return;
         }
+        let position = |number| self.sessions.iter().position(|s| s.number == number);
+        let reorder = self
+            .grid_move
+            .and_then(|(source, target)| Some((position(source)?, position(target)?)));
         let layout = self.requested_layout();
         let sidebar = self.sidebar_change.unwrap_or(self.sidebar);
         let area = sidebar.game_area(window, cx);
@@ -2222,7 +2233,15 @@ impl Client {
             let area = match layout {
                 Layout::Single if index != self.active => continue,
                 Layout::Single => area,
-                Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
+                Layout::Grid => {
+                    let tile = match reorder {
+                        Some((from, to)) if index == from => to,
+                        Some((from, to)) if from < index && index <= to => index - 1,
+                        Some((from, to)) if to <= index && index < from => index + 1,
+                        _ => index,
+                    };
+                    Tile::new(area, shape, tile, scale).game_area()
+                }
             };
             ready &= session.view.update(cx, |view, cx| {
                 let bounds = super::input::stage_bounds(area, view.stage, scale);
@@ -2234,6 +2253,10 @@ impl Client {
         }
         self.sidebar = sidebar;
         self.sidebar_change = None;
+        self.grid_move = None;
+        if let Some((from, to)) = reorder {
+            self.reorder_sessions(from, to, cx);
+        }
         if let Some(layout) = self.layout_change.take() {
             self.layout = layout;
             self.show(window, cx);
@@ -2250,8 +2273,7 @@ impl Client {
 
     fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tiled = self.layout == Layout::Grid;
-        let single = (!tiled && self.layout_change.is_none() && self.sidebar_change.is_none())
-            .then(|| self.sidebar.game_area(window, cx));
+        let single = (!tiled && !self.layout_pending()).then(|| self.sidebar.game_area(window, cx));
         for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
             if tiled || active {
@@ -2276,7 +2298,7 @@ impl Client {
     }
 
     fn present_native_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = self.layout_change.is_some() || self.sidebar_change.is_some();
+        let pending = self.layout_pending();
         let mut changed = false;
         let mut outgoing = false;
         for session in &self.sessions {
@@ -2336,6 +2358,17 @@ impl Client {
     }
 
     fn move_session(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if self.layout == Layout::Grid {
+            // Keep hitboxes in their displayed tiles until the native players can move too.
+            // Either tab can close while we wait, so remember their identities.
+            self.grid_move = Some((self.sessions[from].number, self.sessions[to].number));
+        } else {
+            self.reorder_sessions(from, to, cx);
+        }
+        cx.notify();
+    }
+
+    fn reorder_sessions(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let active = self.sessions[self.active].number;
         let session = self.sessions.remove(from);
         self.sessions.insert(to, session);
@@ -2345,7 +2378,6 @@ impl Client {
             .iter()
             .position(|s| s.number == active)
             .unwrap_or(0);
-        cx.notify();
     }
 
     fn modifiers_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
@@ -6380,6 +6412,65 @@ mod tests {
                 client
             },
         );
+    }
+
+    #[gpui::test]
+    fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (first, a) = Runtime::observed();
+        let (second, b) = Runtime::observed();
+        let (active, other) = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, first, window, cx);
+                let other = hold_player(client, second, window, cx);
+                client.layout = Layout::Grid;
+                client.show(window, cx);
+                (active, other)
+            })
+        });
+        cx.run_until_parked();
+        for messages in [&a, &b] {
+            let (tile, reply) = next_frame_request(messages);
+            assert!(reply.send(Surface::new(tile)).is_ok());
+        }
+        cx.run_until_parked();
+        let check_positions = |cx: &mut gpui::VisualTestContext, index: usize| {
+            client.read_with(cx, |client, cx| {
+                assert_eq!(client.active, index);
+                assert_eq!(client.sessions[index].view, active);
+                let left = client.sessions[0].view.read(cx);
+                let right = client.sessions[1].view.read(cx);
+                assert!(left.player_bounds.origin.x < right.player_bounds.origin.x);
+                for tab in [left, right] {
+                    assert!(tab.pointer_ready());
+                    assert!(!tab.native.needs_apply(Some(tab.player_bounds), None));
+                }
+            });
+        };
+        check_positions(cx, 0);
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_sidebar(window, cx)));
+        cx.run_until_parked();
+        let (first_size, first_frame) = next_frame_request(&a);
+        let (second_size, second_frame) = next_frame_request(&b);
+        assert_eq!(first_size, second_size);
+        cx.update(|_, cx| client.update(cx, |client, cx| client.move_session(0, 1, cx)));
+        cx.run_until_parked();
+        client.read_with(cx, |client, _| assert_eq!(client.sessions[0].view, active));
+        assert!(first_frame.send(Surface::new(first_size)).is_ok());
+        assert!(second_frame.send(Surface::new(second_size)).is_ok());
+        cx.run_until_parked();
+        check_positions(cx, 1);
+        cx.update(|_, cx| {
+            client.update(cx, |client, cx| {
+                client.move_session(1, 0, cx);
+                assert_eq!(client.sessions[0].view, other);
+            });
+        });
+        cx.run_until_parked();
+        check_positions(cx, 0);
     }
 
     #[gpui::test]
