@@ -298,7 +298,9 @@ sealed class Compiler(string scripts, string cache, IReadOnlyDictionary<string, 
                 return null;
             if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
                 return Read(inside);
-            return snapshot is null && File.Exists(outside) ? Read(outside) : null;
+            if (snapshot is not null)
+                throw new Failure($"The compatibility check doesn't support absolute includes outside the snapshot ({outside}).");
+            return File.Exists(outside) ? Read(outside) : null;
         }
 
         public List<Source> Closure(IEnumerable<Source> starts)

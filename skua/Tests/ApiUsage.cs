@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -10,14 +11,18 @@ sealed class ApiUsage
 {
     public sealed record Use(string Assembly, string Kind, string? Type, string Example)
     {
-        public SortedSet<string> Named { get; } = new(StringComparer.Ordinal);
-        public SortedSet<string> Defaults { get; } = new(StringComparer.Ordinal);
+        [JsonRequired] public SortedSet<string> Named { get; init; } = new(StringComparer.Ordinal);
+        [JsonRequired] public SortedSet<string> Defaults { get; init; } = new(StringComparer.Ordinal);
+        public SortedSet<string> Calls { get; init; } = new(StringComparer.Ordinal);
     }
 
-    public SortedDictionary<string, Use> Members { get; } = new(StringComparer.Ordinal);
-    public SortedSet<string> Dynamic { get; } = new(StringComparer.Ordinal);
-    public SortedSet<string> Flash { get; } = new(StringComparer.Ordinal);
-    public SortedSet<string> Sources { get; } = new(StringComparer.Ordinal);
+    [JsonRequired] public SortedDictionary<string, Use> Members { get; init; } = new(StringComparer.Ordinal);
+    public SortedSet<string> Dynamic { get; init; } = new(StringComparer.Ordinal);
+    public SortedSet<string> Flash { get; init; } = new(StringComparer.Ordinal);
+    public SortedSet<string> Sources { get; init; } = new(StringComparer.Ordinal);
+
+    public static bool IsFaultHandler(string signature) =>
+        signature == "Mira.Skua.Bot.Faults" || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal);
 
     public void Inspect(CSharpCompilation compilation)
     {
@@ -69,6 +74,8 @@ sealed class ApiUsage
     {
         if (Record(symbol, node) is not { } use)
             return;
+        // Chained calls can share their starting position.
+        use.Calls.Add(Location(node, end: true));
         foreach (var argument in arguments)
         {
             if (argument.Parameter is not { } parameter)
@@ -78,6 +85,8 @@ sealed class ApiUsage
             if (argument.ArgumentKind == ArgumentKind.DefaultValue && parameter.HasExplicitDefaultValue)
             {
                 var constant = argument.Value.ConstantValue;
+                if (!constant.HasValue && argument.Value is IConversionOperation conversion)
+                    constant = conversion.Operand.ConstantValue;
                 var value = constant.HasValue ? JsonSerializer.Serialize(constant.Value) : $"default({parameter.Type})";
                 use.Defaults.Add($"{parameter.Name}={value}");
             }
@@ -94,6 +103,8 @@ sealed class ApiUsage
         if (symbol is IMethodSymbol reduced && reduced.GetConstructedReducedFrom() is { } extension)
             symbol = extension;
         var key = symbol.ToDisplayString();
+        if (IsFaultHandler(key))
+            return null;
         if (Members.TryGetValue(key, out var use))
             return use;
         var type = symbol switch
@@ -107,9 +118,10 @@ sealed class ApiUsage
         return Members[key] = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node));
     }
 
-    private static string Location(SyntaxNode node)
+    private static string Location(SyntaxNode node, bool end = false)
     {
         var span = node.GetLocation().GetLineSpan();
-        return $"{span.Path}:{span.StartLinePosition.Line + 1}:{span.StartLinePosition.Character + 1}";
+        var position = end ? span.EndLinePosition : span.StartLinePosition;
+        return $"{span.Path}:{position.Line + 1}:{position.Character + 1}";
     }
 }

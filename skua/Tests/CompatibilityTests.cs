@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Mira.Skua.Tests;
 
@@ -21,24 +23,120 @@ public class CompatibilityTests(ITestOutputHelper output)
 
         if (Environment.GetEnvironmentVariable("MIRA_SKUA_BASELINE") is not { } baseline)
             return;
-        using var previous = JsonDocument.Parse(File.ReadAllBytes(baseline));
-        Assert.Equal(previous.RootElement.GetProperty("Fingerprint").GetString(), report.Fingerprint);
-        var before = previous.RootElement.GetProperty("Entries").Deserialize<Dictionary<string, Compatibility.Result>>()!;
-        Assert.Equal(before.Keys, report.Entries.Keys);
-        var regressions = new List<string>();
-        foreach (var (name, result) in report.Entries)
-        {
-            var old = before[name];
-            if (old.Class != result.Class || old.Error != result.Error)
-            {
-                output.WriteLine($"{name} changed from {old.Error ?? old.Class} to {result.Error ?? result.Class}");
-                if (old.Error is null)
-                    regressions.Add(name);
-            }
-            else if (!old.Diagnostics.SequenceEqual(result.Diagnostics))
-                output.WriteLine($"{name} has different diagnostics.");
-        }
+        var previous = JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(baseline))!;
+        var (regressions, notes) = report.Compare(previous);
+        foreach (var change in notes.Concat(regressions))
+            output.WriteLine(change);
         Assert.Empty(regressions);
+    }
+
+    [Theory]
+    [InlineData("int")]
+    [InlineData("int?")]
+    public void An_omitted_timeout_must_keep_its_bound_value_even_when_both_scripts_compile(string type)
+    {
+        var before = WaitReport($"bool ForDrop(string name, {type} timeout = 10);");
+        var baseline = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(before))!;
+        Assert.Empty(before.Compare(baseline).Regressions);
+
+        var after = WaitReport($"bool ForDrop(string name, {type} timeout = 5);");
+        var regression = Assert.Single(after.Compare(baseline).Regressions);
+        Assert.Contains($"IScriptWait.ForDrop(string, {type})", regression);
+        Assert.Contains("timeout=10", regression);
+        Assert.Contains("timeout=5", regression);
+    }
+
+    [Fact]
+    public void A_default_that_no_call_uses_can_change()
+    {
+        const string calls = """wait.ForDrop("item", 30);""";
+        var before = WaitReport("bool ForDrop(string name, int timeout = 10);", calls: calls);
+        var after = WaitReport("bool ForDrop(string name, int timeout = 5);", calls: calls);
+
+        Assert.Empty(after.Compare(before).Regressions);
+    }
+
+    [Fact]
+    public void Comparison_requires_the_same_snapshot_entries_and_previously_compiling_classes()
+    {
+        var before = new Compatibility(null, "original", 1, 1, [])
+        {
+            Entries = { ["Probe.cs"] = new("Probe", null, []) },
+        };
+        var after = before with { Entries = [] };
+        Assert.NotEmpty(after.Compare(before).Regressions);
+        Assert.NotEmpty(before.Compare(before with { Fingerprint = "edited" }).Regressions);
+
+        after.Entries["Probe.cs"] = new("Other", null, []);
+        Assert.NotEmpty(after.Compare(before).Regressions);
+        after.Entries["Probe.cs"] = new(null, "failed", []);
+        Assert.NotEmpty(after.Compare(before).Regressions);
+        Assert.Empty(before.Compare(after).Regressions);
+    }
+
+    [Fact]
+    public void A_different_overload_or_return_type_is_a_regression()
+    {
+        var before = WaitReport("bool ForDrop(string name);");
+        var overload = WaitReport("bool ForDrop(object name);");
+        var (regressions, notes) = overload.Compare(before);
+        Assert.Contains("ForDrop(string)", Assert.Single(regressions));
+        Assert.Contains("ForDrop(object)", Assert.Single(notes));
+
+        var changed = WaitReport("int ForDrop(string name);");
+        var difference = Assert.Single(changed.Compare(before).Regressions);
+        Assert.Contains("bool", difference);
+        Assert.Contains("int", difference);
+    }
+
+    [Fact]
+    public void An_added_overload_cannot_take_over_a_call_even_if_the_original_is_still_used()
+    {
+        const string calls = """wait.ForDrop("first"); wait.ForDrop((object)"second");""";
+        var before = WaitReport("bool ForDrop(object item);", calls: calls);
+        var after = WaitReport("bool ForDrop(object item); bool ForDrop(string item);", calls: calls);
+
+        var (regressions, notes) = after.Compare(before);
+        Assert.Contains("ForDrop(object)", Assert.Single(regressions));
+        Assert.Contains("ForDrop(string)", Assert.Single(notes));
+    }
+
+    [Fact]
+    public void Assembly_and_runtime_changes_are_informational_for_the_same_source_contract()
+    {
+        const string method = "bool ForDrop(string name);";
+        var before = WaitReport(method) with { Runtime = "older" };
+        var after = WaitReport(method, "Mira.Skua.Bot");
+        var (regressions, notes) = after.Compare(before);
+
+        Assert.Empty(regressions);
+        Assert.Contains(notes, note => note.Contains("older"));
+        Assert.Contains(notes, note => note.Contains("Skua.Core.Interfaces"));
+        Assert.Contains(notes, note => note.Contains("Mira.Skua.Bot"));
+    }
+
+    private static Compatibility WaitReport(string method, string assembly = "Skua.Core.Interfaces",
+        string calls = """wait.ForDrop("item");""")
+    {
+        var runtime = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        var library = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
+        var api = CSharpCompilation.Create(assembly, [CSharpSyntaxTree.ParseText($$"""
+            namespace Skua.Core.Interfaces;
+            public interface IScriptWait { {{method}} }
+            """)], [runtime], library);
+        var script = CSharpSyntaxTree.ParseText($$"""
+            using Skua.Core.Interfaces;
+            public class Probe { public void ScriptMain(IScriptWait wait) { {{calls}} } }
+            """, path: "Probe.cs");
+        var compilation = CSharpCompilation.Create("Entry", [script], [runtime, api.ToMetadataReference()], library);
+        Assert.DoesNotContain(compilation.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var report = new Compatibility(null, "same inputs", 1, 1, [])
+        {
+            Entries = { ["Probe.cs"] = new("Probe", null, []) },
+            Assemblies = { [assembly] = "hash" },
+        };
+        report.Usage.Inspect(compilation);
+        return report;
     }
 
     [Fact]
@@ -64,6 +162,18 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Equal("specificMap=null", Default(".ClearMapItemsCache("));
         var option = Assert.Single(usage.Members, item => item.Key.Contains("Option<bool>.Option("));
         Assert.Equal(["defaultValue=false", "transient=false"], option.Value.Defaults);
+    }
+
+    [Fact]
+    public void Inventory_ignores_runner_fault_handlers_but_keeps_script_calls()
+    {
+        var usage = Inspect("""
+            async void Run() { await Task.Yield(); bot.Wait.ForDrop("item"); }
+            new Thread(Run).Start();
+            """);
+
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults"));
+        Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
     }
 
     [Fact]
@@ -117,6 +227,41 @@ public class CompatibilityTests(ITestOutputHelper output)
         finally
         {
             cache.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Absolute_includes_must_resolve_inside_the_snapshot()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var scripts = root.CreateSubdirectory("Scripts").FullName;
+            var outside = Path.Combine(root.FullName, "Other.cs");
+            var inside = Path.Combine(scripts, "Helper.cs");
+            File.WriteAllText(outside, "public class Other { }");
+            File.WriteAllText(inside, "public class Helper { }");
+            File.WriteAllText(Path.Combine(scripts, "scripts.json"), """
+                [{"path":"Inside.cs","name":"Inside"}, {"path":"Outside.cs","name":"Outside"}]
+                """);
+            File.WriteAllText(Path.Combine(scripts, "Inside.cs"), $$"""
+                //cs_include {{inside}}
+                public class Inside : Helper { public void ScriptMain(IScriptInterface bot) { } }
+                """);
+            File.WriteAllText(Path.Combine(scripts, "Outside.cs"), $$"""
+                //cs_include {{outside}}
+                public class Outside : Other { public void ScriptMain(IScriptInterface bot) { } }
+                """);
+
+            var report = Compatibility.Check(scripts, output);
+
+            Assert.Equal("Inside", report.Entries["Inside.cs"].Class);
+            Assert.Contains("outside the snapshot", report.Entries["Outside.cs"].Error);
+            Assert.DoesNotContain(outside, report.Usage.Sources);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 

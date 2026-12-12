@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Mira.Skua.Tests;
 
@@ -10,14 +11,75 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
     private sealed record Row(string? Name, string Path);
     public sealed record Result(string? Class, string? Error, string[] Diagnostics);
 
-    public string Runner => typeof(Compiler).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
-    public string Runtime => System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+    public string Runner { get; init; } = typeof(Compiler).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    public string Runtime { get; init; } = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+    public Dictionary<string, string> Assemblies { get; init; } = [];
     public int Listed => Entries.Count;
     public int Compiled => Entries.Values.Count(entry => entry.Error is null);
     public int Failed => Listed - Compiled;
-    public List<string> Excluded { get; } = [];
-    public SortedDictionary<string, Result> Entries { get; } = new(StringComparer.Ordinal);
-    public ApiUsage Usage { get; } = new();
+    public List<string> Excluded { get; init; } = [];
+    [JsonRequired] public Dictionary<string, Result> Entries { get; init; } = new(StringComparer.Ordinal);
+    [JsonRequired] public ApiUsage Usage { get; init; } = new();
+
+    public (List<string> Regressions, List<string> Notes) Compare(Compatibility previous)
+    {
+        var regressions = new List<string>();
+        var notes = new List<string>();
+        if (Fingerprint != previous.Fingerprint)
+            regressions.Add("The script snapshot changed.");
+        if (!Entries.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(previous.Entries.Keys))
+            regressions.Add("The set of checked entries changed.");
+        if (regressions.Count > 0)
+            return (regressions, notes);
+
+        if (Runtime != previous.Runtime)
+            notes.Add($"Runtime changed from {previous.Runtime} to {Runtime}.");
+        if (previous.Assemblies.Count == 0)
+            notes.Add("The baseline has no assembly hashes.");
+        else
+        {
+            foreach (var name in previous.Assemblies.Keys.Union(Assemblies.Keys))
+            {
+                if (previous.Assemblies.GetValueOrDefault(name) != Assemblies.GetValueOrDefault(name))
+                    notes.Add($"Assembly {name} changed.");
+            }
+        }
+
+        foreach (var (path, result) in Entries)
+        {
+            var old = previous.Entries[path];
+            if (old.Class != result.Class || old.Error != result.Error)
+            {
+                var changes = old.Error is null ? regressions : notes;
+                changes.Add($"{path} changed from {old.Error ?? old.Class} to {result.Error ?? result.Class}.");
+            }
+            else if (!old.Diagnostics.SequenceEqual(result.Diagnostics))
+                notes.Add($"{path} has different diagnostics.");
+        }
+
+        foreach (var (signature, old) in previous.Usage.Members)
+        {
+            if (ApiUsage.IsFaultHandler(signature))
+                notes.Add($"Ignored runner binding {signature}.");
+            else if (!Usage.Members.TryGetValue(signature, out var current))
+                regressions.Add($"Lost binding {signature} (previously at {old.Example}).");
+            else
+            {
+                if (old.Kind != current.Kind || old.Type != current.Type)
+                    regressions.Add($"{signature} changed from {old.Kind} {old.Type} to {current.Kind} {current.Type}.");
+                if (!current.Defaults.SetEquals(old.Defaults))
+                    regressions.Add($"{signature} omitted defaults changed from [{string.Join(", ", old.Defaults)}] " +
+                        $"to [{string.Join(", ", current.Defaults)}].");
+                foreach (var name in old.Named.Except(current.Named))
+                    regressions.Add($"{signature} lost named argument {name}.");
+                foreach (var call in old.Calls.Except(current.Calls))
+                    regressions.Add($"{call} no longer binds to {signature}.");
+            }
+        }
+        foreach (var signature in Usage.Members.Keys.Except(previous.Usage.Members.Keys))
+            notes.Add($"Added binding {signature} at {Usage.Members[signature].Example}.");
+        return (regressions, notes);
+    }
 
     public static Compatibility Check(string scripts, ITestOutputHelper output)
     {
@@ -49,6 +111,11 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         var fingerprint = Convert.ToHexStringLower(hash.GetHashAndReset());
         var unlisted = snapshot.Keys.Except(rows.Select(row => row.Path), snapshot.Comparer).ToArray();
         var report = new Compatibility(commit, fingerprint, snapshot.Count, rows.Length, unlisted);
+        foreach (var name in RunContext.Private)
+        {
+            using var assembly = File.OpenRead(Path.Combine(AppContext.BaseDirectory, name + ".dll"));
+            report.Assemblies.Add(name, Convert.ToHexStringLower(SHA256.HashData(assembly)));
+        }
         var cache = Directory.CreateTempSubdirectory("mira-skua-check-");
         try
         {
