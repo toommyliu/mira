@@ -378,6 +378,16 @@ impl GitHub {
         }
     }
 
+    pub(crate) async fn release_by_tag<T: serde::de::DeserializeOwned>(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> Result<T, GitHubError> {
+        self.json(&["repos", owner, repo, "releases", "tags", tag], None)
+            .await
+    }
+
     pub(crate) async fn download_asset(
         &self,
         owner: &str,

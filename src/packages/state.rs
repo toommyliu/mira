@@ -5,12 +5,15 @@ use std::{
     sync::Arc,
 };
 
+use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use tokio::sync::{oneshot, watch};
 
 use super::{
-    Kind, Sha,
+    Kind, Sha, SkuaInstall,
     bundled::{self, Recommended},
     github::{API, GitHub, Locator},
+    runner,
     service::{self, Failure, Installed, Updated},
     skua,
     store::{self, Store},
@@ -18,6 +21,54 @@ use super::{
 };
 
 const BUSY: &str = "Wait for the current package action to finish.";
+type InstallResult = Result<Installed, Failure>;
+type Installation = LocalBoxFuture<'static, InstallResult>;
+
+struct ScriptUpdate {
+    overwrite_edits: bool,
+    result: oneshot::Sender<Result<Updated, String>>,
+}
+
+struct SkuaSetup {
+    update: watch::Sender<()>,
+    support: watch::Sender<Option<InstallResult>>,
+    collection: watch::Sender<Option<InstallResult>>,
+}
+
+impl SkuaSetup {
+    fn subscribe(&self, target: SkuaInstall) -> Installation {
+        let mut result = if target == SkuaInstall::Support {
+            self.support.subscribe()
+        } else {
+            self.collection.subscribe()
+        };
+        Box::pin(async move {
+            result
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| "Cancelled.".to_owned())?
+                .clone()
+                .unwrap()
+        })
+    }
+
+    fn explicit(&self) -> bool {
+        !self.collection.is_closed() || !self.support.is_closed()
+    }
+
+    async fn cancelled(&self, managed: bool) {
+        loop {
+            self.collection.closed().await;
+            self.support.closed().await;
+            if managed {
+                self.update.closed().await;
+            }
+            if !self.explicit() && (!managed || self.update.is_closed()) {
+                return;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -49,9 +100,17 @@ pub(crate) struct Packages {
     token_path: PathBuf,
     token: Option<String>,
     activity: Option<Activity>,
+    skua_install: Option<Arc<SkuaSetup>>,
+    skua_update: Option<ScriptUpdate>,
     status: HashMap<PathBuf, Status>,
+    support_error: Option<Status>,
     queued_check: Option<bool>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct SkuaChanged;
+
+impl gpui::EventEmitter<SkuaChanged> for Packages {}
 
 struct Shared(Entity<Packages>);
 
@@ -130,15 +189,23 @@ impl Packages {
             token_path,
             token,
             activity: None,
+            skua_install: None,
+            skua_update: None,
             status: HashMap::new(),
+            support_error: None,
             queued_check: None,
         }
     }
 
-    fn store(&self, kind: Kind) -> &Store {
-        match kind {
-            Kind::Mira => &self.mira,
-            Kind::Skua => &self.skua,
+    pub(crate) fn runner(&self) -> runner::Source {
+        runner::Source {
+            resources: self.resources.clone(),
+            trash: self.skua.trash.clone(),
+            data: self
+                .token_path
+                .parent()
+                .map(Path::to_owned)
+                .unwrap_or_default(),
         }
     }
 
@@ -163,7 +230,31 @@ impl Packages {
     }
 
     pub(crate) fn status(&self, root: &Path) -> Option<&Status> {
-        self.status.get(root)
+        let status = self.status.get(root);
+        if !matches!(status, Some(Status::Available(_)))
+            && let Some(error) = &self.support_error
+            && root.parent() == Some(self.skua.root())
+            && root.file_name().is_some_and(|name| name == skua::FOLDER)
+        {
+            return Some(error);
+        }
+        status
+    }
+
+    fn record_support(
+        &mut self,
+        result: &Result<service::Support, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let was_failed = self.support_error.is_some();
+        self.support_error = result.as_ref().err().cloned().map(Status::Failed);
+        if result
+            .as_ref()
+            .is_ok_and(|support| support.changed || was_failed)
+        {
+            cx.emit(SkuaChanged);
+        }
+        cx.notify();
     }
 
     #[cfg(any(test, feature = "storyboard"))]
@@ -199,27 +290,167 @@ impl Packages {
         link: &str,
         branch: &str,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Installed, Failure>> {
+    ) -> Installation {
         match Locator::parse(link, branch) {
             Ok(locator) => self.install(locator, cx),
-            Err(message) => Task::ready(Err(Failure::Other(message))),
+            Err(message) => Box::pin(std::future::ready(Err(Failure::Other(message)))),
         }
     }
 
-    pub(crate) fn install(
-        &mut self,
-        locator: Locator,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Installed, Failure>> {
-        let store = self.store(Kind::of(&locator)).clone();
+    pub(crate) fn install(&mut self, locator: Locator, cx: &mut Context<Self>) -> Installation {
+        if skua::is(&locator) {
+            return self.install_skua(SkuaInstall::Collection, cx);
+        }
+        let store = self.mira.clone();
         let work = self.start(Activity::Installing, cx, async move |github| {
             service::install(&github, &store, &locator).await
         });
-        cx.spawn(async move |_, cx| {
+        Box::pin(cx.spawn(async move |_, cx| {
             let installed = work.await?;
             cx.update(|cx| crate::script_inputs::installed(&installed, cx));
             Ok(installed)
-        })
+        }))
+    }
+
+    pub(crate) fn install_skua(
+        &mut self,
+        target: SkuaInstall,
+        cx: &mut Context<Self>,
+    ) -> Installation {
+        if target == SkuaInstall::Collection && matches!(self.activity, Some(Activity::Updating(_)))
+        {
+            return Box::pin(std::future::ready(Err(Failure::Other(BUSY.into()))));
+        }
+        match self.setup(cx) {
+            Some(setup) => setup.subscribe(target),
+            None => Box::pin(std::future::ready(Err(Failure::Other(BUSY.into())))),
+        }
+    }
+
+    fn setup(&mut self, cx: &mut Context<Self>) -> Option<Arc<SkuaSetup>> {
+        if let Some(setup) = &self.skua_install {
+            return Some(setup.clone());
+        }
+        if self.activity.is_some() {
+            return None;
+        }
+        let setup = Arc::new(SkuaSetup {
+            support: watch::Sender::new(None),
+            collection: watch::Sender::new(None),
+            update: watch::Sender::new(()),
+        });
+        self.skua_install = Some(setup.clone());
+        self.activity = Some(Activity::Installing);
+        cx.notify();
+        let subscriptions = setup.clone();
+        let store = self.skua.clone();
+        let source = self.runner();
+        let api = self.api.clone();
+        let token = self.token.clone();
+        cx.spawn(async move |this, cx| {
+            let previous = if setup.collection.is_closed() && setup.update.is_closed() {
+                None
+            } else {
+                let store = store.clone();
+                Some(cx.background_spawn(async move { skua::receipt(&store) }).await)
+            };
+            if let Some(Err(error)) = &previous && setup.support.is_closed() {
+                setup.collection.send_replace(Some(Err(error.clone().into())));
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(update) = this.skua_update.take()
+                        && !update.result.is_closed()
+                    {
+                        this.record_update(this.skua_scripts(), &Err(error.clone()), cx);
+                        let _ = update.result.send(Err(error.clone()));
+                    }
+                    this.finish(cx);
+                });
+                return;
+            }
+            let prepare = async |cx: &mut gpui::AsyncApp| {
+                loop {
+                    let demand = setup.clone();
+                    let source = source.clone();
+                    let work = download(api.clone(), token.clone(), async move |github| {
+                        service::ensure_support(&github, source, |managed| demand.cancelled(managed)).await
+                    });
+                    let result = cx.background_spawn(work).await.transpose();
+                    if let Some(support) = &result {
+                        if setup.explicit() || !setup.update.is_closed() {
+                            let _ = this.update(cx, |this, cx| this.record_support(support, cx));
+                            setup.support.send_replace(Some(service::Support::result(support)));
+                        }
+                        return result;
+                    }
+                    if !setup.explicit() {
+                        return None;
+                    }
+                }
+            };
+            let support = prepare(cx).await;
+            if !setup.collection.is_closed() && let Some(support) = support.clone() {
+                let collection = match (previous, support) {
+                    (Some(Err(message)), _) | (_, Err(message)) => Err(Failure::Other(message)),
+                    (previous, Ok(support)) => {
+                        let demand = setup.clone();
+                        let store = store.clone();
+                        cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
+                            tokio::select! {
+                                biased;
+                                _ = demand.collection.closed() => Err(Failure::Other("Cancelled.".into())),
+                                result = async {
+                                    let previous = previous.unwrap_or_else(|| skua::receipt(&store))?;
+                                    service::install_collection(&github, &store, previous, &support).await
+                                } => result,
+                            }
+                        })).await
+                    }
+                };
+                let collection = collection.and_then(|collection| {
+                    let _ = this.update(cx, |this, cx| {
+                        if collection.fresh {
+                            this.status.remove(&collection.installed.root);
+                        }
+                        if let Err(message) = &collection.support {
+                            this.support_error = Some(Status::Failed(message.clone()));
+                        }
+                        crate::script_inputs::installed(&collection.installed, cx);
+                    });
+                    collection.result()
+                });
+                setup.collection.send_replace(Some(collection));
+            }
+            let update = this.update(cx, |this, _| this.skua_update.take());
+            if let Ok(Some(ScriptUpdate { overwrite_edits, result })) = update {
+                let skipped = support.is_none();
+                let demand = setup.clone();
+                let outcome = cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
+                    tokio::select! {
+                        biased;
+                        _ = demand.update.closed() => Err("Cancelled.".into()),
+                        update = service::update_components(&github, &store, skua::FOLDER, overwrite_edits, support) => update,
+                    }
+                })).await;
+                if !result.is_closed() {
+                    let _ = this.update(cx, |this, cx| this.record_update(this.skua_scripts(), &outcome, cx));
+                }
+                if skipped && !setup.support.is_closed() {
+                    prepare(cx).await;
+                }
+                let _ = result.send(outcome.and_then(service::Update::result));
+            }
+            let _ = this.update(cx, |this, cx| this.finish(cx));
+        }).detach();
+        Some(subscriptions)
+    }
+
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.activity = None;
+        self.skua_install = None;
+        cx.notify();
+        if let Some(quiet) = self.queued_check.take() {
+            self.check_when_idle(quiet, cx);
+        }
     }
 
     pub(crate) fn check(
@@ -227,13 +458,22 @@ impl Packages {
         quiet: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Checked, String>> {
-        let stores = [self.mira.clone(), self.skua.clone()];
+        let mira = self.mira.clone();
+        let skua = self.skua.clone();
         let work = self.start(Activity::Checking, cx, async move |github| {
             let mut results = Vec::new();
-            for store in &stores {
-                for (dir, receipt) in store.receipts() {
-                    results.push((store.package(&dir), service::check(&github, &receipt).await));
-                }
+            for (dir, receipt) in mira.receipts() {
+                results.push((
+                    mira.package(&dir),
+                    service::check(&github, &mira, &receipt).await,
+                ));
+            }
+            if let Some(receipt) = skua::receipt(&skua).transpose() {
+                let result = match receipt {
+                    Ok(receipt) => service::check(&github, &skua, &receipt).await,
+                    Err(message) => Err(message),
+                };
+                results.push((skua.package(skua::FOLDER), result));
             }
             Ok::<_, String>(results)
         });
@@ -289,24 +529,61 @@ impl Packages {
         let Some((store, dir)) = self.locate(&root) else {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
+        if store.kind() == Kind::Skua {
+            if dir != skua::FOLDER {
+                return Task::ready(Err(NOT_INSTALLED.into()));
+            }
+            if matches!(self.activity, Some(Activity::Updating(_))) {
+                return Task::ready(Err(BUSY.into()));
+            }
+            let Some(setup) = self.setup(cx) else {
+                return Task::ready(Err(BUSY.into()));
+            };
+            let demand = setup.update.subscribe();
+            let (result, done) = oneshot::channel();
+            self.skua_update = Some(ScriptUpdate {
+                overwrite_edits,
+                result,
+            });
+            self.activity = Some(Activity::Updating(root));
+            cx.notify();
+            return cx.spawn(async move |_, _| {
+                let _demand = demand;
+                done.await.unwrap_or_else(|_| Err("Cancelled.".into()))
+            });
+        }
         let work = self.start(Activity::Updating(root.clone()), cx, async move |github| {
-            service::update(&github, &store, &dir, overwrite_edits).await
+            service::update_components(&github, &store, &dir, overwrite_edits, None).await
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let status = match &result {
-                Ok(Updated::Edited(_)) => None,
-                Ok(Updated::Replaced | Updated::Current) => Some(Status::Current),
-                Err(message) => Some(Status::Failed(message.clone())),
-            };
-            if let Some(status) = status {
-                let _ = this.update(cx, |this, cx| {
-                    this.status.insert(root, status);
-                    cx.notify();
-                });
-            }
-            result
+            let _ = this.update(cx, |this, cx| this.record_update(root, &result, cx));
+            result?.result()
         })
+    }
+
+    fn record_update(
+        &mut self,
+        root: PathBuf,
+        result: &Result<service::Update, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(update) = result
+            && let Some(Err(error)) = &update.support
+        {
+            self.support_error = Some(Status::Failed(error.clone()));
+            if matches!(update.scripts, Ok(Updated::Replaced)) {
+                cx.emit(SkuaChanged);
+            }
+        }
+        let scripts = result.as_ref().and_then(|update| update.scripts.as_ref());
+        let status = match scripts {
+            Ok(Updated::Edited(_)) => return,
+            Ok(Updated::Replaced | Updated::Current) => Status::Current,
+            Err(message) => Status::Failed(message.clone()),
+        };
+        self.status.insert(root, status);
+        cx.notify();
     }
 
     pub(crate) fn uninstall(
@@ -327,6 +604,9 @@ impl Packages {
         cx.spawn(async move |this, cx| {
             let canonical = work.await?;
             let _ = this.update(cx, |this, cx| {
+                if root == this.skua_scripts() {
+                    this.support_error = None;
+                }
                 this.status.remove(&root);
                 crate::script_inputs::uninstalled(&canonical, cx);
                 cx.notify();
@@ -354,26 +634,46 @@ impl Packages {
         cx.notify();
         let token = self.token.clone();
         let api = self.api.clone();
+        let (mut finish, done) = oneshot::channel();
         let work = cx.background_spawn(async move {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
-            let github = GitHub::at(&api, token).map_err(|error| E::from(format!("{error}.")))?;
-            runtime.block_on(work(github))
+            let result = download(api, token, |github| async {
+                tokio::select! {
+                    biased;
+                    _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
+                    result = work(github) => result,
+                }
+            })
+            .await;
+            (finish, result)
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.activity = None;
-                cx.notify();
-                if let Some(quiet) = this.queued_check.take() {
-                    this.check_when_idle(quiet, cx);
-                }
-            });
-            result
+            let (finish, result) = work.await;
+            let _ = this.update(cx, |this, cx| this.finish(cx));
+            let _ = finish.send(result);
+        })
+        .detach();
+        cx.spawn(async move |_, _| {
+            done.await
+                .unwrap_or_else(|_| Err(E::from("Cancelled.".to_owned())))
         })
     }
+}
+
+async fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
+    api: String,
+    token: Option<String>,
+    work: impl FnOnce(GitHub) -> Fut,
+) -> Result<T, E> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
+    let result = runtime.block_on(async {
+        let github = GitHub::at(&api, token).map_err(|error| E::from(format!("{error}.")))?;
+        work(github).await
+    });
+    runtime.shutdown_background();
+    result
 }
 
 const NOT_INSTALLED: &str = "This package isn't installed anymore.";
@@ -682,3 +982,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod skua_tests;
