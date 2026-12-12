@@ -5,6 +5,8 @@ order: 10
 
 Mira has experimental support for Skua's C# scripts. A script that uses a [call Mira doesn't support yet](/docs/scripting/skua/unsupported/) stops with an error that names the call.
 
+Mira’s Skua support builds on the work of the authors and maintainers of [Skua](https://github.com/auqw/Skua) and [auqw/Scripts](https://github.com/auqw/Scripts).
+
 ## Install .NET 10 or later
 
 Skua scripts need the .NET 10 runtime or later. Download it from [dot.net](https://dot.net).
