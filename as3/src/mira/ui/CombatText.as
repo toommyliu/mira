@@ -98,11 +98,11 @@ package mira.ui {
       var nextSfc:* = game == null ? null : game.sfc;
       if (nextSfc !== sfc) {
         if (sfc != null) {
-          sfc.removeEventListener(Main.EXTENSION_RESPONSE, onPacket);
+          sfc.removeEventListener("onExtensionResponse", onPacket);
         }
         sfc = nextSfc;
         if (sfc != null) {
-          sfc.addEventListener(Main.EXTENSION_RESPONSE, onPacket);
+          sfc.addEventListener("onExtensionResponse", onPacket);
         }
       }
 

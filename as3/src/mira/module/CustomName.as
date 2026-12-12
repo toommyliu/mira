@@ -80,11 +80,11 @@ package mira.module {
       if (active) {
         game.stage.addEventListener(Event.RENDER, onRender);
         game.stage.addEventListener(Event.ENTER_FRAME, invalidate);
-        game.sfc.addEventListener(Main.EXTENSION_RESPONSE, invalidate);
+        game.sfc.addEventListener("onExtensionResponse", invalidate);
       } else {
         game.stage.removeEventListener(Event.RENDER, onRender);
         game.stage.removeEventListener(Event.ENTER_FRAME, invalidate);
-        game.sfc.removeEventListener(Main.EXTENSION_RESPONSE, invalidate);
+        game.sfc.removeEventListener("onExtensionResponse", invalidate);
       }
     }
 

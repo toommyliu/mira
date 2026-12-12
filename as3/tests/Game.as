@@ -1,11 +1,12 @@
 package {
   import flash.display.MovieClip;
+  import flash.events.Event;
   import flash.events.MouseEvent;
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
   import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
 
-  public dynamic class Game extends MovieClip {
+  public class Game extends MovieClip {
     // The loader resolves these classes by name through the game domain.
     private static const LINKED:Array = [
       ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
@@ -13,12 +14,13 @@ package {
       LPFPanelListShopInvA, FavStore
     ];
 
-    public static var loginReads:int;
-    private static var login:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
+    public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
+    public var versionAtAttach:String;
     public var sfc:* = new MovieClip();
     public var world:Object;
     public var mcLogin:Object;
+    public var mcGameMenu:Object;
     public var litePreference:Object = {data: {}};
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
     public var mcExtSWF:MovieClip = new MovieClip();
@@ -28,6 +30,9 @@ package {
     private var history:Array = [];
 
     public function Game() {
+      addEventListener(Event.ADDED_TO_STAGE, function(event:Event):void {
+        versionAtAttach = params.vars ? params.vars.sVersion : null;
+      });
       sfc.record = record("packet");
       sfc.isConnected = true;
       sfc.myUserName = "Hero";
@@ -61,15 +66,16 @@ package {
       leaf.auras = [{nam: "Ward", val: 2.5, cLeaf: leaf}, {nam: "Haste"}];
       var me:Object = {
         uid: 3, pnm: "Hero", isMyAvatar: true, dataLeaf: leaf,
-        objData: {strGender: "F", iBagSlots: 2},
+        objData: {iBagSlots: 2},
         items: [{ItemID: 1, sName: "Gem"}],
-        rootClass: {spFX: "original"},
-        pMC: {x: 12, y: 20, spFX: {}, walkTo: record("walk"), artLoaded: function():Boolean { return true; }}
+        pMC: {
+          x: 12, y: 20,
+          walkTo: record("walk"), artLoaded: function():Boolean { return true; }
+        }
       };
       var guest:Object = {
-        pnm: "Guest", npcType: "player", strFrame: "Enter", rootClass: {}, pMC: {},
-        dataLeaf: {strFrame: "Enter"}, objData: {strUsername: "Guest"},
-        hideMC: record("hide"), showMC: record("show")
+        pnm: "Guest", npcType: "player", strFrame: "Enter", pMC: {},
+        dataLeaf: {strFrame: "Enter"}, objData: {strUsername: "Guest"}
       };
       var rat:Object = {
         npcType: "monster", pMC: {x: 45, y: 55},
@@ -92,7 +98,7 @@ package {
         getQuestValue: function(index:int):int { history.push(["quest", index]); return 0; },
         isQuestInProgress: function(id:int):Boolean { return world.questTree[id].status != null; },
         getAchievement: function(field:String, index:int):int { return field == "id0" && index == 5 ? 1 : 0; },
-        objInfo: {customs: {loadouts: {Test: {ar: 123}}}}, actions: {active: []}, GCD: 0, GCDTS: 0,
+        objInfo: {firstNews: false}, actions: {active: []}, GCD: 0, GCDTS: 0,
         getMonstersByCell: function(cell:String):Array {
           return world.monsters.filter(function(monster:Object, index:int, all:Array):Boolean {
             return monster.dataLeaf != null && monster.dataLeaf.strFrame == cell;
@@ -106,10 +112,6 @@ package {
         testAction: function(skill:Object):void {
           skill.actID = 1;
           history.push(["cast", skill.index]);
-        },
-        sendBuyItemRequest: function(item:Object):void { history.push(["buy", item.ShopItemID]); },
-        sendBuyItemRequestWithQuantity: function(order:Object):void {
-          history.push(["buy", order.iSel.ShopItemID, order.iQty, order.accept]);
         }
       };
       for (var i:int = 0; i < 6; i++) {
@@ -117,12 +119,7 @@ package {
       }
     }
 
-    public static function get objLogin():Object {
-      ++loginReads;
-      return login;
-    }
-
-    public function account(value:Object):void { login = value; }
+    public function account(value:Object):void { objLogin = value; }
 
     public function lockPotion():void {
       world.lockdownPots = true;

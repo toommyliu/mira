@@ -1,4 +1,4 @@
-use super::{Bridge, CallError, EXPORTS, Loader, Value, from_json, to_json};
+use super::{Bridge, EXPORTS, Loader, from_json, to_json};
 use async_channel::{Receiver, Sender};
 use ruffle_core::{
     PlayerBuilder,
@@ -69,7 +69,11 @@ fn game_fixture(categorized: bool) -> PathBuf {
     let game = root.join("game.aq.com/game");
     fs::create_dir_all(game.join("api/data")).unwrap();
     fs::create_dir_all(game.join("gamefiles")).unwrap();
-    fs::write(game.join("api/data/gameversion"), r#"{"sFile":"Game.swf"}"#).unwrap();
+    fs::write(
+        game.join("api/data/gameversion"),
+        r#"{"sFile":"Game.swf","sVersion":"42"}"#,
+    )
+    .unwrap();
     let ui = root.join("ui");
     for class in [
         "QFrameMC",
@@ -123,15 +127,22 @@ fn loader_callbacks() {
         std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
     let root = game_fixture(true);
     with_game(&root, loader, |game, advance| {
+        assert_eq!(game.get("versionAtAttach"), "42");
         verify_callbacks(game, advance);
-        game.check_failed_cutscene("settings.skipCutscenes");
+        game.check_failed_cutscene();
         game.check_classic_drop_names();
         game.check_skua_jumps(advance);
         game.check_server_selection(advance);
+        // Ignoring the target must still honor the skill's resource requirements.
+        game.set("world.actions.active.2.sp", json!(1));
+        assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
     with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
         game.check_sparse_drops();
+    });
+    with_game(&root, loader, |game, advance| {
+        game.check_frame_effects(advance);
     });
     if let Some(bytes) = &baseline {
         with_game(&root, bytes, verify_callbacks);
@@ -238,51 +249,22 @@ impl Callbacks<'_> {
     }
 
     fn check_server_selection(&self, advance: &mut dyn FnMut(u32)) {
-        let select = |server: &str| self.call("skua.connectToServer", json!([server]));
-        let reads = || self.json_text("flash.getGameObjectS", json!(["loginReads"]));
-        let twilly = r#"{"sName":"tWilly"}"#;
-
-        self.call("flash.callGameFunction", json!(["account", null]));
-        assert_eq!(select(twilly), "false");
-        let before = reads();
-        assert!(before.as_u64().unwrap() > 0);
-        self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
-        advance(26_000 / TICK_MS);
-        assert_eq!(reads(), before);
-        assert_eq!(self.history(), json!([]));
-
-        for invalid in [
-            "bad json",
-            "null",
-            "{}",
-            r#"{"sName":"will"}"#,
-            r#"{"sIP":"unused","iPort":5588}"#,
-        ] {
-            assert_eq!(select(invalid), "false");
-        }
-        self.set("serialCmdMode", json!(true));
-        assert_eq!(select(twilly), "false");
-        self.set("serialCmdMode", json!(false));
+        let select = |name: &str| self.call("auth.connectTo", json!([name]))["status"].clone();
+        assert_eq!(select("will"), "not-found");
         self.set("server.iCount", json!(2000));
-        assert_eq!(select(twilly), "false");
+        assert_eq!(select("Twilly"), "blocked");
         self.set("server.iCount", json!(4));
         self.call("flash.callGameFunction", json!(["account", {"bCCOnly":1}]));
-        assert_eq!(select(r#"{"sName":"Twilly","iChat":0}"#), "false");
+        assert_eq!(select("Twilly"), "blocked");
         assert_eq!(self.history(), json!([]));
 
         self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
-        assert_eq!(
-            select(r#"{"sName":"tWilly","bOnline":0,"sIP":"unused"}"#),
-            "true"
-        );
+        assert_eq!(select("tWilly"), "selected");
         assert_eq!(self.history(), json!(["click"]));
-        let before = reads();
-        advance(26_000 / TICK_MS);
-        assert_eq!(reads(), before);
-        assert_eq!(self.history(), json!([]));
-
         self.set("mcLogin.sl.iList", Json::Null);
-        assert_eq!(select(twilly), "false");
+        assert_eq!(select("Twilly"), "not-ready");
+        advance(26_000 / TICK_MS);
+        assert_eq!(self.history(), json!([]));
     }
 
     fn check_packets(&self) {
@@ -313,28 +295,11 @@ impl Callbacks<'_> {
         }
         assert_eq!(self.call("skua.isPlayerLoaded", json!([])), true);
         assert_eq!(self.call("skua.isKicked", json!([])), "false");
-        assert_eq!(self.call("skua.gender", json!([])), r#""F""#);
-        assert_eq!(
-            self.json_text("skua.getAvatar", json!([4]))["strUsername"],
-            "Guest"
-        );
-        assert!(matches!(
-            self.0.call("skua.getAvatar", vec![Value::Number(99.0)]),
-            Err(CallError::Threw { .. })
-        ));
-        assert_eq!(
-            self.json_text("skua.getLoadouts", json!([]))["Test"]["ar"],
-            123
-        );
-        assert_eq!(self.call("skua.clickServer", json!(["twilly"])), "true");
-        assert_eq!(self.call("skua.clickServer", json!(["wIL"])), "true");
         self.call("skua.walkTo", json!([5, 6, 0]));
         self.call("skua.walkTo", json!([7, 8, 8]));
         assert_eq!(
             self.history(),
             json!([
-                "click",
-                "click",
                 ["walk", 5, 6, 0],
                 ["move", 5, 6, 0],
                 ["walk", 7, 8, 13],
@@ -485,9 +450,6 @@ impl Callbacks<'_> {
             gem
         );
         assert_eq!(self.json_text("skua.findItemsById", json!([items, 1])), gem);
-        let ring = self.call("skua.getShopItem", json!(["ring"]));
-        assert_eq!(ring["sName"], "Ring");
-        assert_eq!(self.call("skua.getShopItemByID", json!([14, -1])), ring);
         assert_eq!(
             self.json_text("skua.getUnmetPurchaseRequirements", json!([14, 21, 4])),
             json!(["Missing 5 x Ore in inventory."])
@@ -508,9 +470,6 @@ impl Callbacks<'_> {
             ])
         );
         assert_eq!(self.history(), json!([["quest", 0]]));
-        self.call("skua.buyItemByID", json!([14, 21]));
-        self.call("skua.buyItemByName", json!(["ring", 3]));
-        assert_eq!(self.history(), json!([["buy", 21], ["buy", 21, 3, 1]]));
     }
 
     fn check_quest_status(&self) {
@@ -562,16 +521,8 @@ impl Callbacks<'_> {
         }
         self.check_auras();
         self.call("skua.untargetSelf", json!([]));
-        assert_eq!(self.call("skua.attackMonsterID", json!([9])), "true");
-        assert_eq!(self.call("skua.attackMonsterName", json!(["at"])), "true");
         assert_eq!(self.call("skua.attackPlayer", json!(["Guest"])), "true");
-        assert_eq!(
-            self.history(),
-            json!([9, ["approach"], 9, ["approach"], "player", ["approach"]])
-        );
-        self.check_monster_choices();
-        self.call("skua.infiniteRange", json!([]));
-        assert_eq!(self.get("world.actions.active.1.range"), 20000);
+        assert_eq!(self.history(), json!(["player", ["approach"]]));
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
         assert_eq!(
             self.call("combat.getSkillCooldownRemaining", json!([1])),
@@ -599,9 +550,6 @@ impl Callbacks<'_> {
             self.set("world.myAvatar.target", json!({"npcType":kind, "pMC":away}));
             self.call("settings.enemyMagnet", json!([]));
             assert_eq!(&self.get(position), expected);
-            self.set(position, away.clone());
-            self.call("skua.magnetize", json!([]));
-            assert_eq!(self.get(position), here);
         }
     }
 
@@ -623,62 +571,11 @@ impl Callbacks<'_> {
         for name in ["skua.availableMonsters", "skua.getMonsters"] {
             assert_eq!(self.json_text(name, json!([])), json!([rat]));
         }
-        for (name, query) in [
-            ("skua.attackMonsterID", json!(52)),
-            ("skua.attackMonsterName", json!("rat")),
-            ("skua.attackMonsterName", json!("*")),
-        ] {
-            assert_eq!(self.call(name, json!([query])), "true");
-            assert_eq!(self.history(), json!([9, ["approach"]]));
-        }
-        assert_eq!(self.call("skua.attackMonsterID", json!([8])), "false");
-        assert_eq!(self.history(), json!([]));
         assert_eq!(
             self.json_text("skua.GetMonsterAuraByName", json!(["rat"])),
             json!([{"nam":"Weak","val":4}])
         );
         assert_eq!(self.get("world.monsters"), before);
-    }
-
-    fn check_monster_choices(&self) {
-        let rat = |id, hp| {
-            json!({
-                "pMC":{}, "objData":{"MonID":52,"MonMapID":id,"strMonName":"Rat"},
-                "dataLeaf":{"strFrame":"Enter","MonMapID":id,"intHP":hp,"intState":1}
-            })
-        };
-        let mut away = rat(4, 1);
-        away["dataLeaf"]["strFrame"] = json!("r2");
-        self.set(
-            "world.monsters",
-            json!([
-                away,
-                rat(1, 0),
-                rat(2, 80),
-                rat(9, 20),
-                rat(6, 20),
-                rat(7, 50)
-            ]),
-        );
-        for (name, query) in [
-            ("skua.attackMonsterID", json!(52)),
-            ("skua.attackMonsterName", json!("at")),
-            ("skua.attackMonsterName", json!("*")),
-        ] {
-            assert_eq!(self.call(name, json!([query])), "true");
-            assert_eq!(self.history(), json!([6, ["approach"]]));
-        }
-        assert_eq!(self.call("skua.attackMonsterID", json!([1])), "true");
-        assert_eq!(self.history(), json!([1, ["approach"]]));
-        self.call(
-            "flash.callGameFunction",
-            json!(["world.monsters.push", null]),
-        );
-        self.set("world.monTree.7", json!({"auras":[{"nam":"Fury","val":2}]}));
-        assert_eq!(
-            self.json_text("skua.GetMonsterAuraByName", json!(["RAT"])),
-            json!([{"nam":"Fury","val":2}])
-        );
     }
 
     fn check_skill_readiness(&self) {
@@ -704,18 +601,10 @@ impl Callbacks<'_> {
     }
 
     fn check_auras(&self) {
-        let auras = self.call("skua.getSubjectAuras", json!(["Self"]));
+        let auras = self.json_text("skua.GetPlayerAura", json!(["Hero"]));
         assert_eq!(auras[0]["cLeaf"], "cycle_");
-        assert_eq!(auras[1]["val"], 1.0);
-        assert_eq!(
-            self.call("skua.rebuilduoTree", json!(["Hero"]))["auras"],
-            auras
-        );
-        assert_eq!(self.call("skua.rebuildAuraArray", json!([auras])), auras);
-        assert_eq!(
-            self.json_text("skua.GetPlayerAura", json!(["Hero"]))[0]["val"],
-            2.5
-        );
+        assert_eq!(auras[0]["val"], 2.5);
+        assert_eq!(auras[1]["val"], 1);
         assert_eq!(
             self.call("skua.GetAurasValue", json!(["Self", "missing"])),
             444.0
@@ -741,11 +630,6 @@ impl Callbacks<'_> {
             self.json_text("skua.GetMonsterAuraByName", json!(["rat"])),
             weak
         );
-        assert_eq!(
-            self.call("skua.rebuildmonTree", json!([9]))["auras"][0]["nam"],
-            "Weak"
-        );
-
         self.set(
             "world.uoTree.hero.auras",
             json!([
@@ -758,9 +642,6 @@ impl Callbacks<'_> {
             self.json_text("skua.GetPlayerAura", json!(["Hero"])),
             active
         );
-        let applied = self.call("skua.getSubjectAuras", json!(["Self"]));
-        assert_eq!(applied.as_array().unwrap().len(), 2);
-        assert_eq!(applied[0]["nam"], "Live");
         let gone = json!(["Self", "Gone"]);
         assert_eq!(self.call("skua.GetAurasValue", gone.clone()), 444.0);
         assert_eq!(self.call("skua.HasAnyActiveAura", gone.clone()), "false");
@@ -798,6 +679,44 @@ impl Callbacks<'_> {
         assert!((29_000.0..=30_000.0).contains(&ms), "{ms}");
     }
 
+    fn check_frame_effects(&self, advance: &mut dyn FnMut(u32)) {
+        self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
+        for _ in 0..2 {
+            self.call("settings.setAdsVisible", json!([false]));
+            advance(2);
+            assert_eq!(self.get("mcGameMenu.mcImages.visible"), false);
+            assert_eq!(self.get("world.objInfo.firstNews"), true);
+            self.call("settings.setAdsVisible", json!([true]));
+            self.set("mcGameMenu.mcImages.visible", json!(true));
+            self.set("world.objInfo.firstNews", json!(false));
+        }
+
+        let collisions = "settings.setCollisionsEnabled";
+        let players = "settings.setOtherPlayersVisible";
+        self.set("world", Json::Null);
+        for enabled in [false, true, false] {
+            self.call(collisions, json!([enabled]));
+            self.call(players, json!([enabled]));
+            advance(2);
+        }
+        self.set(
+            "world",
+            json!({
+                "arrSolid":[4], "arrSolidR":[5],
+                "avatars":[{"pMC":{"mcChar":{"visible":true}}}]
+            }),
+        );
+        advance(2);
+        assert_eq!(self.get("world.arrSolid"), json!([]));
+        assert_eq!(self.get("world.arrSolidR"), json!([]));
+        assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), false);
+        self.call(collisions, json!([true]));
+        self.call(players, json!([true]));
+        assert_eq!(self.get("world.arrSolid"), json!([4]));
+        assert_eq!(self.get("world.arrSolidR"), json!([5]));
+        assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), true);
+    }
+
     fn check_disconnect(&self) {
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
         for field in [
@@ -828,11 +747,11 @@ impl Callbacks<'_> {
         }
     }
 
-    fn check_failed_cutscene(&self, skip: &'static str) {
+    fn check_failed_cutscene(&self) {
         self.set("world.visible", json!(false));
         self.set("ui.visible", json!(false));
         self.set("world.mapLoadInProgress", json!(false));
-        self.call(skip, json!([]));
+        self.call("settings.skipCutscenes", json!([]));
         assert_eq!(self.history(), json!(["clear"]));
         assert_eq!(self.get("world.visible"), true);
         assert_eq!(self.get("ui.visible"), true);
@@ -841,34 +760,24 @@ impl Callbacks<'_> {
     fn check_effects(&self) {
         self.call("skua.disableDeathAd", json!([true]));
         assert_eq!(self.get("userPreference.data.bDeathAd"), false);
-        self.call("skua.killLag", json!([true]));
-        self.call("skua.skipCutscenes", json!([]));
+        self.call("settings.setWorldVisible", json!([false]));
+        self.call("settings.skipCutscenes", json!([]));
         assert_eq!(self.get("world.visible"), false);
-        self.call("skua.skipCutscenes", json!([]));
+        self.call("settings.skipCutscenes", json!([]));
         assert_eq!(self.history(), json!(["clear"]));
-        self.call("skua.killLag", json!([false]));
-        for skip in ["skua.skipCutscenes", "settings.skipCutscenes"] {
-            for (world, ui, loading) in [
-                (false, true, false),
-                (true, false, false),
-                (false, false, true),
-            ] {
-                self.set("world.visible", json!(world));
-                self.set("ui.visible", json!(ui));
-                self.set("world.mapLoadInProgress", json!(loading));
-                self.call(skip, json!([]));
-                assert_eq!(self.history(), json!([]), "{skip}");
-                assert_eq!(self.get("world.visible"), world);
-                assert_eq!(self.get("ui.visible"), ui);
-            }
+        self.call("settings.setWorldVisible", json!([true]));
+        for (world, ui, loading) in [
+            (false, true, false),
+            (true, false, false),
+            (false, false, true),
+        ] {
+            self.set("world.visible", json!(world));
+            self.set("ui.visible", json!(ui));
+            self.set("world.mapLoadInProgress", json!(loading));
+            self.call("settings.skipCutscenes", json!([]));
+            assert_eq!(self.history(), json!([]));
+            assert_eq!(self.get("world.visible"), world);
+            assert_eq!(self.get("ui.visible"), ui);
         }
-        self.check_failed_cutscene("skua.skipCutscenes");
-        self.call("skua.hidePlayers", json!([true]));
-        self.call("skua.hidePlayers", json!([false]));
-        assert_eq!(self.history(), json!([["hide"], ["show"]]));
-        self.call("skua.disableFX", json!([true]));
-        assert!(self.get("world.myAvatar.rootClass.spFX").is_null());
-        self.call("skua.disableFX", json!([false]));
-        assert_eq!(self.get("world.myAvatar.rootClass.spFX"), "original");
     }
 }

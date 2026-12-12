@@ -18,7 +18,6 @@ package mira {
 
 	[BridgeNamespace("flash")]
 	public class Main extends MovieClip {
-		public static const EXTENSION_RESPONSE:String = "onExtensionResponse";
 		private static const GAME_URL:String = "https://game.aq.com/game/";
 		private static var _instance:Main;
 		private static var _serverPacketLines:Boolean = false;
@@ -63,9 +62,7 @@ package mira {
 			info.removeEventListener(Event.COMPLETE, startClient);
 			gameDomain = info.applicationDomain;
 			var parameters:Object = loaderInfo.parameters;
-			stg = stage;
-			stg.removeChild(this);
-			game = stg.addChild(info.content);
+			game = info.content;
 			var config:Object = game.params;
 			for (var key:String in parameters) {
 				config[key] = parameters[key];
@@ -77,10 +74,14 @@ package mira {
 			config.sBG = version.sBG;
 			config.isEU = version.isEU;
 
+			stg = stage;
+			stg.removeChild(this);
+			stg.addChild(game);
+
 			var connection:Object = game.sfc;
 			connection.addEventListener("onConnection", onConnection);
 			connection.addEventListener("onConnectionLost", onConnectionLost);
-			connection.addEventListener(EXTENSION_RESPONSE, onExtensionResponse);
+			connection.addEventListener("onExtensionResponse", onExtensionResponse);
 			connection.addEventListener("onDebugMessage", onDebugMessage);
 			connection.debug = true;
 

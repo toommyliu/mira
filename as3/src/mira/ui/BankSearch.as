@@ -102,7 +102,7 @@ package mira.ui {
         favorites.removeListener(LISTENER.notify);
       }
       if (sfc != null) {
-        sfc.removeEventListener(Main.EXTENSION_RESPONSE, onPacket);
+        sfc.removeEventListener("onExtensionResponse", onPacket);
       }
 
       shown = frame;
@@ -122,7 +122,7 @@ package mira.ui {
       if (favorites != null) {
         favorites.addListener(LISTENER.notify);
       }
-      sfc.addEventListener(Main.EXTENSION_RESPONSE, onPacket);
+      sfc.addEventListener("onExtensionResponse", onPacket);
     }
 
     private static function invalidate(event:Object = null):void {
