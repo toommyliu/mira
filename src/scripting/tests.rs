@@ -3641,7 +3641,7 @@ export default function* () {
             D::Items,
             D::Item { query: id(45230) },
             D::Contains {
-                query: name("Gem"),
+                query: Some(name("Gem")),
                 quantity: Some(2),
             },
             D::Accept { query: name("Gem") },

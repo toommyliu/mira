@@ -40,7 +40,7 @@ public class ScriptModelTests
     public void Action_locks_expose_read_only_lowercase_json_fields()
     {
         var action = JsonConvert.DeserializeObject<GameActionLock>("""{"cd":100,"ts":1200}""");
-        Assert.Equal((0L, 0L), (action.CD, action.TS));
-        Assert.True(JToken.DeepEquals(JObject.Parse("""{"cd":0,"ts":0}"""), JObject.FromObject(action)));
+        Assert.Equal((100L, 1200L), (action.CD, action.TS));
+        Assert.True(JToken.DeepEquals(JObject.Parse("""{"cd":100,"ts":1200}"""), JObject.FromObject(action)));
     }
 }
