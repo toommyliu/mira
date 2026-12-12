@@ -346,12 +346,17 @@ public class CompilerTests
             var used = Path.GetDirectoryName(Compiler.Compile(scripts, cache, "Idle.cs")["assembly"]!.ToString())!;
             var stale = Directory.CreateDirectory(Path.Combine(cache, "stale")).FullName;
             var recent = Directory.CreateDirectory(Path.Combine(cache, "recent")).FullName;
+            var interrupted = Directory.CreateDirectory(Path.Combine(cache, "entry.tmp-abandoned")).FullName;
+            var active = Directory.CreateDirectory(Path.Combine(cache, "entry.tmp-active")).FullName;
+            Directory.SetLastWriteTimeUtc(interrupted, DateTime.UtcNow.AddMinutes(-3));
             var weekAgo = DateTime.UtcNow - TimeSpan.FromDays(8);
             Directory.SetLastWriteTimeUtc(stale, weekAgo);
             Directory.SetLastWriteTimeUtc(used, weekAgo);
 
             Compiler.Compile(scripts, cache, "Idle.cs");
 
+            Assert.False(Directory.Exists(interrupted));
+            Assert.True(Directory.Exists(active));
             Assert.False(Directory.Exists(stale));
             Assert.True(Directory.Exists(recent));
             Assert.True(Directory.Exists(used));

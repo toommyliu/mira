@@ -20,6 +20,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     private const string Version = "mira-skua-compile-6";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
+    private const string Staging = ".tmp-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);
 
     private static readonly string[] CoreFiles = ["CoreBots.cs", "CoreFarms.cs", "CoreAdvanced.cs", "CoreStory.cs", "CoreDailies.cs"];
@@ -169,7 +170,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             found = EntryClass(compilation, compilation.SyntaxTrees.First(tree => tree.FilePath == entry.Path))
                 ?? throw new Failure($"{entry.Path} has no class with ScriptMain(IScriptInterface).");
 
-        var staging = $"{folder}.tmp-{Guid.NewGuid():N}";
+        var staging = $"{folder}{Staging}{Guid.NewGuid():N}";
         Directory.CreateDirectory(staging);
         try
         {
@@ -201,10 +202,15 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private static void Prune(string cache)
     {
-        var cutoff = DateTime.UtcNow - Unused;
+        var now = DateTime.UtcNow;
+        var cutoff = now - Unused;
+        var timedOut = now.AddMinutes(-2);
+        bool Expired(DirectoryInfo build) => build.Name.Contains(Pruned)
+            || build.LastWriteTimeUtc < (build.Name.Contains(Staging) ? timedOut : cutoff);
+
         try
         {
-            foreach (var build in new DirectoryInfo(cache).EnumerateDirectories().Where(build => build.Name.Contains(Pruned) || build.LastWriteTimeUtc < cutoff).ToList())
+            foreach (var build in new DirectoryInfo(cache).EnumerateDirectories().Where(Expired).ToList())
             {
                 var doomed = build.Name.Contains(Pruned) ? build.FullName : $"{build.FullName}{Pruned}{Guid.NewGuid():N}";
                 try
