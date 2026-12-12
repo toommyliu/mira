@@ -19,7 +19,7 @@ use super::{
     PackagePath,
     archive::{self, Files, Layout, Limits},
     github::GitHub,
-    store::{self, Staged},
+    store::{self, Directory, Staged},
 };
 
 const ASSET: &str = "Mira.Skua-osx-arm64.zip";
@@ -51,6 +51,7 @@ struct Manifest {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
     manifest: Manifest,
     files: Files,
@@ -132,33 +133,30 @@ impl Runner {
             return Ok(None);
         };
         ensure!(metadata.is_dir(), "{} isn't a runner folder", dir.display());
+        let Some(files) = self.record(&dir)? else {
+            return Ok(None);
+        };
+        Ok(inspect(&dir, &files, Inspection::Readiness)?.then(|| dir.join(HOST)))
+    }
+
+    fn record(&self, dir: &Path) -> Result<Option<Files>> {
         let path = dir.join(RECORD);
         let Some(metadata) = path.symlink_metadata().map(Some).or_else(missing)? else {
             return Ok(None);
         };
-        ensure!(
-            metadata.is_file(),
-            "{} isn't a runner record",
-            path.display()
-        );
-        if metadata.len() > 4 << 20 {
+        if !metadata.is_file() || metadata.len() > 4 << 20 {
             return Ok(None);
         }
         let Ok(record) = serde_json::from_slice::<Record>(&fs::read(path)?) else {
             return Ok(None);
         };
-        if record.manifest != self.manifest
-            || !complete(&record.files)
-            || !intact(&dir, &record.files)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(dir.join(HOST)))
+        Ok((record.manifest == self.manifest && complete(&record.files)).then_some(record.files))
     }
 
     pub(crate) async fn ensure(&self, github: &GitHub) -> Result<bool> {
         self.check_root()?;
         fs::create_dir_all(&self.root)?;
+        let root = Directory::open(&self.root)?;
         let lock = File::open(&self.root)?;
         let _lock = match lock.try_lock() {
             Ok(()) => lock,
@@ -167,26 +165,35 @@ impl Runner {
             }
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
+        root.check(&self.root)?;
         let staging = self.root.join(".staging");
-        match fs::remove_dir_all(&staging) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            result => result?,
-        }
-        if self.ready()?.is_some() {
-            return Ok(false);
+        if staging
+            .symlink_metadata()
+            .map(Some)
+            .or_else(missing)?
+            .is_some()
+        {
+            // A crash after RENAME_SWAP can leave the previous installation here.
+            let recovery = self
+                .root
+                .join(format!(".recovered-{}", store::random_name()?));
+            store::rename(&staging, &recovery, libc::RENAME_EXCL)?;
+            tracing::warn!(path = %recovery.display(), "preserved interrupted C# installation");
         }
         let target = self.directory();
-        let publish = if target.try_exists()? {
+        let original = Directory::open(&target).map(Some).or_else(missing)?;
+        if let Some(original) = &original {
+            if self.ready()?.is_some() {
+                original.check(&target)?;
+                return Ok(false);
+            }
             ensure!(
-                target.join(RECORD).try_exists()?,
+                self.record(&target)?.is_some(),
                 "Mira can’t replace an unmanaged folder at {}",
                 target.display()
             );
-            libc::RENAME_SWAP
-        } else {
-            libc::RENAME_EXCL
-        };
-        let staged = Staged::new(staging)?;
+        }
+        let mut staged = Staged::new(staging)?;
         let archive = staged.file(ASSET);
         crate::updates::download_pinned(
             github,
@@ -217,18 +224,38 @@ impl Runner {
             "The C# runner doesn’t include the expected .NET runtime"
         );
         self.verify_identity(&dir).await?;
+        tokio::task::yield_now().await;
         let mut record = File::create_new(dir.join(RECORD))?;
         ensure!(
-            intact(&dir, &files)?,
+            inspect(&dir, &files, Inspection::Readiness)?,
             "The C# runner files changed during verification"
         );
-        record.write_all(&serde_json::to_vec(&Record {
+        let verified = Record {
             manifest: self.manifest.clone(),
             files,
-        })?)?;
+        };
+        record.write_all(&serde_json::to_vec(&verified)?)?;
         record.sync_all()?;
-        tokio::task::yield_now().await;
-        store::rename(&dir, &target, publish).context("Couldn’t install C# support")?;
+        self.check_root()?;
+        root.check(&self.root)?;
+        if let Some(original) = original {
+            let owned = |path: &Path| -> Result<()> {
+                ensure!(
+                    self.record(path)?.as_ref() == Some(&verified.files)
+                        && inspect(path, &verified.files, Inspection::Ownership)?,
+                    "Mira can’t verify the previous C# installation at {}",
+                    path.display()
+                );
+                Ok(())
+            };
+            original.check(&target)?;
+            owned(&target)?;
+            staged.swap(&target, original, owned)?;
+        } else {
+            staged
+                .publish(&target)
+                .context("Couldn’t install C# support")?;
+        }
         Ok(true)
     }
 
@@ -317,7 +344,13 @@ fn complete(files: &Files) -> bool {
         .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
 }
 
-fn intact(dir: &Path, files: &Files) -> io::Result<bool> {
+#[derive(PartialEq)]
+enum Inspection {
+    Ownership,
+    Readiness,
+}
+
+fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
     let mut folders = vec![dir.to_owned()];
     let mut found = 0;
     let mut bytes = 0;
@@ -347,6 +380,9 @@ fn intact(dir: &Path, files: &Files) -> io::Result<bool> {
             let Some(hash) = files.get(&path) else {
                 return Ok(false);
             };
+            if check == Inspection::Ownership {
+                continue;
+            }
             let mode = if executable(&path) { 0o111 } else { 0 };
             if !metadata.is_file()
                 || metadata.len() > LIMITS.file
@@ -360,5 +396,5 @@ fn intact(dir: &Path, files: &Files) -> io::Result<bool> {
             found += 1;
         }
     }
-    Ok(found == files.len())
+    Ok(check == Inspection::Ownership || found == files.len())
 }

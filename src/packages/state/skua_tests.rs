@@ -523,6 +523,49 @@ async fn redirected_roots_and_unmanaged_folders_are_left_alone() {
     let mine = runner.directory().join("mine");
     fs::write(&mine, "user files").unwrap();
     assert!(runner.ensure(&github).await.is_err());
+    fs::write(runner.directory().join(".mira-runner.json"), "{}").unwrap();
+    assert!(runner.ensure(&github).await.is_err());
     assert_eq!(fs::read(mine).unwrap(), b"user files");
     assert!(fixture.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_repair_cannot_claim_a_replacement_directory_even_with_the_same_record() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let target = fixture.root.join("replace");
+    let command = format!(
+        r#"if [ -f '{0}' ]; then
+    dir=$(cat '{0}')
+    mv "$dir" "$dir.old"
+    mkdir "$dir"
+    cp "$dir.old/.mira-runner.json" "$dir/"
+    echo mine > "$dir/Mira.Skua.dll"
+fi
+echo '{IDENTITY}'"#,
+        target.display()
+    );
+    let runner = fixture.release(&command, Item::File("notice", b"text"));
+    runner.ensure(&github).await.unwrap();
+    let dir = runner.directory();
+    fs::remove_file(dir.join("libcoreclr.dylib")).unwrap();
+    fs::write(target, dir.to_str().unwrap()).unwrap();
+    assert!(runner.ensure(&github).await.is_err());
+    assert_eq!(fs::read(dir.join("Mira.Skua.dll")).unwrap(), b"mine\n");
+}
+
+#[tokio::test]
+async fn retry_preserves_unidentified_files_displaced_by_an_interrupted_repair() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    let root = fixture.root.join("data/runners/skua");
+    let old = root.join(".staging/unpacked");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("personal"), "mine").unwrap();
+    runner.ensure(&github).await.unwrap();
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert!(fs::read_dir(root).unwrap().flatten().any(|entry| {
+        fs::read(entry.path().join("unpacked/personal")).is_ok_and(|bytes| bytes == b"mine")
+    }));
 }

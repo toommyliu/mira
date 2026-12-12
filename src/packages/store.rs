@@ -1,7 +1,11 @@
 use std::{
     ffi::CString,
-    fs, io,
-    os::unix::ffi::OsStrExt as _,
+    fs::{self, File},
+    io,
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+    },
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -177,13 +181,7 @@ impl Store {
     }
 
     pub(crate) fn stage(&self) -> io::Result<Staged> {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-        let dir = self
-            .root
-            .join(STAGING)
-            .join(format!("{:016x}", u64::from_ne_bytes(random)));
-        Staged::new(dir)
+        Staged::new(self.root.join(STAGING).join(random_name()?))
     }
 
     pub(crate) fn publish(
@@ -194,7 +192,7 @@ impl Store {
     ) -> Result<PathBuf, StoreError> {
         receipt.write(&staged.unpacked())?;
         let target = self.package(dir);
-        match rename(&staged.unpacked(), &target, libc::RENAME_EXCL) {
+        match staged.publish(&target) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Err(StoreError::Exists(dir.to_owned()))
             }
@@ -235,15 +233,93 @@ impl Store {
     }
 }
 
+pub(super) fn random_name() -> io::Result<String> {
+    let mut random = [0; 8];
+    getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!("{:016x}", u64::from_ne_bytes(random)))
+}
+
+pub(super) struct Directory(File);
+
+impl Directory {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(super) fn check(&self, path: &Path) -> io::Result<()> {
+        let expected = self.0.metadata()?;
+        let actual = path.symlink_metadata()?;
+        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+            return Err(io::Error::other(format!(
+                "The folder at {} changed.",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Staged {
     dir: PathBuf,
+    container: Directory,
+    unpacked: Directory,
     kept: bool,
 }
 
 impl Staged {
     pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
-        fs::create_dir_all(dir.join(UNPACKED))?;
-        Ok(Self { dir, kept: false })
+        fs::create_dir_all(dir.parent().unwrap())?;
+        fs::create_dir(&dir)?;
+        let container = Directory::open(&dir)?;
+        fs::create_dir(dir.join(UNPACKED))?;
+        let unpacked = Directory::open(&dir.join(UNPACKED))?;
+        Ok(Self {
+            dir,
+            container,
+            unpacked,
+            kept: false,
+        })
+    }
+
+    pub(super) fn publish(&self, target: &Path) -> io::Result<()> {
+        let dir = self.unpacked();
+        self.unpacked.check(&dir)?;
+        rename(&dir, target, libc::RENAME_EXCL)?;
+        self.unpacked.check(target)
+    }
+
+    pub(super) fn swap<E: From<io::Error>>(
+        &mut self,
+        target: &Path,
+        original: Directory,
+        verify: impl FnOnce(&Path) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let displaced = self.unpacked();
+        let new = &self.unpacked;
+        new.check(&displaced)?;
+        original.check(target)?;
+        rename(&displaced, target, libc::RENAME_SWAP)?;
+        self.kept = true;
+        let verified = original
+            .check(&displaced)
+            .map_err(E::from)
+            .and_then(|()| verify(&displaced))
+            .and_then(|()| new.check(target).map_err(E::from));
+        if let Err(error) = verified {
+            new.check(target)?;
+            rename(&displaced, target, libc::RENAME_SWAP)?;
+            new.check(&displaced)?;
+            self.kept = false;
+            return Err(error);
+        }
+        original.check(&displaced)?;
+        self.unpacked = original;
+        self.kept = false;
+        Ok(())
     }
 
     pub(crate) fn unpacked(&self) -> PathBuf {
@@ -257,8 +333,15 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if !self.kept
-            && let Err(error) = fs::remove_dir_all(&self.dir)
+        if self.kept || self.container.check(&self.dir).is_err() {
+            return;
+        }
+        if let Err(error) = self.unpacked.check(&self.unpacked())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.dir)
             && error.kind() != io::ErrorKind::NotFound
         {
             tracing::warn!(%error, path = %self.dir.display(), "couldn't clean up a package download");
