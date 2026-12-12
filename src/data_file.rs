@@ -2,7 +2,7 @@ use std::{
     fmt,
     fs::{self, OpenOptions},
     io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -51,9 +51,6 @@ enum Backup {
 }
 
 fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<PathBuf> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
-
-    let source = CString::new(path.as_os_str().as_bytes())?;
     let seconds = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -69,30 +66,51 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
             format!("-{attempt}")
         };
         let backup = path.with_file_name(format!("{stem}-{seconds}{suffix}{extension}.bad"));
-        let destination = CString::new(backup.as_os_str().as_bytes())?;
-        // SAFETY: both NUL-terminated paths live through the call. copyfile accepts null state.
-        let result = unsafe {
-            match operation {
-                Backup::Move => {
-                    libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL)
-                }
-                Backup::Copy => libc::copyfile(
-                    source.as_ptr(),
-                    destination.as_ptr(),
-                    std::ptr::null_mut(),
-                    libc::COPYFILE_DATA | libc::COPYFILE_METADATA | libc::COPYFILE_EXCL,
-                ),
+        let reservation = match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&backup)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                attempt += 1;
+                continue;
             }
+            Err(error) => return Err(error),
         };
-        if result == 0 {
-            return Ok(backup);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::AlreadyExists {
+        let result = match operation {
+            Backup::Copy => fs::copy(path, &backup).map(|_| ()),
+            Backup::Move => fs::rename(path, &backup),
+        };
+        if let Err(error) = result {
+            if let (Ok(owned), Ok(current)) =
+                (reservation.metadata(), fs::symlink_metadata(&backup))
+                && owned.dev() == current.dev()
+                && owned.ino() == current.ino()
+            {
+                let _ = fs::remove_file(&backup);
+            }
             return Err(error);
         }
-        attempt += 1;
+        return Ok(backup);
     }
+}
+
+#[test]
+fn failed_backups_remove_only_their_reservation() {
+    let folder = crate::storyboard::scratch("backup-failure");
+    let path = folder.join("missing.json");
+    let existing = folder.join("missing-0.json.bad");
+    fs::write(&existing, "previous").unwrap();
+
+    for operation in [Backup::Copy, Backup::Move] {
+        let error = backup_at(&path, operation, UNIX_EPOCH).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(&existing).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -103,7 +121,7 @@ fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
     let target = folder.join("missing");
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
-    fs::write(&path, "first").unwrap();
+    write_secret(&path, b"first").unwrap();
     let first = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
     fs::write(&path, "second").unwrap();
     let second = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
@@ -114,6 +132,9 @@ fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
     assert!(!path.exists());
     assert_eq!(fs::read_link(link).unwrap(), target);
     assert!(!target.exists());
+    for backup in [&first, &second, &third] {
+        assert_eq!(fs::metadata(backup).unwrap().mode() & 0o777, 0o600);
+    }
     assert_eq!(fs::read(first).unwrap(), b"first");
     assert_eq!(fs::read(second).unwrap(), b"second");
     assert_eq!(fs::read(third).unwrap(), b"third");
