@@ -50,27 +50,50 @@ pub(crate) struct SettingsPatch {
     pub(crate) auto_zone: Option<bool>,
 }
 
-impl SettingsPatch {
-    pub(crate) fn apply(self, settings: &mut Settings) {
-        apply(&mut settings.infinite_range, self.infinite_range);
-        apply(&mut settings.provoke_cell, self.provoke_cell);
-        apply(&mut settings.enemy_magnet, self.enemy_magnet);
-        apply(&mut settings.skip_cutscenes, self.skip_cutscenes);
-        apply(&mut settings.hide_players, self.hide_players);
-        if let Some(mode) = self.rendering {
-            settings.rendering.set(mode);
+macro_rules! settings_fields {
+    ($($field:ident),* $(,)?) => {
+        impl SettingsPatch {
+            pub(crate) fn apply(self, settings: &mut Settings) {
+                $(apply(&mut settings.$field, self.$field);)*
+                if let Some(mode) = self.rendering {
+                    settings.rendering.set(mode);
+                }
+            }
+
+            pub(super) fn merge(&mut self, patch: Self) {
+                $(self.$field = patch.$field.or(self.$field.take());)*
+                self.rendering = patch.rendering.or(self.rendering);
+                self.frame_rate = patch.frame_rate.or(self.frame_rate);
+            }
+
+            pub(super) fn clear_changed(&mut self, before: &Settings, after: &Settings) {
+                $(if before.$field != after.$field {
+                    self.$field = None;
+                })*
+                if before.rendering != after.rendering {
+                    self.rendering = None;
+                }
+            }
         }
-        apply(&mut settings.animations, self.animations);
-        apply(&mut settings.collisions, self.collisions);
-        apply(&mut settings.ads, self.ads);
-        apply(&mut settings.walk_speed, self.walk_speed);
-        apply(&mut settings.custom_name, self.custom_name);
-        apply(&mut settings.custom_guild, self.custom_guild);
-        apply(&mut settings.anti_counter, self.anti_counter);
-        apply(&mut settings.anti_afk, self.anti_afk);
-        apply(&mut settings.auto_zone, self.auto_zone);
-    }
+    };
 }
+
+settings_fields!(
+    infinite_range,
+    provoke_cell,
+    enemy_magnet,
+    skip_cutscenes,
+    hide_players,
+    animations,
+    collisions,
+    ads,
+    walk_speed,
+    custom_name,
+    custom_guild,
+    anti_counter,
+    anti_afk,
+    auto_zone,
+);
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

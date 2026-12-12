@@ -6,18 +6,26 @@ use std::{
 use tokio::sync::watch;
 
 use super::{
-    auto_attack, auto_relogin, boosts, config::RunConfig, drops, game_settings, quests,
-    register_items, scripts, spammer,
+    auto_attack, auto_relogin, boosts,
+    config::{RunConfig, SettingsPatch},
+    drops, game_settings, quests, register_items, scripts, spammer,
 };
 use crate::scripting::RunId;
 
 #[derive(Default)]
 struct Session {
     run: Option<RunId>,
-    game: Option<game_settings::Settings>,
+    game: Option<RunSettings>,
     quests: Option<quests::State>,
     drops: Option<drops::State>,
     boosts: Option<boosts::State>,
+}
+
+#[derive(Default)]
+struct RunSettings {
+    saved: game_settings::Settings,
+    overrides: SettingsPatch,
+    resume: Option<game_settings::RenderingMode>,
 }
 
 #[derive(Clone, Default)]
@@ -49,13 +57,12 @@ impl Automation {
         }
         session.run = Some(run);
         if let Some(patch) = config.settings {
-            apply_for_run(&self.game, &mut session.game, |settings| {
-                if let Some(fps) = patch.frame_rate {
-                    settings.run_frame_rate = Some(fps);
-                }
-                patch.apply(settings);
-                *settings = std::mem::take(settings).normalized();
+            let game = session.game.get_or_insert_with(|| RunSettings {
+                saved: self.game_settings(),
+                ..RunSettings::default()
             });
+            game.configure(patch);
+            publish(&self.game, game.effective());
         }
         if let Some(quests) = config.quests {
             apply_for_run(&self.quests, &mut session.quests, |state| {
@@ -86,7 +93,7 @@ impl Automation {
 
     fn restore(&self, session: &mut Session) {
         session.run = None;
-        restore(&self.game, session.game.take());
+        restore(&self.game, session.game.take().map(|game| game.saved));
         restore(&self.quests, session.quests.take());
         restore(&self.drops, session.drops.take());
         restore(&self.boosts, session.boosts.take());
@@ -133,16 +140,50 @@ impl Automation {
         self.game.subscribe()
     }
 
+    pub(crate) fn load_game_settings(
+        &self,
+        settings: game_settings::Settings,
+        frame_rate: Option<u32>,
+    ) {
+        let mut session = self.session.lock().unwrap();
+        let mut settings = settings.normalized();
+        if let Some(game) = &mut session.game {
+            game.saved = settings;
+            settings = game.effective();
+        }
+        let rate_overridden = settings.run_frame_rate.is_some();
+        publish(&self.game, settings);
+        if let Some(fps) = frame_rate {
+            let fps = self.request_frame_rate(fps);
+            if !rate_overridden {
+                self.frame_rate.send_replace(Some(fps));
+            }
+        }
+    }
+
     pub(crate) fn update_game_settings(
         &self,
         change: impl FnOnce(&mut game_settings::Settings) + Clone,
     ) -> game_settings::Settings {
         let mut session = self.session.lock().unwrap();
-        let current = edit_session_and_live(&self.game, &mut session.game, |settings| {
+        let edit = |settings: &mut game_settings::Settings| {
             change(settings);
             *settings = std::mem::take(settings).normalized();
-        });
-        session.game.clone().unwrap_or(current)
+        };
+        let Some(game) = &mut session.game else {
+            return update(&self.game, edit);
+        };
+        let before = game.saved.clone();
+        edit.clone()(&mut game.saved);
+        game.overrides.clear_changed(&before, &game.saved);
+        let mut live = self.game_settings();
+        edit(&mut live);
+        game.overrides.clear_changed(&self.game.borrow(), &live);
+        if game.overrides.rendering.is_none() {
+            game.resume = None;
+        }
+        publish(&self.game, live);
+        game.saved.clone()
     }
 
     pub(crate) fn quests(&self) -> quests::State {
@@ -328,12 +369,14 @@ impl Automation {
     }
 
     pub(crate) fn set_frame_rate(&self, fps: u32) -> Option<u32> {
-        let session = self.session.lock().unwrap();
+        let mut session = self.session.lock().unwrap();
         if self.minimal_rendering() {
             return self.frame_rate();
         }
         let fps = self.request_frame_rate(fps);
-        if session.game.is_some() {
+        self.frame_rate.send_replace(Some(fps));
+        if let Some(game) = &mut session.game {
+            game.overrides.frame_rate = None;
             self.game
                 .send_if_modified(|game| game.run_frame_rate.take().is_some());
         }
@@ -344,11 +387,10 @@ impl Automation {
         self.game.borrow().rendering.minimal()
     }
 
-    pub(crate) fn request_frame_rate(&self, fps: u32) -> u32 {
+    fn request_frame_rate(&self, fps: u32) -> u32 {
         let (min, max) = game_settings::FrameRate::RANGE;
         let fps = fps.clamp(min, max);
         self.frame_rate_requests.send_replace(Some(fps));
-        self.frame_rate.send_replace(Some(fps));
         fps
     }
 
@@ -392,6 +434,27 @@ impl Automation {
     }
 }
 
+impl RunSettings {
+    fn configure(&mut self, patch: SettingsPatch) {
+        if let Some(mode) = patch.rendering
+            && mode != game_settings::RenderingMode::Minimal
+        {
+            self.resume = Some(mode);
+        }
+        self.overrides.merge(patch);
+    }
+
+    fn effective(&self) -> game_settings::Settings {
+        let mut settings = self.saved.clone();
+        if let Some(mode) = self.resume {
+            settings.rendering.set(mode);
+        }
+        settings.run_frame_rate = self.overrides.frame_rate;
+        self.overrides.clone().apply(&mut settings);
+        settings.normalized()
+    }
+}
+
 fn apply_for_run<T: Clone + PartialEq>(
     live: &watch::Sender<T>,
     session: &mut Option<T>,
@@ -421,12 +484,16 @@ fn edit_session_and_live<T: Clone + PartialEq>(
 
 fn restore<T: PartialEq>(live: &watch::Sender<T>, session: Option<T>) {
     if let Some(session) = session {
-        live.send_if_modified(|current| {
-            let changed = *current != session;
-            *current = session;
-            changed
-        });
+        publish(live, session);
     }
+}
+
+fn publish<T: PartialEq>(live: &watch::Sender<T>, next: T) {
+    live.send_if_modified(|current| {
+        let changed = *current != next;
+        *current = next;
+        changed
+    });
 }
 
 fn update<T: Clone + PartialEq>(sender: &watch::Sender<T>, change: impl FnOnce(&mut T)) -> T {
