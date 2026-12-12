@@ -17,7 +17,9 @@ public class ScriptInfo
 
     public override string ToString() => FileName;
 
-    public string RelativePath => "Scripts/" + FilePath?.Replace(FileName, "");
+    public string RelativePath => string.Equals(FilePath, FileName, StringComparison.OrdinalIgnoreCase)
+        ? "Scripts/"
+        : "Scripts/" + FilePath.Replace(FileName, "");
     public string LocalFile => Path.Combine(ClientFileSources.SkuaScriptsDIR, FilePath);
     public string ManagerLocalFile => LocalFile;
     public bool Downloaded => File.Exists(LocalFile);

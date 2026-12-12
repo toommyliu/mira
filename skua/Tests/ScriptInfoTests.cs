@@ -87,7 +87,7 @@ public class ScriptInfoTests
     }
 
     [Fact]
-    public void Relative_paths_remove_exact_filename_matches_and_require_a_name_only_for_a_supplied_path()
+    public void Relative_paths_ignore_case_only_when_the_name_is_the_entire_path()
     {
         var logs = Run("""
             var info = new ScriptInfo();
@@ -99,8 +99,23 @@ public class ScriptInfoTests
             catch (ArgumentNullException e) { bot.Log(e.ParamName); }
             info.FileName = "Test.cs";
             bot.Log(info.RelativePath);
+            info.FilePath = "test.cs";
+            bot.Log(info.RelativePath);
+            info.FileName = info.FilePath = "";
+            bot.Log(info.RelativePath);
             """);
-        Assert.Equal(["Scripts/ True", "path2", "oldValue", "Scripts/test.cs/"], logs);
+        Assert.Equal(["Scripts/ True", "path2", "oldValue", "Scripts/test.cs/", "Scripts/", "Scripts/"], logs);
+    }
+
+    [Fact]
+    public void A_filename_without_a_path_is_invalid()
+    {
+        var logs = Run("""
+            var info = new ScriptInfo { FileName = "Test.cs" };
+            try { bot.Log(info.RelativePath); }
+            catch (NullReferenceException) { bot.Log("missing path"); }
+            """);
+        Assert.Equal(["missing path"], logs);
     }
 
     private static string[] Run(string body)
