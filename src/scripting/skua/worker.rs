@@ -210,6 +210,7 @@ pub(super) fn attach(
         )));
     }
     if let Some(worker) = current.as_ref()
+        && runner.compiler_id().is_some()
         && worker.runner == runner
         && worker.admit(run, inbox)
     {

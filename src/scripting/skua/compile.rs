@@ -639,7 +639,14 @@ mod tests {
 
     #[test]
     fn warm_launch_checks_sources_outputs_and_each_callers_cancellation() {
-        use crate::packages::runner::Source;
+        use crate::{
+            packages::runner::Source,
+            scripting::{
+                calls::RunId,
+                limits::Clock,
+                skua::{Startup, worker},
+            },
+        };
         use std::{
             env,
             os::unix::fs::{PermissionsExt as _, symlink},
@@ -648,7 +655,9 @@ mod tests {
         };
         const CHILD: &str = "MIRA_TEST_COMPILE_CACHE";
         let Some(root) = env::var_os(CHILD) else {
-            let root = env::temp_dir().join(format!("mira-compile-{}", uuid::Uuid::new_v4()));
+            let root = fs::canonicalize(env::temp_dir())
+                .unwrap()
+                .join(format!("mira-compile-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(root.join("Resources/skua")).unwrap();
             let status = Process::new(env::current_exe().unwrap())
                 .args(["--exact", thread::current().name().unwrap()])
@@ -666,8 +675,13 @@ mod tests {
 set -eu
 if [ "$1" = --list-runtimes ]; then
     echo probe >> "$MIRA_TEST_COMPILE_CACHE/probes"
-    echo "Microsoft.NETCore.App 10.0.16 [$MIRA_TEST_COMPILE_CACHE/other dotnet/shared/Microsoft.NETCore.App]"
+    echo "Microsoft.NETCore.App 10.0.16 [${0%/*}/shared/Microsoft.NETCore.App]"
     exit
+fi
+if [ "$2" = worker ]; then
+    echo "$0" >> "$MIRA_SKUA_DIR/workers"
+    printf '\000\000\000\035{"type":"ready","protocol":1}' >&3
+    exec /bin/cat <&3 >&3
 fi
 echo "$MIRA_SKUA_COMPILER_ID" >> "$MIRA_SKUA_DIR/starts"
 while [ ! -f "$MIRA_SKUA_DIR/release" ]; do /bin/sleep .01; done
@@ -693,6 +707,7 @@ if [ -f "$4/CoreFarms.cs" ]; then
     hashes="$hashes,\"$4/CoreFarms.cs\":\"$(hash "$4/CoreFarms.cs")\""
 fi
 read -r count < "$helper"
+if [ -f "${0%/*}/count" ]; then read -r count < "${0%/*}/count"; fi
 if [ -d "$4/Next" ]; then
     /bin/mv "$4/Sub" "$4/Old"
     /bin/mv "$4/Next" "$4/Sub"
@@ -702,7 +717,7 @@ fi
 JSON
 "#).unwrap();
         fs::set_permissions(&dotnet, fs::Permissions::from_mode(0o755)).unwrap();
-        let runtime = root.join("other dotnet/shared/Microsoft.NETCore.App/10.0.16");
+        let runtime = root.join("shared/Microsoft.NETCore.App/10.0.16");
         fs::create_dir_all(&runtime).unwrap();
         let dll = root.join("Resources/skua/Mira.Skua.dll");
         fs::write(&dll, "runner").unwrap();
@@ -763,14 +778,14 @@ JSON
             assert_eq!(second.join().unwrap().unwrap().class, "Probe");
         });
         let check = |expected: usize, count: i32| {
-            let (_, compiled, _files) = compile(&entry, &|| false).unwrap();
+            let (runner, compiled, _files) = compile(&entry, &|| false).unwrap();
             let values = compiled
                 .definition
                 .resolve(&serde_json::Map::new())
                 .unwrap();
             assert_eq!(values["N"], count);
             assert_eq!(starts(), expected);
-            compiled
+            (runner, compiled)
         };
         check(1, 1);
         let home = fs::File::open(&root).unwrap();
@@ -792,7 +807,7 @@ JSON
         fs::write(scripts.join("CoreFarms.cs"), "").unwrap();
         check(4, 3);
         fs::write(&entry, "//changed").unwrap();
-        let compiled = check(5, 3);
+        let (_, compiled) = check(5, 3);
         fs::remove_file(compiled.core.unwrap()).unwrap();
         check(6, 3);
         fs::write(compiled.assembly, "damaged").unwrap();
@@ -852,20 +867,56 @@ JSON
         check(20, 8);
         assert_eq!(fs::read_to_string(root.join("probes")).unwrap(), "probe\n");
 
-        let shim = fs::read_to_string(&dotnet).unwrap();
-        let unknown = shim.replace(
-            " [$MIRA_TEST_COMPILE_CACHE/other dotnet/shared/Microsoft.NETCore.App]",
-            "",
-        );
+        let (inbox, _events) = mpsc::channel();
+        let launch = |id, expected, count| {
+            let (runner, _) = check(expected, count);
+            let run = RunId(id);
+            let worker =
+                worker::attach(runner, run, &inbox, &Clock::new(), &Startup::default()).unwrap();
+            worker.leave(run);
+        };
+        let host = fs::read_to_string(&dotnet).unwrap();
+        let unknown = host.replace(" [${0%/*}/shared/Microsoft.NETCore.App]", "");
         fs::write(&dotnet, unknown).unwrap();
-        check(21, 8);
-        check(22, 8);
+        launch(1, 21, 8);
+        launch(2, 22, 8);
         let starts = fs::read_to_string(root.join("starts")).unwrap();
         let mut compilers = starts.lines().rev();
         assert_ne!(compilers.next(), compilers.next());
-        fs::write(&dotnet, shim).unwrap();
-        check(23, 8);
-        check(23, 8);
+
+        for count in [7, 11] {
+            let install = root.join(format!("dotnet {count}"));
+            let framework = install.join("shared/Microsoft.NETCore.App/10.0.16");
+            fs::create_dir_all(&framework).unwrap();
+            fs::write(framework.join("System.Private.CoreLib.dll"), "runtime").unwrap();
+            fs::write(install.join("count"), format!("{count}\n")).unwrap();
+            let exe = install.join("dotnet");
+            fs::write(&exe, &host).unwrap();
+            fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(
+            &dotnet,
+            r#"#!/bin/sh
+read -r selected < "$MIRA_TEST_COMPILE_CACHE/selected"
+exec "$MIRA_TEST_COMPILE_CACHE/dotnet $selected/dotnet" "$@"
+"#,
+        )
+        .unwrap();
+        fs::write(root.join("selected"), "7\n").unwrap();
+        launch(3, 23, 7);
+        launch(4, 23, 7);
+        fs::write(root.join("selected"), "11\n").unwrap();
+        launch(5, 24, 11);
+        let workers = fs::read_to_string(root.join("workers")).unwrap();
+        assert_eq!(
+            workers.lines().map(PathBuf::from).collect::<Vec<_>>(),
+            [
+                dotnet.clone(),
+                dotnet,
+                root.join("dotnet 7/dotnet"),
+                root.join("dotnet 11/dotnet")
+            ]
+        );
     }
 
     #[test]

@@ -63,7 +63,7 @@ static DOTNET: Mutex<Option<Arc<Dotnet>>> = Mutex::new(None);
 
 struct Dotnet {
     path: PathBuf,
-    stamp: compile::Stamp,
+    direct_host: Option<compile::Stamp>,
     frameworks: Option<Vec<PathBuf>>,
 }
 
@@ -222,18 +222,20 @@ impl Runner {
 
 fn dotnet(stopped: &dyn Fn() -> bool) -> Option<Arc<Dotnet>> {
     let mut found = lock_while_running(&DOTNET, stopped)?;
-    if !found.as_ref().is_some_and(|dotnet| {
-        fs::metadata(&dotnet.path).is_ok_and(|file| compile::Stamp::from(file) == dotnet.stamp)
-    }) {
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-        *found = usable(
-            on_path(env::var_os("PATH"))
-                .into_iter()
-                .chain(std::iter::once_with(|| from_login_shell(&shell, stopped)).flatten()),
-            stopped,
-        )
-        .map(Arc::new);
+    if let Some(dotnet) = found.as_ref()
+        && let Some(stamp) = &dotnet.direct_host
+        && fs::metadata(&dotnet.path).is_ok_and(|file| compile::Stamp::from(file) == *stamp)
+    {
+        return Some(dotnet.clone());
     }
+    let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+    *found = usable(
+        on_path(env::var_os("PATH"))
+            .into_iter()
+            .chain(std::iter::once_with(|| from_login_shell(&shell, stopped)).flatten()),
+        stopped,
+    )
+    .map(Arc::new);
     found.clone()
 }
 
@@ -278,16 +280,24 @@ fn probe(path: PathBuf, wait: Duration, stopped: &dyn Fn() -> bool) -> Option<Do
         })
         .peekable();
     runtimes.peek()?;
-    let frameworks = runtimes
+    let frameworks: Option<Vec<_>> = runtimes
         .map(|runtime| {
             let (_, location) = runtime.split_once(" [")?;
             let root = PathBuf::from(location.strip_suffix(']')?);
             root.is_absolute().then_some(root)
         })
         .collect();
+    let direct_host = frameworks.as_ref().and_then(|roots| {
+        let host = fs::canonicalize(&path).ok()?;
+        let shared = host.parent()?.join("shared/Microsoft.NETCore.App");
+        roots
+            .iter()
+            .all(|root| root == &shared)
+            .then(|| file.into())
+    });
     Some(Dotnet {
         path,
-        stamp: file.into(),
+        direct_host,
         frameworks,
     })
 }
