@@ -512,6 +512,13 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     );
     tab.turn();
     events.publish(&LoaderEvent::Progress { percent: 40 });
+    events.publish(&LoaderEvent::Debug {
+        message: "ignored".into(),
+    });
+    events.publish(&LoaderEvent::Connection {
+        status: "OnConnectionLost".into(),
+    });
+    events.publish(&LoaderEvent::Loaded);
     events.publish(&LoaderEvent::ExtensionResponse {
         packet: r#"{"cmd":"ct"}"#.into(),
     });
@@ -523,6 +530,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     assert_eq!(
         feeds::serve(&feeds, next()).await,
         Ok(json!({ "lagged": false, "items": [
+            { "event": "loaded" },
+            { "event": "connection", "status": "OnConnectionLost" },
             { "event": "loaded" },
             { "event": "extensionResponse", "packet": r#"{"cmd":"ct"}"# },
             { "event": "smartFoxDebug", "line": "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%" },

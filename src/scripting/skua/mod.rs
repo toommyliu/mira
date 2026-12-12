@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use serde_json::{Value as Json, json};
+use serde_json::{Map, Value as Json, json};
 
 pub(crate) use compile::{
     Compiled, Described, Halt, SourceScan, Sources, compile, describe, locate,
@@ -278,31 +278,40 @@ pub(super) fn serve(
             Ok(bridge::to_json(value))
         }
         Request::Events { id } => {
-            let events = subscribe(Box::new(|event| item(event).is_some()));
+            let events = subscribe(Box::new(|event| {
+                !matches!(
+                    event,
+                    LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. }
+                )
+            }));
             let primed = loaded
-                .then(|| item(&LoaderEvent::Loaded))
+                .then_some(LoaderEvent::Loaded)
+                .and_then(item)
                 .into_iter()
-                .flatten()
                 .collect();
             feeds.open(
                 id,
-                Feed::new(events, |event, items| items.extend(item(&event))).primed(primed),
+                Feed::new(events, |event, items| items.extend(item(event))).primed(primed),
             );
             Ok(Json::Null)
         }
     }
 }
 
-fn item(event: &LoaderEvent) -> Option<Json> {
-    Some(match event {
+fn item(event: LoaderEvent) -> Option<Json> {
+    let (name, key, value) = match event {
         LoaderEvent::ExtensionResponse { packet } => {
-            json!({ "event": "extensionResponse", "packet": packet.text() })
+            ("extensionResponse", "packet", packet.text().to_owned())
         }
-        LoaderEvent::SmartFoxDebug { line } => json!({ "event": "smartFoxDebug", "line": line }),
-        LoaderEvent::Loaded => json!({ "event": "loaded" }),
-        LoaderEvent::Connection { status } => json!({ "event": "connection", "status": status }),
+        LoaderEvent::SmartFoxDebug { line } => ("smartFoxDebug", "line", line),
+        LoaderEvent::Loaded => return Some(json!({ "event": "loaded" })),
+        LoaderEvent::Connection { status } => ("connection", "status", status),
         LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. } => return None,
-    })
+    };
+    Some(Json::Object(Map::from_iter([
+        ("event".into(), name.into()),
+        (key.into(), Json::String(value)),
+    ])))
 }
 
 pub(super) fn execute(
