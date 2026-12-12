@@ -81,16 +81,8 @@ pub(super) fn present_next_frame_with_players(window: &Window) {
     }
 }
 
-// GPUI's displayLayer: draws in the current transaction. A display-link callback can arrive first.
 pub(super) fn presents_with_players(window: &Window) -> bool {
-    if let Some(layer) = gpui_metal_layer(window)
-        && !layer.presentsWithTransaction()
-    {
-        layer.setNeedsDisplay();
-        window.request_animation_frame();
-        return false;
-    }
-    true
+    gpui_metal_layer(window).is_none_or(|layer| layer.presentsWithTransaction())
 }
 
 pub(super) fn apply_layout(update: impl FnOnce()) {

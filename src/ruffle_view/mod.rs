@@ -865,13 +865,21 @@ impl RuffleView {
         (bounds.is_none() && self.hovered) || self.native.needs_apply(bounds, ready)
     }
 
-    fn apply_native_layout(&mut self) {
-        let (bounds, ready) = self.display.target(self.player_bounds);
-        if bounds.is_none() && self.hovered {
+    fn unmount(&mut self) {
+        if self.hovered {
             self.session.send(ViewEvent::MouseLeave);
             self.hovered = false;
         }
-        self.native.apply(bounds, ready);
+        self.native.apply(None, None);
+    }
+
+    fn apply_native_layout(&mut self) {
+        let (bounds, ready) = self.display.target(self.player_bounds);
+        if bounds.is_some() {
+            self.native.apply(bounds, ready);
+        } else {
+            self.unmount();
+        }
     }
 
     fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {

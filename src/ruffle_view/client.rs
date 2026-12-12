@@ -100,6 +100,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presentation {
+    Idle,
+    Scheduled,
+    Due,
+}
+
 pub struct Client {
     data: PathBuf,
     accounts: PathBuf,
@@ -114,6 +121,7 @@ pub struct Client {
     layout_change: Option<Layout>,
     sidebar: Sidebar,
     sidebar_change: Option<Sidebar>,
+    presentation: Presentation,
     numbered: usize,
     focus: FocusHandle,
     tab_scroll: ScrollHandle,
@@ -1191,6 +1199,7 @@ impl Client {
                     Sidebar::Hidden
                 },
                 sidebar_change: None,
+                presentation: Presentation::Idle,
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
@@ -1261,6 +1270,7 @@ impl Client {
                 layout_change: None,
                 sidebar: Sidebar::Hidden,
                 sidebar_change: None,
+                presentation: Presentation::Idle,
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
@@ -2177,6 +2187,27 @@ impl Client {
         }
     }
 
+    fn can_present(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        super::native::presents_with_players(window) || self.display_link_ready(window, cx)
+    }
+
+    fn display_link_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.presentation == Presentation::Due {
+            return true;
+        }
+        // GPUI can throttle displayLayer: after accepting a display-link frame.
+        // Give AppKit one chance, then use whichever actual frame GPUI accepts.
+        if self.presentation == Presentation::Idle {
+            self.presentation = Presentation::Scheduled;
+            super::native::present_next_frame_with_players(window);
+            cx.on_next_frame(window, |client, _, cx| {
+                client.presentation = Presentation::Due;
+                cx.notify();
+            });
+        }
+        false
+    }
+
     fn prepare_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout_change.is_none() && self.sidebar_change.is_none() {
             return;
@@ -2198,7 +2229,7 @@ impl Client {
                 view.prepare(bounds, window, cx)
             });
         }
-        if !ready || !super::native::presents_with_players(window) {
+        if !ready || !self.can_present(window, cx) {
             return;
         }
         self.sidebar = sidebar;
@@ -2245,33 +2276,39 @@ impl Client {
     }
 
     fn present_native_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout_change.is_some() || self.sidebar_change.is_some() {
-            return;
-        }
+        let pending = self.layout_change.is_some() || self.sidebar_change.is_some();
         let mut changed = false;
+        let mut outgoing = false;
         for session in &self.sessions {
             let view = session.view.read(cx);
-            if !view.selected && !view.tiled && matches!(view.display, super::Display::Hidden) {
-                changed |= view.needs_native_apply();
-                continue;
-            }
-            changed |= session.view.update(cx, |view, cx| {
-                if view.selected || view.tiled {
-                    view.prepare(view.player_bounds, window, cx);
-                } else {
-                    view.hide();
+            if !view.selected && !view.tiled {
+                outgoing |= view.native.needs_apply(None, None) || view.hovered;
+                if !pending && !matches!(view.display, super::Display::Hidden) {
+                    session.view.update(cx, |view, _| view.hide());
                 }
-                view.needs_native_apply()
-            });
+            } else if !pending {
+                changed |= session.view.update(cx, |view, cx| {
+                    view.prepare(view.player_bounds, window, cx);
+                    view.needs_native_apply()
+                });
+            }
         }
-        if !changed || !super::native::presents_with_players(window) {
+        let present = changed && self.can_present(window, cx);
+        if !present && !outgoing {
             return;
         }
         super::native::apply_layout(|| {
             for session in &self.sessions {
-                session
-                    .view
-                    .update(cx, |view, _| view.apply_native_layout());
+                let view = session.view.read(cx);
+                if !view.selected && !view.tiled {
+                    if view.native.needs_apply(None, None) || view.hovered {
+                        session.view.update(cx, |view, _| view.unmount());
+                    }
+                } else if present {
+                    session
+                        .view
+                        .update(cx, |view, _| view.apply_native_layout());
+                }
             }
         });
     }
@@ -3002,6 +3039,9 @@ impl Render for Client {
                 .into_any_element()
         };
         self.present_native_layout(window, cx);
+        if self.presentation == Presentation::Due {
+            self.presentation = Presentation::Idle;
+        }
         self.frame(body, status, window, cx)
     }
 }
@@ -6217,6 +6257,57 @@ mod tests {
                 && active.read(cx).pointer_ready()
                 && neighbor.read(cx).pointer_ready())
         );
+    }
+
+    #[gpui::test]
+    fn a_display_link_frame_can_finish_a_throttled_native_presentation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx) = client_window(cx);
+        cx.update(|window, cx| {
+            let present = |window: &mut Window, cx: &mut App| {
+                client.update(cx, |client, cx| client.display_link_ready(window, cx))
+            };
+            assert!(!present(window, cx));
+            assert!(!present(window, cx), "an input redraw is not a new frame");
+            window.simulate_next_frame(cx);
+            assert!(present(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn switching_accounts_during_a_sidebar_resize_removes_the_outgoing_player(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (first, messages) = Runtime::observed();
+        let (second, incoming) = Runtime::observed();
+        let (outgoing, selected) = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let a = hold_player(client, first, window, cx);
+                let b = hold_player(client, second, window, cx);
+                client.show(window, cx);
+                (a, b)
+            })
+        });
+        cx.run_until_parked();
+        let (size, send) = next_frame_request(&messages);
+        let original = Surface::new(size);
+        assert!(send.send(original.clone()).is_ok());
+        cx.run_until_parked();
+        assert!(outgoing.read_with(cx, |view, _| view.native.displays(&original)));
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_sidebar(window, cx)));
+        cx.run_until_parked();
+        let (smaller, late) = next_frame_request(&messages);
+        cx.update(|window, cx| client.update(cx, |client, cx| client.select(1, window, cx)));
+        cx.run_until_parked();
+        assert!(!outgoing.read_with(cx, |view, _| view.native.displays(&original)));
+        let _ = late.send(Surface::new(smaller));
+        let (size, send) = next_frame_request(&incoming);
+        assert!(send.send(Surface::new(size)).is_ok());
+        cx.run_until_parked();
+        assert!(selected.read_with(cx, |view, _| view.pointer_ready()));
     }
 
     #[gpui::test]
