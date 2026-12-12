@@ -7,7 +7,7 @@ pub(crate) mod packet_bench;
 pub(crate) mod packets;
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::VecDeque,
     future::poll_fn,
     rc::{Rc, Weak},
@@ -114,7 +114,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 
 #[derive(Default)]
 struct Shared {
-    player: OnceCell<sync::Weak<Mutex<Player>>>,
+    player: RefCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
     events: Events,
     moves: Moves,
@@ -122,7 +122,11 @@ struct Shared {
 
 impl Bridge {
     pub(crate) fn attach(&self, player: &Arc<Mutex<Player>>) {
-        let _ = self.0.player.set(Arc::downgrade(player));
+        self.0.player.replace(Arc::downgrade(player));
+    }
+
+    pub(crate) fn detach(&self) {
+        self.0.player.take();
     }
 
     pub(crate) fn loaded(&self) -> bool {
@@ -198,12 +202,7 @@ impl Events {
 
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
-        let player = self
-            .0
-            .player
-            .get()
-            .and_then(sync::Weak::upgrade)
-            .ok_or(CallError::Stopped)?;
+        let player = self.0.player.borrow().upgrade().ok_or(CallError::Stopped)?;
         let mut player = player.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => CallError::Reentrant(callback),
             TryLockError::Poisoned(_) => CallError::Stopped,
@@ -392,7 +391,7 @@ impl Mailbox {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         cell::RefCell,
         pin::pin,
@@ -617,7 +616,7 @@ mod tests {
         output
     }
 
-    fn fixture() -> (Arc<Mutex<Player>>, Bridge) {
+    pub(crate) fn fixture() -> (Arc<Mutex<Player>>, Bridge) {
         let (player, bridge) = unloaded_fixture();
         player.lock().unwrap().run_frame();
         (player, bridge)

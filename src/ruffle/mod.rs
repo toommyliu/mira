@@ -10,7 +10,8 @@ pub(crate) mod view;
 use std::{
     num::NonZeroU32,
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -131,8 +132,66 @@ impl Inbox {
     }
 }
 
+pub(crate) struct Shutdown;
+
+pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
+
+// Tab work ends as soon as shutdown starts or the player fails. Storage
+// still follows Runtime::until_stop so final saves can finish in order.
+#[derive(Clone, Default)]
+pub(crate) struct PlayerExit(Arc<OnceLock<Result<Shutdown, String>>>);
+
+impl PlayerExit {
+    pub(crate) fn fail(&self, reason: impl ToString) {
+        self.0.get_or_init(|| Err(reason.to_string()));
+    }
+
+    fn shutdown(&self) {
+        let _ = self.0.set(Ok(Shutdown));
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.0.get()?.as_ref().err().map(String::as_str)
+    }
+}
+
+// Dropping an unanswered call can finish a script on another thread before
+// the UI receives the player exit. Publish the reason before freeing calls.
+struct PlayerCalls<'a> {
+    exit: &'a PlayerExit,
+    bridge: &'a Bridge,
+    scripts: Calls,
+}
+
+impl PlayerCalls<'_> {
+    fn fail(&self, reason: impl ToString) {
+        // Cancelling a suspended task can call back into the game from Drop.
+        self.bridge.detach();
+        self.exit.fail(reason);
+    }
+
+    fn finish(self, result: &anyhow::Result<Shutdown>) {
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+}
+
+impl Drop for PlayerCalls<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.fail(UNEXPECTED_EXIT);
+        }
+    }
+}
+
 pub(crate) struct Runtime {
     inbox: Inbox,
+    pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
     writes: crate::shared_objects::SaveOrder,
     viewport: Option<Viewport>,
@@ -144,7 +203,7 @@ impl Runtime {
         preferences: crate::settings::Player,
         storage: crate::shared_objects::PlayerStorage,
         device: reqwest::header::HeaderValue,
-        failures: async_channel::Sender<String>,
+        exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
         outputs: async_channel::Sender<Output>,
         captured: packet_capture::Outbox,
         stats: tokio::sync::watch::Sender<Option<stats::Report>>,
@@ -161,20 +220,23 @@ impl Runtime {
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
+        let exit = PlayerExit::default();
+        let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
         let writes = storage.writes.clone();
         let saving = writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = span.entered();
             let result = match futures::executor::block_on(storage.open(active)) {
-                Ok(None) => return,
+                Ok(None) => Ok(Shutdown),
                 Err(error) => Err(error.into()),
                 Ok(Some(storage)) => run(
                     surface,
                     preferences,
                     Storage::new(storage, saving),
                     device,
-                    rx,
+                    &rx,
+                    &worker_exit,
                     outbox,
                     outputs,
                     captured,
@@ -186,14 +248,16 @@ impl Runtime {
                     roster,
                 ),
             };
-            if let Err(error) = result {
+            if let Err(error) = &result {
+                worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
-                let _ = failures.try_send(error.to_string());
             }
+            let _ = exited.send(result);
         })?;
         Ok((
             Self {
                 inbox,
+                exit,
                 running: Some(running),
                 writes,
                 viewport: None,
@@ -204,13 +268,14 @@ impl Runtime {
 
     pub(crate) fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            self.exit.shutdown();
             self.writes.close();
             drop(running);
             self.inbox.post(Msg::Stop);
         }
     }
 
-    pub(crate) fn stopped(&self) -> bool {
+    pub(crate) fn closing(&self) -> bool {
         self.running.is_none()
     }
 
@@ -248,7 +313,7 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        if !self.stopped() {
+        if !self.closing() {
             self.inbox.post(Msg::Command(command));
         }
     }
@@ -271,6 +336,21 @@ impl Runtime {
 
 #[cfg(test)]
 impl Runtime {
+    pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
+        let mut calls = PlayerCalls {
+            exit: &self.exit,
+            bridge: &Bridge::default(),
+            scripts: Calls::new(Arc::new(|task| {
+                task.run();
+            })),
+        };
+        calls.scripts.handle(message, |call, _| async move {
+            let _call = call;
+            std::future::pending::<()>().await;
+        });
+        calls.finish(&Err(error));
+    }
+
     pub(crate) fn detached() -> Self {
         let (runtime, received) = Self::observed();
         std::mem::forget(received);
@@ -280,6 +360,7 @@ impl Runtime {
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
         let (messages, received) = mpsc::channel();
         let runtime = Self {
+            exit: PlayerExit::default(),
             inbox: Inbox {
                 messages,
                 shown_at: Arc::default(),
@@ -303,7 +384,8 @@ fn run(
     preferences: crate::settings::Player,
     storage: Storage,
     device: reqwest::header::HeaderValue,
-    rx: mpsc::Receiver<Msg>,
+    rx: &mpsc::Receiver<Msg>,
+    exit: &PlayerExit,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
     captured: packet_capture::Outbox,
@@ -313,7 +395,7 @@ fn run(
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
     roster: Viewer,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Shutdown> {
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
     let mut full_screen = false;
@@ -324,7 +406,7 @@ fn run(
             Msg::View(ViewEvent::Throttle(throttle)) => {
                 pacing.set_throttle(throttle, Instant::now())
             }
-            Msg::Stop => return Ok(()),
+            Msg::Stop => return Ok(Shutdown),
             Msg::FullScreen(full) => full_screen = full,
             message @ Msg::SignIn { .. } => early.push(message),
             _ => {}
@@ -618,10 +700,12 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
-    let mut scripts = Calls::new(Arc::new(schedule(&inbox)));
-    let scripts_bridge = bridge.clone();
-    let commands_bridge = bridge.clone();
-    let mut input = PlayerInput::new(bridge);
+    let mut calls = PlayerCalls {
+        exit,
+        bridge: &bridge,
+        scripts: Calls::new(Arc::new(schedule(&inbox))),
+    };
+    let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
@@ -635,7 +719,7 @@ fn run(
         inbox.post(message);
     }
     let mut signing_in = None;
-    'running: loop {
+    let result = 'running: loop {
         let mut frame_shown_at = None;
         let mut resized_request: Option<Option<FrameRequest>> = None;
         let mut viewport_changed = false;
@@ -643,18 +727,18 @@ fn run(
         let message = match rx.recv_timeout(wait) {
             Ok(msg) => Some(msg),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error @ mpsc::RecvTimeoutError::Disconnected) => break Err(error.into()),
         };
         let mut message = message;
         loop {
             match message {
-                Some(Msg::Stop) => break 'running,
+                Some(Msg::Stop) => break 'running Ok(Shutdown),
                 Some(Msg::Poll(task)) => {
                     task.run();
                 }
-                Some(Msg::Script(message)) => scripts.handle(message, |call, state| {
+                Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
                     scripting::answer(
-                        scripts_bridge.clone(),
+                        bridge.clone(),
                         logins.clone(),
                         automation.clone(),
                         armies.clone(),
@@ -670,7 +754,7 @@ fn run(
                     credentials,
                     server,
                 }) => {
-                    let bridge = commands_bridge.clone();
+                    let bridge = bridge.clone();
                     let attempt = sign_in::run(
                         bridge.clone(),
                         logins.clone(),
@@ -686,7 +770,7 @@ fn run(
                 }
                 Some(Msg::Relog) => match logins.last() {
                     Some(last) => {
-                        if let Err(error) = bridge::auth::logout(&commands_bridge) {
+                        if let Err(error) = bridge::auth::logout(&bridge) {
                             tracing::warn!(%error, "couldn't log out to relog");
                         }
                         inbox.post(Msg::SignIn {
@@ -700,7 +784,7 @@ fn run(
                     &inbox,
                     &tasks,
                     run_command(
-                        commands_bridge.clone(),
+                        bridge.clone(),
                         automation.clone(),
                         cooldown.clone(),
                         command,
@@ -784,11 +868,14 @@ fn run(
         let now = Instant::now();
         let minimal = automation.minimal_rendering();
         if minimal != pacing.minimal {
-            let next = renderer(&surface, minimal, applied_viewport)?;
+            let next = match renderer(&surface, minimal, applied_viewport) {
+                Ok(next) => next,
+                Err(error) => break Err(error),
+            };
             drop(player.lock().unwrap().replace_renderer(next));
             pacing.minimal = minimal;
             if !minimal {
-                let _ = bridge::flash::call_game_function0(&commands_bridge, "world.applySmoothBG");
+                let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
         let mut player = player.lock().unwrap();
@@ -856,15 +943,22 @@ fn run(
         if !pacing.minimal && pacing.visible && waiting_for_frame.is_some() {
             wait = wait.min(Duration::from_millis(8));
         }
-    }
-    drop(scripts);
+    };
+    calls.finish(&result);
+    cancel_player_tasks(signing_in, &tasks, rx);
+    result
+}
+
+fn cancel_player_tasks(
+    signing_in: Option<async_task::Task<()>>,
+    tasks: &Tasks,
+    rx: &mpsc::Receiver<Msg>,
+) {
+    drop(signing_in);
     tasks.borrow_mut().clear();
-    while let Ok(message) = rx.try_recv() {
-        if let Msg::Poll(task) = message {
-            task.run();
-        }
-    }
-    Ok(())
+    // Cancellation queues a final wake. Drop local futures on the player
+    // thread without polling any other work that was already ready.
+    rx.try_iter().for_each(drop);
 }
 
 fn renderer(
@@ -973,17 +1067,92 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unchanged_layout_sends_no_resize() {
-        let (messages, received) = mpsc::channel();
-        let mut runtime = Runtime {
-            inbox: Inbox {
-                messages,
-                shown_at: Arc::default(),
-            },
-            running: Some(tokio::sync::watch::channel(()).0),
-            writes: Default::default(),
-            viewport: None,
+    fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {
+        use crate::bridge::{Loader, Value};
+
+        struct Cleanup(Bridge, mpsc::Sender<Result<Value, CallError>>);
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self
+                    .1
+                    .send(self.0.call("probe.echo", vec!["cleanup".into()]));
+            }
+        }
+
+        let (_player, bridge) = bridge::tests::fixture();
+        let (session, rx) = Runtime::observed();
+        let tasks = Tasks::default();
+        let calls = PlayerCalls {
+            exit: &session.exit,
+            bridge: &bridge,
+            scripts: Calls::new(Arc::new(schedule(&session.inbox))),
         };
+        let start = || {
+            let (send, reply) = mpsc::channel();
+            let cleanup = Cleanup(bridge.clone(), send);
+            spawn_local(&session.inbox, &tasks, async move {
+                let _cleanup = cleanup;
+                std::future::pending::<()>().await;
+            });
+            let Msg::Poll(first) = rx.try_recv().unwrap() else {
+                panic!("expected the task to start");
+            };
+            first.run();
+            reply
+        };
+        let healthy = start();
+        cancel_player_tasks(None, &tasks, &rx);
+        assert_eq!(healthy.try_recv().unwrap(), Ok("cleanup".into()));
+
+        let interrupted = start();
+        calls.finish(&Err(anyhow::anyhow!("Renderer failed")));
+        cancel_player_tasks(None, &tasks, &rx);
+        assert_eq!(interrupted.try_recv().unwrap(), Err(CallError::Stopped));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn player_failure_discards_a_sign_in_wakeup_without_taking_the_next_login_slot() {
+        use crate::domain::{auth::LoginGate, testing::FakeLoader};
+
+        static GATE: LoginGate = LoginGate::new();
+        let (session, rx) = Runtime::observed();
+        let loader = Rc::new(FakeLoader::new(|_, _| Err(CallError::Stopped)));
+        let settings = auto_relogin::Settings::default();
+        let delay = Duration::from_secs(settings.delay_seconds.into());
+        let signing_in = spawn(&session.inbox, {
+            let loader = loader.clone();
+            async move {
+                let _ = auto_relogin::recover(
+                    &loader,
+                    &Logins::gated(&GATE),
+                    &Credentials {
+                        username: "player".into(),
+                        password: String::new(),
+                    },
+                    None,
+                    &settings,
+                    |_| {},
+                )
+                .await;
+            }
+        });
+        let Msg::Poll(first) = rx.try_recv().unwrap() else {
+            panic!("expected the sign-in task");
+        };
+        first.run();
+        tokio::time::sleep(delay).await;
+        let wakeup = rx.try_recv().expect("the login delay elapsed");
+        session.inbox.post(wakeup);
+        session.exit.fail("Renderer failed");
+        cancel_player_tasks(Some(signing_in), &Tasks::default(), &rx);
+        assert_eq!(loader.total_calls(), 0);
+        assert_eq!(Logins::gated(&GATE).reserve_slot(), Duration::ZERO);
+    }
+
+    #[test]
+    fn unchanged_layout_sends_no_resize() {
+        let (mut runtime, received) = Runtime::observed();
         let first = Viewport::new(500.0, 300.0, 1.0).unwrap();
         let scaled = Viewport::new(250.0, 150.0, 2.0).unwrap();
         let resized = Viewport::new(300.0, 150.0, 2.0).unwrap();
@@ -1002,16 +1171,7 @@ mod tests {
 
     #[test]
     fn prepare_frame_always_requests_a_frame_even_when_viewport_is_unchanged() {
-        let (messages, received) = mpsc::channel();
-        let mut runtime = Runtime {
-            inbox: Inbox {
-                messages,
-                shown_at: Arc::default(),
-            },
-            running: Some(tokio::sync::watch::channel(()).0),
-            writes: Default::default(),
-            viewport: None,
-        };
+        let (mut runtime, received) = Runtime::observed();
         let viewport = Viewport::new(500.0, 300.0, 2.0).unwrap();
         runtime.resize(viewport);
         let _first = runtime.prepare_frame(viewport);

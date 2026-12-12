@@ -469,7 +469,7 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
 
 impl RuffleView {
     fn in_game(&self) -> bool {
-        self.bar.location.is_some()
+        self.bar.location.is_some() && self.player_running()
     }
 
     pub(super) fn toggle_script(&mut self, cx: &mut Context<Self>) {
@@ -489,7 +489,7 @@ impl RuffleView {
 
     fn open_bank(&mut self, _: &mut Context<Self>) {
         if self.in_game() {
-            self.session.command(Command::OpenBank);
+            self.command(Command::OpenBank);
         }
     }
 
@@ -626,13 +626,12 @@ struct JumpMenu {
 }
 
 impl JumpMenu {
-    fn load(&mut self, here: &Location, cx: &mut Context<Self>) -> Command {
-        let (reply, answer) = async_channel::bounded(1);
-        let command = Command::JumpChoices {
+    fn load(&mut self, view: &Entity<RuffleView>, here: &Location, cx: &mut Context<Self>) {
+        let answer = view.read(cx).request(|reply| Command::JumpChoices {
             here: here.clone(),
             include_cells: self.cells.is_none(),
             reply,
-        };
+        });
         self.cell = Some(here.cell.clone());
         self.pads = Rc::default();
         self.loading = Some(cx.spawn(async move |this, cx| {
@@ -648,7 +647,6 @@ impl JumpMenu {
                 cx.notify();
             });
         }));
-        command
     }
 
     fn choices(&self, here: Location) -> Result<JumpList, &'static str> {
@@ -898,6 +896,9 @@ impl ScriptControl {
 }
 
 pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
+    if !view.player_running() {
+        return ScriptControl::Start(None);
+    }
     let status = view.script.status();
     let Some(shown) = &status.shown else {
         return ScriptControl::Start(None);
@@ -912,6 +913,7 @@ pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
 
 struct Bar {
     inset: Pixels,
+    available: bool,
     live: bool,
     relogin: bool,
     login_captured: bool,
@@ -924,13 +926,15 @@ struct Bar {
 
 pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl IntoElement {
     let script = script_control(view, cx);
+    let available = view.player_running();
     let bar = Bar {
         inset: view.bar_inset,
+        available,
         live: view.in_game(),
-        relogin: view.automation.auto_relogin().enabled,
+        relogin: available && view.automation.auto_relogin().enabled,
         login_captured: view.login_captured,
         relogin_detail: relogin_value(view),
-        attack: view.automation.auto_attack().enabled,
+        attack: available && view.automation.auto_attack().enabled,
         script,
         has_inputs: view.script.has_inputs(),
         toggle_panel: view.bar.toggle_panel.take(),
@@ -995,6 +999,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
         .button(script_button(bar.script, this.clone()).joined(Joined::Next))
         .menu(
             Button::icon("script-menu", Icon::ChevronDown, "Script options")
+                .disabled(!bar.available)
                 .variant(Variant::Ghost)
                 .size(Size::Small)
                 .joined(Joined::Previous)
@@ -1018,10 +1023,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                     let menu =
                         window.use_keyed_state(("jump-menu", map), cx, |_, _| JumpMenu::default());
                     if menu.read(cx).cell.as_ref() != Some(&here.cell) {
-                        menu.update(cx, |menu, cx| {
-                            let command = menu.load(&here, cx);
-                            view.read(cx).session.command(command);
-                        });
+                        menu.update(cx, |menu, cx| menu.load(&view, &here, cx));
                     }
                     jump_panel(menu.read(cx).choices(here), map, &this, close, window, cx)
                 }
@@ -1045,6 +1047,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
 pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
     let bar = Bar {
         inset,
+        available: true,
         live: true,
         relogin: false,
         login_captured: true,
@@ -1432,7 +1435,7 @@ fn options_panel(
             .disabled(!live)
             .on_click(move |_, window, cx| {
                 let command = command.clone();
-                update(&this, cx, |view, _| view.session.command(command));
+                update(&this, cx, |view, _| view.command(command));
                 close.close(window, cx);
             })
     };
@@ -1647,7 +1650,7 @@ fn jump_panel(
         Rc::new(
             move |cell: String, pad: String, keep_open: bool, window: &mut Window, cx: &mut App| {
                 update(&this, cx, |view, _| {
-                    view.session.command(Command::Jump { cell, pad })
+                    view.command(Command::Jump { cell, pad })
                 });
                 if !keep_open {
                     close.close(window, cx);
@@ -2729,6 +2732,7 @@ mod tests {
                     || {
                         let bar = |relogin, relogin_detail, attack, script| Bar {
                             inset: px(84.0),
+                            available: true,
                             live: true,
                             relogin,
                             login_captured: true,

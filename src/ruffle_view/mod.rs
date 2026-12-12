@@ -140,10 +140,26 @@ enum SyncFrame {
     Ready(PreparedDrawable),
 }
 
+// A reply can already be buffered when its player fails. Treat it as a
+// closed channel even if the exit notification hasn't reached GPUI yet.
+struct PlayerReply<T> {
+    receiver: async_channel::Receiver<T>,
+    exit: crate::ruffle::PlayerExit,
+}
+
+impl<T> PlayerReply<T> {
+    async fn recv(self) -> Result<T, async_channel::RecvError> {
+        let reply = self.receiver.recv().await?;
+        if self.exit.stopped() {
+            return Err(async_channel::RecvError);
+        }
+        Ok(reply)
+    }
+}
+
 pub struct RuffleView {
     session: Runtime,
     span: tracing::Span,
-    error: Option<String>,
     loading: Loading,
     tiled: bool,
     selected: bool,
@@ -175,7 +191,7 @@ pub struct RuffleView {
     script: script::Script,
     script_log: Entity<script_log::ScriptLog>,
     account: Option<account::Link>,
-    status: Option<crate::automation::sign_in::Status>,
+    status: Result<Option<crate::automation::sign_in::Status>, String>,
     seat: crate::roster::Seat,
     full_screen: bool,
     control_revision: u64,
@@ -195,10 +211,10 @@ impl RuffleView {
         cx: &mut App,
     ) -> anyhow::Result<Entity<RuffleView>> {
         let mut native = NativeView::attach(window)?;
-        let (failed, failures) = async_channel::bounded(1);
+        let (exit, exited) = tokio::sync::oneshot::channel();
         let (outputs_tx, outputs) = async_channel::unbounded();
         let (captured_tx, captured) = crate::automation::packets::pending();
-        let (stats_tx, mut stats) = tokio::sync::watch::channel(None);
+        let (stats_tx, stats) = tokio::sync::watch::channel(None);
         let automation = Automation::default();
         let seat = roster.seat();
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
@@ -211,7 +227,7 @@ impl RuffleView {
             preferences,
             storage,
             device,
-            failed,
+            exit,
             outputs_tx,
             captured_tx,
             stats_tx,
@@ -281,26 +297,132 @@ impl RuffleView {
                 }
             })
             .detach();
-            cx.spawn(async move |this, cx| {
-                while stats.changed().await.is_ok() {
-                    let report = *stats.borrow_and_update();
-                    if this
-                        .update(cx, |this: &mut Self, cx| {
-                            this.stats = report;
-                            if this.selected || this.tiled {
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
+            let packets =
+                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
+            let outputs =
+                Self::watch_player(session.exit.clone(), exited, outputs, stats, window, cx);
+            let full_screen = window.is_fullscreen();
+            session.set_full_screen(full_screen);
+            let focus = cx.focus_handle();
+            let subscriptions = [
+                cx.observe_global::<crate::combat_profiles::Store>(|this: &mut Self, cx| {
+                    this.follow_moved_profile(cx);
+                    cx.notify();
+                }),
+                cx.on_focus(&focus, window, |this: &mut Self, window, _| {
+                    this.session
+                        .send(ViewEvent::Focus(window.is_window_active()));
+                    let held = if window.is_window_active() {
+                        menu::modifiers()
+                    } else {
+                        Default::default()
+                    };
+                    for event in input::modifier_keys(this.modifiers, held) {
+                        this.session.send(event);
+                    }
+                    this.modifiers = held;
+                }),
+                cx.on_blur(&focus, window, |this: &mut Self, _, _| {
+                    this.session.send(ViewEvent::Focus(false));
+                    this.session.release_keys();
+                    this.modifiers = Default::default();
+                }),
+                cx.observe_window_bounds(window, |this: &mut Self, window, _| {
+                    let full = window.is_fullscreen();
+                    if this.full_screen != full {
+                        this.full_screen = full;
+                        this.session.set_full_screen(full);
+                    }
+                }),
+                cx.observe_window_activation(window, |this: &mut Self, window, _| {
+                    this.session.send(ViewEvent::Focus(
+                        window.is_window_active() && this.focus.is_focused(window),
+                    ));
+                    this.throttle(window);
+                    if !window.is_window_active() {
+                        this.modifiers = Default::default();
+                    }
+                }),
+            ];
+            Self {
+                session,
+                span,
+                loading: Loading::Started,
+                tiled: false,
+                selected: false,
+                stats: None,
+                stats_placement: stats::Placement::default(),
+                player_bounds: Bounds::default(),
+                game_size: Size::default(),
+                desired: None,
+                sync_frame: SyncFrame::Idle,
+                was_minimal: false,
+                covering_minimal: false,
+                stage: None,
+                native,
+                focus,
+                hovered: false,
+                mouse: input::Mouse::default(),
+                cursor: MouseCursor::Arrow,
+                marked: None,
+                modifiers: Default::default(),
+                automation,
+                packets,
+                settings_account: None,
+                extras,
+                auto_relogin: auto_relogin::Phase::Off,
+                login_captured: false,
+                servers: Vec::new(),
+                bar: game_bar::BarState::new(window, cx),
+                bar_inset: Pixels::ZERO,
+                script: script::Script::default(),
+                script_log: cx.new(script_log::ScriptLog::new),
+                account: None,
+                status: Ok(None),
+                seat,
+                full_screen,
+                control_revision: 0,
+                _subscriptions: subscriptions,
+                _quit: Self::stop_on_quit(cx),
+                outputs: Some(outputs),
+            }
+        }))
+    }
+
+    fn watch_player(
+        exit: crate::ruffle::PlayerExit,
+        mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
+        outputs: async_channel::Receiver<Output>,
+        mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
+        let stats_exit = exit.clone();
+        let stats = cx.spawn(async move |this, cx| {
+            while stats.changed().await.is_ok() {
+                if stats_exit.stopped() {
+                    break;
+                }
+                let report = *stats.borrow_and_update();
+                if this
+                    .update(cx, |this: &mut Self, cx| {
+                        this.stats = report;
+                        if this.selected || this.tiled {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let listen = async {
+                while let Ok(output) = outputs.recv().await {
+                    if exit.stopped() {
                         break;
                     }
-                }
-            })
-            .detach();
-            let packets = cx.new(|cx| packet_log::PacketLog::new(captured, cx));
-            let outputs = cx.spawn_in(window, async move |this, cx| {
-                while let Ok(output) = outputs.recv().await {
                     let menu = match output {
                         Output::Menu(menu) => menu,
                         Output::Beep => {
@@ -459,6 +581,9 @@ impl RuffleView {
                     };
                     let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
                     let selection = menu::show(view, menu, extras).await;
+                    if exit.stopped() {
+                        break;
+                    }
                     menu::sync_modifiers(&input_view);
                     if cx
                         .update(|window, cx| {
@@ -489,112 +614,93 @@ impl RuffleView {
                         break;
                     }
                 }
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(error) = failures.recv().await {
-                    let _ = this.update(cx, |this: &mut Self, cx| {
-                        this.error = Some(error);
-                        this.changed(cx);
-                    });
-                }
-            })
-            .detach();
-            let full_screen = window.is_fullscreen();
-            session.set_full_screen(full_screen);
-            let focus = cx.focus_handle();
-            let subscriptions = [
-                cx.observe_global::<crate::combat_profiles::Store>(|this: &mut Self, cx| {
-                    this.follow_moved_profile(cx);
-                    cx.notify();
-                }),
-                cx.on_focus(&focus, window, |this: &mut Self, window, _| {
-                    this.session
-                        .send(ViewEvent::Focus(window.is_window_active()));
-                    let held = if window.is_window_active() {
-                        menu::modifiers()
-                    } else {
-                        Default::default()
-                    };
-                    for event in input::modifier_keys(this.modifiers, held) {
-                        this.session.send(event);
-                    }
-                    this.modifiers = held;
-                }),
-                cx.on_blur(&focus, window, |this: &mut Self, _, _| {
-                    this.session.send(ViewEvent::Focus(false));
-                    this.session.release_keys();
-                    this.modifiers = Default::default();
-                }),
-                cx.observe_window_bounds(window, |this: &mut Self, window, _| {
-                    let full = window.is_fullscreen();
-                    if this.full_screen != full {
-                        this.full_screen = full;
-                        this.session.set_full_screen(full);
-                    }
-                }),
-                cx.observe_window_activation(window, |this: &mut Self, window, _| {
-                    this.session.send(ViewEvent::Focus(
-                        window.is_window_active() && this.focus.is_focused(window),
-                    ));
-                    this.throttle(window);
-                    if !window.is_window_active() {
-                        this.modifiers = Default::default();
-                    }
-                }),
-            ];
-            Self {
-                session,
-                span,
-                error: None,
-                loading: Loading::Started,
-                tiled: false,
-                selected: false,
-                stats: None,
-                stats_placement: stats::Placement::default(),
-                player_bounds: Bounds::default(),
-                game_size: Size::default(),
-                desired: None,
-                sync_frame: SyncFrame::Idle,
-                was_minimal: false,
-                covering_minimal: false,
-                stage: None,
-                native,
-                focus,
-                hovered: false,
-                mouse: input::Mouse::default(),
-                cursor: MouseCursor::Arrow,
-                marked: None,
-                modifiers: Default::default(),
-                automation,
-                packets,
-                settings_account: None,
-                extras,
-                auto_relogin: auto_relogin::Phase::Off,
-                login_captured: false,
-                servers: Vec::new(),
-                bar: game_bar::BarState::new(window, cx),
-                bar_inset: Pixels::ZERO,
-                script: script::Script::default(),
-                script_log: cx.new(script_log::ScriptLog::new),
-                account: None,
-                status: None,
-                seat,
-                full_screen,
-                control_revision: 0,
-                _subscriptions: subscriptions,
-                _quit: Self::stop_on_quit(cx),
-                outputs: Some(outputs),
-            }
-        }))
+            };
+            let result = tokio::select! {
+                biased;
+                exit = &mut exited => exit,
+                () = listen => exited.await,
+            };
+            drop(stats);
+            let error = match result {
+                Ok(Ok(_)) => return,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
+            };
+            let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
+        })
+    }
+
+    pub(crate) fn player_running(&self) -> bool {
+        !self.session.exit.stopped()
+    }
+
+    fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.closing() || self.status.is_err() {
+            return false;
+        }
+        if let Some(error) = self.session.exit.failure() {
+            self.player_failed(error.to_owned(), cx);
+            return false;
+        }
+        true
+    }
+
+    fn player_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.status.is_err() {
+            return;
+        }
+        self.session.exit.fail(error);
+        let Some(error) = self.session.exit.failure().map(str::to_owned) else {
+            return;
+        };
+        if let Some(entry) = self.script.disable(cx) {
+            self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
+        }
+        self.status = Err(error);
+        self.bar.located(None);
+        self.bar.identified(None);
+        self.auto_relogin = auto_relogin::Phase::Off;
+        self.login_captured = false;
+        self.automation.set_online(false);
+        self.automation.set_capture(false);
+        self.packets.update(cx, |log, _| log.stop_capture());
+        self.automation
+            .update_spammer(|settings| settings.enabled = false);
+        self.automation.report_spammer(Default::default());
+        self.native.set_frame_clock(false);
+        self.sync_frame = SyncFrame::Idle;
+        self.stats = None;
+        self.cursor = MouseCursor::Arrow;
+        cx.emit(TabRequest::CancelLogin);
+        self.changed(cx);
+    }
+
+    fn command(&self, command: crate::ruffle::Command) {
+        if self.player_running() {
+            self.session.command(command);
+        }
+    }
+
+    fn request<T>(
+        &self,
+        build: impl FnOnce(async_channel::Sender<T>) -> crate::ruffle::Command,
+    ) -> PlayerReply<T> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.command(build(reply));
+        PlayerReply {
+            receiver,
+            exit: self.session.exit.clone(),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn detached(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (_, captured) = crate::automation::packets::pending();
+        let session = Runtime::detached();
+        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
         Self {
-            session: Runtime::detached(),
+            session,
             span: tracing::Span::none(),
-            error: None,
             loading: Loading::Done,
             tiled: false,
             selected: false,
@@ -615,7 +721,7 @@ impl RuffleView {
             marked: None,
             modifiers: Default::default(),
             automation: Automation::default(),
-            packets: cx.new(|cx| packet_log::PacketLog::new(captured, cx)),
+            packets,
             settings_account: None,
             extras: Rc::new(extras::Store::new(Default::default())),
             auto_relogin: auto_relogin::Phase::Off,
@@ -626,7 +732,7 @@ impl RuffleView {
             script: script::Script::default(),
             script_log: cx.new(script_log::ScriptLog::new),
             account: None,
-            status: None,
+            status: Ok(None),
             seat: crate::roster::Roster::default().seat(),
             full_screen: false,
             control_revision: 0,
@@ -644,7 +750,7 @@ impl RuffleView {
     }
 
     fn shutdown(&mut self) {
-        if self.session.stopped() {
+        if self.session.closing() {
             return;
         }
         self.outputs = None;
@@ -687,7 +793,7 @@ impl RuffleView {
     }
 
     fn can_sync_frame(&self) -> bool {
-        !self.minimal() && matches!(self.loading, Loading::Done) && self.error.is_none()
+        !self.minimal() && matches!(self.loading, Loading::Done) && self.status.is_ok()
     }
 
     fn sync_minimal_state(&mut self) {
@@ -700,9 +806,9 @@ impl RuffleView {
                 self.native.invalidate_presented();
             }
         }
-        if self.error.is_some() || (!minimal && !matches!(self.loading, Loading::Done)) {
+        if self.status.is_err() || (!minimal && !matches!(self.loading, Loading::Done)) {
             self.covering_minimal = false;
-            if self.error.is_some() {
+            if self.status.is_err() {
                 self.sync_frame = SyncFrame::Idle;
             }
         }
@@ -1286,7 +1392,7 @@ impl Render for RuffleView {
             .relative()
             .flex_1()
             .w_full()
-            .when_some(self.error.clone(), |view, error| {
+            .when_some(self.status.as_ref().err().cloned(), |view, error| {
                 let theme = cx.theme();
                 view.bg(theme.background)
                     .text_color(theme.foreground)
@@ -1309,7 +1415,7 @@ impl Render for RuffleView {
                 .size_full(),
             )
             .when(
-                !matches!(self.loading, Loading::Done) && self.error.is_none(),
+                !matches!(self.loading, Loading::Done) && self.status.is_ok(),
                 |view| view.child(loading(self.loading, self.game_size, window, cx.theme())),
             )
             .when_some(self.stats.filter(|_| !cover_minimal), |view, stats| {
@@ -1324,7 +1430,7 @@ impl Render for RuffleView {
             .when(cover_minimal || inactive_tile, |view| {
                 let panel = (cover_minimal
                     && matches!(self.loading, Loading::Done)
-                    && self.error.is_none())
+                    && self.status.is_ok())
                 .then(|| {
                     minimal_rendering(
                         self.title(),

@@ -406,18 +406,21 @@ fn account_menu(
         } else {
             items.push(act("Launch", Manager::launch));
         }
-        items.push(MenuItem::submenu(
-            "Run script",
-            script_items(
-                &this,
-                &scripts,
-                "Recent",
-                Recents::Removable,
-                window,
-                cx,
-                run_pick(targets.to_vec()),
-            ),
-        ));
+        items.push(
+            MenuItem::submenu(
+                "Run script",
+                script_items(
+                    &this,
+                    &scripts,
+                    "Recent",
+                    Recents::Removable,
+                    window,
+                    cx,
+                    run_pick(targets.to_vec()),
+                ),
+            )
+            .disabled(presence.as_ref().is_some_and(Presence::broken)),
+        );
         let busy = presence
             .as_ref()
             .is_some_and(|presence| presence.running().is_some() || presence.queued().is_some());
@@ -1768,10 +1771,14 @@ impl Manager {
         let this = cx.weak_entity();
         let run = run_pick(selected.clone());
         let scripts = frame.scripts.clone();
+        let runnable = selected
+            .iter()
+            .any(|account| !presence(account).is_some_and(Presence::broken));
         let run_menu = DropdownMenu::new("run-selected")
             .width(SCRIPT_MENU_WIDTH)
             .max_height(px(320.0))
             .trigger(menu_button("run-selected-trigger", "Run script"))
+            .disabled(!runnable)
             .items(move |window, cx| {
                 script_items(
                     &this,
