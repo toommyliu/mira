@@ -14,4 +14,8 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="ScriptModels.cs" />
+    <Compile Include="Game/*.cs" />
+  </ItemGroup>
 </Project>

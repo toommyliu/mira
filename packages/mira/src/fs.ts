@@ -1,11 +1,8 @@
 /**
- * Read and write files from your scripts.
+ * Paths are relative to `~/Mira/data`, shared by all scripts and tabs.
+ * Names can't start with a dot.
  *
- * Every path is relative to the `Mira/data` folder in your home folder, with `/` between folders:
- * `"my-script/save.json"` is `~/Mira/data/my-script/save.json`. All scripts and tabs share that
- * folder, so keep a script's files in a folder of its own. Names can't start with a dot.
- *
- * Files hold UTF-8 text. `read` and `write` take up to 8 MiB at a time.
+ * UTF-8 text, up to 8 MiB per call. Writes create missing folders.
  *
  * @module mira/fs
  */
@@ -18,18 +15,16 @@ import type { ParseError } from "./schema.ts";
 export type Entry = {
   readonly name: string;
   readonly kind: "file" | "folder";
-  /** In bytes. 0 for a folder. */
+  /** Bytes, or `0` for folders. */
   readonly size: number;
-  /** When it last changed, in milliseconds since 1970, as `Date.now()` counts. */
+  /** Unix time in milliseconds. */
   readonly modified: number;
 };
 
-/** Anything with a `parse`, such as a schema from `mira/schema`. */
 export type Parser<A> = {
   readonly parse: (input: unknown) => Effect.Effect<A, ParseError>;
 };
 
-/** A file or folder couldn't be read or changed. */
 export class FileError extends Data.TaggedError("FileError")<{
   readonly reason:
     | "invalidPath"
@@ -65,35 +60,23 @@ const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Eff
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
-/**
- * Reads a file's text, or `undefined` when there's no such file.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- *
- * export default function* () {
- *   const names = (yield* Fs.read("my-script/friends.txt"))?.split("\n") ?? [];
- * }
- * ```
- */
 export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
   run<string | null>("read", path).pipe(Effect.map(found));
 
 /**
- * Reads a JSON file, or `undefined` when there's no such file. Pass a schema to check the value
- * and get it typed; a file that doesn't match fails with `invalidShape`.
+ * A schema mismatch fails with `invalidShape`.
  *
  * @example
  * ```ts
  * import * as Fs from "mira/fs";
- * import * as S from "mira/schema";
+ * import * as Schema from "mira/schema";
  *
- * const Save = S.object({ runs: S.number() });
+ * const path = "farm/save.json";
+ * const Save = Schema.object({ runs: Schema.number().int().min(0) });
  *
  * export default function* () {
- *   const save = (yield* Fs.readJson("my-script/save.json", Save)) ?? { runs: 0 };
- *   yield* Fs.writeJson("my-script/save.json", { runs: save.runs + 1 });
+ *   const save = (yield* Fs.readJson(path, Save)) ?? { runs: 0 };
+ *   yield* Fs.writeJson(path, { runs: save.runs + 1 });
  * }
  * ```
  */
@@ -132,14 +115,10 @@ export function readJson(
   );
 }
 
-/**
- * Replaces a file's text, creating the file and its folders when they're missing. Other tabs
- * reading the file see the old text or the new text, never part of each.
- */
+/** Other tabs never see a partial write. */
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("write", path, { text }).pipe(Effect.asVoid);
 
-/** Replaces a file with `value` as indented JSON, the way `write` replaces text. */
 export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
   Effect.try({
     try: () => {
@@ -156,39 +135,20 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
       }),
   }).pipe(Effect.flatMap((text) => write(path, text)));
 
-/**
- * Adds text to the end of a file, creating the file and its folders when they're missing. Text
- * appended from several tabs at once doesn't mix.
- *
- * A file can grow past 8 MiB this way, and `read` then fails with `tooLarge`. A script that reads
- * its log back should check `stat` and start a new file before the log gets that big.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- *
- * export default function* () {
- *   yield* Fs.append("my-script/log.txt", `${new Date().toISOString()} finished a run\n`);
- * }
- * ```
- */
+/** Concurrent appends don't interleave. Files can grow past the 8 MiB read limit. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("append", path, { text }).pipe(Effect.asVoid);
 
-/**
- * Lists a folder by name, or the data folder when `path` is left out. A missing folder lists as
- * empty. Folders with more than 1,000 entries fail with `tooManyEntries`.
- */
+/** Fails with `tooManyEntries` above 1,000 entries. */
 export const list = (path?: string): Effect.Effect<readonly Entry[], FileError> =>
   run<readonly Entry[]>("list", path);
 
-/** Describes a file or folder, or returns `undefined` when there's nothing at `path`. */
 export const stat = (path: string): Effect.Effect<Entry | undefined, FileError> =>
   run<Entry | null>("stat", path).pipe(Effect.map(found));
 
 export const exists = (path: string): Effect.Effect<boolean, FileError> =>
   stat(path).pipe(Effect.map((entry) => entry !== undefined));
 
-/** Removes a file or an empty folder. Removing what isn't there does nothing. */
+/** Folders must be empty. */
 export const remove = (path: string): Effect.Effect<void, FileError> =>
   run<null>("remove", path).pipe(Effect.asVoid);

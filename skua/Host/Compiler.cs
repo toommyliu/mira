@@ -10,8 +10,12 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
 
-static partial class Compiler
+sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
 {
+    private readonly Files files = new(scripts, snapshot);
+    private readonly Lazy<List<MetadataReference>> references = new(References);
+    private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
+
     private const string Version = "mira-skua-compile-5";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
@@ -50,36 +54,50 @@ static partial class Compiler
 
     internal static JsonObject Compile(string scripts, string cache, string entry)
     {
-        var files = new Files(scripts);
-        var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
-        var references = new Lazy<List<MetadataReference>>(References);
-        Built? core = null;
-        if (closure.Any(file => CoreFiles.Contains(file.Path)))
-        {
-            var coreSources = files.Closure(CoreFiles.Select(name => files.Find(name)).OfType<Source>());
-            core = Build(cache, RunContext.Core, coreSources, references, "the Skua core scripts");
-            closure = closure.Where(file => !coreSources.Any(shared => shared.Path == file.Path)).ToList();
-        }
-        var entryReferences = core is null
-            ? references
-            : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
-        var built = Build(cache, "Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
+        var compiler = new Compiler(scripts, cache);
+        var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
         {
             ["assembly"] = built.Assembly,
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
-            ["sources"] = files.Sources,
+            ["sources"] = compiler.files.Sources,
             ["options"] = Describe(built, core),
         };
     }
 
-    private static Built Build(
-        string cache, string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
+    internal (Built Entry, Built? Core, string[] Sources) CompileOnly(string entry)
+    {
+        var closure = files.Closure(files.Find(entry) ?? throw new Failure($"Couldn't find {entry} in the Skua scripts."));
+        Built? core = null;
+        IEnumerable<string> corePaths = [];
+        if (closure.Any(file => CoreFiles.Contains(file.Path)))
+        {
+            (core, corePaths) = snapshot is null ? BuildCore() : (snapshotCore ??= new(BuildCore)).Value;
+            closure.RemoveAll(file => corePaths.Contains(file.Path));
+            if (closure.Count == 0)
+                throw new Failure($"{entry} is a shared helper.");
+        }
+        var entryReferences = core is null
+            ? references
+            : new Lazy<List<MetadataReference>>(() => [.. references.Value, MetadataReference.CreateFromFile(core.Assembly)]);
+        var built = Build("Entry", closure, entryReferences, entry, core?.Key, closure[^1]);
+        return (built, core, [.. closure.Select(file => file.Path), .. corePaths]);
+    }
+
+    private (Built Build, HashSet<string> Paths) BuildCore()
+    {
+        var sources = files.Closure(CoreFiles.Select(files.Find).OfType<Source>());
+        var build = Build(RunContext.Core, sources, references, "the Skua core scripts");
+        return (build, sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal));
+    }
+
+    private Built Build(
+        string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
         string? depends = null, Source? entry = null)
     {
-        var key = Key(sources, depends);
+        var key = Key(sources, depends, entry);
         var folder = Path.Combine(cache, key);
         var assembly = Path.Combine(folder, name + ".dll");
         var className = Path.Combine(folder, "class.txt");
@@ -99,6 +117,7 @@ static partial class Compiler
             concurrentBuild: true,
             nullableContextOptions: NullableContextOptions.Disable));
         compilation = Rewrite.Semantic(compilation);
+        inspect?.Invoke(compilation);
         string? found = null;
         if (entry is not null)
             found = EntryClass(compilation, compilation.SyntaxTrees.First(tree => tree.FilePath == entry.Path))
@@ -234,13 +253,15 @@ static partial class Compiler
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
     }
 
-    private static string Key(List<Source> sources, string? depends)
+    private static string Key(List<Source> sources, string? depends, Source? entry)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
         Add(Version);
         Add(RuntimeInformation.FrameworkDescription);
         Add(depends ?? string.Empty);
+        if (entry is not null)
+            Add(entry.Path);
         foreach (var path in RunContext.Private)
             Add(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, path + ".dll")))));
         foreach (var source in sources.OrderBy(source => source.Path, StringComparer.Ordinal))
@@ -251,7 +272,7 @@ static partial class Compiler
         return Convert.ToHexString(hash.GetHashAndReset())[..32].ToLowerInvariant();
     }
 
-    private sealed record Built(string Key, string Assembly, string? Class, string Folder);
+    internal sealed record Built(string Key, string Assembly, string? Class, string Folder);
 
     [LibraryImport("libc", EntryPoint = "realpath", StringMarshalling = StringMarshalling.Utf8)]
     private static partial string? RealPath(string path, nint buffer);
@@ -261,18 +282,22 @@ static partial class Compiler
     private sealed class Files
     {
         private readonly string root;
+        private readonly IReadOnlyDictionary<string, string>? snapshot;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly Dictionary<string, Source> read = new();
         public JsonObject Sources { get; } = new();
 
-        public Files(string root)
+        public Files(string root, IReadOnlyDictionary<string, string>? snapshot)
         {
             this.root = root;
-            if (!Directory.Exists(root))
+            this.snapshot = snapshot;
+            if (snapshot is null && !Directory.Exists(root))
                 return;
-            foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-                paths.TryAdd(Path.GetRelativePath(root, file).Replace('\\', '/'), Path.GetRelativePath(root, file).Replace('\\', '/'));
+            var names = snapshot?.Keys ?? Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'));
+            foreach (var path in names)
+                paths.TryAdd(path, path);
         }
 
         public Source? Find(string relative)
@@ -285,16 +310,21 @@ static partial class Compiler
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))
             {
-                Sources[Path.Combine(root, normalized)] = null;
+                if (snapshot is null)
+                    Sources[Path.Combine(root, normalized)] = null;
                 return null;
             }
             if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
                 return Read(inside);
+            if (snapshot is not null)
+                throw new Failure($"The compatibility check doesn't support absolute includes outside the snapshot ({outside}).");
             return File.Exists(outside) ? Read(outside) : null;
         }
 
         private Source Read(string name)
         {
+            if (snapshot is not null)
+                return new Source(name, snapshot[name]);
             if (read.TryGetValue(name, out var source))
                 return source;
             var path = Path.Combine(root, name);
@@ -303,7 +333,7 @@ static partial class Compiler
             return read[name] = new Source(name, File.ReadAllText(target));
         }
 
-        public List<Source> Closure(IEnumerable<Source> starts)
+        public List<Source> Closure(IEnumerable<Source> starts, bool stopAtCore = false)
         {
             var seen = new Dictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
             var order = new List<Source>();
@@ -311,6 +341,11 @@ static partial class Compiler
             {
                 if (!seen.TryAdd(source.Path, source))
                     return;
+                if (stopAtCore && CoreFiles.Contains(source.Path))
+                {
+                    order.Add(source);
+                    return;
+                }
                 foreach (var line in source.Text.Split('\n'))
                 {
                     var trimmed = line.Trim();
@@ -326,15 +361,17 @@ static partial class Compiler
             return order;
         }
 
-        public List<Source> Closure(Source entry) => Closure([entry]);
+        public List<Source> Closure(Source entry) => Closure([entry], stopAtCore: snapshot is not null);
     }
 
     public sealed class Failure(string message, IEnumerable<Diagnostic>? diagnostics = null) : Exception(message)
     {
+        public IEnumerable<Diagnostic> Diagnostics { get; } = diagnostics ?? [];
+
         public JsonObject Json() => new()
         {
             ["message"] = Message,
-            ["diagnostics"] = new JsonArray((diagnostics ?? []).Select(diagnostic =>
+            ["diagnostics"] = new JsonArray(Diagnostics.Select(diagnostic =>
             {
                 var span = diagnostic.Location.GetLineSpan();
                 return (JsonNode)new JsonObject
