@@ -27,8 +27,10 @@ public class CompatibilityTests(ITestOutputHelper output)
         }
         var previous = JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(baseline))!;
         var (regressions, notes) = report.Compare(previous);
-        foreach (var change in notes.Concat(regressions))
-            output.WriteLine(change);
+        foreach (var note in notes)
+            output.WriteLine($"[note] {note}");
+        foreach (var regression in regressions)
+            output.WriteLine($"[regression] {regression}");
         Assert.Empty(regressions);
     }
 
@@ -97,6 +99,16 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Nonfinite_defaults_are_compared_by_value()
+    {
+        var before = WaitReport("bool ForDrop(string name, double timeout = double.NaN);");
+        var after = WaitReport("bool ForDrop(string name, double timeout = double.PositiveInfinity);");
+        var regression = Assert.Single(after.Compare(before).Regressions);
+        Assert.Contains("NaN", regression);
+        Assert.Contains("Infinity", regression);
+    }
+
+    [Fact]
     public void A_default_that_no_call_uses_can_change()
     {
         const string calls = """wait.ForDrop("item", 30);""";
@@ -148,8 +160,9 @@ public class CompatibilityTests(ITestOutputHelper output)
         var before = WaitReport("bool ForDrop(string name);");
         var overload = WaitReport("bool ForDrop(object name);");
         var (regressions, notes) = overload.Compare(before);
-        Assert.Contains("ForDrop(string)", Assert.Single(regressions));
-        Assert.Contains("ForDrop(object)", Assert.Single(notes));
+        Assert.Contains(regressions, change => change.Contains("ForDrop(string)"));
+        Assert.Contains(regressions, change => change.Contains("ForDrop(object)"));
+        Assert.Empty(notes);
 
         var changed = WaitReport("int ForDrop(string name);");
         var difference = Assert.Single(changed.Compare(before).Regressions);
@@ -187,14 +200,16 @@ public class CompatibilityTests(ITestOutputHelper output)
         var after = WaitReport("bool ForDrop(object item); bool ForDrop(string item);", calls: calls);
 
         var (regressions, notes) = after.Compare(before);
-        Assert.Contains("ForDrop(object)", Assert.Single(regressions));
-        Assert.Contains("ForDrop(string)", Assert.Single(notes));
+        Assert.Contains(regressions, change => change.Contains("ForDrop(object)"));
+        Assert.Contains(regressions, change => change.Contains("ForDrop(string)"));
+        Assert.Empty(notes);
     }
 
     [Theory]
+    [InlineData("")]
     [InlineData("""wait.ForDrop("first");""")]
     [InlineData("System.Func<string, bool> first = wait.ForDrop;")]
-    public void An_existing_member_cannot_take_over_a_script_extension_call(string existing)
+    public void An_api_member_cannot_take_over_a_script_extension_call(string existing)
     {
         Compatibility Probe(string inherits) => Report($$"""
             public interface IScriptWait { bool ForDrop(string name); }
@@ -216,8 +231,10 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Contains("IScriptWait.ForDrop(string)", regression);
     }
 
-    [Fact]
-    public void Gained_calls_only_fail_in_helpers_used_by_successful_entries()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Gained_calls_only_fail_in_helpers_used_by_successful_entries(bool knownMember)
     {
         var root = Directory.CreateTempSubdirectory();
         try
@@ -244,8 +261,11 @@ public class CompatibilityTests(ITestOutputHelper output)
             Assert.Contains("ScriptMain", current.Entries["Listed.cs"].Error);
             var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
             Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources!.Order());
-            var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop(")).Value;
-            wait.Bindings!.Clear();
+            var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop("));
+            if (knownMember)
+                wait.Value.Bindings!.Clear();
+            else
+                previous.Usage.Members.Remove(wait.Key);
 
             var (regressions, notes) = current.Compare(previous);
             Assert.Contains(regressions, change => change.StartsWith("Listed.cs:"));
@@ -291,6 +311,10 @@ public class CompatibilityTests(ITestOutputHelper output)
                 """)!,
         };
         Assert.Empty(current.Compare(baseline).Regressions);
+        var extra = WaitReport("bool ForDrop(string name); bool Ready();", calls: """wait.ForDrop("item"); wait.Ready();""");
+        var (regressions, notes) = extra.Compare(baseline);
+        Assert.Empty(regressions);
+        Assert.Contains(notes, note => note.Contains("Ready()"));
         var changed = WaitReport("int ForDrop(string name);");
         Assert.Contains("int", Assert.Single(changed.Compare(baseline).Regressions));
     }
@@ -341,6 +365,26 @@ public class CompatibilityTests(ITestOutputHelper output)
         var regression = Assert.Single(regressions);
         Assert.Contains("transient=false", regression);
         Assert.Contains("transient=true", regression);
+    }
+
+    [Fact]
+    public void Older_reports_still_flag_indexer_gains_outside_initializers()
+    {
+        var current = Report(
+            "public class Options { public string this[string key] { set { } } }", "Options options", """
+            options["a"] = "b";
+            new Options { ["a"] = "b" };
+            """);
+
+        var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
+        var indexer = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".this[")).Value;
+        indexer.Bindings!.Clear();
+        Assert.Equal(2, current.Compare(previous).Regressions.Count);
+
+        var legacy = previous with { Usage = new ApiUsage { Members = previous.Usage.Members } };
+        var (regressions, notes) = current.Compare(legacy);
+        Assert.StartsWith("Probe.cs:2:", Assert.Single(regressions));
+        Assert.StartsWith("Probe.cs:3:", Assert.Single(notes));
     }
 
     [Fact]

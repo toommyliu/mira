@@ -58,6 +58,21 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 notes.Add($"{path} has different diagnostics.");
         }
 
+        bool ReviewGain(string signature, string call)
+        {
+            if (previous.Usage.Initializers is null && Usage.Initializers?.Contains(call) == true)
+            {
+                notes.Add($"{call} is a newly tracked initializer for {signature}.");
+                return true;
+            }
+            var source = call[..call.LastIndexOf(':', call.LastIndexOf(':') - 1)];
+            var failed = previous.CompiledSources is { } sources
+                ? !sources.Contains(source)
+                : previous.Entries.GetValueOrDefault(source)?.Error is not null;
+            (failed ? notes : regressions).Add($"{call} now binds to {signature}.");
+            return failed;
+        }
+
         foreach (var (signature, old) in previous.Usage.Members)
         {
             if (ApiUsage.IsFaultHandler(signature))
@@ -66,7 +81,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 regressions.Add($"Lost binding {signature} (previously at {old.Example}).");
             else
             {
-                if (old.Kind != current.Kind || old.Results.Count == 0 && old.Type != current.Type)
+                if (old.Kind != current.Kind || (old.Results.Count == 0 && old.Type != current.Type))
                     regressions.Add($"{signature} changed from {old.Kind} {old.Type} to {current.Kind} {current.Type}.");
                 foreach (var name in old.Named.Except(current.Named))
                     regressions.Add($"{signature} lost named argument {name}.");
@@ -76,18 +91,11 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                     foreach (var call in legacy.Except(currentLocations))
                         regressions.Add($"{call} no longer binds to {signature}.");
                 }
-                var gainedInFailedEntry = false;
+                var gainedForReview = false;
                 if (old.Locations() is { } locations)
                 {
                     foreach (var call in currentLocations.Except(locations))
-                    {
-                        var source = call[..call.LastIndexOf(':', call.LastIndexOf(':') - 1)];
-                        var failed = previous.CompiledSources is { } sources
-                            ? !sources.Contains(source)
-                            : previous.Entries.GetValueOrDefault(source)?.Error is not null;
-                        gainedInFailedEntry |= failed;
-                        (failed ? notes : regressions).Add($"{call} now binds to {signature}.");
-                    }
+                        gainedForReview |= ReviewGain(signature, call);
                 }
 
                 var bindingChanged = false;
@@ -113,14 +121,24 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 }
                 if (!bindingChanged && !current.Defaults.SetEquals(old.Defaults))
                 {
-                    var changes = gainedInFailedEntry && current.Defaults.IsSupersetOf(old.Defaults) ? notes : regressions;
+                    var changes = gainedForReview && current.Defaults.IsSupersetOf(old.Defaults) ? notes : regressions;
                     changes.Add($"{signature} omitted defaults changed from [{string.Join(", ", old.Defaults)}] " +
                         $"to [{string.Join(", ", current.Defaults)}].");
                 }
             }
         }
+        var tracksCalls = previous.Usage.Initializers is not null || previous.Usage.Members.Values.Any(use => use.Locations() is not null);
         foreach (var signature in Usage.Members.Keys.Except(previous.Usage.Members.Keys))
-            notes.Add($"Added binding {signature} at {Usage.Members[signature].Example}.");
+        {
+            var added = Usage.Members[signature];
+            if (tracksCalls && added.Locations() is { } calls && calls.Any())
+            {
+                foreach (var call in calls.Distinct())
+                    ReviewGain(signature, call);
+            }
+            else
+                notes.Add($"Added binding {signature} at {added.Example}.");
+        }
         return (regressions, notes);
     }
 

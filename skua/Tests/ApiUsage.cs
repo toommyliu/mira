@@ -9,6 +9,8 @@ namespace Mira.Skua.Tests;
 
 sealed class ApiUsage
 {
+    private static readonly JsonSerializerOptions Constants = new() { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
     public sealed record Use(string Assembly, string Kind, string? Type, string Example,
         SortedDictionary<string, SortedSet<string>>? Bindings)
     {
@@ -25,12 +27,14 @@ sealed class ApiUsage
     public SortedSet<string> Dynamic { get; init; } = new(StringComparer.Ordinal);
     public SortedSet<string> Flash { get; init; } = new(StringComparer.Ordinal);
     public SortedSet<string> Sources { get; init; } = new(StringComparer.Ordinal);
+    [JsonInclude] public HashSet<string>? Initializers { get; private set; }
 
     public static bool IsFaultHandler(string signature) =>
         signature == "Mira.Skua.Bot.Faults" || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal);
 
     public void Inspect(CSharpCompilation compilation)
     {
+        Initializers ??= [];
         foreach (var tree in compilation.SyntaxTrees)
         {
             if (tree.FilePath == "<usings>")
@@ -119,7 +123,7 @@ sealed class ApiUsage
                 var constant = argument.Value.ConstantValue;
                 if (!constant.HasValue && argument.Value is IConversionOperation conversion)
                     constant = conversion.Operand.ConstantValue;
-                var value = constant.HasValue ? JsonSerializer.Serialize(constant.Value) : $"default({parameter.Type})";
+                var value = constant.HasValue ? JsonSerializer.Serialize(constant.Value, Constants) : $"default({parameter.Type})";
                 label = $"{parameter.Name}={value}";
                 if (parameter.HasExplicitDefaultValue)
                     use.Defaults.Add(label);
@@ -135,7 +139,10 @@ sealed class ApiUsage
         if (!use.Bindings!.TryGetValue(binding, out var calls))
             use.Bindings[binding] = calls = new(StringComparer.Ordinal);
         // Chained calls can share their starting position.
-        calls.Add(Location(node, end: true));
+        var location = Location(node, end: true);
+        calls.Add(location);
+        if (node is ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or ImplicitElementAccessSyntax)
+            Initializers!.Add(location);
     }
 
     private static string Location(SyntaxNode node, bool end = false)
