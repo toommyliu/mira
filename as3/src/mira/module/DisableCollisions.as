@@ -11,10 +11,10 @@ package mira.module {
 				disableWorldCollisions(world);
 			}
 			else {
-				if (world.arrSolid === _empty) {
+				if (world && world.arrSolid === _empty) {
 					world.arrSolid = _old;
 				}
-				if (world.arrSolidR === _emptyR) {
+				if (world && world.arrSolidR === _emptyR) {
 					world.arrSolidR = _oldR;
 				}
 				_old = null;
@@ -27,6 +27,12 @@ package mira.module {
 		}
 
 		private function disableWorldCollisions(world:*):void {
+			if (!world) {
+				_old = null;
+				_oldR = null;
+				return;
+			}
+
 			// Map loading may replace or repopulate these arrays while enabled.
 			// Preserve the latest collision data so disabling restores the current map.
 			if (world.arrSolid !== _empty) {

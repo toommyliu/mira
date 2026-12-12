@@ -39,11 +39,6 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function getSubjectAuras(subject:String):Array {
-      return rebuildAuraArray(applied(subject));
-    }
-
-    [BridgeExport]
     public static function GetAuraSnapshots(subject:String):String {
       var leaf:Object = subjectLeaf(subject);
       if (!leaf || !leaf.hudAuras) {
@@ -143,8 +138,7 @@ package mira.game {
       return leaf ? JSON.stringify(rebuildAuraArray(leaf.auras)) : NO_MONSTER;
     }
 
-    [BridgeExport]
-    public static function rebuildAuraArray(auras:Object):Array {
+    private static function rebuildAuraArray(auras:Object):Array {
       var result:Array = [];
       for each (var aura:Object in auras as Array) {
         if (!active(aura)) {
@@ -173,24 +167,6 @@ package mira.game {
         return UNAVAILABLE;
       }
       return NOT_APPLIED;
-    }
-
-    [BridgeExport]
-    public static function rebuilduoTree(playerName:String):Object {
-      return copyLeaf(player(playerName));
-    }
-
-    [BridgeExport]
-    public static function rebuildmonTree(monID:int):Object {
-      return copyLeaf(Main.Game.world.monTree[monID]);
-    }
-
-    private static function copyLeaf(leaf:Object):Object {
-      var copy:Object = {};
-      for (var key:String in leaf) {
-        copy[key] = key == "auras" ? rebuildAuraArray(leaf.auras) : leaf[key];
-      }
-      return copy;
     }
   }
 }

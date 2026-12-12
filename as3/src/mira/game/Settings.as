@@ -67,15 +67,10 @@ package mira.game {
 
     [BridgeExport]
     public static function enemyMagnet():void {
-      magnetize(true);
-    }
-
-    internal static function magnetize(monstersOnly:Boolean):void {
-      var me:Object = Main.Game.world.myAvatar;
-      var target:Object = me ? me.target : null;
-      if (target && (!monstersOnly || target.npcType == "monster")) {
-        target.pMC.x = me.pMC.x;
-        target.pMC.y = me.pMC.y;
+      var world:Object = Main.Game.world;
+      if (world.myAvatar && world.myAvatar.target != null && world.myAvatar.target.npcType == "monster") {
+        world.myAvatar.target.pMC.x = world.myAvatar.pMC.x;
+        world.myAvatar.target.pMC.y = world.myAvatar.pMC.y;
       }
     }
 

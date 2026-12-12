@@ -150,7 +150,7 @@ package mira.game
       return Main.resolvePath(currentGame, ["mcLogin", "sl", "iList"], true);
     }
 
-    internal static function getLoginInfo(currentGame:*):Object
+    private static function getLoginInfo(currentGame:*):Object
     {
       var login:Object = Main.resolvePath(currentGame, ["objLogin"], true);
       if (login != null)
