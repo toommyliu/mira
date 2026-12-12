@@ -118,11 +118,11 @@ package mira.game {
 
     [BridgeExport]
     public static function GetMonsterAuraByName(monsterName:String):String {
-      var wanted:String = monsterName.toLowerCase();
       var world:Object = Main.Game.world;
-      if (!world || !world.monsters || !world.monTree) {
+      if (monsterName == null || !world || !world.monsters || !world.monTree) {
         return "[]";
       }
+      var wanted:String = monsterName.toLowerCase();
       var monsters:Object = world.monsters;
       for (var i:int = monsters.length - 1; i >= 0; --i) {
         var monster:Object = monsters[i];

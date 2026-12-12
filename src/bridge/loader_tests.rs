@@ -895,6 +895,7 @@ impl Callbacks<'_> {
         }
 
         let missing = "Error: Couldn't get Monster Object Tree";
+        assert_eq!(self.call("skua.GetMonsterAuraByName", json!([null])), "[]");
         assert_eq!(self.call("skua.GetMonsterAuraByID", json!([99])), missing);
         assert_eq!(
             self.call("skua.GetMonsterAuraByName", json!(["Cat"])),
