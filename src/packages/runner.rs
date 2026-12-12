@@ -25,6 +25,16 @@ use super::{
 const ASSET: &str = "Mira.Skua-osx-arm64.zip";
 const HOST: &str = "Mira.Skua";
 const RECORD: &str = ".mira-runner.json";
+const REQUIRED: [&str; 8] = [
+    HOST,
+    "Mira.Skua.dll",
+    "Mira.Skua.deps.json",
+    "Mira.Skua.runtimeconfig.json",
+    "libcoreclr.dylib",
+    "libhostfxr.dylib",
+    "libhostpolicy.dylib",
+    "System.Private.CoreLib.dll",
+];
 const LIMITS: Limits = Limits {
     download: 128 << 20,
     unpacked: 512 << 20,
@@ -187,9 +197,15 @@ impl Runner {
                 original.check(&target)?;
                 return Ok(false);
             }
+            let files = self.record(&target)?.with_context(|| {
+                format!(
+                    "Mira can’t replace an unmanaged folder at {}",
+                    target.display()
+                )
+            })?;
             ensure!(
-                self.record(&target)?.is_some(),
-                "Mira can’t replace an unmanaged folder at {}",
+                inspect(&target, &files, Inspection::Ownership)?,
+                "Mira can’t verify the previous C# installation at {}",
                 target.display()
             );
         }
@@ -330,18 +346,9 @@ fn executable(path: &PackagePath) -> bool {
 fn complete(files: &Files) -> bool {
     files.len() <= LIMITS.files
         && !files.contains_key(&PackagePath::parse(RECORD).unwrap())
-        && [
-            HOST,
-            "Mira.Skua.dll",
-            "Mira.Skua.deps.json",
-            "Mira.Skua.runtimeconfig.json",
-            "libcoreclr.dylib",
-            "libhostfxr.dylib",
-            "libhostpolicy.dylib",
-            "System.Private.CoreLib.dll",
-        ]
-        .iter()
-        .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
+        && REQUIRED
+            .iter()
+            .all(|name| files.contains_key(&PackagePath::parse(name).unwrap()))
 }
 
 #[derive(PartialEq)]
@@ -387,6 +394,14 @@ fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
                 return Ok(false);
             };
             if check == Inspection::Ownership {
+                if found == 0
+                    && metadata.is_file()
+                    && metadata.len() <= LIMITS.file
+                    && REQUIRED.contains(&path.as_str())
+                    && archive::hash(&file)? == *hash
+                {
+                    found += 1;
+                }
                 continue;
             }
             let mode = if executable(&path) { 0o111 } else { 0 };
@@ -402,5 +417,8 @@ fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
             found += 1;
         }
     }
-    Ok(check == Inspection::Ownership || found == files.len())
+    Ok(match check {
+        Inspection::Ownership => found > 0,
+        Inspection::Readiness => found == files.len(),
+    })
 }

@@ -566,7 +566,9 @@ echo '{IDENTITY}'"#,
     runner.ensure(&github).await.unwrap();
     let dir = runner.directory();
     fs::remove_file(dir.join("libcoreclr.dylib")).unwrap();
-    fs::write(target, dir.to_str().unwrap()).unwrap();
+    fs::write(&target, dir.to_str().unwrap()).unwrap();
+    assert!(runner.ensure(&github).await.is_err());
+    fs::remove_file(target).unwrap();
     assert!(runner.ensure(&github).await.is_err());
     assert_eq!(fs::read(dir.join("Mira.Skua.dll")).unwrap(), b"mine\n");
 }
