@@ -407,6 +407,9 @@ async fn concurrent_repairs_share_a_download_and_recover_from_disk() {
     fs::set_permissions(&host, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(runner.ready().unwrap().is_none());
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(host.with_file_name(".DS_Store"), "Finder").unwrap();
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
     let extra = host.with_file_name("extra.dll");
     fs::write(&extra, "extra").unwrap();
     assert!(runner.ready().unwrap().is_none());

@@ -378,6 +378,12 @@ fn inspect(dir: &Path, files: &Files, check: Inspection) -> io::Result<bool> {
                 continue;
             }
             let Some(hash) = files.get(&path) else {
+                if item.file_name() == ".DS_Store"
+                    && metadata.is_file()
+                    && metadata.permissions().mode() & 0o7111 == 0
+                {
+                    continue;
+                }
                 return Ok(false);
             };
             if check == Inspection::Ownership {
