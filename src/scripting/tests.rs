@@ -2802,6 +2802,43 @@ export default function* () {
 }
 
 #[test]
+fn script_status_replaces_one_line_without_game_calls_or_log_entries() {
+    for (last, expected) in [
+        (
+            r#""  18/50\n Bone\tDust  ""#,
+            Some("18/50 Bone Dust".to_owned()),
+        ),
+        (r#""🌙".repeat(100)"#, Some("🌙".repeat(96))),
+        ("18", Some("18".to_owned())),
+        (r#"" \t ""#, None),
+        ("null", None),
+    ] {
+        let script = format!(
+            r#"import {{ Script }} from "mira";
+export default function* () {{
+  yield* Script.status("Starting");
+  yield* Script.status({last});
+  Script.status("Not yielded");
+}}"#
+        );
+        let folder = Folder::new(&[("main.ts", &script)]);
+        let player = FakePlayer::default();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            player.answering(|_, _| Some(Ok(json!(null)))),
+        );
+        let activity = started.run.activity.clone();
+        let finished = started.finish();
+        assert_eq!(finished.outcome, Outcome::Completed);
+        assert_eq!(*activity.borrow(), expected);
+        assert!(finished.logs.is_empty());
+        assert_eq!(player.seen(), [Seen::Ended]);
+    }
+}
+
+#[test]
 fn a_beep_reaches_the_player_with_how_many_times_to_chime() {
     let folder = Folder::new(&[(
         "main.ts",
