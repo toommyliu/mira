@@ -840,14 +840,12 @@ async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
 #[ignore = "needs dotnet, scripts/build-skua and MIRA_SKUA_TEST_HOME with a Scripts checkout"]
 fn free_daily_boost_runs_through_the_real_worker() {
     let home = PathBuf::from(std::env::var("MIRA_SKUA_TEST_HOME").unwrap());
-    let runner = std::env::current_dir()
-        .unwrap()
-        .join("target/Resources/skua/Mira.Skua.dll");
-    init(Setup {
-        runner,
-        home: home.clone(),
-        cache: home.join("../cache"),
-    });
+    let resources = env::current_dir().unwrap().join("target/Resources");
+    init(
+        Source::new(Some(resources), home.clone()),
+        home.clone(),
+        home.join("../cache"),
+    );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isKicked": false,
         "flash.getGameObject:world.myAvatar.items.length": "3",
@@ -1016,4 +1014,195 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
         Some(&mise.join("dotnet"))
     );
     std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn managed_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CHILD: &str = "MIRA_TEST_STANDALONE";
+    if env::var_os(CHILD).is_none() {
+        let root = env::temp_dir().join(format!("mira-runner-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let trap = root.join("dotnet");
+        fs::write(
+            &trap,
+            "#!/bin/sh\n: > \"$MIRA_TEST_STANDALONE/probed\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Process::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD, &root)
+            .env("PATH", &root)
+            .env("SHELL", trap)
+            .status()
+            .unwrap();
+        let probed = root.join("probed").exists();
+        fs::remove_dir_all(root).unwrap();
+        assert!(status.success());
+        assert!(!probed);
+        return;
+    }
+
+    let root = PathBuf::from(env::var_os(CHILD).unwrap());
+    let resources = root.join("Resources");
+    let bundle = resources.join("skua");
+    let manifest = bundle.join("manifest.json");
+    let entry = root.join("Example.cs");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(&entry, "class Example {}").unwrap();
+    fs::write(bundle.join("Mira.Skua.dll"), "developer").unwrap();
+    let cache = root.join("cache");
+    init(
+        Source::new(Some(resources), root.clone()),
+        root.clone(),
+        cache.clone(),
+    );
+    let select = |version: &str| {
+        let digest = version.repeat(64);
+        let release = json!({
+            "name":"Mira.Skua","build": version, "protocol":1,"rid":"osx-arm64",
+            "runtime":"10.0.16","asset":"Mira.Skua-osx-arm64.zip","bytes":1,"sha256":digest
+        });
+        fs::write(&manifest, release.to_string()).unwrap();
+        root.join("runners/skua").join(digest)
+    };
+    let install = |dir: &Path| {
+        let release: Json = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let mut files = serde_json::Map::new();
+        fs::create_dir_all(dir).unwrap();
+        for file in [
+            "Mira.Skua",
+            "Mira.Skua.dll",
+            "Mira.Skua.deps.json",
+            "Mira.Skua.runtimeconfig.json",
+            "libcoreclr.dylib",
+            "libhostfxr.dylib",
+            "libhostpolicy.dylib",
+            "System.Private.CoreLib.dll",
+        ] {
+            let path = dir.join(file);
+            if file == "Mira.Skua" {
+                let script = r#"#!/bin/sh
+case "$1" in
+    compile) printf '{"ok":{"assembly":"%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" ;;
+    worker)
+        echo "$0" >> "$MIRA_SKUA_DIR/workers"
+        printf '\000\000\000\035{"type":"ready","protocol":1}' >&3
+        exec /bin/cat <&3 >&3 ;;
+    *) exit 1 ;;
+esac
+"#;
+                fs::write(&path, script).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            } else {
+                fs::write(&path, "valid").unwrap();
+            }
+            files.insert(
+                file.into(),
+                json!(hex::encode(Sha256::digest(fs::read(path).unwrap()))),
+            );
+        }
+        fs::write(
+            dir.join(".mira-runner.json"),
+            json!({"manifest":release,"files":files}).to_string(),
+        )
+        .unwrap();
+    };
+    let check = || describe(&entry, &|| false).map(|(description, _)| description);
+    let first = select("a");
+    assert!(
+        matches!(check(), Err(Halt::Failed(message)) if message.contains("Install C# support"))
+    );
+    install(&first);
+    assert_eq!(check(), Ok(Described::Inputs(None)));
+    let library = first.join("libcoreclr.dylib");
+    fs::write(&library, "wrong").unwrap();
+    assert!(matches!(check(), Err(Halt::Failed(message)) if message.contains("Repair C# support")));
+    fs::write(&library, "valid").unwrap();
+    assert_eq!(check(), Ok(Described::Inputs(None)));
+    fs::write(&manifest, "{}").unwrap();
+    assert!(
+        matches!(check(), Err(Halt::Failed(message)) if message.contains("Reinstall Mira") && !message.contains(REPAIR))
+    );
+    select("a");
+    let runners = root.join("runners");
+    let original = root.join("original");
+    fs::rename(&runners, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &runners).unwrap();
+    assert!(
+        matches!(check(), Err(Halt::Failed(message)) if message.contains("Restore the original folder") && !message.contains(REPAIR))
+    );
+    fs::remove_file(&runners).unwrap();
+    fs::rename(original, runners).unwrap();
+
+    let (inbox, events) = mpsc::channel();
+    let attach = |runner, id| {
+        worker::attach(
+            runner,
+            RunId(id),
+            &inbox,
+            &Clock::new(),
+            &Startup::default(),
+        )
+        .unwrap()
+    };
+    let (runner, a) = compile(&entry, &|| false).unwrap();
+    let second = select("b");
+    install(&second);
+    let old = attach(runner, 1);
+    let (runner, b) = compile(&entry, &|| false).unwrap();
+    assert_eq!(a.assembly, cache.join("a".repeat(64)).join("Entry.dll"));
+    assert_eq!(b.assembly, cache.join("b".repeat(64)).join("Entry.dll"));
+    let new = attach(runner, 2);
+    let sibling = attach(compile(&entry, &|| false).unwrap().0, 3);
+    let finder = second.join(".DS_Store");
+    for (id, contents) in [(5, Some("created")), (6, Some("changed")), (7, None)] {
+        let (selected, _) = compile(&entry, &|| false).unwrap();
+        if let Some(contents) = contents {
+            fs::write(&finder, contents).unwrap();
+        } else {
+            fs::remove_file(&finder).unwrap();
+        }
+        let worker = attach(selected, id);
+        assert!(Arc::ptr_eq(&worker, &new));
+        worker.leave(RunId(id));
+    }
+    let (stale, _) = compile(&entry, &|| false).unwrap();
+    fs::write(second.join("Mira.Skua.dll"), "wrong").unwrap();
+    let result = worker::attach(stale, RunId(4), &inbox, &Clock::new(), &Startup::default());
+    assert!(matches!(result, Err(Halt::Failed(message)) if message.contains("Repair C# support")));
+    let workers = fs::read_to_string(root.join("workers")).unwrap();
+    assert_eq!(
+        workers.lines().map(PathBuf::from).collect::<Vec<_>>(),
+        [first.join("Mira.Skua"), second.join("Mira.Skua")]
+    );
+    for (id, worker) in [(2, new), (1, old), (3, sibling)] {
+        worker
+            .send(&json!({"type":"ended","run":id,"outcome":{"kind":"completed"}}))
+            .unwrap();
+        assert!(
+            matches!(events.recv_timeout(Duration::from_secs(2)), Ok(Command::Skua(Event::Frame(Inbound::Ended { run, .. }))) if run == id)
+        );
+        worker.leave(RunId(id));
+    }
+
+    fs::remove_file(manifest).unwrap();
+    fs::write(
+        root.join("dotnet"),
+        r#"#!/bin/sh
+if [ "$1" = --list-runtimes ]; then
+    echo 'Microsoft.NETCore.App 10.0.16 [/fake]'
+elif [ "$1" = "$MIRA_SKUA_DIR/Resources/skua/Mira.Skua.dll" ] && [ "$2" = compile ]; then
+    echo '{"ok":{"assembly":"Developer.dll","class":"Local","options":{"fields":[]}}}'
+else
+    exit 1
+fi
+"#,
+    )
+    .unwrap();
+    let (_, developer) = compile(&entry, &|| false).unwrap();
+    assert_eq!(developer.assembly, Path::new("Developer.dll"));
 }

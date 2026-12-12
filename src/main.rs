@@ -92,15 +92,11 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     scripting::init_files(files.join("data"));
-                    scripting::init_skua(scripting::SkuaSetup {
-                        runner: packages::resources()
-                            .unwrap_or_default()
-                            .join("skua/Mira.Skua.dll"),
-                        home: files.join("skua"),
-                        cache: dirs::cache_dir()
-                            .unwrap_or_else(|| data.clone())
-                            .join("Mira/skua"),
-                    });
+                    scripting::init_skua_runner(
+                        packages::runner::Source::new(packages::resources(), data.clone()),
+                        files.join("skua"),
+                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                    );
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
                         if state.read(cx).activity().is_none() {
