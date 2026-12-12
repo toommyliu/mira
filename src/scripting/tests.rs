@@ -2711,12 +2711,15 @@ fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run()
 export default function* () {
   const options = OPTIONS;
   const settings = yield* Settings.update({ hidePlayers: true, frameRate: 75 }, options);
-  yield* Drops.register(["Gem"], options);
+  const dropResult = yield* Drops.register(["Gem"], options);
   const drops = yield* Drops.configure({ rejectOthers: true }, options);
-  yield* Quests.register([7, { questId: 8, rewardItemId: 50 }], options);
+  const questResult = yield* Quests.register([7, { questId: 8, rewardItemId: 50 }], options);
   const quests = yield* Quests.configure({ acceptRewards: true }, options);
-  yield* Player.boosts.register(["XP Boost"], options);
+  const boostResult = yield* Player.boosts.register(["XP Boost"], options);
   const boosts = yield* Player.boosts.configure({ enabled: false }, options);
+  if (dropResult !== undefined || questResult !== undefined || boostResult !== undefined) {
+    throw new Error(`register returned drops=${dropResult} quests=${questResult} boosts=${boostResult}`);
+  }
   if (settings.frameRate !== 60 || settings.walkSpeed !== 8 || !settings.hidePlayers ||
       !drops.enabled || !drops.rejectOthers || !quests.enabled || !quests.acceptRewards ||
       boosts.enabled !== false) throw new Error("unexpected config");

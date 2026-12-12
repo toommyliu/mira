@@ -302,7 +302,7 @@ export const Player = {
      * or `unregisterAll` to remove entries from the session.
      */
     register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-      boostRegistry<void>("register", { items, temporary: options?.temporary }),
+      boostRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
     unregister: (items: readonly ItemQuery[]) => boostRegistry<void>("unregister", { items }),
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
@@ -946,10 +946,10 @@ export const Quests = {
    * from the session.
    */
   register: (quests: readonly QuestRegistration[], options?: TemporaryOptions) =>
-    questRegistry<void>("register", {
+    questRegistry<null>("register", {
       quests: quests.map(wireQuestRegistration),
       temporary: options?.temporary,
-    }),
+    }).pipe(Effect.asVoid),
   unregister: (questIds: readonly number[]) => questRegistry<void>("unregister", { questIds }),
   unregisterAll: () => questRegistry<void>("unregisterAll"),
   getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
@@ -996,7 +996,7 @@ export const Drops = {
    * `unregisterAll` to remove entries from the session.
    */
   register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-    dropRegistry<void>("register", { items, temporary: options?.temporary }),
+    dropRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
   unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
