@@ -19,6 +19,18 @@ const usage = `Usage:
   pnpm release publish <version> --notes <file> [--dry-run]
   pnpm release ci <version> --notes <file>`;
 
+export const nightlyTag = /^v\d+\.\d+\.\d+-nightly\.(\d{4})(\d{2})(\d{2})\.([1-9]\d*)$/;
+
+export function nightlyBuild(version: string) {
+  const [, year, month, day, run] = nightlyTag.exec(`v${version}`) ?? [];
+  if (!run) throw new Error(`Invalid nightly version: ${version}`);
+  const date = new Date(`${year}-${month}-${day}T00:00:00Z`).toLocaleDateString("en-US", {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  });
+  return { date, run };
+}
+
 export function parseVersion(text: string): Version {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text.trim());
   if (!match) throw new Error(`${text} isn't a version like 1.2.3`);
@@ -417,6 +429,11 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   await publishAssets(slug, sha, formatVersion(version), body, existing, false);
 }
 
+export function nightlyTitle(version: string): string {
+  const { date, run } = nightlyBuild(version);
+  return `Mira Nightly #${run} · ${date}`;
+}
+
 export async function publishAssets(
   slug: string,
   sha: string,
@@ -427,6 +444,9 @@ export async function publishAssets(
 ): Promise<void> {
   const name = `v${version}`;
   const flags = nightly ? ["--prerelease", "--latest=false"] : ["--latest"];
+  if (nightly || !existing) {
+    flags.push("--title", nightly ? nightlyTitle(version) : `Mira ${version}`);
+  }
   const out = join(root, "target", "releases", version);
   const assets = ["Mira.dmg", "Mira.zip"];
   if (existing) {
@@ -454,8 +474,6 @@ export async function publishAssets(
         slug,
         "--target",
         sha,
-        "--title",
-        `Mira ${version}`,
         "--notes-file",
         notes,
         ...flags,

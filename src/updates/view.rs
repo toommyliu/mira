@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use gpui::{
     App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -6,16 +8,17 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Tone, h_flex, motion,
     primitives::{
-        Align, Button, Dialog, HoverCard, Icon, Placement, Side,
+        Align, Button, Dialog, HoverCard, Icon, Placement, Side, Tooltip,
         button::{Size, Variant},
         icon,
     },
     v_flex,
 };
 
-use super::{Offered, Updates};
+use super::{CURRENT, Channel, Offered, Updates, version_label};
 
-const VERSION: &str = concat!("Mira ", env!("CARGO_PKG_VERSION"));
+static INSTALLED: LazyLock<SharedString> =
+    LazyLock::new(|| format!("Mira {}", version_label(&CURRENT)).into());
 
 fn failed_mark(cx: &App) -> impl IntoElement {
     div()
@@ -88,7 +91,16 @@ pub(crate) fn footer(cx: &App) -> impl IntoElement {
                         .debug_selector(|| "settings-update-version".into())
                         .truncate()
                         .text_color(theme.foreground)
-                        .child(VERSION),
+                        .child(INSTALLED.clone())
+                        .map(|label| match Channel::running() {
+                            Channel::Nightly => {
+                                Tooltip::new("installed-version", env!("CARGO_PKG_VERSION"), label)
+                                    .focusable("Installed version")
+                                    .align_start()
+                                    .into_any_element()
+                            }
+                            Channel::Stable => label.into_any_element(),
+                        }),
                 )
                 .child(
                     h_flex()
@@ -213,7 +225,7 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
             .placement(placement)
             .row(
                 "Version",
-                format!("{} → {version}", env!("CARGO_PKG_VERSION")),
+                format!("{} → {}", version_label(&CURRENT), version_label(version)),
                 Tone::Neutral,
             );
         let Some(update) = state.update() else {
@@ -327,7 +339,7 @@ impl RenderOnce for Restart {
         let version = cx
             .try_global::<Updates>()
             .and_then(Updates::version)
-            .map(ToString::to_string);
+            .map(version_label);
         let set = move |to: bool| {
             let asking = asking.clone();
             move |cx: &mut App| {

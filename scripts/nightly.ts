@@ -3,6 +3,7 @@ import {
   changelog,
   parseChanges,
   manifestVersion,
+  nightlyTag,
   published,
   publishAssets,
   releaseCommit,
@@ -11,7 +12,6 @@ import {
   type Version,
 } from "./release.ts";
 
-export const nightlyTag = /^v\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*$/;
 const stableTag = /^v\d+\.\d+\.\d+$/;
 const sixHours = 6 * 60 * 60 * 1000;
 

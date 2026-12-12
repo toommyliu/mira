@@ -41,27 +41,27 @@ test("each nightly lists its app changes with its date and links to its release 
     since: "0.3.1",
     builds: [
       {
-        version: "0.3.2-nightly.20261205.45",
+        heading: "Dec 5, 2026 · Build #45",
         markdown: [
-          `December 5, 2026 · [GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261205.45)`,
+          `[GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261205.45)`,
           "",
           `- **Breaking.** Rename subscription next to take and add close ([#179](${repository}/pull/179))`,
           "- Answer target checks in one game call",
         ].join("\n"),
       },
       {
-        version: "0.3.2-nightly.20261204.42",
+        heading: "Dec 4, 2026 · Build #42",
         markdown: [
-          `December 4, 2026 · [GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261204.42)`,
+          `[GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261204.42)`,
           "",
           `- Fit the docs header and menu on phones ([#178](${repository}/pull/178))`,
           `- Update the Ruffle fork to the latest desktop commit ([#169](${repository}/pull/169))`,
         ].join("\n"),
       },
       {
-        version: "0.3.2-nightly.20261203.40",
+        heading: "Dec 3, 2026 · Build #40",
         markdown: [
-          `December 3, 2026 · [GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261203.40)`,
+          `[GitHub release](${repository}/releases/tag/v0.3.2-nightly.20261203.40)`,
           "",
           "Only internal changes.",
         ].join("\n"),

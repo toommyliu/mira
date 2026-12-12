@@ -1,17 +1,16 @@
 import type { satteriHighlightPlugin } from "@astrojs/markdown-satteri";
 
+import { nightlyBuild } from "../../../scripts/release.ts";
 import type { Unreleased } from "./version.ts";
 
 export type Notes = {
   readonly since: string;
-  readonly builds: readonly { readonly version: string; readonly markdown: string }[];
+  readonly builds: readonly { readonly heading: string; readonly markdown: string }[];
 };
 
 const shown = new Set(["feat", "fix", "perf", "chore"]);
 
 const conventional = /^([a-z]+)(?:\([^)]*\))?(!)?: (.+?)(?: \(#(\d+)\))?$/;
-
-const buildDate = /-nightly\.(\d{4})(\d{2})(\d{2})\./;
 
 function item(subject: string, repository: string): string[] {
   const [, type, breaking, text, pr] = conventional.exec(subject) ?? [];
@@ -19,14 +18,6 @@ function item(subject: string, repository: string): string[] {
   const lead = breaking === "!" ? "**Breaking.** " : "";
   const link = pr === undefined ? "" : ` ([#${pr}](${repository}/pull/${pr}))`;
   return [`- ${lead}${text.charAt(0).toUpperCase()}${text.slice(1)}${link}`];
-}
-
-function day(version: string): string {
-  const [, year, month, date] = buildDate.exec(version) ?? [];
-  return new Date(`${year}-${month}-${date}T00:00:00Z`).toLocaleDateString("en-US", {
-    dateStyle: "long",
-    timeZone: "UTC",
-  });
 }
 
 export const rawAsText: ReturnType<typeof satteriHighlightPlugin> = {
@@ -40,9 +31,11 @@ export function nightlyNotes({ since, builds }: Unreleased, repository: string):
     since,
     builds: builds.map(({ version, subjects }) => {
       const items = subjects.flatMap((subject) => item(subject, repository));
-      const release = `${day(version)} · [GitHub release](${repository}/releases/tag/v${version})`;
+      const { date, run } = nightlyBuild(version);
+      const heading = `${date} · Build #${run}`;
+      const release = `[GitHub release](${repository}/releases/tag/v${version})`;
       const list = items.length === 0 ? "Only internal changes." : items.join("\n");
-      return { version, markdown: `${release}\n\n${list}` };
+      return { heading, markdown: `${release}\n\n${list}` };
     }),
   };
 }

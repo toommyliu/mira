@@ -5,7 +5,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::Channel;
+use super::{Channel, version_label};
 use crate::packages::github::{GitHub, GitHubError};
 
 pub(super) const ZIP: &str = "Mira.zip";
@@ -83,7 +83,9 @@ impl Release {
             .assets
             .into_iter()
             .find(|a| a.name == ZIP)
-            .with_context(|| format!("Mira {version} has no {ZIP} to download"))?;
+            .with_context(|| {
+                format!("Mira {} has no {ZIP} to download", version_label(&version))
+            })?;
         let sha256 = asset
             .digest
             .as_deref()
@@ -91,7 +93,11 @@ impl Release {
             .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             .context("GitHub didn’t provide a checksum for the download")?
             .to_ascii_lowercase();
-        ensure!(asset.size > 0, "The download for Mira {version} is empty");
+        ensure!(
+            asset.size > 0,
+            "The download for Mira {} is empty",
+            version_label(&version)
+        );
         Ok(Update {
             version,
             notes: self
@@ -157,7 +163,7 @@ pub(super) async fn download(
             |bytes| progress(bytes as f32 / update.size as f32),
         )
         .await
-        .with_context(|| format!("Couldn’t download Mira {}", update.version))?;
+        .with_context(|| format!("Couldn’t download Mira {}", version_label(&update.version)))?;
     let mut hash = Sha256::new();
     let size = io::copy(&mut File::open(to)?, &mut hash)?;
     ensure!(

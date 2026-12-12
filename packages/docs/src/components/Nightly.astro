@@ -26,7 +26,7 @@ const bodies = await Promise.all(builds.map((build) => renderNightlyMarkdown(bui
   {
     builds.map((build, index) => (
       <>
-        <h3>{build.version}</h3>
+        <h3>{build.heading}</h3>
         <Fragment set:html={bodies[index]} />
       </>
     ))

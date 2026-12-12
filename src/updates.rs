@@ -4,6 +4,7 @@ mod relocate;
 mod view;
 
 use std::{
+    fmt,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -61,19 +62,45 @@ impl Channel {
     }
 
     fn of(version: &Version) -> Option<Self> {
-        if !version.build.is_empty() {
-            return None;
-        }
-        if version.pre.is_empty() {
+        if version.pre.is_empty() && version.build.is_empty() {
             return Some(Self::Stable);
         }
-        let (date, run) = version
-            .pre
-            .as_str()
-            .strip_prefix("nightly.")?
-            .split_once('.')?;
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-        (date.len() == 8 && digits(date) && digits(run)).then_some(Self::Nightly)
+        nightly_parts(version).map(|_| Self::Nightly)
+    }
+}
+
+fn nightly_parts(version: &Version) -> Option<(&str, &str)> {
+    if !version.build.is_empty() {
+        return None;
+    }
+    let (date, run) = version
+        .pre
+        .as_str()
+        .strip_prefix("nightly.")?
+        .split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    (date.len() == 8 && digits(date) && digits(run)).then_some((date, run))
+}
+
+fn version_label(version: &Version) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match nightly_parts(version) {
+        Some((_, run)) => write!(f, "Nightly #{run}"),
+        None => write!(f, "{version}"),
+    })
+}
+
+pub(crate) fn about_version() -> String {
+    dated_label(&CURRENT)
+}
+
+fn dated_label(version: &Version) -> String {
+    let label = version_label(version);
+    if let Some((date, _)) = nightly_parts(version)
+        && let Ok(day) = chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
+    {
+        format!("{label} · {}", day.format("%b %-d, %Y"))
+    } else {
+        label.to_string()
     }
 }
 
@@ -199,7 +226,7 @@ fn announce(cx: &AsyncApp) {
     let Some(state) = cx.update(|cx| cx.try_global::<Updates>().cloned()) else {
         return;
     };
-    let installed = env!("CARGO_PKG_VERSION");
+    let installed = version_label(&CURRENT);
     let (style, message, detail, buttons): (_, String, Option<String>, &[&str]) = match &state {
         Updates::Current(_) => (
             NSAlertStyle::Informational,
@@ -211,19 +238,25 @@ fn announce(cx: &AsyncApp) {
         ),
         Updates::Available { update, .. } => (
             NSAlertStyle::Informational,
-            format!("Mira {} is available.", update.version),
+            format!("Mira {} is available.", version_label(&update.version)),
             Some(format!("You’re running Mira {installed}.")),
             &["Download", "Later"],
         ),
         Updates::Downloading { update, .. } => (
             NSAlertStyle::Informational,
-            format!("Mira {} is already downloading.", update.version),
+            format!(
+                "Mira {} is already downloading.",
+                version_label(&update.version)
+            ),
             None,
             &["OK"],
         ),
         Updates::Ready { update, .. } => (
             NSAlertStyle::Informational,
-            format!("Mira {} is ready to install.", update.version),
+            format!(
+                "Mira {} is ready to install.",
+                version_label(&update.version)
+            ),
             Some(
                 "Mira will restart to install it. Any running scripts will be interrupted.".into(),
             ),
@@ -553,6 +586,22 @@ async fn fetch(github: GitHub, update: Update, progress: impl FnMut(f32)) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nightly_labels_distinguish_builds_on_the_same_day() {
+        let label = |version: &str| version_label(&Version::parse(version).unwrap()).to_string();
+        assert_eq!(label("0.4.1-nightly.20261212.96"), "Nightly #96");
+        assert_eq!(label("0.4.1-nightly.20261212.97"), "Nightly #97");
+        assert_eq!(label("0.5.0"), "0.5.0");
+        assert_eq!(label("0.5.0-beta.1"), "0.5.0-beta.1");
+    }
+
+    #[test]
+    fn about_includes_the_build_date_only_for_nightlies() {
+        let nightly = Version::parse("0.4.1-nightly.20261205.96").unwrap();
+        assert_eq!(dated_label(&nightly), "Nightly #96 · Dec 5, 2026");
+        assert_eq!(dated_label(&Version::new(0, 5, 0)), "0.5.0");
+    }
 
     #[gpui::test]
     fn a_check_soon_after_one_spins_without_asking_github(cx: &mut gpui::TestAppContext) {
