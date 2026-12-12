@@ -269,7 +269,10 @@ impl Packages {
             let mut results = Vec::new();
             for store in &stores {
                 for (dir, receipt) in store.receipts() {
-                    results.push((store.package(&dir), service::check(&github, &receipt).await));
+                    results.push((
+                        store.package(&dir),
+                        service::check(&github, store, &receipt).await,
+                    ));
                 }
             }
             Ok::<_, String>(results)

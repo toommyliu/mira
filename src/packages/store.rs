@@ -163,6 +163,14 @@ impl Store {
     }
 
     pub(crate) fn receipts(&self) -> Vec<(String, Receipt)> {
+        if self.kind == Kind::Skua {
+            return super::skua::receipt(self)
+                .ok()
+                .flatten()
+                .map(|receipt| (super::skua::FOLDER.to_owned(), receipt))
+                .into_iter()
+                .collect();
+        }
         let Ok(items) = fs::read_dir(&self.root) else {
             return Vec::new();
         };

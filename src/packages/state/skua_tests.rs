@@ -623,3 +623,117 @@ async fn an_edit_after_extraction_stays_in_the_installed_folder() {
     assert_eq!(fs::read(installed.root.join(RECEIPT)).unwrap(), receipt);
     assert!(bin.contents().is_empty());
 }
+
+#[gpui::test]
+async fn damaged_scripts_do_not_hide_a_runner_repair_or_count_as_current(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let runner = fixture.runner();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let install = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+    };
+    let root = install(cx).await.unwrap().root;
+    let receipt = fs::read(root.join(RECEIPT)).unwrap();
+    fs::remove_file(root.join("CoreBots.cs")).unwrap();
+    fs::write(root.join("Example.cs"), "my changes").unwrap();
+    fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
+    let error = install(cx).await.unwrap_err().to_string();
+    assert!(error.contains("CoreBots.cs") && error.contains(root.to_str().unwrap()));
+    assert!(runner.ready().unwrap().is_some());
+    assert_eq!(&fixture.requests()[5..], [RELEASE, ASSET]);
+    assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), receipt);
+    assert_eq!(fs::read(root.join("Example.cs")).unwrap(), b"my changes");
+    assert!(
+        packages
+            .update(cx, |p, cx| p.update(root.clone(), false, cx))
+            .await
+            .is_err()
+    );
+    fs::write(root.join("CoreBots.cs"), "class CoreBots {}").unwrap();
+    fs::write(root.join("Example.cs"), "").unwrap();
+    assert!(matches!(install(cx).await, Err(Failure::Other(_))));
+    assert_eq!(
+        packages
+            .update(cx, |p, cx| p.check(false, cx))
+            .await
+            .unwrap()
+            .failed,
+        1
+    );
+    packages.read_with(cx, |p, _| {
+        assert!(matches!(p.status(&root), Some(Status::Failed(_))))
+    });
+}
+
+#[gpui::test]
+async fn only_a_recognized_receipt_at_scripts_counts_as_installed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.runner();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let install = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+    };
+    let root = install(cx).await.unwrap().root;
+    let backup = root.with_file_name("Backup");
+    fs::rename(&root, &backup).unwrap();
+    fs::write(backup.join("Example.cs"), "keep me").unwrap();
+    packages.read_with(cx, |p, _| {
+        assert!(p.recommended().iter().any(|r| skua::is(&r.locator)))
+    });
+    assert_eq!(install(cx).await.unwrap().root, root);
+    assert!(
+        packages
+            .update(cx, |p, cx| p.update(backup.clone(), true, cx))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(backup.join("Example.cs")).unwrap(), b"keep me");
+    let receipt = fs::read(root.join(RECEIPT)).unwrap();
+    for (field, value) in [
+        ("owner", "another"),
+        ("repo", "Other"),
+        ("branch", "main"),
+        ("path", "nested"),
+    ] {
+        let mut invalid: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+        invalid[field] = json!(value);
+        fs::write(root.join(RECEIPT), invalid.to_string()).unwrap();
+        assert!(matches!(install(cx).await, Err(Failure::Other(_))));
+        assert!(
+            packages
+                .update(cx, |p, cx| p.update(root.clone(), true, cx))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(RECEIPT)).unwrap(),
+            invalid.to_string()
+        );
+    }
+}
+
+#[tokio::test]
+async fn collection_moved_during_runner_verification_is_not_reported_as_installed() {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let (_, trash) = Bin::new(&fixture.root);
+    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let installed = service::install(&github, &store, &skua::locator())
+        .await
+        .unwrap();
+    let backup = installed.root.with_file_name("Backup");
+    let command = format!(
+        "mv '{}' '{}'\necho '{IDENTITY}'",
+        installed.root.display(),
+        backup.display()
+    );
+    let runner = fixture.release(&command, Item::File("notice", b"text"));
+    let result =
+        service::install_skua(&github, &store, fixture.source(), SkuaInstall::Collection).await;
+    assert!(matches!(result, Err(Failure::Other(_))));
+    assert!(backup.join("CoreBots.cs").exists());
+    assert!(runner.ready().unwrap().is_some());
+}

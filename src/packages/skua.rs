@@ -1,6 +1,11 @@
 use std::{fs, io, path::Path};
 
-use super::{PackagePath, bundled::Recommended, github::Locator};
+use super::{
+    PackagePath, RECEIPT,
+    bundled::Recommended,
+    github::Locator,
+    store::{Receipt, Store},
+};
 
 pub(crate) const FOLDER: &str = "Scripts";
 pub(crate) const NAME: &str = "Skua";
@@ -62,13 +67,55 @@ fn known(text: Option<String>) -> Option<String> {
 }
 
 pub(super) fn is(locator: &Locator) -> bool {
-    locator.owner.eq_ignore_ascii_case(OWNER)
-        && locator.repo.eq_ignore_ascii_case(REPO)
+    repository(&locator.owner, &locator.repo)
         && locator.path.is_root()
         && locator
             .branch
             .as_deref()
             .is_none_or(|branch| branch == BRANCH)
+}
+
+pub(super) fn repository(owner: &str, repo: &str) -> bool {
+    owner.eq_ignore_ascii_case(OWNER) && repo.eq_ignore_ascii_case(REPO)
+}
+
+pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
+    let root = store.package(FOLDER);
+    let invalid = || {
+        format!(
+            "Mira can’t verify the Skua installation at {}.",
+            root.display()
+        )
+    };
+    if store.root().is_symlink() {
+        return Err(invalid());
+    }
+    match root.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(invalid()),
+    }
+    if !root
+        .join(RECEIPT)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Err(invalid());
+    }
+    let receipt = Receipt::read(&root)?.ok_or_else(invalid)?;
+    if receipt.repository == 0
+        || !repository(&receipt.owner, &receipt.repo)
+        || receipt.branch != BRANCH
+        || !receipt.path.is_root()
+        || !["CoreBots.cs", "scripts.json"].iter().all(|name| {
+            receipt
+                .files
+                .contains_key(&PackagePath::parse(name).unwrap())
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(receipt))
 }
 
 pub(super) fn locator() -> Locator {

@@ -61,36 +61,61 @@ pub(super) async fn install_skua(
     source: runner::Source,
     target: SkuaInstall,
 ) -> Result<Installed, Failure> {
-    let locator = skua::locator();
-    let runner = source.load().map_err(|error| format!("{error:#}"))?;
-    let Some(runner) = runner else {
-        if target == SkuaInstall::Support {
-            return Err(Failure::Other(
-                "This build of Mira doesn’t provide standalone C# support.".into(),
-            ));
-        }
-        return install(github, store, &locator).await;
+    let previous = match target {
+        SkuaInstall::Collection => skua::receipt(store)?,
+        SkuaInstall::Support => None,
     };
-    let root = store.package(skua::FOLDER);
-    let installed =
-        target == SkuaInstall::Collection && root.try_exists().map_err(|e| e.to_string())?;
-    if installed {
-        if root.is_symlink() || Receipt::read(&root)?.is_none() {
-            return Err(format!("Mira can’t replace your folder at {}.", root.display()).into());
+    let support = ensure_support(github, source).await?;
+    match target {
+        SkuaInstall::Support => support.installed(),
+        SkuaInstall::Collection => {
+            install_collection(github, store, previous, support.changed).await
         }
-        validate_skua(&root)?;
     }
-    let repaired = runner
-        .ensure(github)
-        .await
-        .map_err(|error| format!("Couldn’t install C# support: {error:#}"))?;
-    if target == SkuaInstall::Support {
-        return Ok(Installed {
-            root: runner.directory(),
+}
+
+pub(super) struct Support {
+    pub(super) changed: bool,
+    root: Option<PathBuf>,
+}
+
+impl Support {
+    pub(super) fn installed(&self) -> Result<Installed, Failure> {
+        Ok(Installed {
+            root: self.root.clone().ok_or_else(|| {
+                Failure::Other("This build of Mira doesn’t provide standalone C# support.".into())
+            })?,
             name: "C# support".into(),
-        });
+        })
     }
-    if installed {
+}
+
+pub(super) async fn ensure_support(
+    github: &GitHub,
+    source: runner::Source,
+) -> Result<Support, String> {
+    let message = |error: anyhow::Error| format!("Couldn’t install C# support: {error:#}");
+    let Some(runner) = source.load().map_err(message)? else {
+        return Ok(Support {
+            changed: false,
+            root: None,
+        });
+    };
+    Ok(Support {
+        changed: runner.ensure(github).await.map_err(message)?,
+        root: Some(runner.directory()),
+    })
+}
+
+pub(super) async fn install_collection(
+    github: &GitHub,
+    store: &Store,
+    previous: Option<Receipt>,
+    repaired: bool,
+) -> Result<Installed, Failure> {
+    if let Some(receipt) = previous {
+        verify_collection(store, &receipt)?;
+        let root = store.package(skua::FOLDER);
         return if repaired {
             Ok(Installed {
                 root,
@@ -100,7 +125,22 @@ pub(super) async fn install_skua(
             Err(Failure::AlreadyInstalled(root))
         };
     }
-    install(github, store, &locator).await
+    install(github, store, &skua::locator()).await
+}
+
+fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
+    if store.kind() != Kind::Skua {
+        return Ok(());
+    }
+    let root = store.package(skua::FOLDER);
+    if skua::receipt(store)?.as_ref() != Some(expected) {
+        return Err(format!(
+            "The Skua installation at {} changed. Try again.",
+            root.display()
+        ));
+    }
+    validate_skua(&root)
+        .map_err(|error| format!("Check your scripts in {}. {error}", root.display()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -115,16 +155,25 @@ pub(crate) async fn install(
     store: &Store,
     locator: &Locator,
 ) -> Result<Installed, Failure> {
+    if store.kind() == Kind::Skua
+        && let Some(receipt) = skua::receipt(store)?
+    {
+        verify_collection(store, &receipt)?;
+        return Err(Failure::AlreadyInstalled(store.package(skua::FOLDER)));
+    }
     let label = format!("{}/{}", locator.owner, locator.repo);
     let repository = github
         .repository(&locator.owner, &locator.repo)
         .await
         .map_err(|error| explain(error, github, &label))?;
-    if let Some(dir) = store
-        .receipts()
-        .into_iter()
-        .find(|(_, receipt)| receipt.repository == repository.id && receipt.path == locator.path)
-        .map(|(dir, _)| dir)
+    if store.kind() == Kind::Mira
+        && let Some(dir) = store
+            .receipts()
+            .into_iter()
+            .find(|(_, receipt)| {
+                receipt.repository == repository.id && receipt.path == locator.path
+            })
+            .map(|(dir, _)| dir)
     {
         return Err(Failure::AlreadyInstalled(store.package(&dir)));
     }
@@ -134,6 +183,16 @@ pub(crate) async fn install(
         branch: locator.branch.clone().unwrap_or(repository.default_branch),
         path: locator.path.clone(),
     };
+    if store.kind() == Kind::Skua
+        && (repository.id == 0
+            || !skua::repository(&source.owner, &source.repo)
+            || !skua::is(locator)
+            || locator.branch.is_none())
+    {
+        return Err(Failure::Other(
+            "GitHub didn’t return the Skua script repository.".into(),
+        ));
+    }
     let head = head(github, &source).await?;
     let (staged, files, name) = fetch(github, store, &source, &head).await?;
     let dir = match store.kind() {
@@ -162,14 +221,25 @@ pub(crate) async fn install(
             )),
             StoreError::Io(error) => Failure::Other(format!("Couldn't install it: {error}.")),
         })?;
+    verify_collection(store, &receipt)?;
     Ok(Installed { root, name })
 }
 
-pub(crate) async fn check(github: &GitHub, receipt: &Receipt) -> Result<Option<Head>, String> {
-    Ok(latest(github, receipt).await?.map(|(_, head)| head))
+pub(crate) async fn check(
+    github: &GitHub,
+    store: &Store,
+    receipt: &Receipt,
+) -> Result<Option<Head>, String> {
+    let head = latest(github, store, receipt).await?.map(|(_, head)| head);
+    verify_collection(store, receipt)?;
+    Ok(head)
 }
 
-async fn latest(github: &GitHub, receipt: &Receipt) -> Result<Option<(Source, Head)>, String> {
+async fn latest(
+    github: &GitHub,
+    store: &Store,
+    receipt: &Receipt,
+) -> Result<Option<(Source, Head)>, String> {
     let repository = github
         .repository_by_id(receipt.repository)
         .await
@@ -180,6 +250,12 @@ async fn latest(github: &GitHub, receipt: &Receipt) -> Result<Option<(Source, He
                 &format!("{}/{}", receipt.owner, receipt.repo),
             )
         })?;
+    if store.kind() == Kind::Skua
+        && (repository.id != receipt.repository
+            || !skua::repository(&repository.owner, &repository.name))
+    {
+        return Err("GitHub didn’t return the installed Skua repository.".into());
+    }
     let source = Source {
         owner: repository.owner,
         repo: repository.name,
@@ -197,25 +273,22 @@ pub(crate) async fn update(
     overwrite_edits: bool,
     support: Option<runner::Source>,
 ) -> Result<Updated, String> {
+    if store.kind() == Kind::Skua && dir != skua::FOLDER {
+        return Err("Mira can only update Skua in its Scripts folder.".into());
+    }
     let package = store.package(dir);
     let original = Directory::open(&package).map_err(|e| e.to_string())?;
-    let receipt = Receipt::read(&package)?
-        .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
-    if let Some(support) = support {
-        if package.is_symlink() {
-            return Err(format!(
-                "Mira can’t replace your folder at {}.",
-                package.display()
-            ));
-        }
-        if let Some(runner) = support.load().map_err(|error| format!("{error:#}"))? {
-            runner
-                .ensure(github)
-                .await
-                .map_err(|error| format!("Couldn’t install C# support: {error:#}"))?;
-        }
+    let receipt = match store.kind() {
+        Kind::Skua => skua::receipt(store)?,
+        Kind::Mira => Receipt::read(&package)?,
     }
-    let Some((source, head)) = latest(github, &receipt).await? else {
+    .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
+    if let Some(support) = support {
+        ensure_support(github, support).await?;
+    }
+    let Some((source, head)) = latest(github, store, &receipt).await? else {
+        original.check(&package).map_err(|e| e.to_string())?;
+        verify_collection(store, &receipt)?;
         return Ok(Updated::Current);
     };
     let (staged, files, _) = fetch(github, store, &source, &head)
@@ -233,7 +306,10 @@ pub(crate) async fn update(
         path: receipt.path.clone(),
     };
     match store.replace(staged, dir, original, &receipt, &next, overwrite_edits) {
-        Ok(()) => Ok(Updated::Replaced),
+        Ok(()) => {
+            verify_collection(store, &next)?;
+            Ok(Updated::Replaced)
+        }
         Err(ReplaceError::Edited(edits)) => Ok(Updated::Edited(edits)),
         Err(ReplaceError::Io(error)) => Err(format!("Couldn't update it: {error}.")),
     }
@@ -326,10 +402,26 @@ async fn fetch(
 }
 
 fn validate_skua(root: &Path) -> Result<(), Failure> {
-    if !root.join("CoreBots.cs").is_file() {
+    let usable = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+            && fs::File::open(path).is_ok()
+    };
+    if !usable(&root.join("CoreBots.cs")) {
         return Err(Failure::Other(NOT_SKUA.into()));
     }
-    if !skua::listed(root).is_ok_and(|scripts| !scripts.is_empty()) {
+    if !usable(&root.join("scripts.json"))
+        || !skua::listed(root).is_ok_and(|scripts| {
+            scripts.iter().any(|script| {
+                let file = root.join(script.path.as_str());
+                file.ancestors()
+                    .skip(1)
+                    .take_while(|dir| *dir != root)
+                    .all(|dir| !dir.is_symlink())
+                    && usable(&file)
+            })
+        })
+    {
         return Err(Failure::Other(NO_SKUA_LIST.into()));
     }
     Ok(())
@@ -531,7 +623,7 @@ mod tests {
 
         fn serve_root(&self, (commit, _): (&str, &str), files: &[(&str, &str)]) {
             self.fake.route(
-                "/repos/o/r/branches/main",
+                "/repos/auqw/Scripts/branches/Skua",
                 Reply::json(format!(
                     r#"{{"commit":{{"sha":"{commit}","commit":{{"tree":{{"sha":"{commit}"}}}}}}}}"#
                 )),
@@ -549,7 +641,7 @@ mod tests {
             let zip = self.root.join(format!("{commit}.zip"));
             write_zip(&zip, &items);
             self.fake.route(
-                &format!("/repos/o/r/zipball/{commit}"),
+                &format!("/repos/auqw/Scripts/zipball/{commit}"),
                 Reply::bytes(fs::read(&zip).unwrap()),
             );
         }
@@ -791,7 +883,7 @@ mod tests {
         let dir = "o-r-dailies";
         let installed = world.store.package(dir);
         let receipt = || Receipt::read(&installed).unwrap().unwrap();
-        assert_eq!(check(&github, &receipt()).await, Ok(None));
+        assert_eq!(check(&github, &world.store, &receipt()).await, Ok(None));
         assert_eq!(
             update(&github, &world.store, dir, false, None).await,
             Ok(Updated::Current)
@@ -802,7 +894,10 @@ mod tests {
             Some(MANIFEST),
             &[("package.json", MANIFEST), ("scripts/spin.ts", "spin v2")],
         );
-        let available = check(&github, &receipt()).await.unwrap().unwrap();
+        let available = check(&github, &world.store, &receipt())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(available.tree.as_str(), SECOND.1);
 
         fs::write(installed.join("scripts/spin.ts"), "my tweak").unwrap();
@@ -829,14 +924,14 @@ mod tests {
         );
         assert_eq!((receipt().commit.as_str(), receipt().tree.as_str()), SECOND);
         assert!(world.bin.contents().contains(&b"my tweak".to_vec()));
-        assert_eq!(check(&github, &receipt()).await, Ok(None));
+        assert_eq!(check(&github, &world.store, &receipt()).await, Ok(None));
         assert!(installed.join(RECEIPT).exists());
 
         world
             .fake
             .route("/repos/o/r/branches/main", Reply::status(404));
         assert_eq!(
-            check(&github, &receipt()).await,
+            check(&github, &world.store, &receipt()).await,
             Err("o/r has no main branch.".into())
         );
     }
@@ -844,7 +939,10 @@ mod tests {
     #[tokio::test]
     async fn skua_scripts_install_without_a_manifest_and_tolerate_the_quest_cache() {
         let world = World::of(Kind::Skua);
-        let root = Locator::parse("github.com/o/r", "").unwrap();
+        let root = skua::locator();
+        let repo = r#"{"id":42,"name":"Scripts","owner":{"login":"auqw"},"default_branch":"main"}"#;
+        world.fake.route("/repos/auqw/Scripts", Reply::json(repo));
+        world.fake.route("/repositories/42", Reply::json(repo));
         world.serve_root(FIRST, &[("Story/Intro.cs", "class Intro {}")]);
         let github = world.github(None);
         assert_eq!(
