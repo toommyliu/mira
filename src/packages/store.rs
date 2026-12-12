@@ -1,7 +1,12 @@
 use std::{
+    collections::HashSet,
     ffi::CString,
-    fs, io,
-    os::unix::ffi::OsStrExt as _,
+    fs::{self, File},
+    io::{self, Write as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+    },
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,6 +19,7 @@ use super::{
 };
 
 const STAGING: &str = ".staging";
+const MARKER: &str = ".mira-stage";
 const UNPACKED: &str = "unpacked";
 const IGNORED: [&str; 1] = [".DS_Store"];
 
@@ -41,8 +47,13 @@ impl Receipt {
         }
     }
 
-    fn write(&self, package: &Path) -> io::Result<()> {
-        fs::write(package.join(RECEIPT), serde_json::to_vec_pretty(self)?)
+    fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
+        if kind == Kind::Skua && !super::skua::recognizes(self) {
+            return Err(io::Error::other(
+                "The download doesn't match the Skua install record",
+            ));
+        }
+        File::create_new(package.join(RECEIPT))?.write_all(&serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -60,26 +71,44 @@ impl Edits {
 
     pub(crate) fn find(package: &Path, baseline: &Files, kind: Kind) -> io::Result<Self> {
         let mut edits = Self::default();
-        let mut seen = Vec::new();
+        let mut seen = HashSet::with_capacity(baseline.len());
+        let mut unreadable = Vec::new();
         let tracked = |path: &PackagePath| {
             path.as_str() != RECEIPT && !kind.rewritten().contains(&path.as_str())
         };
-        visit(package, package, &mut |path, file| {
+        visit(package, package, &mut unreadable, &mut |path, file| {
             if !tracked(&path) {
                 return Ok(());
             }
             match baseline.get(&path) {
                 Some(hash) => {
-                    if archive::hash(file)? != *hash {
-                        edits.changed.push(path.clone());
+                    match archive::hash(file) {
+                        Ok(actual) if actual == *hash => {}
+                        Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                            return Err(error);
+                        }
+                        _ => edits.changed.push(path.clone()),
                     }
-                    seen.push(path);
+                    seen.insert(path);
                 }
                 None if kind.generated().contains(&path.as_str()) => {}
                 None => edits.added.push(path),
             }
             Ok(())
         })?;
+        for folder in unreadable {
+            let mut known = false;
+            for path in baseline.keys() {
+                if tracked(path) && Path::new(path.as_str()).starts_with(folder.as_str()) {
+                    edits.changed.push(path.clone());
+                    seen.insert(path.clone());
+                    known = true;
+                }
+            }
+            if !known {
+                edits.added.push(folder);
+            }
+        }
         edits.removed = baseline
             .keys()
             .filter(|path| tracked(path) && !seen.contains(path))
@@ -94,9 +123,21 @@ impl Edits {
 fn visit(
     root: &Path,
     dir: &Path,
+    unreadable: &mut Vec<PackagePath>,
     found: &mut impl FnMut(PackagePath, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    for item in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && dir != root => {
+            let relative = dir.strip_prefix(root).unwrap_or(dir);
+            let Some(folder) = relative.to_str().and_then(PackagePath::parse) else {
+                return Err(error);
+            };
+            unreadable.push(folder);
+            return Ok(());
+        }
+        entries => entries?,
+    };
+    for item in entries {
         let item = item?;
         let name = item.file_name();
         if IGNORED.iter().any(|ignored| name == *ignored) {
@@ -104,7 +145,7 @@ fn visit(
         }
         let path = item.path();
         if item.file_type()?.is_dir() {
-            visit(root, &path, found)?;
+            visit(root, &path, unreadable, found)?;
             continue;
         }
         let relative = path.strip_prefix(root).unwrap_or(&path);
@@ -126,10 +167,18 @@ pub(crate) enum StoreError {
     Io(#[from] io::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReplaceError {
+    #[error("This package has local edits.")]
+    Edited(Edits),
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
-    trash: Trash,
+    pub(super) trash: Trash,
     kind: Kind,
 }
 
@@ -146,11 +195,29 @@ impl Store {
         &self.root
     }
 
+    pub(super) fn check_root(&self) -> io::Result<()> {
+        if self.kind == Kind::Skua && self.root.is_symlink() {
+            return Err(io::Error::other(format!(
+                "The Skua folder at {} is a symbolic link. Restore the original folder there and try again.",
+                self.root.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn package(&self, dir: &str) -> PathBuf {
         self.root.join(dir)
     }
 
     pub(crate) fn receipts(&self) -> Vec<(String, Receipt)> {
+        if self.kind == Kind::Skua {
+            return super::skua::receipt(self)
+                .ok()
+                .flatten()
+                .map(|receipt| (super::skua::FOLDER.to_owned(), receipt))
+                .into_iter()
+                .collect();
+        }
         let Ok(items) = fs::read_dir(&self.root) else {
             return Vec::new();
         };
@@ -165,26 +232,31 @@ impl Store {
     }
 
     pub(crate) fn sweep(&self) -> io::Result<()> {
-        let items = match fs::read_dir(self.root.join(STAGING)) {
-            Ok(items) => items,
+        self.check_root()?;
+        let path = self.root.join(STAGING);
+        let staging = match Directory::open(&path) {
+            Ok(staging) => staging,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        for item in items {
-            (self.trash)(&item?.path())?;
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            let metadata = item.metadata()?;
+            let dir = item.path();
+            if metadata.is_dir() && Staged::marked(&dir, &metadata) {
+                staging.check(&path)?;
+                (self.trash)(&dir)?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn stage(&self) -> io::Result<Staged> {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-        let dir = self
-            .root
-            .join(STAGING)
-            .join(format!("{:016x}", u64::from_ne_bytes(random)));
-        fs::create_dir_all(dir.join(UNPACKED))?;
-        Ok(Staged { dir, kept: false })
+        self.check_root()?;
+        let staging = self.root.join(STAGING);
+        fs::create_dir_all(&staging)?;
+        Directory::open(&staging)?;
+        Staged::new(staging.join(random_name()?))
     }
 
     pub(crate) fn publish(
@@ -193,9 +265,10 @@ impl Store {
         dir: &str,
         receipt: &Receipt,
     ) -> Result<PathBuf, StoreError> {
-        receipt.write(&staged.unpacked())?;
+        self.check_root()?;
+        receipt.write(&staged.unpacked(), self.kind)?;
         let target = self.package(dir);
-        match rename(&staged.unpacked(), &target, libc::RENAME_EXCL) {
+        match staged.publish(&target) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Err(StoreError::Exists(dir.to_owned()))
             }
@@ -203,22 +276,41 @@ impl Store {
         }
     }
 
-    pub(crate) fn replace(
+    pub(super) fn replace(
         &self,
         mut staged: Staged,
         dir: &str,
+        original: Directory,
+        previous: &Receipt,
         receipt: &Receipt,
-    ) -> io::Result<()> {
-        receipt.write(&staged.unpacked())?;
-        rename(&staged.unpacked(), &self.package(dir), libc::RENAME_SWAP)?;
-        if let Err(error) = (self.trash)(&staged.unpacked()) {
-            tracing::warn!(%error, path = %staged.dir.display(), "couldn't move the previous copy to the Trash");
-            staged.kept = true;
-        }
+        overwrite_edits: bool,
+    ) -> Result<(), ReplaceError> {
+        let verify = |path: &Path| -> Result<(), ReplaceError> {
+            if Receipt::read(path).map_err(io::Error::other)?.as_ref() != Some(previous) {
+                return Err(
+                    io::Error::other("The installed package changed during the update.").into(),
+                );
+            }
+            if !overwrite_edits {
+                let edits = Edits::find(path, &previous.files, self.kind)?;
+                if !edits.is_empty() {
+                    return Err(ReplaceError::Edited(edits));
+                }
+            }
+            Ok(())
+        };
+        self.check_root()?;
+        receipt.write(&staged.unpacked(), self.kind)?;
+        let target = self.package(dir);
+        original.check(&target)?;
+        verify(&target)?;
+        staged.swap(&target, original, verify)?;
+        staged.trash_previous(&self.trash);
         Ok(())
     }
 
     pub(crate) fn uninstall(&self, dir: &str) -> io::Result<()> {
+        self.check_root()?;
         if matches!(dir, "" | "." | "..") || dir.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -236,14 +328,121 @@ impl Store {
     }
 }
 
+pub(super) fn random_name() -> io::Result<String> {
+    let mut random = [0; 8];
+    getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!("{:016x}", u64::from_ne_bytes(random)))
+}
+
+pub(super) struct Directory(File);
+
+impl Directory {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(super) fn ino(&self) -> io::Result<u64> {
+        Ok(self.0.metadata()?.ino())
+    }
+
+    pub(super) fn check(&self, path: &Path) -> io::Result<()> {
+        let expected = self.0.metadata()?;
+        let actual = path.symlink_metadata()?;
+        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+            return Err(io::Error::other(format!(
+                "The folder at {} changed.",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Staged {
     dir: PathBuf,
+    container: Directory,
+    unpacked: Directory,
     kept: bool,
 }
 
 impl Staged {
+    pub(super) fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
+        let marker = dir.join(MARKER);
+        marker
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 20)
+            && fs::read_to_string(marker).is_ok_and(|s| s == metadata.ino().to_string())
+    }
+
+    pub(super) fn new(dir: PathBuf) -> io::Result<Self> {
+        fs::create_dir(&dir)?;
+        let container = Directory::open(&dir)?;
+        let mut marker = File::create_new(dir.join(MARKER))?;
+        write!(marker, "{}", container.0.metadata()?.ino())?;
+        fs::create_dir(dir.join(UNPACKED))?;
+        let unpacked = Directory::open(&dir.join(UNPACKED))?;
+        Ok(Self {
+            dir,
+            container,
+            unpacked,
+            kept: false,
+        })
+    }
+
+    pub(super) fn publish(&self, target: &Path) -> io::Result<()> {
+        let dir = self.unpacked();
+        self.unpacked.check(&dir)?;
+        rename(&dir, target, libc::RENAME_EXCL)?;
+        self.unpacked.check(target)
+    }
+
+    pub(super) fn swap<E: From<io::Error>>(
+        &mut self,
+        target: &Path,
+        original: Directory,
+        verify: impl FnOnce(&Path) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let displaced = self.unpacked();
+        let new = &self.unpacked;
+        new.check(&displaced)?;
+        original.check(target)?;
+        rename(&displaced, target, libc::RENAME_SWAP)?;
+        self.kept = true;
+        let verified = original
+            .check(&displaced)
+            .map_err(E::from)
+            .and_then(|()| verify(&displaced))
+            .and_then(|()| new.check(target).map_err(E::from));
+        if let Err(error) = verified {
+            new.check(target)?;
+            rename(&displaced, target, libc::RENAME_SWAP)?;
+            new.check(&displaced)?;
+            self.kept = false;
+            return Err(error);
+        }
+        original.check(&displaced)?;
+        self.unpacked = original;
+        self.kept = false;
+        Ok(())
+    }
+
     pub(crate) fn unpacked(&self) -> PathBuf {
         self.dir.join(UNPACKED)
+    }
+
+    pub(super) fn trash_previous(&mut self, trash: &Trash) {
+        if let Err(error) = self
+            .unpacked
+            .check(&self.unpacked())
+            .and_then(|()| trash(&self.unpacked()))
+        {
+            tracing::warn!(%error, path = %self.dir.display(), "couldn't move the previous copy to the Trash");
+            self.kept = true;
+        }
     }
 
     pub(crate) fn file(&self, name: &str) -> PathBuf {
@@ -253,8 +452,15 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if !self.kept
-            && let Err(error) = fs::remove_dir_all(&self.dir)
+        if self.kept || self.container.check(&self.dir).is_err() {
+            return;
+        }
+        if let Err(error) = self.unpacked.check(&self.unpacked())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.dir)
             && error.kind() != io::ErrorKind::NotFound
         {
             tracing::warn!(%error, path = %self.dir.display(), "couldn't clean up a package download");
@@ -262,7 +468,7 @@ impl Drop for Staged {
     }
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -316,8 +522,8 @@ pub(crate) mod tests {
             let mut found = Vec::new();
             for item in fs::read_dir(&self.dir).unwrap() {
                 let root = item.unwrap().path();
-                visit(&root, &root, &mut |path, file| {
-                    if !path.as_str().ends_with(RECEIPT) {
+                visit(&root, &root, &mut Vec::new(), &mut |path, file| {
+                    if !path.as_str().ends_with(RECEIPT) && path.as_str() != MARKER {
                         found.push(fs::read(file)?);
                     }
                     Ok(())
@@ -442,7 +648,14 @@ pub(crate) mod tests {
 
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new"), ("scripts/b.ts", "b")]);
         store
-            .replace(staged, "o-r", &receipt(next.clone()))
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &receipt(files),
+                &receipt(next.clone()),
+                true,
+            )
             .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
@@ -481,11 +694,21 @@ pub(crate) mod tests {
         let store = Store::new(root.join("packages"), trash, Kind::Mira);
         store.sweep().unwrap();
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "old")]);
-        let installed = store.publish(staged, "o-r", &receipt(files)).unwrap();
+        let previous = receipt(files);
+        let installed = store.publish(staged, "o-r", &previous).unwrap();
 
         *bin.broken.lock().unwrap() = true;
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new")]);
-        store.replace(staged, "o-r", &receipt(next)).unwrap();
+        store
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &previous,
+                &receipt(next),
+                false,
+            )
+            .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
             "new"

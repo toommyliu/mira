@@ -67,7 +67,7 @@ pub(super) struct PackageDialogs {
     review: Option<Vec<Pending>>,
     queue: VecDeque<(PathBuf, SharedString)>,
     toasts: Entity<Toaster>,
-    _packages: Subscription,
+    _packages: [Subscription; 2],
 }
 
 impl EventEmitter<PackageEvent> for PackageDialogs {}
@@ -82,7 +82,15 @@ impl PackageDialogs {
             review: None,
             queue: VecDeque::new(),
             toasts,
-            _packages: cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
+            _packages: [
+                cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
+                cx.subscribe(
+                    &packages::packages(cx),
+                    |_, _, _: &packages::SkuaChanged, cx| {
+                        cx.emit(PackageEvent::Changed);
+                    },
+                ),
+            ],
         }
     }
 
@@ -147,10 +155,10 @@ impl PackageDialogs {
         });
     }
 
-    fn begin_install(
+    fn begin_install<F: Future<Output = Result<Installed, Failure>> + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut App) -> gpui::Task<Result<Installed, Failure>>,
+        start: impl FnOnce(&mut App) -> F,
     ) {
         if self.installing.is_some() {
             return;
