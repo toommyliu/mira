@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using Mira.Skua.Protocol;
 
@@ -21,12 +22,11 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
     {
         if (assembly.Name == Core && core is not null)
             return LoadFromAssemblyPath(core);
-        // The serializer caches reflected types. Load it beside the scripts so both unload together.
-        if (assembly.Name == "System.Text.Json")
-            return LoadFromAssemblyPath(typeof(System.Text.Json.JsonSerializer).Assembly.Location);
-        // HTTP JSON helpers expose the serializer's types in their public signatures.
-        if (assembly.Name == "System.Net.Http.Json")
-            return LoadFromAssemblyPath(typeof(System.Net.Http.Json.JsonContent).Assembly.Location);
+        // System.Text.Json and the TypeDescriptor cache used by Newtonsoft.Json retain script types.
+        // HTTP JSON helpers, data views and annotation providers expose their types in public APIs.
+        if (assembly.Name is "System.Text.Json" or "System.Net.Http.Json"
+            or "System.ComponentModel.TypeConverter" or "System.Data.Common" or "System.ComponentModel.Annotations")
+            return LoadFromAssemblyPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), assembly.Name + ".dll"));
         return Private.Contains(assembly.Name) ? LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, assembly.Name + ".dll")) : null;
     }
 

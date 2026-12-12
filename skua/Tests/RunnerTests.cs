@@ -445,7 +445,7 @@ public class RunnerTests
     }
 
     [Fact]
-    public void A_finished_run_sends_script_values_as_System_Text_Json_writes_them_and_releases_its_scripts()
+    public void A_finished_run_preserves_System_Text_Json_and_Newtonsoft_Json_output_and_releases_its_scripts()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-run-");
         try
@@ -454,6 +454,8 @@ public class RunnerTests
             var skills = Path.Combine(root.FullName, "AdvancedSkills.json");
             File.WriteAllText(skills, """{"ArchMage":{"Base":{"skillUseMode":"WaitForCooldown","skills":[{"skillId":1}]}}}""");
             File.WriteAllText(Path.Combine(scripts, "Prober.cs"), $$"""
+                using System.ComponentModel;
+                using System.ComponentModel.DataAnnotations;
                 using System.Net.Http.Json;
                 using System.Text.Json;
                 using Stj = System.Text.Json.Serialization;
@@ -467,6 +469,11 @@ public class RunnerTests
                             throw new InvalidOperationException("The JSON helper changed the enum value.");
                         using var content = JsonContent.Create(new { ItemId = 7 }, options: new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         bot.Log(content.ReadAsStringAsync().GetAwaiter().GetResult());
+                        bot.Log(JsonConvert.SerializeObject(new { Sequence = 42 }));
+                        object rows = new System.Data.DataView();
+                        object metadata = new AssociatedMetadataTypeTypeDescriptionProvider(typeof(Drop));
+                        if (rows is not IBindingList || metadata is not TypeDescriptionProvider)
+                            throw new InvalidOperationException("Data views and annotations must share the script's component model.");
                         IDictionary<string, object> expando = new ExpandoObject();
                         expando["Zone"] = "Yulgar";
                         bot.Flash.CallGameFunction("world.probe",
@@ -529,6 +536,7 @@ public class RunnerTests
             Assert.Equal("completed", second.Kind);
             Assert.Equal(2, game.Calls.Count(call => call["op"]?.ToString() == "joinMap"));
             Assert.Equal(2, game.Logs.Count(log => log.Level == "info" && log.Text == """{"itemId":7}"""));
+            Assert.Equal(2, game.Logs.Count(log => log.Level == "info" && log.Text == """{"Sequence":42}"""));
             const string probe = """["world.probe",{"id":7,"name":"GEM","rare":true},[{"2026-12-01T00:00:00":[1,2]}],{"Zone":"Yulgar"},1]""";
             Assert.Equal(
                 [probe, probe],
