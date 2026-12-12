@@ -71,12 +71,19 @@ pub(super) struct InputsDialog {
 impl InputsDialog {
     pub(super) fn new(
         script: PathBuf,
-        read: Read,
+        (read, unread): inputs_form::Inspected,
         purpose: Purpose,
         running: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let form = cx.new(|cx| InputsForm::saved(script.clone(), read, None, cx));
+        let form = cx.new(|cx| {
+            InputsForm::saved(
+                inputs_form::ScriptFile::new(&script, None),
+                read,
+                unread,
+                cx,
+            )
+        });
         let watch = [
             cx.observe(&form, |_, _, cx| cx.notify()),
             cx.subscribe(&form, |this, _, _: &Submitted, cx| this.accept(cx)),
@@ -132,7 +139,7 @@ impl InputsDialog {
         match self.purpose {
             Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
             Purpose::Start => {
-                let Some(values) = self.form.read(cx).ready_values(cx) else {
+                let Some(values) = self.form.read(cx).current_values(cx) else {
                     return;
                 };
                 cx.emit(InputsEvent::Start(values));
@@ -344,7 +351,8 @@ mod tests {
             window.activate_window();
             window.focus(&focus, cx);
             let read = read(&script);
-            let dialog = cx.new(|cx| InputsDialog::new(script.clone(), read, purpose, false, cx));
+            let dialog =
+                cx.new(|cx| InputsDialog::new(script.clone(), (read, None), purpose, false, cx));
             let events = Rc::new(RefCell::new(Vec::new()));
             let started = Rc::new(RefCell::new(None));
             let (seen, ran) = (events.clone(), started.clone());
@@ -808,7 +816,7 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (true, vec![]));
 
-        cx.update(|_, cx| script_inputs::start_fresh(&script, cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&script, cx).start_fresh(&script, cx));
         cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
@@ -841,7 +849,7 @@ mod tests {
             move |window, cx| {
                 script_inputs::init(inputs.clone(), cx);
                 let script = script.clone();
-                cx.new(|cx| shown(script, purpose, running, window, cx))
+                cx.new(|cx| shown((read(&script), None), script, purpose, running, window, cx))
             },
         );
         for path in paths {
@@ -851,6 +859,7 @@ mod tests {
     }
 
     fn shown(
+        inspected: inputs_form::Inspected,
         script: PathBuf,
         purpose: Purpose,
         running: bool,
@@ -859,8 +868,7 @@ mod tests {
     ) -> Host {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let read = read(&script);
-        let dialog = cx.new(|cx| InputsDialog::new(script, read, purpose, running, cx));
+        let dialog = cx.new(|cx| InputsDialog::new(script, inspected, purpose, running, cx));
         let subscription = cx.subscribe(&dialog, |_, _, _: &InputsEvent, _| {});
         Host {
             focus,
@@ -889,12 +897,54 @@ mod tests {
                 let edited = values(json!({ "kills": 7, "monster": "Frogzard" }));
                 script_inputs::save(&script, edited, cx);
                 let script = script.clone();
-                cx.new(|cx| shown(script, Purpose::Edit, false, window, cx))
+                cx.new(|cx| {
+                    shown(
+                        (read(&script), None),
+                        script,
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
             },
         );
         fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
         for path in paths {
             assert!(path.exists(), "{} was not written", path.display());
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn snapshot_script_inputs_dialog_skua() {
+        let folder = scratch("skua");
+        for (name, options) in [
+            (
+                "script-inputs-skua-empty",
+                scripting::SkuaDescribed::Inputs(None),
+            ),
+            (
+                "script-inputs-skua-unread",
+                scripting::SkuaDescribed::Unread(
+                    "The inventory isn't available until the character signs in.".into(),
+                ),
+            ),
+        ] {
+            mira_ui::snapshot(name, gpui::size(px(920.0), px(566.0)), |window, cx| {
+                script_inputs::init(folder.join("inputs.json"), cx);
+                let inspected = inputs_form::skua_read(Ok(options.clone()));
+                cx.new(|cx| {
+                    shown(
+                        inspected,
+                        folder.join("Daily.cs"),
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            });
         }
         fs::remove_dir_all(folder).unwrap();
     }

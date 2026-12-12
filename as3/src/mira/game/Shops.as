@@ -313,10 +313,14 @@ package mira.game {
       return true;
     }
 
-    private static function canSell(item:Object, quantity:int):Boolean {
+    internal static function favorite(id:int):Boolean {
       var favorites:Object = Main.getInstance().getGameDomain().getDefinition("liteAssets.draw.FavStore");
+      return favorites.has(id);
+    }
+
+    private static function canSell(item:Object, quantity:int):Boolean {
       var placed:Boolean = item.sType == "Floor Item" || item.sType == "Wall Item";
-      if (quantity <= 0 || quantity > int(item.iQty) || favorites.has(item.ItemID)) {
+      if (quantity <= 0 || quantity > int(item.iQty) || favorite(item.ItemID)) {
         return false;
       }
 

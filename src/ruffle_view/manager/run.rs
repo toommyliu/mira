@@ -236,7 +236,7 @@ impl Runs {
             .collect();
         for script in scripts {
             let path = script.clone();
-            let read = super::super::read_inputs(path.clone(), cx);
+            let read = super::super::inputs_form::read_static(path.clone(), cx);
             let task = cx.spawn(async move |cx| {
                 let read = read.await;
                 cx.update(|cx| Self::refresh_script(&path, &read, cx));
