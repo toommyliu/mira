@@ -169,14 +169,16 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Contains("ForDrop(string)", Assert.Single(notes));
     }
 
-    [Fact]
-    public void An_existing_member_cannot_take_over_a_script_extension_call()
+    [Theory]
+    [InlineData("""wait.ForDrop("first");""")]
+    [InlineData("System.Func<string, bool> first = wait.ForDrop;")]
+    public void An_existing_member_cannot_take_over_a_script_extension_call(string existing)
     {
-        static Compatibility Probe(string inherits) => Report($$"""
+        Compatibility Probe(string inherits) => Report($$"""
             public interface IScriptWait { bool ForDrop(string name); }
             public interface IOther {{inherits}} { }
-            """, "IScriptWait wait, IOther other", """
-            wait.ForDrop("first");
+            """, "IScriptWait wait, IOther other", $$"""
+            {{existing}}
             other.ForDrop("second");
             """, helpers: """
             public static class ScriptExtensions
@@ -185,7 +187,7 @@ public class CompatibilityTests(ITestOutputHelper output)
             }
             """);
 
-        var before = Probe("");
+        var before = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(Probe("")))!;
         var after = Probe(": IScriptWait");
         var regression = Assert.Single(after.Compare(before).Regressions);
         Assert.Contains("Probe.cs:3:", regression);
@@ -393,6 +395,7 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.StartsWith("Skua.Core.Utils.EnumerableExtensions.Swap<int>(", swap.Key);
         Assert.Equal("System.Collections.Generic.IList<int>", swap.Value.Type);
         Assert.Equal(["indexA", "indexB"], swap.Value.Named);
+        Assert.NotNull(swap.Value.Bindings);
         Assert.Equal(2, Assert.Single(swap.Value.Bindings).Value.Count);
     }
 

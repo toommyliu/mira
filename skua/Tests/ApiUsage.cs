@@ -9,16 +9,15 @@ namespace Mira.Skua.Tests;
 
 sealed class ApiUsage
 {
-    public sealed record Use(string Assembly, string Kind, string? Type, string Example)
+    public sealed record Use(string Assembly, string Kind, string? Type, string Example,
+        SortedDictionary<string, SortedSet<string>>? Bindings)
     {
         [JsonRequired] public SortedSet<string> Named { get; init; } = new(StringComparer.Ordinal);
         [JsonRequired] public SortedSet<string> Defaults { get; init; } = new(StringComparer.Ordinal);
-        public SortedDictionary<string, SortedSet<string>> Bindings { get; init; } = new(StringComparer.Ordinal);
-
         [JsonPropertyName("Calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string[]? LegacyCalls { get; init; }
 
-        public IEnumerable<string> Locations() => LegacyCalls ?? Bindings.Values.SelectMany(sites => sites);
+        public IEnumerable<string>? Locations() => LegacyCalls ?? Bindings?.Values.SelectMany(sites => sites);
     }
 
     [JsonRequired] public SortedDictionary<string, Use> Members { get; init; } = new(StringComparer.Ordinal);
@@ -95,7 +94,8 @@ sealed class ApiUsage
                 IEventSymbol handler => handler.Type,
                 _ => null,
             };
-            Members[key] = use = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node));
+            Members[key] = use = new Use(assembly, symbol.Kind.ToString(), type?.ToDisplayString(), Location(node),
+                new(StringComparer.Ordinal));
         }
         if (arguments is not null)
             Call(use, symbol, arguments, node);
@@ -128,7 +128,7 @@ sealed class ApiUsage
         }
         var declaration = symbol.OriginalDefinition.GetDocumentationCommentId() ?? symbol.OriginalDefinition.ToDisplayString();
         var binding = $"{declaration} [{string.Join(", ", parameters)}]";
-        if (!use.Bindings.TryGetValue(binding, out var calls))
+        if (!use.Bindings!.TryGetValue(binding, out var calls))
             use.Bindings[binding] = calls = new(StringComparer.Ordinal);
         // Chained calls can share their starting position.
         calls.Add(Location(node, end: true));
