@@ -42,8 +42,38 @@ package mira.game {
 
     [BridgeExport]
     public static function getFactions():Array {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.factions;
+      return hasAvatar() ? Main.Game.world.myAvatar.factions : null;
+    }
+
+    [BridgeExport]
+    public static function getFaction(query:Object):Object {
+      var factions:Array = getFactions();
+      if (!factions || !query) {
+        return null;
+      }
+
+      var byName:Boolean = query is String;
+      for each (var faction:Object in factions) {
+        if (!faction || !(faction.sName is String)) {
+          continue;
+        }
+        if (byName ? faction.sName.toLowerCase() === query : Number(faction.FactionID) === query) {
+          return faction;
+        }
+      }
+      return null;
+    }
+
+    [BridgeExport]
+    public static function getFactionRank(query:Object):int {
+      var faction:Object = getFaction(query);
+      return faction ? faction.iRank : 0;
+    }
+
+    [BridgeExport]
+    public static function getFactionRep(query:Object):int {
+      var faction:Object = getFaction(query);
+      return faction ? faction.iRep : 0;
     }
 
     [BridgeExport]

@@ -88,6 +88,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getCharId",
     "player.getClassName",
     "player.getData",
+    "player.getFaction",
+    "player.getFactionRank",
+    "player.getFactionRep",
     "player.getFactions",
     "player.getGender",
     "player.getGold",
@@ -967,6 +970,24 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.getData", call_args)?;
         Ok(decode("player.getData", reply)?)
+    }
+
+    pub(crate) fn get_faction(loader: &impl Loader, query: Value) -> Result<Value, CallError> {
+        let call_args = vec![query];
+        let reply = loader.call("player.getFaction", call_args)?;
+        Ok(decode("player.getFaction", reply)?)
+    }
+
+    pub(crate) fn get_faction_rank(loader: &impl Loader, query: Value) -> Result<i32, CallError> {
+        let call_args = vec![query];
+        let reply = loader.call("player.getFactionRank", call_args)?;
+        Ok(decode("player.getFactionRank", reply)?)
+    }
+
+    pub(crate) fn get_faction_rep(loader: &impl Loader, query: Value) -> Result<i32, CallError> {
+        let call_args = vec![query];
+        let reply = loader.call("player.getFactionRep", call_args)?;
+        Ok(decode("player.getFactionRep", reply)?)
     }
 
     pub(crate) fn get_factions(loader: &impl Loader) -> Result<Value, CallError> {

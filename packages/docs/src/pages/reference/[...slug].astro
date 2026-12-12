@@ -5,6 +5,7 @@ import DeclarationEntry from "../../components/DeclarationEntry.astro";
 import MemberEntry from "../../components/MemberEntry.astro";
 import TypeCards from "../../components/TypeCards.astro";
 import Layout, { type Heading } from "../../layouts/Layout.astro";
+import { isDeprecated } from "../../reference/comment.ts";
 import { load } from "../../reference/project.ts";
 import type { Token } from "../../reference/tokens.ts";
 import { url } from "../../version.ts";
@@ -45,13 +46,23 @@ const headings: Heading[] = [
   ...(page.members.length > 0
     ? [
         { depth: 2, slug: "members", text: membersTitle },
-        ...page.members.map((member) => ({ depth: 3, slug: member.anchor, text: member.path })),
+        ...page.members.map((member) => ({
+          depth: 3,
+          slug: member.anchor,
+          text: member.path,
+          deprecated: isDeprecated(member.comment),
+        })),
       ]
     : []),
   ...(page.types.length > 0
     ? [
         { depth: 2, slug: "types", text: "Types" },
-        ...page.types.map((type) => ({ depth: 3, slug: type.anchor, text: type.name })),
+        ...page.types.map((type) => ({
+          depth: 3,
+          slug: type.anchor,
+          text: type.name,
+          deprecated: isDeprecated(type.comment),
+        })),
       ]
     : []),
 ];

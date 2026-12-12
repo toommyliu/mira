@@ -33,12 +33,33 @@ pub(crate) enum Boost {
     ClassPoints,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum FactionQuery {
+    Name(String),
+    FactionId {
+        #[serde(rename = "factionId")]
+        faction_id: i32,
+    },
+}
+
+impl FactionQuery {
+    pub(crate) fn selector(self) -> Value {
+        match self {
+            Self::Name(name) => Value::String(name.trim().to_lowercase()),
+            Self::FactionId { faction_id } => Value::Number(f64::from(faction_id)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Faction {
-    id: f64,
+    faction_id: i32,
     name: String,
-    rank: f64,
-    rep: f64,
+    rank: i32,
+    rep: i32,
+    id: i32,
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
@@ -72,29 +93,43 @@ pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, Call
     bridge::player::has_active_boost(loader, kind)
 }
 
+fn faction_from(value: Value) -> Option<Faction> {
+    let Value::Object(mut row) = value else {
+        return None;
+    };
+    let Value::String(name) = row.remove("sName")? else {
+        return None;
+    };
+    let integer = |key: &str| match row.get(key) {
+        Some(Value::Number(n)) => wire::whole(*n),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    };
+    let faction_id = integer("FactionID").unwrap_or_default();
+    Some(Faction {
+        faction_id,
+        name,
+        rank: integer("iRank").unwrap_or_default(),
+        rep: integer("iRep").unwrap_or_default(),
+        id: faction_id,
+    })
+}
+
 pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, CallError> {
-    let Value::List(rows) = bridge::player::get_factions(loader)? else {
-        return Ok(Vec::new());
-    };
-    let number = |row: &std::collections::BTreeMap<String, Value>, key: &str| match row.get(key) {
-        Some(Value::Number(number)) => *number,
-        _ => 0.0,
-    };
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| match row {
-            Value::Object(row) => match row.get("sName") {
-                Some(Value::String(name)) => Some(Faction {
-                    id: number(&row, "FactionID"),
-                    name: name.clone(),
-                    rank: number(&row, "iRank"),
-                    rep: number(&row, "iRep"),
-                }),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect())
+    Ok(inventory::rows(
+        bridge::player::get_factions(loader)?,
+        faction_from,
+    ))
+}
+
+pub(crate) fn faction(
+    loader: &impl Loader,
+    query: FactionQuery,
+) -> Result<Option<Faction>, CallError> {
+    Ok(faction_from(bridge::player::get_faction(
+        loader,
+        query.selector(),
+    )?))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

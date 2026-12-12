@@ -19,9 +19,10 @@ export default function* () {
   );
   console.log(`user ${yield* Player.getUserId()}, character ${yield* Player.getCharId()}`);
   console.log(`member ${yield* Player.isMember()}, afk ${yield* Player.isAfk()}`);
-  for (const faction of yield* Player.getFactions()) {
-    console.log(`faction ${faction.name}: rank ${faction.rank}, ${faction.rep} rep`);
+  for (const faction of yield* Player.factions.getAll()) {
+    console.log(`${faction.name} (${faction.factionId}): rank ${faction.rank}, ${faction.rep} rep`);
   }
+  console.log(`rank 10 Good: ${yield* Player.factions.hasRank("Good", 10)}`);
   for (const kind of ["gold", "xp", "rep", "classPoints"] as const) {
     console.log(`${kind} boost ${yield* Player.boosts.isActive(kind)}`);
   }
