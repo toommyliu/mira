@@ -46,7 +46,8 @@ pub(crate) enum Request {
     },
     Complete {
         quest_id: i32,
-        turn_ins: Option<quests::TurnIns>,
+        #[serde(default)]
+        turn_ins: quests::TurnIns,
         reward_item_id: Option<i32>,
     },
     Abandon {
@@ -95,14 +96,7 @@ pub(super) async fn serve(
             turn_ins,
             reward_item_id,
         } => json!(
-            quests::complete(
-                loader,
-                subscribe,
-                quest_id,
-                turn_ins.unwrap_or(quests::TurnIns::Exact(1)),
-                reward_item_id
-            )
-            .await?
+            quests::complete(loader, subscribe, quest_id, turn_ins, reward_item_id).await?
                 == quests::Completion::Succeeded
         ),
         Request::History { quest_id, silent } => {
@@ -199,18 +193,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_literal_max_opts_in_to_maximum_turn_ins() {
-        for invalid in [json!("all"), json!({"max": null}), json!(1.5)] {
+    fn invalid_turn_in_counts_cannot_request_the_maximum() {
+        for invalid in [json!("max"), json!(null), json!(1.5)] {
             let request = json!({ "op": "complete", "questId": 7, "turnIns": invalid });
             assert!(serde_json::from_value::<Request>(request).is_err());
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn direct_completion_defaults_to_one_and_forwards_a_reward_choice_with_max() {
-        for (turn_ins, method) in [
-            (None, "quests.complete"),
-            (Some(quests::TurnIns::Maximum), "quests.completeMax"),
+    async fn completion_uses_the_maximum_unless_given_an_exact_count() {
+        for (request, method) in [
+            (
+                json!({ "op": "complete", "questId": 7, "rewardItemId": 42 }),
+                "quests.completeMax",
+            ),
+            (
+                json!({ "op": "complete", "questId": 7, "rewardItemId": 42, "turnIns": 1 }),
+                "quests.complete",
+            ),
         ] {
             let loader = FakeLoader::new(move |callback, actual| {
                 Ok(match callback {
@@ -228,11 +228,7 @@ mod tests {
                 })
             });
             let events = Events::default();
-            let request = Request::Complete {
-                quest_id: 7,
-                turn_ins,
-                reward_item_id: Some(42),
-            };
+            let request = serde_json::from_value(request).unwrap();
             assert_eq!(
                 serve(&loader, |wants| events.subscribe(wants), request).await,
                 Ok(json!(false))
@@ -286,7 +282,7 @@ mod tests {
             (
                 Request::Complete {
                     quest_id: 1,
-                    turn_ins: None,
+                    turn_ins: quests::TurnIns::Maximum,
                     reward_item_id: None,
                 },
                 json!(false),

@@ -3789,7 +3789,7 @@ export default function* () {
   yield* Quests.acceptBatch([8152, 8153]);
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
-  yield* Quests.complete(6552, { turnIns: "max", rewardItemId: 45230 });
+  yield* Quests.complete(6552, { rewardItemId: 45230 });
   yield* Quests.abandon(6552);
   const done = yield* Quests.hasCompleted(6552);
   const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
@@ -3860,17 +3860,17 @@ export default function* () {
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: None,
+                turn_ins: TurnIns::Maximum,
                 reward_item_id: None,
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(TurnIns::Exact(3)),
+                turn_ins: TurnIns::Exact(3),
                 reward_item_id: Some(45230),
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(TurnIns::Maximum),
+                turn_ins: TurnIns::Maximum,
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },

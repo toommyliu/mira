@@ -389,18 +389,17 @@ pub(crate) async fn accept_batch(
     Ok(accepted)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged, expecting = "a turn-in count or \"max\"")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "i32")]
 pub(crate) enum TurnIns {
     Exact(i32),
-    #[serde(deserialize_with = "maximum_turn_ins")]
+    #[default]
     Maximum,
 }
 
-fn maximum_turn_ins<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-    match String::deserialize(deserializer)?.as_str() {
-        "max" => Ok(()),
-        other => Err(serde::de::Error::unknown_variant(other, &["max"])),
+impl From<i32> for TurnIns {
+    fn from(count: i32) -> Self {
+        Self::Exact(count)
     }
 }
 

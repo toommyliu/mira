@@ -46,12 +46,12 @@ export default function* () {
 
   const choice = quest.rewards.find((reward) => reward.kind === "choice");
   if (choice) {
-    console.log(`complete without a pick: ${yield* Quests.complete(QUEST)}`);
+    console.log(`complete without a pick: ${yield* Quests.complete(QUEST, { turnIns: 1 })}`);
     console.log(
-      `complete picking ${choice.name}: ${yield* Quests.complete(QUEST, { rewardItemId: choice.itemId })}`,
+      `complete picking ${choice.name}: ${yield* Quests.complete(QUEST, { rewardItemId: choice.itemId, turnIns: 1 })}`,
     );
   } else {
-    console.log(`complete: ${yield* Quests.complete(QUEST)}`);
+    console.log(`complete: ${yield* Quests.complete(QUEST, { turnIns: 1 })}`);
   }
   console.log(`in progress after: ${yield* Quests.isInProgress(QUEST)}`);
 }
