@@ -2,7 +2,6 @@ use std::{fs, io, path::Path};
 
 use super::{
     PackagePath, RECEIPT,
-    bundled::Recommended,
     github::Locator,
     store::{Receipt, Store},
 };
@@ -66,7 +65,7 @@ fn known(text: Option<String>) -> Option<String> {
     (!text.is_empty() && !text.eq_ignore_ascii_case("null")).then_some(text)
 }
 
-pub(super) fn is(locator: &Locator) -> bool {
+pub(crate) fn is(locator: &Locator) -> bool {
     repository(&locator.owner, &locator.repo)
         && locator.path.is_root()
         && locator
@@ -124,15 +123,5 @@ pub(super) fn locator() -> Locator {
         repo: REPO.into(),
         branch: Some(BRANCH.into()),
         path: PackagePath::default(),
-    }
-}
-
-pub(super) fn recommended() -> Recommended {
-    Recommended {
-        name: NAME.into(),
-        description: Some(
-            "Run Skua scripts in Mira. Experimental, and needs .NET 10 or later.".into(),
-        ),
-        locator: locator(),
     }
 }

@@ -147,6 +147,7 @@ struct SelectionDrag {
 pub struct Input {
     focus: FocusHandle,
     label: SharedString,
+    description: Option<SharedString>,
     content: SharedString,
     placeholder: SharedString,
     search: bool,
@@ -180,6 +181,7 @@ impl Input {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             label: label.into(),
+            description: None,
             content: SharedString::default(),
             placeholder: SharedString::default(),
             search: false,
@@ -295,6 +297,13 @@ impl Input {
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
+            cx.notify();
+        }
+    }
+
+    pub fn set_description(&mut self, description: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.description != description {
+            self.description = description;
             cx.notify();
         }
     }
@@ -951,6 +960,9 @@ impl Render for Input {
                 Role::TextInput
             })
             .aria_label(self.label.clone())
+            .when_some(self.description.clone(), |field, description| {
+                field.aria_description(description)
+            })
             .aria_value(self.display_text())
             .when(!self.placeholder.is_empty(), |field| {
                 field.aria_placeholder(self.placeholder.clone())
