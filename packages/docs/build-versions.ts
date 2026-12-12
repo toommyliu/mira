@@ -1,12 +1,27 @@
-import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, globSync, readFileSync, statSync } from "node:fs";
+import {
+  cp,
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import {
   formatVersion,
   isNewer,
+  manifestRepository,
   manifestVersion,
   parseVersion,
   releaseSubject,
@@ -17,19 +32,21 @@ import {
   type Build,
   nightlyBase,
   type NightlyBuild,
+  type ReleaseTarget,
   type Unreleased,
   type Version,
 } from "./src/version.ts";
 
 export type Release = { readonly tag: string; readonly ref: string };
 
-export type Target = Version & { readonly ref: string | null };
+type Nightly = Version & { readonly ref: null };
+type Shared = Pick<Build, "versions" | "unreleased">;
 
 const docs = fileURLToPath(new URL(".", import.meta.url));
 const root = join(docs, "..", "..");
 const stableTag = /^v\d+\.\d+\.\d+$/;
 const changelog = "src/content/docs/changelog.md";
-const inputs = [
+const taggedInputs = [
   "package.json",
   "packages/docs/src/content",
   "packages/mira/src",
@@ -38,7 +55,7 @@ const inputs = [
   "script-packages",
 ];
 
-export function plan(releases: readonly Release[]): Target[] {
+export function plan(releases: readonly Release[]): [Nightly, ...ReleaseTarget[]] {
   const stable = releases.toSorted((a, b) =>
     isNewer(parseVersion(a.tag.slice(1)), parseVersion(b.tag.slice(1))) ? -1 : 1,
   );
@@ -52,26 +69,34 @@ export function plan(releases: readonly Release[]): Target[] {
   ];
 }
 
-function git(...args: string[]): string {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+const run = promisify(execFile);
+
+async function git(...args: string[]): Promise<string> {
+  const { stdout } = await run("git", args, { cwd: root });
+  return stdout.trim();
 }
 
 async function releases(): Promise<Release[]> {
-  const tags = () =>
-    git("tag", "--list", "v*")
-      .split("\n")
-      .filter((tag) => stableTag.test(tag));
-  if (git("rev-parse", "--is-shallow-repository") === "true") {
-    git("fetch", "--quiet", "--unshallow", "--tags", "origin");
-  } else if (tags().length === 0) {
-    git("fetch", "--quiet", "--tags", "origin");
+  const tags = async () => {
+    const list = await git("tag", "--list", "v*", "--format=%(objectname) %(refname:strip=2)");
+    return list.split("\n").flatMap((line) => {
+      const [ref, tag] = line.split(" ");
+      return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
+    });
+  };
+  if ((await git("rev-parse", "--is-shallow-repository")) === "true") {
+    await git("fetch", "--quiet", "--unshallow", "--tags", "origin");
   }
-  const found = tags().map((tag) => ({ tag, ref: tag }));
+  let found = await tags();
+  if (found.length === 0) {
+    await git("fetch", "--quiet", "--tags", "origin");
+    found = await tags();
+  }
   const current = manifestVersion(await readFile(join(root, "Cargo.toml"), "utf8"));
   const tag = `v${formatVersion(current)}`;
   if (!found.some((release) => release.tag === tag)) {
     const subject = releaseSubject(current).replaceAll(".", "\\.");
-    const ref = git("log", "-1", "--format=%H", `--grep=^${subject}$`);
+    const ref = await git("log", "-1", "--format=%H", `--grep=^${subject}$`);
     if (ref !== "") found.push({ tag, ref });
   }
   if (found.length === 0) throw new Error("No release tags found to build docs for");
@@ -92,75 +117,219 @@ export function nightlyBuilds(log: string): NightlyBuild[] {
   return builds;
 }
 
-function unreleased(targets: readonly Target[]): Unreleased {
-  const latest = targets.find((target) => target.ref !== null);
-  if (latest === undefined || latest.ref === null) throw new Error("Missing the newest release");
-  const log = git("log", "--no-merges", "--format=%s%x1f%D", `${latest.ref}..HEAD`);
+async function unreleased(latest: ReleaseTarget): Promise<Unreleased> {
+  const log = await git("log", "--no-merges", "--format=%s%x1f%D", `${latest.ref}..HEAD`);
   return { since: latest.label.slice(1), builds: nightlyBuilds(log) };
 }
 
-async function checkout(ref: string, scratch: string): Promise<string> {
-  const dir = await mkdtemp(join(scratch, "source-"));
-  const present = inputs.filter((path) => git("ls-tree", "--name-only", ref, "--", path) !== "");
-  const archive = join(scratch, "source.tar");
-  git("archive", `--output=${archive}`, ref, "--", ...present);
-  execFileSync("tar", ["-xf", archive, "-C", dir]);
-  await mkdir(join(dir, "packages", "docs"), { recursive: true });
-  await cp(
-    join(docs, "reference.tsconfig.json"),
-    join(dir, "packages", "docs", "reference.tsconfig.json"),
-  );
-  await cp(join(docs, changelog), join(dir, "packages", "docs", changelog));
-  await symlink(
-    join(root, "packages", "mira", "node_modules"),
-    join(dir, "packages", "mira", "node_modules"),
-  );
-  return dir;
+const astro = join(docs, "node_modules", ".bin", "astro");
+// Scratch Astro projects resolve their dependencies through this node_modules directory.
+const cache = join(docs, "node_modules", ".cache", "mira-docs");
+
+async function render(cwd: string, build: Build, out: string): Promise<void> {
+  const child = spawn(astro, ["build", "--force", "--outDir", out], {
+    cwd,
+    env: { ...process.env, NODE_ENV: "production", [BUILD_ENV]: JSON.stringify(build) },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const [code] = await once(child, "exit");
+  if (code !== 0) throw new Error(`Astro failed to build ${build.base}`);
 }
 
-const astro = join(docs, "node_modules", ".bin", "astro");
+function rendererFiles() {
+  const paths = globSync(["packages/docs/{src,public}/**/*", "packages/docs/*.{ts,json}"], {
+    cwd: root,
+    withFileTypes: true,
+    exclude: ["packages/docs/src/content/**"],
+  })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)));
+  paths.push(
+    "assets/icon.png",
+    "scripts/release.ts",
+    "scripts/nightly.ts",
+    "packages/mira/src/modules.ts",
+    `packages/docs/${changelog}`,
+  );
+  const files = paths.sort().map((path) => ({ path, data: readFileSync(join(root, path)) }));
+  const { owner, name } = manifestRepository(readFileSync(join(root, "Cargo.toml"), "utf8"));
+  files.push({
+    path: "Cargo.toml",
+    data: Buffer.from(`[package]\nrepository = "https://github.com/${owner}/${name}"\n`),
+  });
+  return files;
+}
 
-async function buildAll(
-  targets: readonly Target[],
-  shared: Pick<Build, "versions" | "unreleased">,
-  dist: string,
-): Promise<void> {
-  const scratch = await mkdtemp(join(tmpdir(), "mira-docs-"));
-  try {
-    await rm(dist, { recursive: true, force: true });
-    for (const [index, target] of targets.entries()) {
-      const source = target.ref === null ? root : await checkout(target.ref, scratch);
-      const build: Build = { ...shared, source, base: target.base };
-      const out = join(scratch, `out-${index}`);
-      console.log(`Building ${target.label} at ${target.base}`);
-      execFileSync(astro, ["build", "--force", "--outDir", out], {
-        cwd: docs,
-        env: { ...process.env, [BUILD_ENV]: JSON.stringify(build) },
-        stdio: ["ignore", "inherit", "inherit"],
-      });
-      const assets = join(out, "_astro");
-      await cp(assets, join(dist, "_astro"), { recursive: true });
-      await cp(out, join(dist, target.base), {
-        recursive: true,
-        filter: (path) => path !== assets,
-      });
+async function buildRelease(
+  target: ReleaseTarget,
+  shared: Shared,
+  files: ReturnType<typeof rendererFiles>,
+  scratch: string,
+) {
+  console.info(`Building ${target.label} at ${target.base}`);
+  // Astro writes its content store under the project root. Keep it separate from the live server.
+  const cwd = join(scratch, "packages", "docs");
+  for (const { path, data } of files) {
+    const dest = join(scratch, path);
+    await mkdir(dirname(dest), { recursive: true });
+    await writeFile(dest, data);
+  }
+
+  // TypeDoc skips exports from sources under node_modules.
+  await using source = await mkdtempDisposable(join(tmpdir(), "mira-docs-"));
+  const present = await git("ls-tree", "--name-only", target.ref, "--", ...taggedInputs);
+  const archive = join(scratch, "source.tar");
+  await git("archive", `--output=${archive}`, target.ref, "--", ...present.split("\n"));
+  await run("tar", ["-xf", archive, "-C", source.path]);
+  for (const file of ["reference.tsconfig.json", changelog]) {
+    await cp(join(cwd, file), join(source.path, "packages", "docs", file));
+  }
+  await symlink(
+    join(root, "packages", "mira", "node_modules"),
+    join(source.path, "packages", "mira", "node_modules"),
+  );
+
+  const out = join(scratch, "out");
+  await render(cwd, { ...shared, source: source.path, base: target.base }, out);
+  return out;
+}
+
+export function cachedSite(base: string, dir: string, build: (scratch: string) => Promise<string>) {
+  const index = join(dir, "index.html");
+  let building: Promise<void> | undefined;
+  async function publish() {
+    await mkdir(dirname(dir), { recursive: true });
+    await using scratch = await mkdtempDisposable(join(dirname(dir), `build-${process.pid}-`));
+    const out = await build(scratch.path);
+    try {
+      await rename(out, dir);
+    } catch (error) {
+      if (!existsSync(index)) throw error;
     }
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+  }
+  async function ensure() {
+    if (existsSync(index)) return;
+    building ??= publish().finally(() => {
+      building = undefined;
+    });
+    await building;
+  }
+  return { base, dir, ensure };
+}
+
+export function releaseSites(targets: readonly ReleaseTarget[], shared: Shared) {
+  const files = rendererFiles();
+  const hash = createHash("sha256").update(process.version).update(JSON.stringify(shared));
+  hash.update(readFileSync(join(root, "pnpm-lock.yaml")));
+  for (const { path, data } of files) hash.update(path).update("\0").update(data).update("\0");
+  return targets.map((target) => {
+    const key = hash.copy().update(JSON.stringify(target)).digest("hex");
+    return cachedSite(target.base, join(cache, key), (scratch) =>
+      buildRelease(target, shared, files, scratch),
+    );
+  });
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ESRCH") return false;
+      if (error.code === "EPERM") return true;
+    }
+    throw error;
+  }
+}
+
+export async function pruneCache(root: string, sites: readonly { dir: string }[]) {
+  const keys = new Set(sites.map(({ dir }) => basename(dir)));
+  // A running dev server can still need assets from a previous render.
+  for (const key of keys) {
+    await mkdir(join(root, `use-${process.pid}-${key}`), { recursive: true });
+  }
+  const stale: string[] = [];
+  for (const name of await readdir(root)) {
+    const owner = /^(?:use|build)-(\d+)-(.+)$/.exec(name);
+    if (owner && running(Number(owner[1]))) {
+      if (name.startsWith("use-")) keys.add(owner[2]);
+    } else {
+      stale.push(name);
+    }
+  }
+  for (const name of stale) {
+    if (!keys.has(name)) await rm(join(root, name), { recursive: true, force: true });
+  }
+}
+
+export async function prepareReleases(targets: readonly ReleaseTarget[], shared: Shared) {
+  const sites = releaseSites(targets, shared);
+  await pruneCache(cache, sites);
+  return sites;
+}
+
+const devPaths = [
+  nightlyBase,
+  "/@",
+  "/__",
+  "/src/",
+  "/node_modules/",
+  "/.well-known/",
+  "/apple-touch-icon",
+];
+
+export async function releaseFile(sites: readonly ReturnType<typeof cachedSite>[], path: string) {
+  const route = path + "/";
+  if (devPaths.some((prefix) => route.startsWith(prefix))) return;
+  if (path === "/favicon.ico" || path.split("/").includes("..")) return;
+  if (path.startsWith("/_astro/")) {
+    for (const site of sites) {
+      const file = join(site.dir, path);
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+    }
+    return;
+  }
+
+  const site = sites.find(({ base }) => base !== "/" && route.startsWith(base)) ?? sites[0];
+  if (!site) return;
+  await site.ensure();
+  const requested = join(site.dir, path.slice(site.base.length));
+  const stat = statSync(requested, { throwIfNoEntry: false });
+  if (stat?.isFile()) return requested;
+  if (stat?.isDirectory()) {
+    const index = join(requested, "index.html");
+    if (existsSync(index)) return index;
+  }
+}
+
+async function buildAll(released: readonly ReleaseTarget[], shared: Shared): Promise<void> {
+  const dist = join(docs, "dist");
+  await rm(dist, { recursive: true, force: true });
+  const nightly = join(dist, nightlyBase);
+  await render(docs, { ...shared, source: root, base: nightlyBase }, nightly);
+  await rename(join(nightly, "_astro"), join(dist, "_astro"));
+  for (const site of await prepareReleases(released, shared)) {
+    await site.ensure();
+    const assets = join(site.dir, "_astro");
+    await cp(assets, join(dist, "_astro"), { recursive: true });
+    await cp(site.dir, join(dist, site.base), {
+      recursive: true,
+      filter: (path) => path !== assets,
+    });
   }
 }
 
 async function main(): Promise<void> {
   const [mode, ...args] = process.argv.slice(2);
   const targets = plan(await releases());
-  const versions = targets.map(({ label, base }) => ({ label, base }));
-  const shared = { versions, unreleased: unreleased(targets) };
-  if (mode !== "dev") return buildAll(targets, shared, join(docs, "dist"));
   const [live, ...released] = targets;
-  if (live === undefined) throw new Error("Missing the nightly version");
-  const served = join(docs, "node_modules", ".cache", "mira-docs-releases");
-  await buildAll(released, shared, served);
-  const build: Build = { ...shared, source: root, base: live.base, releases: served };
+  const latest = released[0];
+  if (latest === undefined) throw new Error("Missing the newest release");
+  const versions = targets.map(({ label, base }) => ({ label, base }));
+  const shared = { versions, unreleased: await unreleased(latest) };
+  if (mode !== "dev") return buildAll(released, shared);
+  const build: Build = { ...shared, source: root, base: live.base, releases: released };
   const server = spawn(astro, ["dev", ...args], {
     cwd: docs,
     env: { ...process.env, [BUILD_ENV]: JSON.stringify(build) },
