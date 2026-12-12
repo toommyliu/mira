@@ -10,7 +10,7 @@
     "release": "node scripts/release.ts",
     "icons": "node scripts/sync-icons.ts",
     "build:runtime": "node scripts/build-runtime.ts --outdir target/mira-runtime",
-    "docs": "pnpm --filter @mira/docs dev",
+    "docs": "node packages/docs/build-versions.ts dev",
     "test": "node --test scripts/*.test.ts && pnpm -r test",
     "typecheck": "effect-tsgo tsrs --noEmit && pnpm -r typecheck",
     "lint": "oxlint scripts && pnpm -r lint",
