@@ -57,6 +57,7 @@ actions!(
     [
         OpenClient,
         NewSession,
+        ReopenSession,
         CloseSession,
         NextSession,
         PreviousSession,
@@ -86,6 +87,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     super::scripts::bind_keys(cx);
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewSession, None),
+        gpui::KeyBinding::new("cmd-shift-t", ReopenSession, None),
         gpui::KeyBinding::new("cmd-w", CloseSession, None),
         gpui::KeyBinding::new("ctrl-tab", NextSession, None),
         gpui::KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
@@ -108,6 +110,7 @@ pub struct Client {
     roster: Roster,
     extras: Rc<extras::Store>,
     sessions: Vec<Session>,
+    last_closed: Option<AccountId>,
     active: usize,
     layout: Layout,
     layout_change: Option<Layout>,
@@ -1117,6 +1120,7 @@ impl Client {
                 armies,
                 roster,
                 sessions: Vec::new(),
+                last_closed: None,
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
@@ -1190,6 +1194,7 @@ impl Client {
                 armies: Armies::new(folder.join("armies")),
                 roster: Roster::default(),
                 sessions: Vec::new(),
+                last_closed: None,
                 active: 0,
                 layout: Layout::Single,
                 layout_change: None,
@@ -1291,6 +1296,19 @@ impl Client {
         }
     }
 
+    fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking(cx) {
+            return;
+        }
+        let Some(account) = self.last_closed.take() else {
+            return;
+        };
+        if !self.holds(&account, cx) && !Self::held_elsewhere(&account, cx) {
+            self.wait_to_launch(account, None, Attention::Front, window, cx)
+                .explicit_login = true;
+        }
+    }
+
     fn open_session(
         &mut self,
         account: Option<&Account>,
@@ -1337,14 +1355,17 @@ impl Client {
         Ok(view)
     }
 
+    fn held_elsewhere(account: &AccountId, cx: &Context<Self>) -> bool {
+        live(cx).any(|(_, client)| {
+            client.entity_id() != cx.entity_id() && client.read(cx).holds(account, cx)
+        })
+    }
+
     fn link(&mut self, view: &Entity<RuffleView>, username: &str, cx: &mut Context<Self>) {
         let id = AccountId::of(username);
-        let this = cx.entity_id();
         if view.read(cx).closing()
             || self.session_of(&id, cx).is_some()
-            || clients(cx)
-                .iter()
-                .any(|client| client.entity_id() != this && client.read(cx).holds(&id, cx))
+            || Self::held_elsewhere(&id, cx)
         {
             return;
         }
@@ -1838,8 +1859,9 @@ impl Client {
         let last = view.closed(cx);
         self.cancel_launch(&account, cx);
         if let Some(last) = last {
-            self.ended.insert(account, last);
+            self.ended.insert(account.clone(), last);
         }
+        self.last_closed = Some(account);
     }
 
     fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2991,6 +3013,9 @@ impl Client {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ReopenSession, window, cx| this.reopen_tab(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 if this.sessions.is_empty() {
                     window.remove_window();
@@ -3905,6 +3930,101 @@ mod tests {
                 .try_iter()
                 .any(|msg| matches!(msg, crate::ruffle::Msg::SignIn { .. }))
         );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn cmd_shift_t_reopens_the_last_account_without_its_scripts(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("reopen-tab", cx);
+        cx.update(|_, cx| bind_keys(cx));
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+        run(&client, &main, &hunt, false, cx);
+        take_turn(&client, cx);
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(Values::new()))]);
+
+        cx.simulate_keystrokes("cmd-w cmd-t cmd-w");
+        assert!(client.read_with(cx, |client, _| client.views().is_empty()));
+        cx.simulate_keystrokes("cmd-shift-t");
+        take_turn(&client, cx);
+        let reopened = client.read_with(cx, |client, cx| client.active_view(cx).unwrap().0);
+        reopened.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+        assert!(listed(&client, &main, cx).is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn cmd_shift_t_follows_close_order_even_when_the_first_tab_stops_last(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, cx, folder) = launching("reopen-order", cx);
+        cx.update(|_, cx| bind_keys(cx));
+        let first = opened_by_hand(&client, cx);
+        first.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), Queue::default(), cx);
+            tab.signed_in(online_as("main"), cx);
+        });
+        let alt = account("alt");
+        signed_out_tab(&client, &alt, cx);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.close_account(&account("main").id(), window, cx);
+                client.close_account(&alt.id(), window, cx);
+            });
+        });
+        assert!(first.read_with(cx, |tab, _| tab.closing()));
+        first.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx)
+        });
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.views().is_empty()));
+
+        cx.simulate_keystrokes("cmd-t cmd-shift-t");
+        take_turn(&client, cx);
+        let active = client.read_with(cx, |client, cx| client.active_view(cx).unwrap().0);
+        assert_eq!(
+            active.read_with(cx, |tab, _| tab.account_id()),
+            Some(alt.id())
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn cmd_shift_t_skips_an_account_launching_in_another_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut app = cx.clone();
+        let (client, cx, folder) = launching("reopen-elsewhere", cx);
+        app.update(|cx| {
+            bind_keys(cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+        });
+        let main = account("main");
+        signed_out_tab(&client, &main, cx);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.close_account(&main.id(), window, cx)
+            });
+        });
+        assert!(client.read_with(cx, |client, _| client.views().is_empty()));
+        let other = app
+            .update(|cx| open(daily(), false, Attention::Background, cx))
+            .await
+            .unwrap();
+        other
+            .update(&mut app, |other, window, cx| {
+                other.pacing = Some(Task::ready(()));
+                other.launch(&main, Attention::Background, window, cx);
+            })
+            .unwrap();
+        cx.simulate_keystrokes("cmd-shift-t");
+        assert!(!client.read_with(cx, |client, cx| client.holds(&main.id(), cx)));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
