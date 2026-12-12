@@ -7,6 +7,7 @@ namespace Mira.Skua.Bot;
 public sealed class Game
 {
     private readonly IConnection connection;
+    private readonly AsyncLocal<CancellationToken?> workerCalls = new();
 
     public Game(IConnection connection, CancellationToken stopping)
     {
@@ -19,7 +20,9 @@ public sealed class Game
 
     public CancellationToken Stopping { get; }
 
-    public CancellationToken Calls { get; set; }
+    public CancellationToken Calls { get => WorkerCalls ?? field; set; }
+
+    internal CancellationToken? WorkerCalls { get => workerCalls.Value; set => workerCalls.Value = value; }
 
     public JsonNode? Request(string domain, string op, object? fields = null) => Request(domain, op, fields, Calls);
 

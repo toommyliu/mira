@@ -83,20 +83,32 @@ public class SkillTests
         Assert.Equal(used, fight.Used.Count);
     }
 
-    [Fact]
-    public void A_turn_that_uses_a_skill_sends_mira_eleven_requests()
+    [Theory]
+    [InlineData(false, 10)]
+    [InlineData(true, 12)]
+    public void A_turn_only_checks_the_steps_it_needs(bool skipFirst, int requests)
     {
         var fight = new Fight();
         var game = new Offline(fight.Answer);
-        var bot = game.Bot();
+        var skills = game.Bot().Skills;
+        if (skipFirst)
+            fight.Unusable[1] = true;
 
-        bot.Skills.StartAdvanced("1 | 2 | 3", -1, SkillUseMode.UseIfAvailable);
-        Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 3, Patience));
-        bot.Skills.Stop();
+        skills.SkillInterval = 20;
+        skills.StartAdvanced("1 | 2");
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 5, Patience));
+        }
+        finally
+        {
+            skills.Stop();
+        }
 
-        var calls = game.Calls.ToList();
-        var uses = calls.Select((call, index) => (call, index)).Where(entry => (string?)entry.call["op"] == "useSkill").Select(entry => entry.index).ToList();
-        Assert.Equal(11, uses[2] - uses[1]);
+        var uses = game.Calls.Select((call, index) => (call, index))
+            .Where(entry => (string?)entry.call["op"] == "useSkill").Select(entry => entry.index).ToArray();
+        Assert.Equal(skipFirst ? [2, 2, 2, 2, 2] : new[] { 1, 2, 1, 2, 1 }, fight.Used.Take(5));
+        Assert.All(uses.Zip(uses.Skip(1)), pair => Assert.Equal(requests, pair.Second - pair.First));
     }
 
     [Fact]
