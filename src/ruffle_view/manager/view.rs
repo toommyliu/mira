@@ -28,7 +28,7 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, done_with_saved_script, finished_at, join_names, plural,
+    Problem, StartSetup, View, done_with_saved_script, join_names, plural,
     run::{
         Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, stoppable,
     },
@@ -878,7 +878,7 @@ impl Manager {
             let finished = setup
                 .members
                 .iter()
-                .filter_map(|member| finished_at(&member.id(), &run.script, cx))
+                .filter_map(|member| run.finished(&member.id()))
                 .max()
                 .filter(|_| complete);
             match finished {
@@ -886,7 +886,7 @@ impl Manager {
                 None => format!("Started {}", ago(frame.now - run.started)),
             }
         });
-        let can_stop = !work_of(setup, &frame.presences, cx).is_empty();
+        let can_stop = !work_of(setup, cx).is_empty();
         let layout = theme.layout;
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
@@ -1797,7 +1797,6 @@ impl Manager {
             selected
                 .iter()
                 .filter_map(|account| Some((account.id(), presence(account)?))),
-            None,
         )
         .is_empty();
         let closable = selected

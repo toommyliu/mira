@@ -2,7 +2,7 @@ use futures::FutureExt as _;
 use mira_ui::StyledExt as _;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -22,6 +22,7 @@ use super::{
     clock,
     jobs::{Asked, Queue},
     launches::{self, Launch, Launches, Pace},
+    queue::EntryId,
     script::Finished,
 };
 use mira_ui::{
@@ -631,7 +632,6 @@ struct Game {
     shared: Shared,
     windows: Vec<GameWindow>,
     opening: Vec<(Home, Opening)>,
-    finished: HashMap<(AccountId, PathBuf), Instant>,
 }
 
 impl Global for Game {}
@@ -671,7 +671,6 @@ pub(crate) fn init(
         },
         windows: Vec::new(),
         opening: Vec::new(),
-        finished: HashMap::new(),
     });
     cx.on_window_closed(|cx, closed| {
         let windows = &mut cx.global_mut::<Game>().windows;
@@ -806,16 +805,11 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
     };
     handle
         .update(cx, |client, window, cx| {
-            client.wait_to_launch(account, Some(tab), Attention::Front, window, cx);
+            client
+                .wait_to_launch(account, Some(tab), Attention::Front, window, cx)
+                .explicit_login = true;
         })
         .is_ok()
-}
-
-pub(crate) fn finished_at(account: &AccountId, entry: &Path, cx: &App) -> Option<Instant> {
-    cx.try_global::<Game>()?
-        .finished
-        .get(&(account.clone(), entry.to_path_buf()))
-        .copied()
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
@@ -1206,16 +1200,14 @@ impl Client {
             _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
                 this.link(&view, name, cx)
             }),
-            _finished: cx.subscribe(&view, |this, view, Finished(entry), cx| {
+            _finished: cx.subscribe(&view, |this, view, _: &Finished, cx| {
                 let shown = this.sessions.get(this.active).map(|session| &session.view);
                 if this.layout == Layout::Single
                     && shown != Some(&view)
                     && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
                 {
                     session.unseen = true;
-                }
-                if let Some(account) = view.read(cx).account_id() {
-                    this.record_finished(account, entry.clone(), cx);
+                    cx.notify();
                 }
             }),
             _tab_requests: cx.subscribe_in(&view, window, |this, view, request, window, cx| {
@@ -1346,7 +1338,8 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if self.needs_login(&account.id(), cx) {
-            self.wait_to_launch(account.id(), None, attention, window, cx);
+            self.wait_to_launch(account.id(), None, attention, window, cx)
+                .explicit_login = true;
         }
     }
 
@@ -1361,6 +1354,7 @@ impl Client {
         let id = account.id();
         let Some(index) = self.session_of(&id, cx) else {
             self.wait_to_launch(id, None, attention, window, cx)
+                .asked
                 .ask(asked);
             return;
         };
@@ -1370,7 +1364,7 @@ impl Client {
             if signed_out {
                 view.signing_in(id.clone(), Queue::default(), cx);
             }
-            view.queue_script(asked.script, asked.values, asked.replace, cx);
+            view.enqueue_script(asked, cx);
         });
         if signed_out {
             self.wait_to_launch(id, None, attention, window, cx);
@@ -1388,11 +1382,24 @@ impl Client {
         self.launches.position(account)
     }
 
-    fn record_finished(&mut self, account: AccountId, entry: PathBuf, cx: &mut Context<Self>) {
-        cx.global_mut::<Game>()
-            .finished
-            .insert((account, entry), Instant::now());
-        cx.notify();
+    pub(super) fn withdraw_script(
+        &mut self,
+        account: &AccountId,
+        id: EntryId,
+        restarting: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_login = self.session_of(account, cx).is_some_and(|index| {
+            self.sessions[index]
+                .view
+                .update(cx, |view, cx| view.withdraw_script(id, cx))
+        });
+        if self
+            .launches
+            .withdraw(account, id, needs_login || restarting)
+        {
+            launches_changed(cx);
+        }
     }
 
     pub(crate) fn loaded_scripts(&self, cx: &App) -> Vec<PathBuf> {
@@ -1409,7 +1416,7 @@ impl Client {
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> &mut Queue {
+    ) -> &mut Launch {
         cx.default_global::<Unopened>().0.remove(&account);
         launches_changed(cx);
         if self.pacing.is_none() {
@@ -1460,6 +1467,7 @@ impl Client {
             asked,
             tab,
             attention,
+            ..
         } = launch;
         let session = self.session_of(&id, cx);
         let kept = match (session, tab) {
@@ -2951,6 +2959,7 @@ impl Focusable for Client {
 mod tests {
     use super::*;
     use crate::{script_inputs, scripting::Values};
+    use std::path::Path;
 
     struct Shown(Entity<Client>);
 
@@ -3061,6 +3070,7 @@ mod tests {
     ) {
         cx.update(|window, cx| {
             let asked = Asked {
+                claim: None,
                 script: script.to_path_buf(),
                 values: script_inputs::values(script, cx).unwrap(),
                 replace,
@@ -3750,6 +3760,7 @@ mod tests {
         let hunt = folder.join("hunt.ts");
         let mut queue = Queue::default();
         queue.ask(Asked {
+            claim: None,
             script: hunt.clone(),
             values: kills(3),
             replace: false,
@@ -4216,9 +4227,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn cmd_w_closes_an_empty_client_and_preserves_finished_scripts(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn cmd_w_closes_an_empty_client(cx: &mut gpui::TestAppContext) {
         let folder = std::env::temp_dir().join(format!("mira-finished-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
@@ -4233,20 +4242,13 @@ mod tests {
                 cx,
             );
         });
-        let (account, entry) = (AccountId::of("main"), PathBuf::from("daily.ts"));
         let window = cx
             .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
-        window
-            .update(cx, |client, _, cx| {
-                client.record_finished(account.clone(), entry.clone(), cx)
-            })
-            .unwrap();
         cx.simulate_keystrokes(window.into(), "cmd-w");
         assert!(!cx.windows().contains(&window.into()));
         assert!(cx.update(|cx| clients(cx).is_empty()));
-        assert!(cx.update(|cx| finished_at(&account, &entry, cx)).is_some());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

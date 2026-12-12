@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{client::Attention, jobs::Queue};
+use super::{client::Attention, jobs::Queue, queue::EntryId};
 use crate::{accounts::AccountId, roster::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
@@ -16,6 +16,7 @@ const JITTER: Duration = Duration::from_millis(250);
 pub(super) struct Launch {
     pub(super) account: AccountId,
     pub(super) asked: Queue,
+    pub(super) explicit_login: bool,
     pub(super) tab: Option<TabId>,
     pub(super) attention: Attention,
 }
@@ -42,7 +43,7 @@ impl Launches {
         account: AccountId,
         tab: Option<TabId>,
         attention: Attention,
-    ) -> &mut Queue {
+    ) -> &mut Launch {
         let waiting = self
             .waiting
             .iter()
@@ -51,6 +52,7 @@ impl Launches {
             self.waiting.push_back(Launch {
                 account,
                 asked: Queue::default(),
+                explicit_login: false,
                 tab,
                 attention,
             });
@@ -63,7 +65,18 @@ impl Launches {
         if attention == Attention::Front {
             launch.attention = Attention::Front;
         }
-        &mut launch.asked
+        launch
+    }
+
+    pub(super) fn withdraw(&mut self, account: &AccountId, id: EntryId, needs_login: bool) -> bool {
+        let Some(launch) = self.waiting_mut(account) else {
+            return false;
+        };
+        launch.asked.withdraw(id);
+        if !launch.explicit_login && !needs_login && launch.asked.next().is_none() {
+            self.remove(account);
+        }
+        true
     }
 
     pub(super) fn unload(&mut self, account: &AccountId) -> Queue {
@@ -152,11 +165,12 @@ mod tests {
     }
 
     fn add<'a>(launches: &'a mut Launches, name: &str) -> &'a mut Queue {
-        launches.add(id(name), None, Attention::Front)
+        &mut launches.add(id(name), None, Attention::Front).asked
     }
 
     fn ask(launches: &mut Launches, name: &str, script: &str, replace: bool) {
         add(launches, name).ask(Asked {
+            claim: None,
             script: script.into(),
             values: Values::new(),
             replace,
