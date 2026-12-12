@@ -147,10 +147,10 @@ impl PackageDialogs {
         });
     }
 
-    fn begin_install(
+    fn begin_install<F: Future<Output = Result<Installed, Failure>> + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut App) -> gpui::Task<Result<Installed, Failure>>,
+        start: impl FnOnce(&mut App) -> F,
     ) {
         if self.installing.is_some() {
             return;

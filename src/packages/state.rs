@@ -5,9 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use futures::{FutureExt as _, future::WeakShared};
+use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     Kind, Sha, SkuaInstall,
@@ -21,7 +21,40 @@ use super::{
 };
 
 const BUSY: &str = "Wait for the current package action to finish.";
-type Installation = Task<Result<Installed, Failure>>;
+type InstallResult = Result<Installed, Failure>;
+type Installation = LocalBoxFuture<'static, InstallResult>;
+
+struct SkuaSetup {
+    support: watch::Sender<Option<InstallResult>>,
+    collection: watch::Sender<Option<InstallResult>>,
+}
+
+impl SkuaSetup {
+    fn subscribe(&self, target: SkuaInstall) -> Installation {
+        let mut result = match target {
+            SkuaInstall::Support => self.support.subscribe(),
+            SkuaInstall::Collection => self.collection.subscribe(),
+        };
+        Box::pin(async move {
+            result
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| "Cancelled.".to_owned())?
+                .clone()
+                .unwrap()
+        })
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            self.collection.closed().await;
+            self.support.closed().await;
+            if self.collection.is_closed() && self.support.is_closed() {
+                return;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -53,7 +86,7 @@ pub(crate) struct Packages {
     token_path: PathBuf,
     token: Option<String>,
     activity: Option<Activity>,
-    skua_install: Option<(SkuaInstall, WeakShared<Installation>)>,
+    skua_install: Option<Arc<SkuaSetup>>,
     status: HashMap<PathBuf, Status>,
     queued_check: Option<bool>,
 }
@@ -209,10 +242,10 @@ impl Packages {
         link: &str,
         branch: &str,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Installed, Failure>> {
+    ) -> Installation {
         match Locator::parse(link, branch) {
             Ok(locator) => self.install(locator, cx),
-            Err(message) => Task::ready(Err(Failure::Other(message))),
+            Err(message) => Box::pin(std::future::ready(Err(Failure::Other(message)))),
         }
     }
 
@@ -221,9 +254,9 @@ impl Packages {
             return self.install_skua(SkuaInstall::Collection, cx);
         }
         let store = self.mira.clone();
-        self.start(Activity::Installing, cx, async move |github| {
+        Box::pin(self.start(Activity::Installing, cx, async move |github| {
             service::install(&github, &store, &locator).await
-        })
+        }))
     }
 
     pub(crate) fn install_skua(
@@ -231,32 +264,80 @@ impl Packages {
         target: SkuaInstall,
         cx: &mut Context<Self>,
     ) -> Installation {
-        if let Some((pending, task)) = &self.skua_install
-            && let Some(task) = task.upgrade()
-        {
-            let same = *pending == target;
-            return cx.spawn(async move |this, cx| {
-                let result = task.await;
-                if same {
-                    return result;
-                }
-                this.update(cx, |this, cx| this.install_skua(target, cx))
-                    .map_err(|error| error.to_string())?
-                    .await
-            });
+        if let Some(setup) = &self.skua_install {
+            return setup.subscribe(target);
         }
         if self.activity.is_some() {
-            return Task::ready(Err(Failure::Other(BUSY.into())));
+            return Box::pin(std::future::ready(Err(Failure::Other(BUSY.into()))));
         }
+        let setup = Arc::new(SkuaSetup {
+            support: watch::Sender::new(None),
+            collection: watch::Sender::new(None),
+        });
+        let result = setup.subscribe(target);
+        self.skua_install = Some(setup.clone());
+        self.activity = Some(Activity::Installing);
+        cx.notify();
+
         let store = self.skua.clone();
         let source = self.runner();
-        let task = self
-            .start(Activity::Installing, cx, async move |github| {
-                service::install_skua(&github, &store, source, target).await
-            })
-            .shared();
-        self.skua_install = task.downgrade().map(|task| (target, task));
-        cx.spawn(async move |_, _| task.await)
+        let api = self.api.clone();
+        let token = self.token.clone();
+        cx.spawn(async move |this, cx| {
+            let previous = if setup.collection.is_closed() {
+                Ok(None)
+            } else {
+                let store = store.clone();
+                cx.background_spawn(async move { skua::receipt(&store) }).await
+            };
+            if let Err(error) = &previous && setup.support.is_closed() {
+                let _ = this.update(cx, |this, cx| this.finish(cx));
+                setup.collection.send_replace(Some(Err(error.clone().into())));
+                return;
+            }
+            let demand = setup.clone();
+            let support = cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
+                tokio::select! {
+                    biased;
+                    _ = demand.cancelled() => Err("Cancelled.".into()),
+                    result = service::ensure_support(&github, source) => result,
+                }
+            })).await;
+            let support_result = match &support {
+                Ok(support) => support.installed(),
+                Err(message) => Err(Failure::Other(message.clone())),
+            };
+            setup.support.send_replace(Some(support_result));
+            let collection = match (previous, support) {
+                (Err(message), _) | (_, Err(message)) => Err(Failure::Other(message)),
+                (Ok(previous), Ok(support)) if !setup.collection.is_closed() => {
+                    let demand = setup.clone();
+                    cx.background_spawn(download(api, token, async move |github| {
+                        tokio::select! {
+                            biased;
+                            _ = demand.collection.closed() => Err(Failure::Other("Cancelled.".into())),
+                            result = service::install_collection(&github, &store, previous, support.changed) => result,
+                        }
+                    })).await
+                }
+                _ => {
+                    let _ = this.update(cx, |this, cx| this.finish(cx));
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| this.finish(cx));
+            setup.collection.send_replace(Some(collection));
+        }).detach();
+        result
+    }
+
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.activity = None;
+        self.skua_install = None;
+        cx.notify();
+        if let Some(quiet) = self.queued_check.take() {
+            self.check_when_idle(quiet, cx);
+        }
     }
 
     pub(crate) fn check(
@@ -396,35 +477,19 @@ impl Packages {
         let api = self.api.clone();
         let (mut finish, done) = oneshot::channel();
         let work = cx.background_spawn(async move {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))
-                .and_then(|runtime| {
-                    let result = runtime.block_on(async {
-                        let github = GitHub::at(&api, token)
-                            .map_err(|error| E::from(format!("{error}.")))?;
-                        tokio::select! {
-                            biased;
-                            _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
-                            result = work(github) => result,
-                        }
-                    });
-                    runtime.shutdown_background();
-                    result
-                });
+            let result = download(api, token, |github| async {
+                tokio::select! {
+                    biased;
+                    _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
+                    result = work(github) => result,
+                }
+            })
+            .await;
             (finish, result)
         });
         cx.spawn(async move |this, cx| {
             let (finish, result) = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.activity = None;
-                this.skua_install = None;
-                cx.notify();
-                if let Some(quiet) = this.queued_check.take() {
-                    this.check_when_idle(quiet, cx);
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.finish(cx));
             let _ = finish.send(result);
         })
         .detach();
@@ -433,6 +498,23 @@ impl Packages {
                 .unwrap_or_else(|_| Err(E::from("Cancelled.".to_owned())))
         })
     }
+}
+
+async fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
+    api: String,
+    token: Option<String>,
+    work: impl FnOnce(GitHub) -> Fut,
+) -> Result<T, E> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
+    let result = runtime.block_on(async {
+        let github = GitHub::at(&api, token).map_err(|error| E::from(format!("{error}.")))?;
+        work(github).await
+    });
+    runtime.shutdown_background();
+    result
 }
 
 const NOT_INSTALLED: &str = "This package isn't installed anymore.";

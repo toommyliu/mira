@@ -55,6 +55,7 @@ pub(crate) enum SkuaInstall {
     Support,
 }
 
+#[cfg(test)]
 pub(super) async fn install_skua(
     github: &GitHub,
     store: &Store,

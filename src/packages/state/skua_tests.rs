@@ -737,3 +737,62 @@ async fn collection_moved_during_runner_verification_is_not_reported_as_installe
     assert!(backup.join("CoreBots.cs").exists());
     assert!(runner.ready().unwrap().is_some());
 }
+
+#[gpui::test]
+async fn keeping_support_does_not_keep_a_cancelled_collection_alive(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let runner = fixture.runner();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let (collection, support) = packages.update(cx, |p, cx| {
+        (
+            p.install_link("auqw/Scripts", "", cx),
+            p.install_skua(SkuaInstall::Support, cx),
+        )
+    });
+    drop(collection);
+    assert_eq!(support.await.unwrap().root, runner.directory());
+    cx.run_until_parked();
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
+    assert!(!fixture.root.join("skua/Scripts").exists());
+}
+
+#[gpui::test]
+async fn mixed_requests_share_errors_and_drain_checks_after_the_last_stage(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.runner();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let both = |cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| {
+            let support = p.install_skua(SkuaInstall::Support, cx);
+            p.check_when_idle(false, cx);
+            (support, p.install_link("auqw/Scripts", "", cx))
+        })
+    };
+    fixture.api.route(ASSET, Reply::status(503));
+    let (support, collection) = both(cx);
+    assert_eq!(support.await.unwrap_err(), collection.await.unwrap_err());
+    cx.run_until_parked();
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
+    assert!(!fixture.root.join("skua/Scripts").exists());
+    fixture.runner();
+    let (support, collection) = both(cx);
+    support.await.unwrap();
+    let root = collection.await.unwrap().root;
+    cx.run_until_parked();
+    packages.read_with(cx, |p, _| {
+        assert_eq!(p.activity(), None);
+        assert_eq!(p.status(&root), Some(&Status::Current));
+    });
+    assert_eq!(
+        fixture
+            .requests()
+            .iter()
+            .filter(|p| *p == "/repositories/42")
+            .count(),
+        1
+    );
+}
