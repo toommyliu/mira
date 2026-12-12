@@ -1595,6 +1595,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
         manager.update(cx, |manager, cx| {
             manager.delete_setup(deleted, window, cx);
             let members = ["main", "alt2"].map(|username| crate::setups::Member {
+                assignment: None,
                 username: username.into(),
             });
             manager.create_setup(Some(dir.join("warlord.ts")), members.into(), window, cx);

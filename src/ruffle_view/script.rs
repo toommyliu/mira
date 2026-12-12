@@ -2219,6 +2219,7 @@ export default function* () { yield* Player.getMap(); }"#,
             format!("Setup {n}"),
             Some(script.to_owned()),
             vec![Member {
+                assignment: None,
                 username: "main".into(),
             }],
         )

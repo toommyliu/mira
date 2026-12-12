@@ -1764,6 +1764,7 @@ impl Manager {
         let members = targets
             .into_iter()
             .map(|account| Member {
+                assignment: None,
                 username: account.username,
             })
             .collect();

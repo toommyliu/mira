@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::accounts::AccountId;
 
@@ -33,6 +34,8 @@ pub(crate) struct Setup {
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) script: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preset: Option<Uuid>,
     pub(crate) members: Vec<Member>,
     #[serde(skip_serializing_if = "Launch::is_default")]
     pub(crate) launch: Launch,
@@ -46,6 +49,8 @@ pub(crate) struct Saved {
     name: String,
     #[serde(default)]
     script: Option<PathBuf>,
+    #[serde(default)]
+    preset: Option<Uuid>,
     members: Vec<Member>,
     #[serde(default)]
     launch: Launch,
@@ -113,6 +118,7 @@ impl Setups {
                 id,
                 name: saved.name,
                 script: saved.script,
+                preset: saved.preset,
                 members: saved.members,
                 launch: saved.launch,
             });
@@ -152,6 +158,7 @@ impl Setups {
             id,
             name: unused_name(&self.list, NEW),
             script,
+            preset: None,
             members,
             launch: Launch::default(),
         });
@@ -218,10 +225,20 @@ impl Setups {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Assignment {
+    pub(crate) script: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preset: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Member {
     pub(crate) username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) assignment: Option<Assignment>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +263,53 @@ impl Member {
 }
 
 impl Setup {
+    pub(crate) fn set_script(&mut self, script: Option<PathBuf>) {
+        if self.script != script {
+            self.preset = None;
+            self.script = script;
+        }
+    }
+
+    pub(crate) fn assignment(&self, member: &Member) -> Option<Assignment> {
+        member.assignment.clone().or_else(|| {
+            Some(Assignment {
+                script: self.script.clone()?,
+                preset: self.preset,
+            })
+        })
+    }
+
+    pub(crate) fn assignments(&self) -> impl Iterator<Item = (&str, Assignment)> {
+        self.members
+            .iter()
+            .filter_map(|member| Some((member.username.as_str(), self.assignment(member)?)))
+            .chain(
+                self.script
+                    .as_ref()
+                    .filter(|_| self.members.is_empty())
+                    .map(|script| {
+                        (
+                            self.name.as_str(),
+                            Assignment {
+                                script: script.clone(),
+                                preset: self.preset,
+                            },
+                        )
+                    }),
+            )
+    }
+
+    pub(crate) fn uses(&self, id: Uuid) -> bool {
+        self.preset == Some(id)
+            || self
+                .members
+                .iter()
+                .any(|m| m.assignment.as_ref().and_then(|a| a.preset) == Some(id))
+    }
+
+    pub(crate) fn customized(&self) -> bool {
+        self.preset.is_some() || self.members.iter().any(|m| m.assignment.is_some())
+    }
     #[cfg(test)]
     pub(crate) fn new(
         id: SetupId,
@@ -257,6 +321,7 @@ impl Setup {
             id,
             name,
             script,
+            preset: None,
             members,
             launch: Launch::default(),
         }
@@ -273,7 +338,10 @@ impl Setup {
     pub(crate) fn add(&mut self, usernames: impl IntoIterator<Item = String>) {
         for username in usernames {
             if self.member(&AccountId::of(&username)).is_none() {
-                self.members.push(Member { username });
+                self.members.push(Member {
+                    username,
+                    assignment: None,
+                });
             }
         }
     }
@@ -321,6 +389,7 @@ mod tests {
 
     fn member(username: &str) -> Member {
         Member {
+            assignment: None,
             username: username.into(),
         }
     }

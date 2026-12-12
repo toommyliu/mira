@@ -465,6 +465,7 @@ export default function* () {}"#,
             usernames
                 .iter()
                 .map(|username| Member {
+                    assignment: None,
                     username: (*username).into(),
                 })
                 .collect()
