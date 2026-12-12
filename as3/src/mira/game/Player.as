@@ -62,12 +62,12 @@ package mira.game {
           cancelArrival();
           return;
         }
+        var movie:Object = world.myAvatar ? world.myAvatar.pMC : null;
+        if (movie && (movie.walking || movie.steering)) {
+          cancelArrival();
+          return;
+        }
         if (world.bitWalk && !map.isPlaying && map.currentLabel == cell) {
-          var movie:Object = world.myAvatar ? world.myAvatar.pMC : null;
-          if (movie && (movie.walking || movie.steering)) {
-            cancelArrival();
-            return;
-          }
           var requested:Object = pad in map ? map[pad] : null;
           var destination:String = requested ? pad : fallbackPad(map);
           if (destination) {
@@ -85,7 +85,7 @@ package mira.game {
     }
 
     private static function atPad(movie:Object, pad:Object):Boolean {
-      // AQW's updateUserDisplay can place the avatar asynchronously with a -5 to +4 pixel offset per axis.
+      // updateUserDisplay adds a random offset of -5 to +4 pixels per axis.
       return movie && movie.x >= int(pad.x - 5) && movie.x <= int(pad.x + 4) &&
         movie.y >= int(pad.y - 5) && movie.y <= int(pad.y + 4);
     }

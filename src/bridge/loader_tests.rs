@@ -490,16 +490,20 @@ impl Callbacks<'_> {
 
     fn check_arrival_guards(&self, advance: &mut dyn FnMut(u32)) {
         for motion in ["world.myAvatar.pMC.walking", "world.myAvatar.pMC.steering"] {
-            self.start_jump(false);
-            self.call("flash.callGameFunction", json!(["land", "Right"]));
-            self.call("flash.callGameFunction", json!(["placePlayer", 20, 0]));
-            self.set("world.bitWalk", json!(true));
-            self.set(motion, json!(true));
-            advance(2);
-            self.set(motion, json!(false));
-            advance(42);
-            assert_eq!(self.history(), json!([]), "{motion}");
-            assert_eq!(self.position(), json!([833.0, 310.0]));
+            for playing in [false, true] {
+                self.start_jump(false);
+                self.call("flash.callGameFunction", json!(["land", "Right"]));
+                self.call("flash.callGameFunction", json!(["placePlayer", 20, 0]));
+                self.set("world.bitWalk", json!(true));
+                self.set("world.map.playing", json!(playing));
+                self.set(motion, json!(true));
+                advance(2);
+                self.set(motion, json!(false));
+                self.set("world.map.playing", json!(false));
+                advance(42);
+                assert_eq!(self.history(), json!([]), "{motion}, playing={playing}");
+                assert_eq!(self.position(), json!([833.0, 310.0]));
+            }
         }
 
         for (gate, blocked, ready) in [
