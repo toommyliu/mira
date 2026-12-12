@@ -95,6 +95,7 @@ pub(crate) fn footer(cx: &App) -> impl IntoElement {
                         .map(|label| match Channel::running() {
                             Channel::Nightly => {
                                 Tooltip::new("installed-version", env!("CARGO_PKG_VERSION"), label)
+                                    .focusable("Installed version")
                                     .align_start()
                                     .into_any_element()
                             }

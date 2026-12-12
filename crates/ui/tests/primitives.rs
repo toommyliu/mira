@@ -2298,12 +2298,49 @@ impl Render for TooltipBesideFocus {
         div()
             .track_focus(&self.focus)
             .size_full()
+            .key_context(FOCUS_SCOPE)
             .child(mira_ui::primitives::Tooltip::new(
                 "tip",
                 "Hide sidebar",
-                div().id("trigger").size(gpui::px(26.0)),
+                div()
+                    .id("trigger")
+                    .debug_selector(|| "plain-trigger".into())
+                    .size(gpui::px(26.0)),
             ))
+            .child(
+                mira_ui::primitives::Tooltip::new(
+                    "version",
+                    "Full version",
+                    div()
+                        .debug_selector(|| "version-trigger".into())
+                        .child("Build"),
+                )
+                .focusable("Installed version"),
+            )
     }
+}
+
+#[gpui::test]
+fn tab_opens_a_focusable_tooltip_and_escape_dismisses_it(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        TooltipBesideFocus { focus }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("version-tooltip").is_none());
+    press(cx, "tab");
+    assert!(cx.debug_bounds("version-tooltip").is_some());
+    let tree = accessibility_tree(cx);
+    let focused = tree["gpui_focus"].as_str().unwrap();
+    let aria = &tree["nodes"][focused]["aria"];
+    assert_eq!(aria["label"], "Installed version");
+    assert_eq!(aria["description"], "Full version");
+    press(cx, "escape");
+    assert!(cx.debug_bounds("version-tooltip").is_none());
 }
 
 #[gpui::test]
@@ -2316,12 +2353,12 @@ fn clicking_a_tooltip_trigger_leaves_focus_where_it_was(cx: &mut TestAppContext)
         TooltipBesideFocus { focus }
     });
     cx.run_until_parked();
-    cx.simulate_click(
-        gpui::point(gpui::px(13.0), gpui::px(13.0)),
-        gpui::Modifiers::none(),
-    );
     let focus = view.read_with(cx, |view, _| view.focus.clone());
-    assert!(cx.update(|window, _| focus.is_focused(window)));
+    for trigger in ["plain-trigger", "version-trigger"] {
+        let at = cx.debug_bounds(trigger).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        assert!(cx.update(|window, _| focus.is_focused(window)), "{trigger}");
+    }
 }
 
 #[gpui::test]
@@ -5305,12 +5342,16 @@ impl Render for Composites {
     }
 }
 
-fn announced(cx: &mut VisualTestContext) -> Option<String> {
-    let tree: serde_json::Value = serde_json::from_str(
+fn accessibility_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    serde_json::from_str(
         &cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn announced(cx: &mut VisualTestContext) -> Option<String> {
+    let tree = accessibility_tree(cx);
     let node = tree["active_descendant_focus"].as_str()?;
     let aria = &tree["nodes"][node]["aria"];
     Some(format!(
