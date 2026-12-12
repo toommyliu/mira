@@ -135,7 +135,7 @@ impl Staged {
 
     pub(super) fn check_support(&self, source: &Source, update: &mut Update) -> Result<()> {
         if update.required_support().is_none() {
-            update.refresh_support(source);
+            update.refresh_support(source)?;
         }
         if let Some(runner) = self.support(source, update)? {
             ensure!(
@@ -703,7 +703,7 @@ esac
                 incompatible["protocol"] = json!(999);
                 write_manifest(&f.target, &incompatible);
             } else {
-                fs::set_permissions(&record, fs::Permissions::from_mode(0)).unwrap();
+                fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).unwrap();
             }
             let start = f.api.requests().len();
             let mut update = f.offer("0.6.1", Some(&runner("next"))).await;
@@ -858,6 +858,49 @@ esac
             f.source.load().unwrap().unwrap().ready().unwrap().unwrap(),
             active.host()
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_runner_downloads_cannot_leave_managed_support_behind() {
+        let f = Fixture::new("update-bad-runner");
+        let current = Version::new(0, 6, 0);
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let advertise = |size: u64, checksum: Option<&str>| {
+            let data = json!({
+                "tag_name":"v0.6.1", "draft":false, "prerelease":false, "html_url":"",
+                "assets":[
+                    {"id":1, "name":"Mira.zip", "size":500, "digest":digest},
+                    {"id":2, "name":ASSET, "size":size, "digest":checksum}
+                ]
+            });
+            f.api
+                .route(&format!("{RELEASES}/latest"), Reply::json(data.to_string()));
+        };
+        let latest = || release::latest(&f.github, &current, Channel::Stable, &f.source);
+        advertise(42, None);
+        let mut before_install = latest().await.unwrap().unwrap();
+        assert_eq!(before_install.support_size(), None);
+        let active = f.install_current().await;
+        let start = f.api.requests().len();
+        for (size, checksum) in [
+            (42, None),
+            (42, Some("sha256:invalid")),
+            (0, Some(digest.as_str())),
+        ] {
+            advertise(size, checksum);
+            let error = latest()
+                .await
+                .err()
+                .expect("invalid managed runner was ignored");
+            assert!(format!("{error:#}").contains("C# support"));
+        }
+        assert!(
+            f.fetch(&mut before_install, |_| panic!("unexpected download"))
+                .await
+                .is_err()
+        );
+        assert_eq!(f.requests(start), ["/latest", "/latest", "/latest"]);
+        assert!(active.still_installed());
     }
 
     #[tokio::test]

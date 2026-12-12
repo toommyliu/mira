@@ -44,7 +44,7 @@ pub(crate) struct Update {
     pub(crate) notes: Option<String>,
     pub(crate) page: String,
     download: Download,
-    runner: Option<Download>,
+    runner: Option<Result<Download, String>>,
     support: Support,
 }
 
@@ -65,16 +65,25 @@ struct Download {
 }
 
 impl Update {
-    pub(super) fn refresh_support(&mut self, source: &runner::Source) -> bool {
+    pub(super) fn refresh_support(&mut self, source: &runner::Source) -> Result<bool> {
         let Some(asset) = &self.runner else {
-            return false;
+            return Ok(false);
         };
         let previous = self.support_size();
         self.support = match source.installed() {
             Ok(None) => Support::Absent,
-            Ok(Some(_)) if self.support == Support::Repair => Support::Repair,
-            Ok(Some(current)) if current.has_record(&asset.sha256) => Support::Cached,
-            Ok(Some(_)) => Support::Download,
+            Ok(Some(current)) => {
+                let asset = asset.as_ref().map_err(|error| {
+                    anyhow::anyhow!("Couldn’t verify the C# support download: {error}")
+                })?;
+                if self.support == Support::Repair {
+                    Support::Repair
+                } else if current.has_record(&asset.sha256) {
+                    Support::Cached
+                } else {
+                    Support::Download
+                }
+            }
             Err(error) => {
                 if self.support != Support::Unreadable {
                     tracing::warn!(error = %format!("{error:#}"), "skipping automatic C# support update");
@@ -82,18 +91,20 @@ impl Update {
                 Support::Unreadable
             }
         };
-        previous != self.support_size()
+        Ok(previous != self.support_size())
     }
 
     pub(super) fn support_size(&self) -> Option<u64> {
         match self.support {
-            Support::Download | Support::Repair => Some(self.runner.as_ref()?.size),
+            Support::Download | Support::Repair => self.required_support().map(|(_, size)| size),
             _ => None,
         }
     }
 
     pub(super) fn required_support(&self) -> Option<(&str, u64)> {
-        let asset = self.runner.as_ref()?;
+        let Some(Ok(asset)) = &self.runner else {
+            return None;
+        };
         match self.support {
             Support::Absent | Support::Unreadable => None,
             _ => Some((&asset.sha256, asset.size)),
@@ -121,17 +132,39 @@ impl Update {
             ),
             version,
             support: Support::Download,
-            runner: Some(Download {
+            runner: Some(Ok(Download {
                 id: 1,
                 size: 45_200_000,
                 sha256: String::new(),
-            }),
+            })),
             download: Download {
                 id: 0,
                 size: 18_000_000,
                 sha256: String::new(),
             },
         }
+    }
+}
+
+impl Asset {
+    fn download(&self, version: &Version) -> Result<Download> {
+        let sha256 = self
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .context("GitHub didn’t provide a checksum for the download")?
+            .to_ascii_lowercase();
+        ensure!(
+            self.size > 0,
+            "The download for Mira {} is empty",
+            version_label(version)
+        );
+        Ok(Download {
+            id: self.id,
+            size: self.size,
+            sha256,
+        })
     }
 }
 
@@ -152,29 +185,17 @@ impl Release {
             .with_context(|| {
                 format!("Mira {} has no {name} to download", version_label(version))
             })?;
-        let sha256 = asset
-            .digest
-            .as_deref()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            .context("GitHub didn’t provide a checksum for the download")?
-            .to_ascii_lowercase();
-        ensure!(
-            asset.size > 0,
-            "The download for Mira {} is empty",
-            version_label(version)
-        );
-        Ok(Download {
-            id: asset.id,
-            size: asset.size,
-            sha256,
-        })
+        asset.download(version)
     }
 
     fn update(self, version: Version, source: &runner::Source) -> Result<Update> {
         let mut update = Update {
             download: self.asset(ZIP, &version)?,
-            runner: self.asset(runner::ASSET, &version).ok(),
+            runner: self
+                .assets
+                .iter()
+                .find(|a| a.name == runner::ASSET)
+                .map(|asset| asset.download(&version).map_err(|error| error.to_string())),
             support: Support::Absent,
             version,
             notes: self
@@ -183,7 +204,7 @@ impl Release {
                 .filter(|b| !b.is_empty()),
             page: self.html_url,
         };
-        update.refresh_support(source);
+        update.refresh_support(source)?;
         Ok(update)
     }
 }

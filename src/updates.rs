@@ -555,21 +555,24 @@ impl Updates {
         };
         let offered = update.clone();
         let mut revised = offered.clone();
-        let task = cx.background_spawn(async move {
-            revised.refresh_support(&source);
-            revised
-        });
+        let task =
+            cx.background_spawn(async move { revised.refresh_support(&source).map(|_| revised) });
         cx.spawn(async move |cx| {
             let revised = task.await;
-            if revised == offered {
+            if revised.as_ref().is_ok_and(|update| *update == offered) {
                 return;
             }
             cx.update(|cx| {
                 if let Self::Available { update, error } = cx.global_mut::<Self>()
                     && *update == offered
                 {
-                    *update = revised;
-                    *error = None;
+                    match revised {
+                        Ok(new) => {
+                            *update = new;
+                            *error = None;
+                        }
+                        Err(reason) => *error = Some(message(&reason)),
+                    }
                 }
             });
         })
@@ -712,7 +715,7 @@ async fn fetch(
     source: &Source,
     mut progress: impl FnMut(Progress),
 ) -> Result<Option<Staged>> {
-    if update.refresh_support(source) {
+    if update.refresh_support(source)? {
         return Ok(None);
     }
     let zip = staged.dir.join(release::ZIP);
@@ -723,7 +726,7 @@ async fn fetch(
     })
     .await?;
     staged.unpack(&zip)?;
-    if update.refresh_support(source) {
+    if update.refresh_support(source)? {
         return Ok(None);
     }
     let Some(runner) = staged.support(source, update)? else {
