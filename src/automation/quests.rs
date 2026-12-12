@@ -86,25 +86,27 @@ impl State {
             .collect()
     }
 
-    pub(super) async fn drop_names(
+    pub(super) async fn drop_items(
         &self,
         loader: &impl Loader,
-    ) -> Result<(Vec<String>, bool), CallError> {
+    ) -> Result<quests::QuestDrops, CallError> {
         let Config {
             accept_rewards,
             accept_requirements,
             ..
         } = self.config;
         if self.quests.is_empty() || (!accept_rewards && !accept_requirements) {
-            return Ok((Vec::new(), true));
+            return Ok(quests::QuestDrops::default());
         }
         let quest_ids = self.quest_ids();
         let loaded = quests::load_batch(loader, &quest_ids, true)
             .await?
             .into_iter()
             .all(|loaded| loaded);
-        let names = quests::drop_names(loader, &quest_ids, accept_rewards, accept_requirements)?;
-        Ok((names, loaded))
+        let mut drops =
+            quests::drop_items(loader, &quest_ids, accept_rewards, accept_requirements)?;
+        drops.unresolved |= !loaded;
+        Ok(drops)
     }
 }
 

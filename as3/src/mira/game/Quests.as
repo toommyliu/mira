@@ -4,8 +4,13 @@ package mira.game {
 
   [BridgeNamespace("quests")]
   public class Quests {
-    private static const REWARD_GROUPS:Array = ["itemsS", "itemsC", "itemsR", "itemsrand"];
-    private static const REWARD_KINDS:Array = ["guaranteed", "choice", "roll", "random"];
+    private static const CHOICE:Object = {key: "itemsC", kind: "choice", iType: 2};
+    private static const REWARD_GROUPS:Array = [
+      {key: "itemsS", kind: "guaranteed", iType: 0},
+      CHOICE,
+      {key: "itemsR", kind: "roll", iType: 1},
+      {key: "itemsrand", kind: "random", iType: 3}
+    ];
     private static const MAX_TURN_INS:int = 250;
     private static const LOAD_SPACING:int = 1500;
     // World.updateValue stores a slot as one base-36 digit and writes 0 for any other value.
@@ -33,35 +38,61 @@ package mira.game {
       return {slot: int(quest.iSlot), value: int(quest.iValue)};
     }
 
+    private static function requirementName(quest:Object, need:Object):String {
+      var item:Object = quest.oItems ? quest.oItems[need.ItemID] : null;
+      if (!item && quest.oReqd) {
+        item = quest.oReqd[need.ItemID];
+      }
+      return item && item.sName ? item.sName : need.sName;
+    }
+
     private static function requirements(quest:Object):Array {
       var rows:Array = [];
       for each (var need:Object in quest.turnin) {
-        var item:Object = quest.oItems ? quest.oItems[need.ItemID] : null;
-        rows.push({itemId: need.ItemID, name: item ? item.sName : null, quantity: need.iQty});
+        if (need) {
+          rows.push({itemId: need.ItemID, name: requirementName(quest, need), quantity: need.iQty});
+        }
       }
 
       return rows;
     }
 
-    // Mirrors how the client's quest window labels each reward and its chance.
+    private static function rewardGroup(quest:Object, group:Object):Object {
+      if (quest.oRewards && quest.oRewards[group.key] != null) {
+        return quest.oRewards[group.key];
+      }
+
+      var entries:Array;
+      for each (var reward:Object in quest.reward) {
+        if (reward && reward.iType == group.iType && positiveInteger(reward.ItemID)) {
+          if (!entries) {
+            entries = [];
+          }
+          entries.push(reward);
+        }
+      }
+      return entries;
+    }
+
     private static function rewards(quest:Object):Array {
       var rows:Array = [];
-      for (var index:int = 0; index < REWARD_GROUPS.length; index++) {
-        var group:Object = quest.oRewards ? quest.oRewards[REWARD_GROUPS[index]] : null;
+      for each (var group:Object in REWARD_GROUPS) {
         var items:Array = [];
-        for each (var item:Object in group) {
-          items.push(item);
+        for each (var item:Object in rewardGroup(quest, group)) {
+          if (item && positiveInteger(item.ItemID)) {
+            items.push(item);
+          }
         }
 
         for each (item in items) {
-          var chance:Number = 100;
-          if (REWARD_GROUPS[index] == "itemsrand") {
-            chance = 100 / items.length;
-          }
-          else {
-            for each (var rate:Object in quest.reward) {
-              if (rate.ItemID == item.ItemID && rate.iQty == item.iQty) {
-                chance = Number(rate.iRate);
+          var quantity:* = item.iQty;
+          var chance:* = item.DropChance != null ? item.DropChance : item.iRate;
+          for each (var rate:Object in quest.reward) {
+            if (rate && rate.ItemID == item.ItemID && (rate.iType == null || rate.iType == group.iType)
+                && (quantity == null || quantity == rate.iQty)) {
+              quantity = rate.iQty;
+              if (rate.iRate != null) {
+                chance = rate.iRate;
               }
             }
           }
@@ -69,22 +100,21 @@ package mira.game {
           rows.push({
             itemId: item.ItemID,
             name: item.sName,
-            quantity: item.iQty,
+            quantity: quantity,
             maxStack: item.iStk,
-            kind: REWARD_KINDS[index],
-            dropChance: chance
+            kind: group.kind,
+            dropChance: group.kind == "random" ? 100 / items.length : chance == null ? 100 : Number(chance)
           });
         }
       }
-
       return rows;
     }
 
     [BridgeIgnore]
-    public static function row(quest:Object):Object {
+    public static function row(quest:Object, key:int = 0):Object {
       var kept:Object = record(quest);
       return {
-        id: quest.QuestID,
+        id: quest.QuestID == null && quest.sName ? key : quest.QuestID,
         name: quest.sName,
         status: status(quest),
         cadence: cadence(quest),
@@ -96,10 +126,14 @@ package mira.game {
       };
     }
 
+    private static function done(quest:Object):Boolean {
+      return quest.bOnce == 1 && (quest.iSlot < 0 || Main.Game.world.getQuestValue(quest.iSlot) >= quest.iValue);
+    }
+
     // Mirrors the quest window's accept button and the quests its list hides, without message boxes.
     private static function canAccept(quest:Object):Boolean {
       var world:Object = Main.Game.world;
-      if (quest.bOnce == 1 && (quest.iSlot < 0 || world.getQuestValue(quest.iSlot) >= quest.iValue)) {
+      if (done(quest)) {
         return false;
       }
 
@@ -115,6 +149,9 @@ package mira.game {
       var world:Object = Main.Game.world;
       var most:int = -1;
       for each (var need:Object in quest.turnin) {
+        if (!need || !positiveInteger(need.ItemID) || !positiveInteger(need.iQty)) {
+          return 0;
+        }
         var held:Object = world.invTree[need.ItemID];
         if (!held || int(held.iQty) < int(need.iQty) || world.myAvatar.isItemEquipped(need.ItemID)) {
           return 0;
@@ -147,7 +184,7 @@ package mira.game {
     [BridgeExport]
     public static function get(questId:int):Object {
       var quest:Object = find(questId);
-      return quest ? row(quest) : null;
+      return quest ? row(quest, questId) : null;
     }
 
     [BridgeExport]
@@ -160,105 +197,116 @@ package mira.game {
       return present;
     }
 
-    private static function hasPositiveId(id:*):Boolean {
-      return id is Number && id > 0 && id == int(id);
+    private static function positiveInteger(id:*):Boolean {
+      return (id is Number || id is String) && id > 0 && id == int(id);
     }
 
     [BridgeExport]
-    public static function getDropNames(questIds:Array, includeRewards:Boolean, includeRequirements:Boolean):Array {
-      var names:Array = [];
-      var name:*;
-      for (var index:int = 0; index < questIds.length; index++) {
-        var quest:Object = find(questIds[index]);
-        if (!quest || !hasPositiveId(quest.QuestID)) {
+    public static function getDropItems(questIds:Array, includeRewards:Boolean, includeRequirements:Boolean):Array {
+      var items:Array = [];
+      for each (var id:int in questIds) {
+        var quest:Object = find(id);
+        if (!quest || (quest.QuestID != null && quest.QuestID != id)) {
+          items.push(null);
           continue;
         }
-        if (includeRewards && quest.oRewards) {
-          for (var group:int = 0; group < REWARD_GROUPS.length; group++) {
-            for each (var reward:Object in quest.oRewards[REWARD_GROUPS[group]]) {
-              if (hasPositiveId(reward.ItemID)) {
-                name = reward.sName;
-                names.push(name is String ? name : "");
-              }
+        if (includeRewards) {
+          for each (var group:Object in REWARD_GROUPS) {
+            for each (var reward:Object in rewardGroup(quest, group)) {
+              items.push(reward && positiveInteger(reward.ItemID) ? [int(reward.ItemID), reward.sName] : null);
+            }
+          }
+          for each (var raw:Object in quest.reward) {
+            if (!raw || !positiveInteger(raw.ItemID)) {
+              items.push(null);
             }
           }
         }
         if (includeRequirements) {
           for each (var need:Object in quest.turnin) {
-            if (hasPositiveId(need.ItemID)) {
-              var item:Object = quest.oItems ? quest.oItems[need.ItemID] : null;
-              name = item ? item.sName : null;
-              names.push(name is String ? name : "");
-            }
+            items.push(need && positiveInteger(need.ItemID) ? [int(need.ItemID), requirementName(quest, need)] : null);
           }
         }
       }
-      return names;
+      return items;
     }
 
     private static function needsRewardChoice(quest:Object):Boolean {
-      if (hasPositiveId(quest.QuestID) && quest.oRewards) {
-        for each (var item:Object in quest.oRewards.itemsC) {
-          if (hasPositiveId(item.ItemID)) {
-            return true;
-          }
+      for each (var item:Object in rewardGroup(quest, CHOICE)) {
+        if (item && positiveInteger(item.ItemID)) {
+          return true;
         }
       }
       return false;
     }
 
+    // World.showQuestList and getApop can evict a dynamic definition without a packet.
+    private static function waitingFor(quest:Object, id:int):Array {
+      if (quest.strDynamic != null || quest.QuestID != id || !(quest.turnin is Array)) {
+        return null;
+      }
+      var ids:Array = [id];
+      for each (var need:Object in quest.turnin) {
+        if (!need || !positiveInteger(need.ItemID) || !positiveInteger(need.iQty)) {
+          return null;
+        }
+        ids.push(int(need.ItemID));
+      }
+      return ids.length == quest.turnin.length + 1 && ids.length > 1 ? ids : null;
+    }
+
     [BridgeExport]
     public static function getEligibility(questIds:Array):Array {
-      var actions:Array = [];
+      var rows:Array = [];
       for (var index:int = 0; index < questIds.length; index++) {
         var id:int = questIds[index];
         var quest:Object = find(id);
         if (!quest) {
-          actions.push({id: id, action: "load"});
+          rows.push({id: id, action: "load"});
         }
         else if (isInProgress(id)) {
           if (maxTurnIns(quest) > 0) {
-            actions.push({id: id, action: "complete", needsChoice: needsRewardChoice(quest)});
+            rows.push({id: id, action: "complete", needsChoice: needsRewardChoice(quest)});
+          }
+          else {
+            rows.push(waitingFor(quest, id));
           }
         }
         else if (canAccept(quest)) {
-          actions.push({id: id, action: "accept"});
+          rows.push({id: id, action: "accept"});
         }
       }
-      return actions;
+      return rows;
+    }
+
+    private static function questRows(acceptedOnly:Boolean):Array {
+      var rows:Array = [];
+      var tree:Object = Main.Game.world.questTree;
+      for (var key:String in tree) {
+        var quest:Object = tree[key];
+        if (quest && (!acceptedOnly || quest.status != null)) {
+          rows.push(row(quest, int(key)));
+        }
+      }
+      return rows;
     }
 
     [BridgeExport]
     public static function getAccepted():Array {
-      var rows:Array = [];
-      for each (var quest:Object in Main.Game.world.questTree) {
-        if (quest && quest.status != null) {
-          rows.push(row(quest));
-        }
-      }
-
-      return rows;
+      return questRows(true);
     }
 
     [BridgeExport]
     public static function getLoaded():Array {
-      var rows:Array = [];
-      for each (var quest:Object in Main.Game.world.questTree) {
-        if (quest) {
-          rows.push(row(quest));
-        }
-      }
-
-      return rows;
+      return questRows(false);
     }
 
     private static function status(quest:Object):String {
-      var world:Object = Main.Game.world;
-      if (world.isQuestInProgress(quest.QuestID)) {
+      if (quest.status != null) {
         return "inProgress";
       }
 
-      if (quest.bOnce == 1 && quest.iSlot >= 0 && world.getQuestValue(quest.iSlot) >= quest.iValue) {
+      if (done(quest)) {
         return "done";
       }
 
@@ -270,7 +318,7 @@ package mira.game {
     }
 
     private static function waitingForReset(quest:Object):Boolean {
-      return quest.sField != null && Main.Game.world.getAchievement(quest.sField, quest.iIndex) == 1;
+      return quest.sField != null && Main.Game.world.getAchievement(quest.sField, quest.iIndex) != 0;
     }
 
     [BridgeExport]
@@ -407,11 +455,11 @@ package mira.game {
         return "ineligible";
       }
 
-      var choices:Object = quest.oRewards ? quest.oRewards.itemsC : null;
+      var choices:Object = rewardGroup(quest, CHOICE);
       var choice:int = -1;
       if (choices != null) {
         for each (var item:Object in choices) {
-          if (int(item.ItemID) == rewardItemId) {
+          if (item && positiveInteger(item.ItemID) && int(item.ItemID) == rewardItemId) {
             choice = rewardItemId;
           }
         }

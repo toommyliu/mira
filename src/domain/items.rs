@@ -29,7 +29,7 @@ struct Stacks {
 
 fn locate(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Stacks>, CallError> {
     Ok(
-        row(bridge::items::locate(loader, query.selector())?).map(|row| {
+        row(bridge::items::locate(loader, query.selector(), false)?).map(|row| {
             let count = |key: &str| row.integer(key).unwrap_or(0);
             Stacks {
                 temp: count("temp"),

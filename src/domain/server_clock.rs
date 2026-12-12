@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone as _, Utc};
 use chrono_tz::America::New_York;
 use serde::Deserialize;
 
+use super::state::Player;
 use crate::bridge::{Format, Packet, Packets};
 
 const TOLERANCE: TimeDelta = TimeDelta::minutes(5);
@@ -13,19 +14,32 @@ const TOLERANCE: TimeDelta = TimeDelta::minutes(5);
 pub(crate) struct LoginResponse {
     success: bool,
     server_time: Option<NaiveDateTime>,
+    pub(super) player: Option<Player>,
 }
 
 impl Packet for LoginResponse {
     const FORMAT: Format = Format::Str;
     const CMD: &'static str = "loginResponse";
+    const ALIASES: &'static [&'static str] = &["loginIterator"];
 }
 
 impl From<Vec<serde_json::Value>> for LoginResponse {
     fn from(fields: Vec<serde_json::Value>) -> Self {
         let field = |index: usize| fields.get(index).and_then(serde_json::Value::as_str);
+        let success = matches!(field(2), Some("1" | "true"))
+            || (field(0) == Some("loginResponse") && field(2) == Some("True"));
+        let player = (|| {
+            let name = field(4)?.trim();
+            let id = field(3)?.parse::<i32>().ok()?;
+            (success && id > 0 && !name.is_empty()).then(|| Player {
+                name: name.to_owned(),
+                id,
+            })
+        })();
         Self {
-            success: matches!(field(2), Some("1" | "true" | "True")),
+            success,
             server_time: field(6).and_then(parse),
+            player,
         }
     }
 }

@@ -11,10 +11,10 @@ use super::{
     quests::{self, Cadence, Quest, QuestStatus, RewardKind},
     ready,
     shops::{self, Shop, ShopItem, ShopItemQuery},
-    world::{self, Drop, Monster, MonsterDropsPacket, MonsterQuery},
+    world::{self, Drop, Monster, MonsterQuery},
 };
 use crate::bridge::{
-    self, CallError, Event, Loader, Packets, Subscription,
+    self, CallError, Event, Loader, Subscription,
     packets::{Format, wire},
 };
 
@@ -552,12 +552,8 @@ async fn drops(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     mon_map_id: f64,
 ) -> Result<Option<Group>, CallError> {
-    let Some(drops) = world::monster_drops(
-        loader,
-        Packets::<MonsterDropsPacket>::subscribe(subscribe),
-        &MonsterQuery::MonMapId { mon_map_id },
-    )
-    .await?
+    let Some(drops) =
+        world::monster_drops(loader, subscribe, &MonsterQuery::MonMapId { mon_map_id }).await?
     else {
         return Ok(None);
     };

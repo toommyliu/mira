@@ -293,6 +293,7 @@ pub(super) fn serve(
 
 fn item(event: &LoaderEvent) -> Option<Json> {
     Some(match event {
+        LoaderEvent::ExtensionResponse { packet } if packet.is_local() => return None,
         LoaderEvent::ExtensionResponse { packet } => {
             json!({ "event": "extensionResponse", "packet": packet.text() })
         }

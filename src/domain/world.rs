@@ -9,8 +9,7 @@ use super::{
     player, poll, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
-    Value,
+    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Subscription, Value,
     packets::{disconnected, wire},
 };
 
@@ -458,6 +457,40 @@ pub(crate) fn monster(
         .min_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&cell)))
 }
 
+pub(super) fn matching_monsters(
+    loader: &impl Loader,
+    cell: Option<&str>,
+    query: &MonsterQuery,
+) -> Result<Vec<Monster>, CallError> {
+    find_monsters(loader, cell, query, false)
+}
+
+fn find_monsters(
+    loader: &impl Loader,
+    cell: Option<&str>,
+    query: &MonsterQuery,
+    first: bool,
+) -> Result<Vec<Monster>, CallError> {
+    let (id, name, index) = match query {
+        MonsterQuery::Name(name) => (0.0, Some(name.trim().to_lowercase()), None),
+        MonsterQuery::MonMapId { mon_map_id } => (*mon_map_id, None, None),
+    };
+    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let Value::List(rows) =
+        bridge::world::find_monsters(loader, scope, Some(id), name.as_deref(), Some(first), index)?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(monster_from)
+        .filter(|monster| {
+            cell.is_none_or(|cell| monster.cell.eq_ignore_ascii_case(cell))
+                && query.matches(monster)
+        })
+        .collect())
+}
+
 pub(crate) fn monster_here(
     loader: &impl Loader,
     query: &MonsterQuery,
@@ -539,7 +572,7 @@ pub(super) fn hunt_target<'a>(
 
 pub(crate) async fn monster_drops(
     loader: &impl Loader,
-    replies: Packets<MonsterDropsPacket>,
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     query: &MonsterQuery,
 ) -> Result<Option<Vec<Drop>>, CallError> {
     if !wait_until_ready(loader).await? {
@@ -548,16 +581,43 @@ pub(crate) async fn monster_drops(
     let Some(monster) = monster_here(loader, query)? else {
         return Ok(None);
     };
-    replies.clear();
-    if !bridge::world::request_monster_drops(loader, monster.mon_map_id)? {
+    let id = monster.mon_map_id;
+    let replies = subscribe(|_| true).first_matching(move |event| {
+        let Event::ExtensionResponse { packet } = event else {
+            return matches!(event, Event::Connection { .. } | Event::Loaded);
+        };
+        if packet.is::<player::MoveToAreaPacket>() {
+            return true;
+        }
+        if packet.is::<ReplaceMonsterLine>() {
+            return packet
+                .read::<ReplaceMonsterLine>()
+                .and_then(|line| line.id)
+                .is_none_or(|slot| slot == id);
+        }
+        !packet.is_local()
+            && packet
+                .read::<MonsterDropsPacket>()
+                .is_some_and(|reply| reply.mon_map_id == Some(id))
+    });
+    if !bridge::world::request_monster_drops(loader, id)? {
         return Ok(None);
     }
-    Ok(replies
-        .answer(DROPS_TIMEOUT, |packet| {
-            (packet.mon_map_id == Some(monster.mon_map_id))
-                .then(|| packet.items.iter().filter_map(DropItem::as_drop).collect())
-        })
-        .await)
+    let event = tokio::select! {
+        biased;
+        () = replies.expired() => return Ok(None),
+        event = tokio::time::timeout(DROPS_TIMEOUT, replies.next()) => event,
+    };
+    let Ok(Ok(Event::ExtensionResponse { packet })) = event else {
+        return Ok(None);
+    };
+    Ok(packet.read::<MonsterDropsPacket>().map(|packet| {
+        packet
+            .items
+            .iter()
+            .filter_map(|(id, item)| item.as_drop(id))
+            .collect()
+    }))
 }
 
 pub(crate) async fn set_spawn_point(
@@ -689,6 +749,21 @@ impl Packet for RespawnMonLine {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct ReplaceMonsterLine {
+    _cmd: String,
+    _room: serde::de::IgnoredAny,
+    #[serde(default, deserialize_with = "wire::number")]
+    pub(crate) id: Option<f64>,
+    #[serde(default)]
+    _monster: Option<serde::de::IgnoredAny>,
+}
+
+impl Packet for ReplaceMonsterLine {
+    const FORMAT: Format = Format::Str;
+    const CMD: &'static str = "spcs";
+}
+
+#[derive(Deserialize)]
 pub(crate) struct MonsterStateLine {
     _cmd: String,
     _room: serde::de::IgnoredAny,
@@ -729,8 +804,8 @@ fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<i32>, D::Error> {
 pub(crate) struct MonsterDropsPacket {
     #[serde(rename = "MonMapID", default, deserialize_with = "wire::number")]
     mon_map_id: Option<f64>,
-    #[serde(default, deserialize_with = "wire::values")]
-    items: Vec<DropItem>,
+    #[serde(default, deserialize_with = "wire::keyed")]
+    items: Vec<(String, DropItem)>,
 }
 
 impl Packet for MonsterDropsPacket {
@@ -788,8 +863,11 @@ fn names<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
 }
 
 impl DropItem {
-    fn as_drop(&self) -> Option<Drop> {
-        let item_id = self.item_id.filter(|id| *id > 0)?;
+    fn as_drop(&self, key: &str) -> Option<Drop> {
+        let item_id = self
+            .item_id
+            .or_else(|| key.parse().ok())
+            .filter(|id| *id > 0)?;
         let quantity = self.quantity.unwrap_or(1);
         let divisor = if self.varies {
             f64::from(quantity.max(1))
@@ -1340,6 +1418,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn replaced_monster_slots_cannot_supply_an_earlier_drop_request() {
+        LocalSet::new()
+            .run_until(async {
+                for interruption in [
+                    json!({"type":"json","dataObj":{"cmd":"moveToArea","areaId":33}}),
+                    json!({"type":"str","dataObj":["spcs","-1","1","99"]}),
+                ] {
+                    let events = Rc::new(Events::default());
+                    let (loader, _) = scene(
+                        quiet("r2"),
+                        events.clone(),
+                        vec![interruption, drops_reply(1.0)],
+                    );
+                    let result = monster_drops(
+                        &loader,
+                        |wants| events.subscribe(wants),
+                        &MonsterQuery::Name("Frogzard".into()),
+                    )
+                    .await;
+                    assert_eq!(result, Ok(None));
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn monster_drops_wait_for_that_monsters_reply() {
         LocalSet::new()
             .run_until(async {
@@ -1349,13 +1453,12 @@ mod tests {
                     events.clone(),
                     vec![drops_reply(9.0), drops_reply(1.0)],
                 );
-                let replies = Packets::subscribe(|wants| events.subscribe(wants));
                 events.publish(&Event::ExtensionResponse {
                     packet:
                         json!({ "type": "json", "dataObj": { "cmd": "monsterDrops", "MonMapID": 1, "items": {} } })
                             .to_string().into(),
                 });
-                let drops = monster_drops(&loader, replies, &MonsterQuery::Name("Frogzard".into()))
+                let drops = monster_drops(&loader, |wants| events.subscribe(wants), &MonsterQuery::Name("Frogzard".into()))
                     .await
                     .unwrap()
                     .unwrap();
@@ -1405,14 +1508,14 @@ mod tests {
                 let frogzard = MonsterQuery::Name("Frogzard".into());
                 let missing = monster_drops(
                     &loader,
-                    Packets::subscribe(|wants| events.subscribe(wants)),
+                    |wants| events.subscribe(wants),
                     &slime,
                 )
                 .await;
                 assert_eq!(missing.unwrap(), None);
                 let unanswered = monster_drops(
                     &loader,
-                    Packets::subscribe(|wants| events.subscribe(wants)),
+                    |wants| events.subscribe(wants),
                     &frogzard,
                 )
                 .await;

@@ -140,22 +140,54 @@ pub(crate) async fn get(
     .await
 }
 
-pub(crate) fn drop_names(
+#[derive(Default)]
+pub(crate) struct QuestDrops {
+    pub(crate) ids: Vec<i32>,
+    pub(crate) names: Vec<String>,
+    pub(crate) unresolved: bool,
+}
+
+pub(crate) fn drop_items(
     loader: &impl Loader,
     quest_ids: &[i32],
     include_rewards: bool,
     include_requirements: bool,
-) -> Result<Vec<String>, CallError> {
-    let names = bridge::quests::get_drop_names(
+) -> Result<QuestDrops, CallError> {
+    let rows = bridge::quests::get_drop_items(
         loader,
         id_list(quest_ids),
         include_rewards,
         include_requirements,
     )?;
-    Ok(rows(names, |value| match value {
-        Value::String(name) => Some(name),
-        _ => None,
-    }))
+    let mut drops = QuestDrops::default();
+    let Value::List(entries) = rows else {
+        drops.unresolved = true;
+        return Ok(drops);
+    };
+    for entry in entries {
+        let Value::List(pair) = entry else {
+            drops.unresolved = true;
+            continue;
+        };
+        let Some(id) = pair.first().and_then(|value| match value {
+            Value::Number(id) => wire::whole::<i32>(*id).filter(|id| *id > 0),
+            _ => None,
+        }) else {
+            drops.unresolved = true;
+            continue;
+        };
+        drops.ids.push(id);
+        if let Some(Value::String(name)) = pair.get(1)
+            && !name.trim().is_empty()
+            && !drops
+                .names
+                .iter()
+                .any(|other| super::inventory::same_name(name, other))
+        {
+            drops.names.push(name.clone());
+        }
+    }
+    Ok(drops)
 }
 
 pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, CallError> {

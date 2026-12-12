@@ -1,6 +1,6 @@
 use std::{hint::black_box, time::Instant};
 
-use super::{Event, Events, Packets, Value};
+use super::{Bridge, Event, Packets, Value};
 use crate::{
     automation::{anti_afk, auto_relogin, game_settings},
     domain::{
@@ -28,7 +28,7 @@ const STREAM: [&str; 10] = [
 #[tokio::test]
 #[ignore = "manual packet benchmark"]
 async fn packet_pipeline_benchmark() {
-    let events = Events::default();
+    let events = Bridge::default();
     let cooldown = events.subscribe(CombatCooldown::wants);
     let counter = game_settings::Settings::default()
         .anti_counter

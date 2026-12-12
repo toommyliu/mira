@@ -80,7 +80,7 @@ pub(crate) async fn cast(
     let Some(calm) = loader.moves().calm_now() else {
         return Ok(false);
     };
-    let me = bridge::player::get_user_id(loader)?;
+    let me = player::user_id(loader)?;
     let before = combat::target(loader)?;
     let target = f64::from(mon_map_id);
     let dispatched = bridge::combat::cast_consumable_on_monster(

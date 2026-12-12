@@ -28,18 +28,36 @@ pub(crate) struct PlayerUpdatePacket {
 struct Changes {
     #[serde(default, deserialize_with = "flagged")]
     afk: Option<bool>,
-    #[serde(rename = "strFrame")]
+    #[serde(rename = "strFrame", default, deserialize_with = "nonempty")]
     cell: Option<String>,
-    #[serde(rename = "strPad")]
+    #[serde(rename = "strPad", default, deserialize_with = "nonempty")]
     pad: Option<String>,
     #[serde(rename = "intState", default, deserialize_with = "wire::integer")]
     state: Option<i32>,
-    #[serde(rename = "strUsername")]
-    everything: Option<IgnoredAny>,
+    #[serde(rename = "strUsername", default, deserialize_with = "nonempty")]
+    username: Option<String>,
+}
+
+fn nonempty<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let text = wire::text(input)?;
+    Ok((!text.trim().is_empty()).then_some(text))
+}
+
+fn afk(value: &str) -> Option<bool> {
+    match value.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 fn flagged<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
-    wire::flag(input).map(Some)
+    Ok(match serde_json::Value::deserialize(input)? {
+        serde_json::Value::Bool(value) => Some(value),
+        serde_json::Value::String(value) => afk(&value),
+        serde_json::Value::Number(value) => value.as_u64().filter(|n| *n <= 1).map(|n| n == 1),
+        _ => None,
+    })
 }
 
 impl Packet for PlayerUpdatePacket {
@@ -55,7 +73,7 @@ impl From<&PlayerUpdatePacket> for PlayerUpdate {
             cell: packet.changes.cell.clone(),
             pad: packet.changes.pad.clone(),
             state: packet.changes.state.and_then(State::from_game),
-            joined: packet.changes.everything.is_some(),
+            joined: packet.changes.username.is_some(),
         }
     }
 }
@@ -79,11 +97,12 @@ impl From<&PlayerUpdateLine> for PlayerUpdate {
             line.changes
                 .split(',')
                 .find_map(|field| field.split_once(':').filter(|(name, _)| *name == key))
-                .map(|(_, value)| value.trim().to_owned())
+                .map(|(_, value)| value.trim())
+                .filter(|value| !value.is_empty())
         };
-        let afk = field("afk").map(|value| value == "true");
-        let cell = field("strFrame");
-        let pad = field("strPad");
+        let afk = field("afk").and_then(afk);
+        let cell = field("strFrame").map(str::to_owned);
+        let pad = field("strPad").map(str::to_owned);
         let state = field("intState")
             .and_then(|state| state.parse().ok())
             .and_then(State::from_game);
@@ -170,7 +189,7 @@ pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
         mp: number("mp"),
         max_mp: number("maxMp"),
         level: number("level"),
-        state: State::from_game(number("state") as i32),
+        state: row.integer("state").and_then(State::from_game),
         afk: row.flag("afk"),
         auras,
     })
@@ -202,6 +221,29 @@ mod tests {
 
     fn text(value: &str) -> Value {
         Value::String(value.into())
+    }
+
+    #[test]
+    fn missing_player_state_does_not_mean_dead() {
+        let player = |state| {
+            player_from(object(&[
+                ("username", text("player1")),
+                ("userId", Value::Number(5.0)),
+                ("state", state),
+            ]))
+            .unwrap()
+            .state
+        };
+        assert_eq!(player(Value::Undefined), None);
+        assert_eq!(player(Value::Number(0.5)), None);
+        assert_eq!(player(text("0")), Some(State::Dead));
+        let changes: PlayerUpdatePacket = serde_json::from_value(json!({
+            "unm":"player1", "o":{"intState":"2","strFrame":false,"strPad":null,"afk":null,"strUsername":""}
+        })).unwrap();
+        let update = PlayerUpdate::from(&changes);
+        assert_eq!(update.state, Some(State::Combat));
+        assert_eq!((update.afk, update.cell, update.pad), (None, None, None));
+        assert!(!update.joined);
     }
 
     #[test]

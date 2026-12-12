@@ -1517,7 +1517,10 @@ export const Packets = {
     Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).take, handler)),
   /** Requires a full `%xt%zm%cmd%room%...%` packet. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
-  /** The game treats `data` as a JSON packet from the server. */
+  /**
+   * Delivers `data` locally to the game. Local messages do not appear in packet
+   * or game event subscriptions and cannot confirm a server action.
+   */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
     packets<boolean>("sendToClient", { data }),
 };
