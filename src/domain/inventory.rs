@@ -435,6 +435,18 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
     )?))
 }
 
+pub(crate) fn quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, CallError> {
+    bridge::inventory::get_quantity(loader, query.selector(), false)
+}
+
+pub(crate) fn temp_quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, CallError> {
+    bridge::inventory::get_quantity(loader, query.selector(), true)
+}
+
+pub(crate) fn equipped(loader: &impl Loader, query: &ItemQuery) -> Result<bool, CallError> {
+    bridge::inventory::is_equipped(loader, query.selector())
+}
+
 pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, CallError> {
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,
@@ -735,14 +747,7 @@ async fn equip_consumable(
         })
         .await;
         // seia carries only the action id, which items with the same sMeta share.
-        Ok(loaded
-            && self::item(
-                loader,
-                &ItemQuery::ItemId {
-                    item_id: item.item_id,
-                },
-            )?
-            .is_some_and(|now| now.equipped))
+        Ok(loaded && equipped(loader, &item.query())?)
     })
     .await
 }
@@ -956,6 +961,9 @@ mod tests {
                 "inventory.getItems" => {
                     Value::List(bag.items.iter().cloned().map(Value::Object).collect())
                 }
+                "inventory.isEquipped" => Value::Bool(selected(&bag).is_some_and(|index| {
+                    bag.items[index].get("equipped") == Some(&Value::Bool(true))
+                })),
                 "inventory.getItem" => selected(&bag)
                     .map_or(Value::Null, |index| Value::Object(bag.items[index].clone())),
                 "inventory.equip" | "inventory.unequip" | "inventory.wear" | "inventory.use" => {

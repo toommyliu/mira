@@ -27,6 +27,8 @@ pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, Ca
 pub(crate) struct GetDropPacket {
     #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
     pub(crate) item_id: Option<i32>,
+    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
+    pub(crate) name: String,
     #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
     pub(crate) success: bool,
 }
