@@ -67,6 +67,26 @@ public class SkillTests
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public void Skills_use_combat_and_only_the_target_override_needs_the_skua_callback()
+    {
+        var game = new Offline((key, request) => key switch
+        {
+            "combat.canUseSkill" when (int?)request["skill"] == 1 => true,
+            "combat.useSkill" when (int?)request["skill"] == 2 => true,
+            "combat.skillCooldown" when (int?)request["skill"] == 3 => 750,
+            "skua.canUseSkill:4" when (bool?)request["args"]![1] == true => "true",
+            _ => null,
+        });
+        var bot = game.Bot();
+
+        Assert.True(bot.Skills.CanUseSkill(1));
+        Assert.True(bot.Skills.UseSkill(2));
+        Assert.Equal(750, bot.Skills.SkillCooldownRemaining(3));
+        Assert.True(bot.Flash.Call<bool>("canUseSkill", 4, true));
+        Assert.Equal(4, game.Calls.Count);
+    }
+
+    [Fact]
     public void A_rotation_uses_its_skills_in_turn_until_stopped()
     {
         var fight = new Fight();

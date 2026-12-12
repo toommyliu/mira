@@ -216,10 +216,8 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.rebuildmonTree",
     "skua.rebuilduoTree",
     "skua.rejectExcept",
-    "skua.skillCooldownRemaining",
     "skua.skipCutscenes",
     "skua.untargetSelf",
-    "skua.useSkill",
     "skua.walkTo",
     "tempInventory.getItem",
     "tempInventory.getItems",
@@ -2002,15 +2000,6 @@ pub(crate) mod skua {
         Ok(decode("skua.rejectExcept", reply)?)
     }
 
-    pub(crate) fn skill_cooldown_remaining(
-        loader: &impl Loader,
-        index: i32,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(index))];
-        let reply = loader.call("skua.skillCooldownRemaining", call_args)?;
-        Ok(decode("skua.skillCooldownRemaining", reply)?)
-    }
-
     pub(crate) fn skip_cutscenes(loader: &impl Loader) -> Result<(), CallError> {
         let call_args = vec![];
         let reply = loader.call("skua.skipCutscenes", call_args)?;
@@ -2021,12 +2010,6 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.untargetSelf", call_args)?;
         Ok(decode("skua.untargetSelf", reply)?)
-    }
-
-    pub(crate) fn use_skill(loader: &impl Loader, index: i32) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(index))];
-        let reply = loader.call("skua.useSkill", call_args)?;
-        Ok(decode("skua.useSkill", reply)?)
     }
 
     pub(crate) fn walk_to(

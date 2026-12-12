@@ -1,71 +1,23 @@
 package mira.game {
   import flash.events.MouseEvent;
   import flash.utils.Dictionary;
-  import flash.utils.clearInterval;
-  import flash.utils.setInterval;
   import mira.Main;
 
   [BridgeNamespace("skua")]
   public class Skua {
-    private static const SERVER_NOTICE:Object = {
-      "offline": "Server currently offline!",
-      "full": "Server is Full!",
-      "chat-restricted": "Account Restricted to Moglin Sage Server Only.",
-      "underage-chat": "Ask your parent to upgrade your account in order to play on chat enabled servers.",
-      "member-only": "Member Server! Do you want to upgrade your account to access this premium server now?",
-      "test-client-required": "Testing Server! Do you want to switch to the testing game client?",
-      "email-unconfirmed": "This server requires a confirmed email address."
-    };
-
-    private static var pendingServer:uint;
-
-    private static function cancelConnect():void {
-      clearInterval(pendingServer);
-      pendingServer = 0;
-    }
-
     [BridgeExport]
     public static function connectToServer(server:String):String {
-      var selected:Object = JSON.parse(server);
+      var name:*;
+      try {
+        name = JSON.parse(server).sName;
+      } catch (error:Error) {
+        return "false";
+      }
       var game:Object = Main.Game;
-      var attempts:int = 25;
-      cancelConnect();
-      pendingServer = setInterval(function():void {
-        if (!game || Main.Game !== game) {
-          cancelConnect();
-          return;
-        }
-        var login:Object = Auth.getLoginInfo(game);
-        if (login && game.mcLogin) {
-          cancelConnect();
-          connect(game, selected, login);
-        } else if (--attempts == 0) {
-          cancelConnect();
-        }
-      }, 1000);
-      return "true";
-    }
-
-    private static function connect(game:Object, selected:Object, login:Object):void {
-      game.showTracking("4");
-      if (game.serialCmdMode) {
-        return;
+      if (!(name is String) || !game || game.serialCmdMode || !Auth.getLoginInfo(game)) {
+        return "false";
       }
-      var refusal:Object = Auth.serverSelectionFailure(selected, login, selected.sName);
-      if (refusal) {
-        game.MsgBox.notify(SERVER_NOTICE[refusal.reason]);
-        return;
-      }
-      game.objServerInfo = selected;
-      game.chatF.iChat = selected.iChat;
-      var modals:Object = game.mcLogin.ModalStack;
-      for (var i:int = modals ? modals.numChildren - 1 : -1; i >= 0; --i) {
-        var modal:Object = modals.getChildAt(i);
-        if ("fClose" in modal && modal.fClose is Function) {
-          modal.fClose();
-        }
-      }
-      game.connectTo(selected.sIP, selected.iPort);
+      return String(Auth.connectTo(name).ok);
     }
 
     [BridgeExport]
@@ -75,7 +27,6 @@ package mira.game {
       for (var i:int = 0; i < list.numChildren; ++i) {
         var row:Object = list.getChildAt(i);
         if (row.tName && row.tName.ti.text.toLowerCase().indexOf(name) >= 0) {
-          cancelConnect();
           row.dispatchEvent(new MouseEvent(MouseEvent.CLICK));
           return "true";
         }
@@ -351,14 +302,10 @@ package mira.game {
       return approach(best);
     }
 
-    private static function action(index:int):Object {
-      var actions:Object = Main.Game.world.actions;
-      return actions && actions.active ? actions.active[index] : null;
-    }
-
     [BridgeExport]
     public static function canUseSkill(index:int, ignoreTarget:Boolean = false):String {
-      var skill:Object = action(index);
+      var actions:Object = Main.Game.world.actions;
+      var skill:Object = actions && actions.active ? actions.active[index] : null;
       var me:Object = Main.Game.world.myAvatar;
       if (!skill || !me || !me.dataLeaf || !me.dataLeaf.sta || !skill.isOK || skill.lock || skill.skillLock ||
           Combat.potionUnavailable(Main.Game.world, skill) || Combat.cooldown(skill) > 0) {
@@ -373,25 +320,8 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function skillCooldownRemaining(index:int):String {
-      var skill:Object = action(index);
-      return skill ? String(Combat.cooldown(skill)) : "0";
-    }
-
-    [BridgeExport]
     public static function globalCooldownRemaining():String {
       return String(Combat.globalCooldown(Main.Game.world, new Date().time));
-    }
-
-    [BridgeExport]
-    public static function useSkill(index:int):String {
-      var world:Object = Main.Game.world;
-      var skill:Object = world.actions.active[index];
-      if (!skill || !World.hasCellUserData(world) || Combat.cooldown(skill) > 0) {
-        return "false";
-      }
-      world.testAction(skill);
-      return "true";
     }
 
     [BridgeExport]
