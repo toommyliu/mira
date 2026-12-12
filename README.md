@@ -50,6 +50,19 @@ export default function* () {
 The [docs](https://usemira.pages.dev) cover the full API, and
 [examples](examples) has very basic uses for it.
 
+Mira can also run
+[Skua's C# scripts](https://usemira.pages.dev/docs/scripting/skua/setup/),
+though support is still experimental.
+
+## Credits
+
+Thanks to the people behind:
+
+- [Ruffle](https://github.com/ruffle-rs/ruffle) for their Flash emulator.
+- [Skua](https://github.com/auqw/Skua) for their C# scripting API.
+- [auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) for the scripts
+  that make up the Skua package.
+
 ## Disclaimer
 
 Mira is an unofficial client, provided for educational purposes only. Use at
