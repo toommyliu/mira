@@ -71,15 +71,8 @@ public interface IScriptBank : ICheckInventory<InventoryItem>, ILimitedInventory
     bool EnsureSwap(string invItem, string bankItem, bool loadBank = true);
 
     bool ToInventory(InventoryItem item);
-    bool ToInventory(int id) => TryGetItem(id, out var item) && RequestWithdrawal(item);
-    bool ToInventory(string name) => TryGetItem(name, out var item) && RequestWithdrawal(item);
-
-    private bool RequestWithdrawal(InventoryItem item)
-    {
-        // Skua's name and ID overloads report false even when the transfer succeeds.
-        _ = ToInventory(item);
-        return false;
-    }
+    bool ToInventory(int id) => TryGetItem(id, out var item) && ToInventory(item);
+    bool ToInventory(string name) => TryGetItem(name, out var item) && ToInventory(item);
 
     void ToInventory(params int[] ids)
     {

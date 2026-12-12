@@ -81,21 +81,23 @@ public class InventoryContractTests
         Assert.Equal(11, game.Calls.Count);
     }
 
-    [Fact]
-    public void Only_the_item_overload_reports_a_successful_withdrawal()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Withdrawing_by_item_id_or_name_reports_the_transfer_result(bool moved)
     {
         const string ink = """[{"ItemID":7,"sName":"Ink"}]""";
         var game = new Offline(answers: new()
         {
             ["skua.findItemsById:world.bankinfo.items"] = ink,
             ["skua.findItemsByName:world.bankinfo.items"] = ink,
-            ["bank.withdraw"] = true,
+            ["bank.withdraw"] = moved,
         });
         var bank = game.Bot().Bank;
 
-        Assert.True(bank.ToInventory(new InventoryItem { ID = 7, Name = "Ink" }));
-        Assert.False(bank.ToInventory(7));
-        Assert.False(bank.ToInventory("Ink"));
+        Assert.Equal(moved, bank.ToInventory(new InventoryItem { ID = 7, Name = "Ink" }));
+        Assert.Equal(moved, bank.ToInventory(7));
+        Assert.Equal(moved, bank.ToInventory("Ink"));
         Assert.Equal(3, game.Calls.Count(call => call["op"]?.ToString() == "withdraw"));
     }
 
