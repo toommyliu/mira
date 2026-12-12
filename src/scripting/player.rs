@@ -7,7 +7,7 @@ use crate::{
     domain::{
         self, auras, auth,
         follow::{self, Here, Step},
-        player::Boost,
+        player::{Boost, FactionQuery},
         rooms::{self, Rooms},
         world,
     },
@@ -42,6 +42,15 @@ pub(crate) enum Request {
     Member,
     Afk,
     Factions,
+    Faction {
+        query: FactionQuery,
+    },
+    FactionRank {
+        query: FactionQuery,
+    },
+    FactionRep {
+        query: FactionQuery,
+    },
     HasBoost {
         kind: Boost,
     },
@@ -96,13 +105,16 @@ impl Request {
             | Request::Gold
             | Request::Acs
             | Request::UserId
-            | Request::CharId => json!(0),
+            | Request::CharId
+            | Request::FactionRank { .. }
+            | Request::FactionRep { .. } => json!(0),
             Request::Map
             | Request::Cell
             | Request::Pad
             | Request::State
             | Request::Position
             | Request::ClassName
+            | Request::Faction { .. }
             | Request::Aura { .. } => serde_json::Value::Null,
             Request::Factions | Request::Outfits | Request::Auras => json!([]),
             Request::Ready
@@ -195,6 +207,12 @@ pub(super) async fn serve(
                 .await?
             )
         }
+        Request::Factions => json!(domain::player::factions(loader)?),
+        Request::Faction { query } => json!(domain::player::faction(loader, query)?),
+        Request::FactionRank { query } => {
+            json!(player::get_faction_rank(loader, query.selector())?)
+        }
+        Request::FactionRep { query } => json!(player::get_faction_rep(loader, query.selector())?),
         request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Map => json!(player::get_map(loader)?),
         Request::Cell => json!(player::get_cell(loader)?),
@@ -216,7 +234,6 @@ pub(super) async fn serve(
         Request::CharId => json!(player::get_char_id(loader)?),
         Request::Member => json!(player::is_member(loader)?),
         Request::Afk => json!(player::is_afk(loader)?),
-        Request::Factions => json!(domain::player::factions(loader)?),
         Request::HasBoost { kind } => json!(domain::player::has_boost(loader, kind)?),
         Request::Outfits => json!(domain::player::outfit_names(loader)?),
         Request::Auras => json!(auras::player(loader)?),
@@ -401,6 +418,7 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "player.getFactions" => Ok(Value::Null),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [
@@ -509,8 +527,8 @@ mod tests {
         assert_eq!(
             ask(&loader, Request::Factions).await,
             Ok(json!([
-                { "id": 8.0, "name": "Good", "rank": 10.0, "rep": 302500.0 },
-                { "id": 9.0, "name": "Evil", "rank": 0.0, "rep": 0.0 },
+                { "factionId": 8, "id": 8, "name": "Good", "rank": 10, "rep": 302500 },
+                { "factionId": 9, "id": 9, "name": "Evil", "rank": 0, "rep": 0 },
             ]))
         );
         assert_eq!(
