@@ -94,7 +94,13 @@ public class AdvancedSkill
         obj is AdvancedSkill other && ClassUseMode == other.ClassUseMode &&
         string.Equals(ClassName, other.ClassName, StringComparison.OrdinalIgnoreCase);
 
-    public override int GetHashCode() => HashCode.Combine(ClassName, ClassUseMode);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ClassName, StringComparer.OrdinalIgnoreCase);
+        hash.Add(ClassUseMode);
+        return hash.ToHashCode();
+    }
 }
 
 public static class SkillRuleText

@@ -94,6 +94,19 @@ public class SkillModelTests
     }
 
     [Fact]
+    public void A_rotation_is_keyed_by_class_and_mode_regardless_of_spelling()
+    {
+        var original = new AdvancedSkill("Storm", "3", classUseMode: "Solo");
+        var updated = new AdvancedSkill("storm", "1", classUseMode: "Solo");
+        var rotations = new HashSet<AdvancedSkill> { original };
+
+        Assert.Equal(original, updated);
+        Assert.Equal(original.GetHashCode(), updated.GetHashCode());
+        Assert.False(rotations.Add(updated));
+        Assert.True(rotations.Add(new AdvancedSkill("Storm", "3", classUseMode: "Farm")));
+    }
+
+    [Fact]
     public void Override_replaces_only_the_matching_class_and_mode()
     {
         var rotations = new AdvancedSkills("") { LoadedSkills = [] };
@@ -101,7 +114,6 @@ public class SkillModelTests
             skillUseMode: SkillUseMode.WaitForCooldown, resetComboOnTargetChange: true);
         Assert.Equal(400, solo.SkillTimeoutMs);
         Assert.True(solo.ResetComboOnTargetChange);
-        Assert.Equal(HashCode.Combine("Storm", ClassUseMode.Solo), solo.GetHashCode());
         rotations.Add(solo);
         rotations.TryOverride(new AdvancedSkill("Storm", "4", classUseMode: "Farm"));
         var replacement = new AdvancedSkill("storm", "1", -1, "Solo", SkillUseMode.UseIfAvailable);
