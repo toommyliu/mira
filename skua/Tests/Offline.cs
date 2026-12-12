@@ -23,6 +23,8 @@ sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answ
 
     public Func<JsonObject, JsonNode?> Answer { get; init; } = _ => null;
 
+    public Action<string, CancellationToken>? BeforeReply { get; set; }
+
     public CancellationToken Stopping => CancellationToken.None;
 
     public byte[]? Call(byte[] json, CancellationToken cancel)
@@ -33,7 +35,9 @@ sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answ
         var key = request["function"] is { } function
             ? $"{function}:{request["args"]?.AsArray().FirstOrDefault()}"
             : $"{request["domain"]}.{request["op"]}";
-        return Encode(answer(key, request, cancel));
+        var reply = answer(key, request, cancel);
+        BeforeReply?.Invoke(key, cancel);
+        return Encode(reply);
     }
 
     public byte[]? Ask(byte[] json, CancellationToken cancel)

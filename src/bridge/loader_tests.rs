@@ -140,6 +140,7 @@ fn loader_callbacks() {
     with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
         game.check_sparse_drops();
+        game.check_farm_goals();
     });
     with_game(&root, loader, |game, advance| {
         game.check_frame_effects(advance);
@@ -443,6 +444,41 @@ impl Callbacks<'_> {
             json!(["ui.dropStack.removeChildren"]),
         );
         assert_eq!(contains(Json::Null, 1), false);
+    }
+
+    fn check_farm_goals(&self) {
+        let held = |name: &str, quantity: i32, temporary: bool| {
+            self.call("skua.hasItem", json!([name, quantity, temporary]))
+        };
+        for (bag, temporary) in [("items", false), ("tempitems", true)] {
+            let path = format!("world.myAvatar.{bag}");
+            self.set(
+                &path,
+                json!([
+                    {"ItemID":1,"sName":"Ore","EnhPatternID":null},
+                    {"ItemID":2,"sName":"Gem","iQty":2},
+                    null, 1, true, "Gem",
+                    {"ItemID":3,"sName":"\t gEM\u{a0}","iQty":"4"},
+                    {"ItemID":4,"sName":"Gemstone","iQty":99},
+                    {"ItemID":5,"sName":"Mage","sType":" cLaSs ","iQty":0}
+                ]),
+            );
+            assert_eq!(held("gem", 4, temporary), true);
+            assert_eq!(held("gem", 4, !temporary), false);
+            assert_eq!(held("Gem", 5, temporary), false);
+            assert_eq!(held(" Gem", 2, temporary), false);
+            assert_eq!(held("mage", 99, temporary), true);
+            assert_eq!(held("Missing", -1, temporary), false);
+            self.set(&format!("{path}.1.iQty"), json!(5));
+            assert_eq!(held("gem", 5, temporary), true);
+            self.set(&path, Json::Null);
+            assert_eq!(held("gem", 4, temporary), false);
+        }
+        for path in ["world.myAvatar", "world"] {
+            self.set(path, Json::Null);
+            assert_eq!(held("gem", 4, false), false);
+            assert_eq!(held("gem", 4, true), false);
+        }
     }
 
     fn check_inventory(&self) {

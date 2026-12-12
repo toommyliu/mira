@@ -1,7 +1,6 @@
 using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Models;
-using Skua.Core.Scripts;
 
 namespace Mira.Skua.Bot;
 
@@ -24,7 +23,8 @@ public sealed class MiraBot : IScriptInterface
         EventSource = new Events(() => this);
         Services = new Services(this, game, dialogs);
         Options = new Members.Options(game, paths, flash, () => (Members.Drops)Drops!);
-        Combat = new Members.Combat(game, flash, paths, () => Monsters!);
+        var combat = new Members.Combat(game, flash, paths, () => Monsters!);
+        Combat = combat;
         Player = new Members.Player(game, paths, flash, () => Inventory!);
         Map = new Members.Map(game, paths, flash, () => this);
         Monsters = new Members.Monsters(flash, Map, Player);
@@ -48,10 +48,9 @@ public sealed class MiraBot : IScriptInterface
         Accounts = new Members.Accounts(() => Player);
         Handlers = HandlerSource;
         Wait = new Members.Wait(game, this);
-        Kill = new ScriptKill(new(() => Wait), new(() => Options), new(() => Combat), new(() => Player), new(() => Drops),
-            new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), Services.Logs, new(() => Monsters));
-        Hunt = new Members.Hunt(game, () => this, new(() => Options), new(() => Combat), new(() => Player), new(() => Monsters), new(() => Drops),
-            new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), new(() => Kill), Services.Logs);
+        var kill = new Members.Kill(game, this, combat);
+        Kill = kill;
+        Hunt = new Members.Hunt(game, this, kill);
         Skills = new Members.Skills(this, AdvancedSkills.FromScripts(), game);
         Auto = new UnsupportedAuto();
         Stats = new UnsupportedStats();

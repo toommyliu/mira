@@ -309,6 +309,8 @@ public class RunnerTests
                             var sync = bot.Wait.ForTrue(Check, 4, 0);
                             var asyncResult = bot.Wait.ForTrueAsync(Check, 4, 0).GetAwaiter().GetResult();
                             bot.Log($"waits {sync} {asyncResult} {checks}");
+                            bot.Hunt.Monster("Missing");
+                            bot.Kill.ForItem("Missing", "Gem", 1);
                             if (bot.Wait.ForCombatExit(timeout: -1) && bot.Player.IsMember)
                                 bot.Log("cleanup");
                             return true;
@@ -331,6 +333,7 @@ public class RunnerTests
 
             Assert.Equal("stopped", outcome.Kind);
             Assert.Equal(["waits True True 2", "cleanup"], game.Logs.Select(log => log.Text));
+            Assert.DoesNotContain(game.Calls, call => call["function"]?.ToString() is "skua.getMonsters" or "skua.hasItem");
             var wait = Assert.Single(game.Calls, call => call["op"]?.ToString() == "waitForCombatExit");
             Assert.Single(game.Calls, call => call["op"]?.ToString() == "member");
             Assert.Equal(100, wait["timeoutMs"]?.GetValue<int>());
