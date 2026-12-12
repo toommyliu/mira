@@ -26,8 +26,6 @@ Mira lists ES modules with the extensions `.ts`, `.mts`, `.js`, and `.mjs`.
 
 Open **Log** in **Scripts** to see the map name. The log shows output, errors, and run times for the selected tab.
 
-Show progress in Mira and on paired dashboards with [`yield* Script.status("18/50 Bone Dust")`](/reference/script/#status). Pass `null` to clear it.
-
 ## Set up your editor
 
 Mira adds a `tsconfig.json` to each script folder and installed package. Open the folder in your editor for autocomplete and type checking.
