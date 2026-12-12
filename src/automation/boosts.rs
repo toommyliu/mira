@@ -50,27 +50,21 @@ pub(crate) async fn fetch(loader: &impl Loader) -> Result<Vec<Owned>, CallError>
     if !domain::ready(loader)? {
         return Ok(Vec::new());
     }
-    let carried = inventory::items(loader)?
+    let carried = inventory::boost_items(loader)?
         .into_iter()
         .map(|item| (item, false));
-    let banked = bank::items(loader)
+    let banked = bank::boost_items(loader)
         .await?
         .into_iter()
         .map(|item| (item, true));
     let mut owned: Vec<Owned> = Vec::new();
     for (item, banked) in carried.chain(banked) {
-        let Some(kind) = item.boost() else {
-            continue;
-        };
-        if owned
-            .iter()
-            .any(|known| same_name(&known.name, item.name()))
-        {
+        if owned.iter().any(|known| same_name(&known.name, &item.name)) {
             continue;
         }
         owned.push(Owned {
-            name: item.name().to_owned(),
-            kind,
+            name: item.name,
+            kind: item.kind,
             quantity: item.quantity,
             banked,
         });
@@ -172,7 +166,7 @@ mod tests {
     use crate::{
         automation::register_items,
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     const ITEMS: [(f64, &str, &str, &str); 4] = [
@@ -368,19 +362,9 @@ mod tests {
     }
 
     fn item_row(id: f64, name: &str, link: &str, quantity: f64) -> Value {
-        let category = if link.is_empty() { "Item" } else { "ServerUse" };
-        Value::Object(
-            [
-                ("itemId", Value::Number(id)),
-                ("name", Value::String(name.into())),
-                ("category", Value::String(category.into())),
-                ("link", Value::String(link.into())),
-                ("quantity", Value::Number(quantity)),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-        )
+        value(json!({
+            "itemId": id, "name": name, "category": "ServerUse", "link": link, "quantity": quantity
+        }))
     }
 
     fn owned_boost(name: &str, kind: player::Boost, quantity: i32, banked: bool) -> Owned {
@@ -398,14 +382,16 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(true),
-                "inventory.getItems" => Value::List(vec![
+                "inventory.getBoostCandidates" => Value::List(vec![
                     item_row(1.0, "Short XP Boost", "xpboost::20", 3.0),
-                    item_row(4.0, "Potion", "", 9.0),
+                    item_row(4.0, "Potion", "tonic", 9.0),
                     item_row(3.0, "Gold Boost", "gboost::60", 1.0),
+                    item_row(6.0, "GOLD BOOST", "gboost::20", 5.0),
                 ]),
-                "bank.getItems" => Value::List(vec![
-                    item_row(3.0, "Gold Boost", "gboost::60", 1.0),
+                "bank.getBoostCandidates" => Value::List(vec![
+                    item_row(3.0, " gold boost ", "gboost::60", 8.0),
                     item_row(2.0, "Long XP Boost", "xpboost::60", 7.0),
+                    item_row(2.0, "LONG XP BOOST", "xpboost::60", 1.0),
                     item_row(5.0, "Class Boost", "cpboost::60", 2.0),
                 ]),
                 other => panic!("unexpected call {other}"),
@@ -420,6 +406,72 @@ mod tests {
                 owned_boost("Class Boost", player::Boost::ClassPoints, 2, true),
             ])
         );
+        assert_eq!(loader.count("inventory.getBoostCandidates"), 1);
+        assert_eq!(loader.count("bank.getBoostCandidates"), 1);
+        assert_eq!(loader.total_calls(), 5);
+    }
+
+    #[tokio::test]
+    async fn fetching_validates_ids_and_matches_the_exact_boost_link_prefix() {
+        let loader = FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(true, true, true),
+                "inventory.getBoostCandidates" => Value::List(vec![
+                    item_row(0.0, "Invalid", "xpboost::60", 3.0),
+                    item_row(1.5, "Fractional", "gboost::60", 2.0),
+                    item_row(2.0, "Similar", "xpboostextra::60", 3.0),
+                    item_row(3.0, "No duration", "CPBOOST", 4.0),
+                ]),
+                "bank.isLoaded" => Value::Bool(true),
+                "bank.getBoostCandidates" => value(json!([
+                    {"itemId":4, "name":"Rep", "category":"sErVeRuSe", "link":" RepBoost ::60"},
+                    {"itemId":5, "name":"Padded", "category":" ServerUse ", "link":"xpboost::60"}
+                ])),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        assert_eq!(
+            fetch(&loader).await,
+            Ok(vec![
+                owned_boost("Rep", player::Boost::Rep, 0, true),
+                owned_boost("No duration", player::Boost::ClassPoints, 4, false),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn fetching_before_the_avatar_is_ready_skips_both_lists() {
+        let loader = FakeLoader::new(|callback, _| {
+            assert_eq!(callback, "player.getReadiness");
+            Ok(readiness(true, true, false))
+        });
+        assert_eq!(fetch(&loader).await, Ok(vec![]));
+        assert_eq!(loader.total_calls(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetching_keeps_carried_boosts_on_bank_timeout_and_propagates_load_errors() {
+        let mut loads = [Ok(Value::Null), Err(CallError::Stopped)].into_iter();
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(true, true, true),
+                "inventory.getBoostCandidates" => {
+                    Value::List(vec![item_row(1.0, "XP", "xpboost::20", 3.0)])
+                }
+                "bank.isLoaded" => Value::Bool(false),
+                "bank.loadItems" => loads.next().unwrap()?,
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            fetch(&loader).await,
+            Ok(vec![owned_boost("XP", player::Boost::Xp, 3, false)])
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(loader.count("bank.loadItems"), 1);
+        assert_eq!(fetch(&loader).await, Err(CallError::Stopped));
+        assert_eq!(loader.count("inventory.getBoostCandidates"), 2);
     }
 
     #[tokio::test(start_paused = true)]

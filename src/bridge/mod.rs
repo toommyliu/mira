@@ -647,27 +647,100 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
-    fn animation_limiter_suppresses_combat_between_enter_frame_and_render() {
+    fn as3_fixture(source: &str, output: &str) -> (Arc<Mutex<Player>>, Bridge) {
         let sdk = std::env::var_os("AS3_SDK")
             .or_else(|| std::env::var_os("FLEX_HOME"))
             .unwrap();
-        let output = "target/animation-limiter.swf";
         let status = std::process::Command::new(std::path::Path::new(&sdk).join("bin/mxmlc"))
             .args([
-                "-source-path=as3/tests,as3/src",
+                &format!("-source-path={source},as3/src"),
                 "-target-player=32.0",
                 "-static-link-runtime-shared-libraries=true",
                 "-default-frame-rate=1",
                 &format!("-output={output}"),
-                "as3/tests/mira/Main.as",
+                &format!("{source}/mira/Main.as"),
             ])
             .status()
             .unwrap();
         assert!(status.success());
         let (player, bridge) = unloaded_fixture(&std::fs::read(output).unwrap());
         player.lock().unwrap().run_frame();
+        (player, bridge)
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
+        let world = serde_json::json!({"monsters": [
+            {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
+            null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 4}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 5, "strFrame": "ÉA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 6, "strFrame": ""}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1"}}
+        ]});
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        let ids = |cell| {
+            let rows = to_json(world::get_monsters(&bridge, cell).unwrap());
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["monMapId"].as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None), [1.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(ids(Some("R1")), [7.0]);
+        assert_eq!(ids(Some("")), [4.0, 6.0]);
+        assert!(ids(Some("É")).is_empty());
+
+        let matches = |cell| {
+            crate::domain::world::monsters(&bridge, Some(cell))
+                .unwrap()
+                .into_iter()
+                .map(|monster| monster.mon_map_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches("ÉA"), [1.0, 5.0]);
+        assert_eq!(matches("éa"), [3.0]);
+
+        bridge
+            .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
+            .unwrap();
+        assert_eq!(matches("\u{fffd}"), [1.0]);
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn boost_reads_only_transfer_server_use_candidates_from_each_list() {
+        use serde_json::json;
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/boosts.swf");
+        let carried = json!([
+            {"ItemID": 1, "sName": "Cape", "sType": "Cape", "sLink": "xpboost"},
+            {"ItemID": 2, "sName": "XP", "sType": "sErVeRuSe", "sLink": "XPBoost::20", "iQty": 3}
+        ]);
+        let banked = json!([
+            {"ItemID": 3, "sName": "Potion", "sType": "ServerUse", "sLink": "tonic", "iQty": 4},
+            {"ItemID": 4, "sName": "Hat"}
+        ]);
+        let world = json!({"myAvatar": {"items": carried}, "bankinfo": {"BankArray": banked}});
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        assert_eq!(
+            to_json(inventory::get_boost_candidates(&bridge).unwrap()),
+            json!([{"itemId": 2.0, "name": "XP", "category": "sErVeRuSe", "link": "XPBoost::20", "quantity": 3.0}])
+        );
+        assert_eq!(
+            to_json(bank::get_boost_candidates(&bridge).unwrap()),
+            json!([{"itemId": 3.0, "name": "Potion", "category": "ServerUse", "link": "tonic", "quantity": 4.0}])
+        );
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn animation_limiter_suppresses_combat_between_enter_frame_and_render() {
+        let (player, bridge) = as3_fixture("as3/tests", "target/animation-limiter.swf");
 
         let attack = |command: &'static str| {
             bridge.call("attack", vec![command.into()]).unwrap();

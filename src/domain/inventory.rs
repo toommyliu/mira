@@ -218,17 +218,7 @@ impl Item {
     }
 
     pub(crate) fn boost(&self) -> Option<Boost> {
-        if !self.category.eq_ignore_ascii_case("ServerUse") {
-            return None;
-        }
-        let link = self.link.to_lowercase();
-        match link.split("::").next()?.trim() {
-            "xpboost" => Some(Boost::Xp),
-            "gboost" => Some(Boost::Gold),
-            "repboost" => Some(Boost::Rep),
-            "cpboost" => Some(Boost::ClassPoints),
-            _ => None,
-        }
+        boost_kind(&self.category, &self.link)
     }
 
     fn usable(&self) -> bool {
@@ -258,6 +248,25 @@ impl Item {
             })
             .map(|enhancement| enhancement.level)
     }
+}
+
+fn boost_kind(category: &str, link: &str) -> Option<Boost> {
+    if !category.eq_ignore_ascii_case("ServerUse") {
+        return None;
+    }
+    match link.to_lowercase().split("::").next()?.trim() {
+        "xpboost" => Some(Boost::Xp),
+        "gboost" => Some(Boost::Gold),
+        "repboost" => Some(Boost::Rep),
+        "cpboost" => Some(Boost::ClassPoints),
+        _ => None,
+    }
+}
+
+pub(crate) struct BoostItem {
+    pub(crate) name: String,
+    pub(crate) kind: Boost,
+    pub(crate) quantity: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -376,6 +385,17 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
     })
 }
 
+pub(super) fn boost_item_from(value: Value) -> Option<BoostItem> {
+    let row = row(value)?;
+    row.item_id()?;
+    let kind = boost_kind(&row.text("category"), &row.text("link"))?;
+    Some(BoostItem {
+        name: row.text("name"),
+        kind,
+        quantity: row.integer("quantity").unwrap_or(0),
+    })
+}
+
 fn temp_item_from(value: Value) -> Option<TempItem> {
     let row = row(value)?;
     Some(TempItem {
@@ -395,6 +415,13 @@ pub(super) fn rows<T>(value: Value, parse: fn(Value) -> Option<T>) -> Vec<T> {
 
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, CallError> {
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
+}
+
+pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, CallError> {
+    Ok(rows(
+        bridge::inventory::get_boost_candidates(loader)?,
+        boost_item_from,
+    ))
 }
 
 pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, CallError> {

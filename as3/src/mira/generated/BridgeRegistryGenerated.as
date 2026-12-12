@@ -32,6 +32,7 @@ package mira.generated
       external.externalize("auth.login", Auth.login);
       external.externalize("auth.logout", Auth.logout);
       external.externalize("bank.deposit", Bank.deposit);
+      external.externalize("bank.getBoostCandidates", Bank.getBoostCandidates);
       external.externalize("bank.getItem", Bank.getItem);
       external.externalize("bank.getItems", Bank.getItems);
       external.externalize("bank.getSlots", Bank.getSlots);
@@ -90,6 +91,7 @@ package mira.generated
       external.externalize("house.getSlots", House.getSlots);
       external.externalize("house.getUsedSlots", House.getUsedSlots);
       external.externalize("inventory.equip", Inventory.equip);
+      external.externalize("inventory.getBoostCandidates", Inventory.getBoostCandidates);
       external.externalize("inventory.getItem", Inventory.getItem);
       external.externalize("inventory.getItems", Inventory.getItems);
       external.externalize("inventory.getSlots", Inventory.getSlots);

@@ -3,6 +3,7 @@ package mira.game {
 
   [BridgeNamespace("inventory")]
   public class Inventory {
+    private static const SERVER_USE:String = "serveruse";
     private static const UNEQUIPPABLE_SLOTS:Array = ["Weapon", "ar"];
     private static const UNENHANCED_SLOTS:Array = ["mi", "co", "pe", "am"];
 
@@ -56,6 +57,32 @@ package mira.game {
       }
 
       return rows;
+    }
+
+    [BridgeIgnore]
+    public static function boostCandidates(items:Array):Array {
+      var rows:Array = [];
+      for each (var item:Object in items) {
+        var category:String = item.sType as String;
+        if (!category || category.length != SERVER_USE.length || category.toLowerCase() != SERVER_USE) {
+          continue;
+        }
+
+        rows.push({
+          itemId: item.ItemID,
+          name: item.sName,
+          quantity: item.iQty,
+          category: category,
+          link: item.sLink
+        });
+      }
+
+      return rows;
+    }
+
+    [BridgeExport]
+    public static function getBoostCandidates():Array {
+      return boostCandidates(Main.Game.world.myAvatar.items);
     }
 
     [BridgeExport]
@@ -139,7 +166,7 @@ package mira.game {
       }
 
       var link:String = String(item.sLink).toLowerCase();
-      if (String(item.sType).toLowerCase() != "serveruse" && link != "elixir" && link != "tonic") {
+      if (String(item.sType).toLowerCase() != SERVER_USE && link != "elixir" && link != "tonic") {
         return false;
       }
 

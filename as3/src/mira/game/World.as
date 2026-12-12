@@ -231,27 +231,30 @@ public class World
     [BridgeIgnore]
     public static function monsterRow(mon:Object):Object
     {
+      var leaf:Object = mon.dataLeaf;
+      var data:Object = mon.objData;
       return {
-        monMapId: Number(mon.dataLeaf.MonMapID),
-        monsterId: Number(mon.objData.MonID),
-        name: String(mon.objData.strMonName || ""),
-        race: String(mon.objData.sRace || ""),
-        cell: String(mon.dataLeaf.strFrame || ""),
-        hp: Number(mon.dataLeaf.intHP),
-        maxHp: Number(mon.dataLeaf.intHPMax),
-        level: Number(mon.dataLeaf.iLvl || mon.objData.iLvl),
-        state: int(mon.dataLeaf.intState),
-        available: Boolean(mon.pMC) && mon.dataLeaf.intState > 0,
-        aggressive: mon.objData.bRed == 1,
-        auras: Auras.rows(mon.dataLeaf)
+        monMapId: Number(leaf.MonMapID),
+        monsterId: Number(data.MonID),
+        name: String(data.strMonName || ""),
+        race: String(data.sRace || ""),
+        cell: String(leaf.strFrame || ""),
+        hp: Number(leaf.intHP),
+        maxHp: Number(leaf.intHPMax),
+        level: Number(leaf.iLvl || data.iLvl),
+        state: int(leaf.intState),
+        available: Boolean(mon.pMC) && leaf.intState > 0,
+        aggressive: data.bRed == 1,
+        auras: Auras.rows(leaf)
       };
     }
 
     [BridgeExport]
-    public static function getMonsters():Array
+    public static function getMonsters(cell:String = null):Array
     {
       var game:Object = Main.Game;
       var monsters:Array = [];
+      var wanted:String = cell == null ? null : cell.toLowerCase();
       if (!game || !game.world || !game.world.monsters)
       {
         return monsters;
@@ -259,7 +262,8 @@ public class World
 
       for each (var mon:Object in game.world.monsters)
       {
-        if (!mon || !mon.objData || !mon.dataLeaf)
+        if (!mon || !mon.objData || !mon.dataLeaf
+            || (wanted != null && String(mon.dataLeaf.strFrame || "").toLowerCase() != wanted))
         {
           continue;
         }
