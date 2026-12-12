@@ -1094,6 +1094,7 @@ export default function* () {
         scripting::init_skua_runner(
             crate::packages::runner::Source::new(Some(resources), folder.clone()),
             folder.clone(),
+            folder.join("packages"),
             folder.join("cache"),
         );
         let entry = scripts.join("Hunt.cs");

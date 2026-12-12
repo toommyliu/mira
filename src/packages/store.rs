@@ -7,7 +7,7 @@ use std::{
         ffi::OsStrExt as _,
         fs::{MetadataExt as _, OpenOptionsExt as _},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -175,6 +175,114 @@ pub(super) enum ReplaceError {
     Io(#[from] io::Error),
 }
 
+#[derive(Debug)]
+pub(crate) struct SkuaScripts {
+    _home: ScriptLock,
+    packages: Vec<ScriptLock>,
+}
+
+impl SkuaScripts {
+    pub(crate) fn acquire(home: &Path, packages: &Path, entry: &Path) -> io::Result<Self> {
+        let mut files = Self {
+            _home: ScriptLock::home(home)?,
+            packages: Vec::new(),
+        };
+        let root = match packages.metadata() {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(files),
+            Err(error) => return Err(error),
+        };
+
+        // Canonicalizing the entry would skip packages containing intermediate links.
+        let mut path = PathBuf::new();
+        let mut pending = std::path::absolute(entry)?;
+        let mut in_root = false;
+        const MAX_LINKS: usize = 32;
+        'links: for _ in 0..=MAX_LINKS {
+            let mut parts = pending.components();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if in_root && matches!(part, Component::Normal(_)) && parts.clone().next().is_some()
+                {
+                    files.packages.push(ScriptLock::package(&path)?);
+                }
+                let metadata = path.symlink_metadata()?;
+                if metadata.is_symlink() {
+                    let target = fs::read_link(&path)?;
+                    path.pop();
+                    pending = target.join(parts.as_path());
+                    continue 'links;
+                }
+                in_root = (metadata.dev(), metadata.ino()) == (root.dev(), root.ino());
+            }
+            return Ok(files);
+        }
+        Err(io::Error::from_raw_os_error(libc::ELOOP))
+    }
+}
+
+#[derive(Debug)]
+struct ScriptLock(File);
+
+impl Drop for ScriptLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+impl ScriptLock {
+    fn open(path: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(path)
+    }
+
+    fn home(home: &Path) -> io::Result<Self> {
+        let dir = match Self::open(home) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(home)?;
+                Self::open(home)?
+            }
+            result => result?,
+        };
+        Self::shared(dir)
+    }
+
+    fn package(path: &Path) -> io::Result<Self> {
+        let lock = Self::shared(Self::open(path)?)?;
+        lock.check(path)?;
+        Ok(lock)
+    }
+
+    fn shared(dir: File) -> io::Result<Self> {
+        dir.try_lock_shared().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Mira is changing the script files. Try again when it finishes.",
+            ),
+            fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(Self(dir))
+    }
+
+    fn exclusive(dir: File) -> io::Result<Self> {
+        dir.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This package is in use. Stop running C# scripts or wait for compilation to finish, then try again",
+            ),
+            fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(Self(dir))
+    }
+
+    fn check(&self, path: &Path) -> io::Result<()> {
+        check_directory(&self.0, path, path.metadata()?)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
@@ -304,7 +412,17 @@ impl Store {
         let target = self.package(dir);
         original.check(&target)?;
         verify(&target)?;
-        staged.swap(&target, original, verify)?;
+        {
+            let _change = match self.kind {
+                Kind::Skua => (ScriptLock::exclusive(Directory::open(&self.root)?.0)?, None),
+                Kind::Mira => (
+                    ScriptLock::exclusive(original.0.try_clone()?)?,
+                    // The incoming folder is visible before swap can rule out a rollback.
+                    Some(ScriptLock::exclusive(staged.unpacked.0.try_clone()?)?),
+                ),
+            };
+            staged.swap(&target, original, verify)?;
+        }
         staged.trash_previous(&self.trash);
         Ok(())
     }
@@ -318,12 +436,22 @@ impl Store {
             ));
         }
         let package = self.package(dir);
-        if !fs::metadata(&package)?.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "The package path is not a folder",
-            ));
-        }
+        let _change = match self.kind {
+            Kind::Skua => {
+                if !fs::metadata(&package)?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "The package path is not a folder",
+                    ));
+                }
+                ScriptLock::exclusive(Directory::open(&self.root)?.0)?
+            }
+            Kind::Mira => {
+                let lock = ScriptLock::exclusive(ScriptLock::open(&package)?)?;
+                lock.check(&package)?;
+                lock
+            }
+        };
         (self.trash)(&package)
     }
 }
@@ -350,16 +478,19 @@ impl Directory {
     }
 
     pub(super) fn check(&self, path: &Path) -> io::Result<()> {
-        let expected = self.0.metadata()?;
-        let actual = path.symlink_metadata()?;
-        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-            return Err(io::Error::other(format!(
-                "The folder at {} changed.",
-                path.display()
-            )));
-        }
-        Ok(())
+        check_directory(&self.0, path, path.symlink_metadata()?)
     }
+}
+
+fn check_directory(file: &File, path: &Path, actual: fs::Metadata) -> io::Result<()> {
+    let expected = file.metadata()?;
+    if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+        return Err(io::Error::other(format!(
+            "The folder at {} changed.",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) struct Staged {
@@ -571,6 +702,198 @@ pub(crate) mod tests {
         fs::read_dir(store.root().join(STAGING))
             .map(|mut items| items.next().is_none())
             .unwrap_or(true)
+    }
+
+    #[test]
+    fn inherited_descriptors_do_not_prolong_script_reservations() {
+        let root = scratch("skua-descriptors");
+        let run = ScriptLock::home(&root).unwrap();
+        let _inherited_run = run.0.try_clone().unwrap();
+        drop(run);
+        let change = ScriptLock::exclusive(Directory::open(&root).unwrap().0).unwrap();
+        let _inherited_change = change.0.try_clone().unwrap();
+        drop(change);
+        let _retry = ScriptLock::home(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_cannot_start_during_removal_and_can_retry_after_a_failure() {
+        let root = scratch("skua-removal");
+        let path = root.join("Scripts");
+        fs::create_dir(&path).unwrap();
+        let trash = Arc::new(|path: &Path| {
+            let busy = ScriptLock::home(path.parent().unwrap()).unwrap_err();
+            assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+            Err(io::Error::other("Trash is full"))
+        });
+        let store = Store::new(root.clone(), trash, Kind::Skua);
+        assert_eq!(
+            store.uninstall("Scripts").unwrap_err().to_string(),
+            "Trash is full"
+        );
+        let _run = ScriptLock::home(&root).unwrap();
+
+        let (_, trash) = Bin::new(&root);
+        let other = Store::new(root.clone(), trash, Kind::Mira);
+        fs::create_dir(root.join("other")).unwrap();
+        other.uninstall("other").unwrap();
+        assert!(path.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_mixed_package_stays_readable_until_the_last_csharp_run_ends() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("mixed");
+        let (bin, trash) = Bin::new(&root);
+        let packages = root.join("packages");
+        fs::create_dir(root.join("library")).unwrap();
+        symlink(root.join("library"), &packages).unwrap();
+        let store = Store::new(packages.clone(), trash, Kind::Mira);
+        let files = [
+            ("scripts/a.ts", ""),
+            ("scripts/a.cs", ""),
+            ("data.txt", "original"),
+        ];
+        let (staged, hashes) = stage_files(&store, &files);
+        let previous = receipt(hashes);
+        let installed = store.publish(staged, "mixed", &previous).unwrap();
+        let (staged, _) = stage_files(&store, &files);
+        store.publish(staged, "other", &previous).unwrap();
+        let alias = root.join("alias.cs");
+        let entry = installed.join("scripts/a.cs");
+        symlink(&entry, &alias).unwrap();
+        let home = root.join("skua");
+        let first = SkuaScripts::acquire(&home, &packages, &entry).unwrap();
+        let last = SkuaScripts::acquire(&home, &packages, &alias).unwrap();
+        store.uninstall("other").unwrap();
+        let replace = || {
+            let (staged, next) = stage_files(&store, &[("data.txt", "updated")]);
+            store.replace(
+                staged,
+                "mixed",
+                Directory::open(&installed).unwrap(),
+                &previous,
+                &receipt(next),
+                false,
+            )
+        };
+        assert!(
+            matches!(replace(), Err(ReplaceError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(first);
+        assert_eq!(
+            store.uninstall("mixed").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(installed.join("data.txt")).unwrap(), b"original");
+        assert!(staging_is_empty(&store));
+        drop(last);
+        replace().unwrap();
+        assert_eq!(fs::read(installed.join("data.txt")).unwrap(), b"updated");
+        store.uninstall("mixed").unwrap();
+        assert!(!installed.exists());
+        assert!(bin.contents().contains(&b"updated".to_vec()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_external_alias_keeps_each_package_on_the_way_to_the_entry_in_place() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("entry-chain");
+        let home = root.join("skua");
+        let packages = root.join("packages");
+        let store = Store::new(packages.clone(), Bin::new(&root).1, Kind::Mira);
+        let (staged, hashes) = stage_files(&store, &[("real.cs", "original")]);
+        let previous = receipt(hashes);
+        store.publish(staged, "target", &previous).unwrap();
+        for name in ["first", "second", "other"] {
+            let (staged, _) = stage_files(&store, &[("real.cs", "original")]);
+            store.publish(staged, name, &previous).unwrap();
+        }
+        let alias = root.join("alias.cs");
+        symlink("packages/first/entry.cs", &alias).unwrap();
+        symlink("../second/scripts/real.cs", packages.join("first/entry.cs")).unwrap();
+        symlink("../target", packages.join("second/scripts")).unwrap();
+
+        let run = SkuaScripts::acquire(&home, &packages, &alias).unwrap();
+        store.uninstall("other").unwrap();
+        let update = |name| {
+            let (staged, files) = stage_files(&store, &[("new.cs", "updated")]);
+            store.replace(
+                staged,
+                name,
+                Directory::open(&store.package(name)).unwrap(),
+                &previous,
+                &receipt(files),
+                true,
+            )
+        };
+        for name in ["first", "second", "target"] {
+            assert!(
+                matches!(update(name), Err(ReplaceError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock),
+                "{name}"
+            );
+            assert_eq!(
+                store.uninstall(name).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(fs::read(&alias).unwrap(), b"original");
+        }
+        drop(run);
+        update("first").unwrap();
+        store.uninstall("second").unwrap();
+        store.uninstall("target").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_linked_entry_needs_both_packages_and_releases_them_on_failure() {
+        let root = scratch("linked-entry");
+        let packages = root.join("packages");
+        let home = root.join("skua");
+        let entry = packages.join("one/alias.cs");
+        let target = packages.join("two/test.cs");
+        fs::create_dir_all(packages.join("one")).unwrap();
+        fs::create_dir_all(packages.join("two")).unwrap();
+        fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+
+        let run = Arc::new(move || SkuaScripts::acquire(&home, &packages, &entry));
+        let during_removal = run.clone();
+        let trash = Arc::new(move |_: &Path| {
+            assert_eq!(
+                during_removal().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            Err(io::Error::other("Trash is full"))
+        });
+        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let files = run().unwrap();
+        for name in ["one", "two"] {
+            assert_eq!(
+                store.uninstall(name).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        drop(files);
+        assert_eq!(
+            store.uninstall("two").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        fs::File::open(root.join("skua"))
+            .unwrap()
+            .try_lock()
+            .unwrap();
+        fs::File::open(store.package("one"))
+            .unwrap()
+            .try_lock()
+            .unwrap();
+        drop(run().unwrap());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
