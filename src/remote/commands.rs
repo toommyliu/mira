@@ -171,7 +171,7 @@ fn start(view: &Entity<RuffleView>, command: Command, script: String, reply: Rep
                     return Err(Refusal::Script);
                 }
                 let inputs = script_inputs::saved(&entry, cx);
-                ruffle_view::ready_to_run(&read, &inputs)?;
+                let inputs = ruffle_view::ready_to_run(&read, &inputs)?;
                 view.update(cx, |view, cx| {
                     if matches!(command.order, Order::Replace(_)) {
                         view.load_script(entry, true, cx);
