@@ -276,6 +276,11 @@ enum Stop {
 
 #[derive(Clone)]
 enum Ask {
+    ChangeScript {
+        setup: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+    },
     Start {
         setup: SetupId,
         name: String,
@@ -1660,6 +1665,11 @@ impl Manager {
         };
         confirm.open = false;
         match confirm.ask.clone() {
+            Ask::ChangeScript {
+                setup,
+                member,
+                script,
+            } => self.apply_script(setup, member, script, cx),
             Ask::Start {
                 setup,
                 start,
@@ -2071,19 +2081,81 @@ impl Manager {
     }
 
     fn set_setup_script(&mut self, id: SetupId, script: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(script) = &script {
-            self.remember(script, cx);
-        }
-        self.change_setup(id, cx, |setup| setup.script = script);
+        self.change_script(id, None, script, cx)
     }
 
-    fn choose_setup_script(&mut self, id: SetupId, window: &Window, cx: &mut Context<Self>) {
+    fn change_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(setup) = self.setup_by(id) else {
+            return;
+        };
+        let (previous, preset) = match member.as_ref() {
+            Some(account) => match setup.member(account).and_then(|m| m.assignment.as_ref()) {
+                Some(a) => (Some(&a.script), a.preset),
+                None => (None, setup.preset),
+            },
+            None => (setup.script.as_ref(), setup.preset),
+        };
+        if previous == script.as_ref() {
+            return;
+        }
+        if preset.is_some() {
+            self.ask(
+                Ask::ChangeScript {
+                    setup: id,
+                    member,
+                    script,
+                },
+                cx,
+            );
+        } else {
+            self.apply_script(id, member, script, cx)
+        }
+    }
+
+    fn apply_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        script: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(script) = &script {
+            self.remember(script, cx)
+        }
+        self.change_setup(id, cx, |setup| match member {
+            None => setup.set_script(script),
+            Some(account) => {
+                if let Some(m) = setup.members.iter_mut().find(|m| m.id() == account) {
+                    m.assignment = script.map(|script| Assignment {
+                        script,
+                        preset: None,
+                    });
+                }
+            }
+        });
+    }
+
+    fn choose_setup_script(
+        &mut self,
+        id: SetupId,
+        member: Option<AccountId>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let chosen = file_panel::open(file_panel::Pick::File, "Choose", window, cx);
         cx.spawn(async move |this, cx| {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.set_setup_script(id, Some(script), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.change_script(id, member, Some(script), cx)
+            });
         })
         .detach();
     }

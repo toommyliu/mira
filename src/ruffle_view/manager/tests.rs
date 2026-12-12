@@ -5217,6 +5217,51 @@ fn setup_stop_while_the_window_opens_withdraws_the_launch(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn snapshot_setup_assignments_min() {
+    fn edit_assignments(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
+        let id = manager.id_of("Daily");
+        crate::script_inputs::edit(&script("daily.ts"), cx, |inputs| {
+            inputs.create("Daily restock", kills(500))
+        });
+        let preset = crate::script_inputs::inputs(&script("daily.ts"), cx)
+            .unwrap()
+            .selected_preset_id;
+        manager.change_setup(id, cx, |setup| {
+            setup.preset = preset;
+            setup.members[1].assignment = Some(crate::setups::Assignment {
+                script: script("hunt.ts"),
+                preset: None,
+            });
+        });
+        manager.edit_setup(id, window, cx);
+    }
+
+    shoot(
+        "manager-assignments-min",
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some("Daily"),
+        edit_assignments,
+    );
+    shoot(
+        "manager-dialog-change-script",
+        opening(),
+        Scene::NotStarted,
+        Some("Daily"),
+        |manager, window, cx| {
+            edit_assignments(manager, window, cx);
+            manager.change_script(
+                manager.id_of("Daily"),
+                Some(id("main")),
+                Some(script("hunt.ts")),
+                cx,
+            );
+            assert!(manager.confirm.as_ref().is_some_and(|c| c.open));
+        },
+    );
+}
+
 #[gpui::test]
 fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
     cx: &mut gpui::TestAppContext,
