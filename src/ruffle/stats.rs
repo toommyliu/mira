@@ -3,6 +3,8 @@ use std::{num::NonZeroUsize, time::Duration};
 use ruffle_core::{Player, ViewportDimensions, stats::StatsSample};
 use tokio::sync::watch;
 
+use super::pacing::Pacing;
+
 pub(crate) const GRAPH_SAMPLES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -138,7 +140,7 @@ impl Session {
 
 pub(super) struct Collector {
     reports: watch::Sender<Option<Report>>,
-    enabled: bool,
+    pub(super) enabled: bool,
     session: Option<Session>,
 }
 
@@ -151,13 +153,8 @@ impl Collector {
         }
     }
 
-    pub(super) fn enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub(super) fn configure(&mut self, player: &mut Player, enabled: bool, minimal: bool) {
-        self.enabled = enabled;
-        let collecting = enabled && !minimal;
+    pub(super) fn configure(&mut self, player: &mut Player, pacing: &Pacing) {
+        let collecting = self.enabled && pacing.presenting();
         if self.session.is_some() == collecting {
             return;
         }
@@ -209,6 +206,7 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn collection_is_opt_in_immediate_and_restarts_with_fresh_counters() {
@@ -217,27 +215,31 @@ mod tests {
         let player = ruffle_core::PlayerBuilder::new().build();
         let mut player = player.lock().unwrap();
         let viewport = player.viewport_dimensions();
+        let mut pacing = Pacing::new(Instant::now());
         collector.sample(&mut player, viewport);
         assert!(!player.stats_enabled());
         assert!(receiver.borrow().is_none());
-        collector.configure(&mut player, true, false);
+        collector.enabled = true;
+        collector.configure(&mut player, &pacing);
         assert!(receiver.borrow_and_update().is_some());
         player.run_frame();
         player.render();
         collector.sample(&mut player, viewport);
-        collector.configure(&mut player, true, false);
+        collector.configure(&mut player, &pacing);
         assert_eq!(player.sample_stats(None).unwrap().game_frames, 1);
         assert_eq!(receiver.borrow_and_update().unwrap().frames().len(), 1);
 
-        collector.configure(&mut player, collector.enabled(), true);
-        assert!(collector.enabled());
+        pacing.minimal = true;
+        collector.configure(&mut player, &pacing);
+        assert!(collector.enabled);
         assert!(receiver.borrow_and_update().is_none());
         assert!(!player.stats_enabled());
         player.run_frame();
         collector.sample(&mut player, viewport);
         assert!(!receiver.has_changed().unwrap());
 
-        collector.configure(&mut player, collector.enabled(), false);
+        pacing.minimal = false;
+        collector.configure(&mut player, &pacing);
         let resumed = receiver.borrow_and_update().unwrap();
         assert_eq!(resumed.frames().len(), 0);
         assert_eq!(resumed.game_fps, None);
@@ -247,16 +249,46 @@ mod tests {
         collector.sample(&mut player, viewport);
         assert_eq!(receiver.borrow_and_update().unwrap().frames().len(), 1);
 
-        collector.configure(&mut player, false, false);
+        collector.enabled = false;
+        collector.configure(&mut player, &pacing);
         assert!(!player.stats_enabled());
         assert!(receiver.borrow_and_update().is_none());
-        collector.configure(&mut player, true, true);
-        assert!(collector.enabled());
+        collector.enabled = true;
+        pacing.minimal = true;
+        collector.configure(&mut player, &pacing);
+        assert!(collector.enabled);
         assert!(!receiver.has_changed().unwrap());
-        collector.configure(&mut player, false, true);
-        assert!(!collector.enabled());
-        collector.configure(&mut player, collector.enabled(), false);
+        collector.enabled = false;
+        collector.configure(&mut player, &pacing);
+        assert!(!collector.enabled);
+        pacing.minimal = false;
+        collector.configure(&mut player, &pacing);
         assert!(!receiver.has_changed().unwrap());
+    }
+
+    #[test]
+    fn invisible_players_skip_stats_until_they_return() {
+        let (reports, mut receiver) = watch::channel(None);
+        let mut collector = Collector::new(reports, true);
+        let player = ruffle_core::PlayerBuilder::new().build();
+        let mut player = player.lock().unwrap();
+        let viewport = player.viewport_dimensions();
+        let mut pacing = Pacing::new(Instant::now());
+        let mut samples = Vec::new();
+        for (shown, visible) in [(true, true), (false, true), (true, false), (true, true)] {
+            pacing.shown = shown;
+            pacing.visible = visible;
+            let mut collected = 0;
+            for _ in 0..80 {
+                collector.configure(&mut player, &pacing);
+                player.run_frame();
+                collected += usize::from(player.stats_enabled());
+                collector.sample(&mut player, viewport);
+            }
+            samples.push(collected);
+            assert_eq!(receiver.borrow_and_update().is_some(), shown && visible);
+        }
+        assert_eq!(samples, [80, 0, 0, 80]);
     }
 
     #[test]
@@ -266,7 +298,7 @@ mod tests {
             let mut collector = Collector::new(reports, true);
             let player = ruffle_core::PlayerBuilder::new().build();
             let mut player = player.lock().unwrap();
-            collector.configure(&mut player, true, false);
+            collector.configure(&mut player, &Pacing::new(Instant::now()));
             let session = collector.session.as_mut().unwrap();
             let baseline = session.window_start;
             for frame in 1..=fps * 2 {

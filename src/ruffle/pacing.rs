@@ -1,21 +1,27 @@
 use std::time::{Duration, Instant};
 
+use crate::automation::game_settings::RenderingMode;
+
 pub(super) struct Pacing {
     pub(super) visible: bool,
+    pub(super) shown: bool,
     pub(super) minimal: bool,
     pub(super) resized: bool,
     throttle: Option<Duration>,
     next_render: Instant,
+    next_interface_refresh: Option<Instant>,
 }
 
 impl Pacing {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             visible: true,
+            shown: true,
             minimal: false,
             resized: false,
             throttle: None,
             next_render: now,
+            next_interface_refresh: None,
         }
     }
 
@@ -26,8 +32,26 @@ impl Pacing {
         }
     }
 
-    fn presenting(&self) -> bool {
-        self.visible && !self.minimal
+    pub(super) fn presenting(&self) -> bool {
+        self.shown && self.visible && !self.minimal
+    }
+
+    // AQW can reveal the world when it closes a cutscene or the camera.
+    pub(super) fn refresh_interface(
+        &mut self,
+        now: Instant,
+        mode: RenderingMode,
+        preparing: bool,
+    ) -> bool {
+        if mode != RenderingMode::InterfaceOnly || (!preparing && !self.presenting()) {
+            self.next_interface_refresh = None;
+            return false;
+        }
+        if self.next_interface_refresh.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_interface_refresh = Some(now + Duration::from_millis(500));
+        true
     }
 
     pub(super) fn frame_clock(&self, interpolating: bool) -> bool {
@@ -63,7 +87,8 @@ mod tests {
     const MODES: [bool; 2] = [false, true];
     const STAGE_FRAME: Duration = Duration::from_millis(41);
 
-    const HIDE: [(&str, fn(&mut Pacing, bool)); 2] = [
+    const HIDE: [(&str, fn(&mut Pacing, bool)); 3] = [
+        ("background tab", |pacing, hidden| pacing.shown = !hidden),
         ("occluded", |pacing, hidden| pacing.visible = !hidden),
         ("minimal", |pacing, hidden| pacing.minimal = hidden),
     ];
@@ -84,6 +109,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_a_visible_interface_needs_the_world_hidden_before_drawing() {
+        let start = Instant::now();
+        let mut pacing = Pacing::new(start);
+        assert!(!pacing.refresh_interface(start, RenderingMode::Full, false));
+        assert!(!pacing.refresh_interface(start, RenderingMode::Minimal, false));
+        let interface = RenderingMode::InterfaceOnly;
+        assert!(pacing.refresh_interface(start, interface, false));
+        assert!(!pacing.refresh_interface(start + STAGE_FRAME, interface, false));
+        assert!(pacing.refresh_interface(start + Duration::from_millis(500), interface, false));
+        let mut resumed = start + Duration::from_millis(500);
+        for (cause, hide) in HIDE {
+            resumed += STAGE_FRAME;
+            hide(&mut pacing, true);
+            assert!(
+                !pacing.refresh_interface(resumed, interface, false),
+                "{cause}"
+            );
+            hide(&mut pacing, false);
+            assert!(
+                pacing.refresh_interface(resumed, interface, false),
+                "{cause}"
+            );
         }
     }
 
