@@ -901,6 +901,12 @@ export const Quests = {
   configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
 };
 
+// Installed 0.4 scripts still call load. Keep it out of the public types and enumeration.
+Object.defineProperty(Quests, "load", {
+  value: (questId: number, options?: QuestLoadOptions) =>
+    Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
+});
+
 /** Rules for drops that aren't registered. `Ac` matches an `Item`'s `coins`, `MemberOnly` its `member`. */
 export type DropConfig = {
   /** False pauses accepting and rejecting. Registrations stay. */

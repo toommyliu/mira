@@ -3533,6 +3533,63 @@ export default function* () {
 }
 
 #[test]
+fn quest_loading_supports_both_installed_and_current_dailies() {
+    let folder = Folder::new(&[
+        (
+            "quest.ts",
+            include_str!("../../script-packages/dailies/lib/quest.ts"),
+        ),
+        (
+            "main.ts",
+            r#"import { Quests } from "mira";
+import { dailyQuest } from "./quest.ts";
+
+export default function* () {
+  const QUEST = 802;
+  const loaded = yield* Quests.load(QUEST, { silent: true });
+  if (loaded !== true) throw new Error(`Quest ${QUEST} didn't load.`);
+  const quest = yield* Quests.get(QUEST);
+  const missing = yield* Quests.load(3075);
+  const daily = yield* dailyQuest(3076);
+  console.log(quest.id, missing === false, daily.quest.id, daily.canRun);
+}
+"#,
+        ),
+    ]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Quests(Q::LoadBatch { quest_ids, silent }) => {
+                    match (quest_ids.as_slice(), silent) {
+                        ([802], Some(true)) => json!([true]),
+                        ([3075], None) => json!([false]),
+                        _ => panic!("unexpected {request:?}"),
+                    }
+                }
+                Request::Quests(Q::Get {
+                    quest_id,
+                    silent: None,
+                }) => json!({ "id": quest_id, "status": "available" }),
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["802 true 3076 true"]);
+    let calls = player
+        .seen()
+        .into_iter()
+        .filter(|seen| matches!(seen, Seen::Call(..)))
+        .count();
+    assert_eq!(calls, 4);
+}
+
+#[test]
 fn quest_requests_reach_the_player_typed() {
     use crate::domain::quests::TurnIns;
 

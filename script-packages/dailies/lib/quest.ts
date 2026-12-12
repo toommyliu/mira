@@ -1,8 +1,10 @@
 import { Quests } from "mira";
 
+// Mira 0.4 exposes load and only reads cached quests. Newer runtimes hide the compatibility method.
+const needsLoad = Object.prototype.propertyIsEnumerable.call(Quests, "load");
+
 export function* dailyQuest(id: number) {
-  // Mira 0.4.0 only reads cached quests and returns them without a status.
-  if ("load" in Quests) yield* Quests.loadBatch([id], { silent: true });
+  if (needsLoad) yield* Quests.loadBatch([id], { silent: true });
   const quest = yield* Quests.get(id);
   if (quest === null) throw new Error(`Quest ${id} didn't load.`);
   const canRun =
