@@ -181,7 +181,7 @@ fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
             root.display()
         ));
     }
-    validate_skua(&root)
+    validate_skua(&root, &expected.files)
         .map_err(|error| format!("Check your scripts in {}. {error}", root.display()))
 }
 
@@ -499,23 +499,26 @@ async fn fetch(
             parsed.name
         }
         None => {
-            validate_skua(&unpacked)?;
+            validate_skua(&unpacked, &files)?;
             skua::NAME.to_owned()
         }
     };
     Ok((staged, files, name))
 }
 
-fn validate_skua(root: &Path) -> Result<(), Failure> {
+fn validate_skua(root: &Path, files: &archive::Files) -> Result<(), Failure> {
     let usable = |path: &Path| {
         path.symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() > 0)
             && fs::File::open(path).is_ok()
     };
-    if !usable(&root.join("CoreBots.cs")) {
+    let required = |name: &str| {
+        files.contains_key(&PackagePath::parse(name).unwrap()) && usable(&root.join(name))
+    };
+    if !required("CoreBots.cs") {
         return Err(Failure::Other(NOT_SKUA.into()));
     }
-    if !usable(&root.join("scripts.json"))
+    if !required("scripts.json")
         || !skua::listed(root).is_ok_and(|scripts| {
             scripts.iter().any(|script| {
                 let file = root.join(script.path.as_str());
@@ -1077,7 +1080,10 @@ mod tests {
             ("Intro.cs", "class Intro {}"),
         ];
         world.serve_root(FIRST, &wrong_case);
-        assert!(install(&github, &world.store, &root).await.is_err());
+        assert_eq!(
+            install(&github, &world.store, &root).await,
+            Err(Failure::Other(NOT_SKUA.into()))
+        );
         assert!(world.packages().is_empty());
 
         world.serve_root(

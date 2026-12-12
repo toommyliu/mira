@@ -49,7 +49,7 @@ impl Receipt {
     fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
         if kind == Kind::Skua && !super::skua::recognizes(self) {
             return Err(io::Error::other(
-                "The download doesn't match the Skua install record.",
+                "The download doesn't match the Skua install record",
             ));
         }
         File::create_new(package.join(RECEIPT))?.write_all(&serde_json::to_vec_pretty(self)?)
@@ -316,6 +316,10 @@ impl Directory {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
             .map(Self)
+    }
+
+    pub(super) fn ino(&self) -> io::Result<u64> {
+        Ok(self.0.metadata()?.ino())
     }
 
     pub(super) fn check(&self, path: &Path) -> io::Result<()> {

@@ -349,12 +349,12 @@ impl Packages {
         let token = self.token.clone();
         cx.spawn(async move |this, cx| {
             let previous = if setup.collection.is_closed() && setup.update.is_closed() {
-                Ok(None)
+                None
             } else {
                 let store = store.clone();
-                cx.background_spawn(async move { skua::receipt(&store) }).await
+                Some(cx.background_spawn(async move { skua::receipt(&store) }).await)
             };
-            if let Err(error) = &previous && setup.support.is_closed() {
+            if let Some(Err(error)) = &previous && setup.support.is_closed() {
                 setup.collection.send_replace(Some(Err(error.clone().into())));
                 let _ = this.update(cx, |this, cx| {
                     if let Some(update) = this.skua_update.take()
@@ -390,15 +390,18 @@ impl Packages {
             let support = prepare(cx).await;
             if !setup.collection.is_closed() && let Some(support) = support.clone() {
                 let collection = match (previous, support) {
-                    (Err(message), _) | (_, Err(message)) => Err(Failure::Other(message)),
-                    (Ok(previous), Ok(support)) => {
+                    (Some(Err(message)), _) | (_, Err(message)) => Err(Failure::Other(message)),
+                    (previous, Ok(support)) => {
                         let demand = setup.clone();
                         let store = store.clone();
                         cx.background_spawn(download(api.clone(), token.clone(), async move |github| {
                             tokio::select! {
                                 biased;
                                 _ = demand.collection.closed() => Err(Failure::Other("Cancelled.".into())),
-                                result = service::install_collection(&github, &store, previous, &support) => result,
+                                result = async {
+                                    let previous = previous.unwrap_or_else(|| skua::receipt(&store))?;
+                                    service::install_collection(&github, &store, previous, &support).await
+                                } => result,
                             }
                         })).await
                     }

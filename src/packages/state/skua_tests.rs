@@ -344,6 +344,37 @@ async fn support_can_join_after_a_scripts_only_update_has_started(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn a_collection_joining_a_support_repair_gets_the_repaired_installation(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let runner = fixture.runner();
+    let packages = fixture.packages(cx);
+    let installed = packages
+        .update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx))
+        .await
+        .unwrap();
+    fs::remove_file(runner.directory().join("Mira.Skua")).unwrap();
+    let (send, receive) = oneshot::channel();
+    let mut send = Some(send);
+    let _listener = cx.update(|cx| {
+        cx.subscribe(&packages, move |entity, _: &SkuaChanged, cx| {
+            if let Some(send) = send.take() {
+                let _ =
+                    send.send(entity.update(cx, |p, cx| p.install_link("auqw/Scripts", "", cx)));
+            }
+        })
+    });
+    packages
+        .update(cx, |p, cx| p.install_skua(SkuaInstall::Support, cx))
+        .await
+        .unwrap();
+    assert_eq!(receive.await.unwrap().await.unwrap(), installed);
+    assert_eq!(&fixture.requests()[5..], [RELEASE, ASSET]);
+}
+
+#[gpui::test]
 async fn losing_support_during_setup_leaves_only_the_runner_to_retry(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let runner = fixture.runner();
@@ -619,8 +650,18 @@ async fn redirected_roots_and_unmanaged_folders_are_left_alone() {
     symlink(&scripts, &root).unwrap();
     assert!(runner.ensure(&github).await.is_err());
     assert!(scripts.join(".staging").is_dir());
-    fs::remove_file(root).unwrap();
-    fs::create_dir_all(runner.directory()).unwrap();
+    fs::remove_file(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    let target = runner.directory();
+    symlink(&scripts, &target).unwrap();
+    for error in [
+        runner.ready().unwrap_err(),
+        runner.ensure(&github).await.unwrap_err(),
+    ] {
+        assert!(error.to_string().contains(target.to_str().unwrap()));
+    }
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
     let mine = runner.directory().join("mine");
     fs::write(&mine, "user files").unwrap();
     assert!(runner.ensure(&github).await.is_err());
@@ -677,6 +718,64 @@ async fn repair_preserves_unreadable_files_and_extras_even_when_all_libraries_ar
 }
 
 #[tokio::test]
+async fn intact_files_cannot_replace_a_missing_or_invalid_runner_record() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    runner.ensure(&github).await.unwrap();
+    let record = runner.directory().join(".mira-runner.json");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).unwrap();
+    let error = runner.ensure(&github).await.unwrap_err().to_string();
+    assert!(error.contains(record.to_str().unwrap()));
+    fs::remove_file(&record).unwrap();
+    assert!(runner.ready().unwrap().is_none());
+    assert!(runner.ensure(&github).await.is_err());
+    fs::write(&record, "{}").unwrap();
+    assert!(runner.ready().unwrap().is_none());
+    assert!(runner.ensure(&github).await.is_err());
+    assert_eq!(fs::read(&record).unwrap(), b"{}");
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
+}
+
+#[tokio::test]
+async fn a_restored_runner_must_match_every_file_before_it_can_be_repaired() {
+    let fixture = Fixture::new();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let runner = fixture.runner();
+    runner.ensure(&github).await.unwrap();
+    let dir = runner.directory();
+    let backup = dir.with_file_name("backup");
+    fs::rename(&dir, &backup).unwrap();
+    fs::create_dir(&dir).unwrap();
+    for entry in fs::read_dir(&backup).unwrap() {
+        let entry = entry.unwrap();
+        fs::rename(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+
+    let record = dir.join(".mira-runner.json");
+    let previous = fs::read(&record).unwrap();
+    let saved_record = backup.join(".mira-runner.json");
+    fs::hard_link(&record, &saved_record).unwrap();
+    let notice = dir.join("notices/Mira.txt");
+    fs::write(&notice, "mine").unwrap();
+    assert!(runner.ready().unwrap().is_none());
+    assert!(runner.ensure(&github).await.is_err());
+    assert_eq!(fs::read(&notice).unwrap(), b"mine");
+    assert_eq!(fs::read(&record).unwrap(), previous);
+
+    fs::write(&notice, "Mira").unwrap();
+    assert_eq!(runner.ready().unwrap(), Some(dir.join("Mira.Skua")));
+    assert_eq!(fs::read(&record).unwrap(), previous);
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert_eq!(fs::read(saved_record).unwrap(), previous);
+    assert_eq!(fixture.requests(), [RELEASE, ASSET]);
+    fs::remove_file(dir.join("libcoreclr.dylib")).unwrap();
+    assert!(runner.ensure(&github).await.unwrap());
+    assert!(runner.ready().unwrap().is_some());
+    assert_eq!(fixture.requests(), [RELEASE, ASSET, RELEASE, ASSET]);
+}
+
+#[tokio::test]
 async fn a_repair_cannot_claim_a_replacement_directory_even_with_the_same_record() {
     let fixture = Fixture::new();
     let github = GitHub::at(&fixture.api.url(), None).unwrap();
@@ -713,7 +812,25 @@ async fn retry_preserves_unidentified_files_displaced_by_an_interrupted_repair()
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("personal"), "mine").unwrap();
     runner.ensure(&github).await.unwrap();
+    let other = root.join(".installing");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes"), "keep").unwrap();
     assert!(!runner.ensure(&github).await.unwrap());
+
+    fixture.scripts();
+    let (bin, trash) = Bin::new(&fixture.root);
+    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let installed =
+        service::install_skua(&github, &store, fixture.source(), SkuaInstall::Collection)
+            .await
+            .unwrap();
+    assert!(installed.root.join("CoreBots.cs").exists());
+    fs::remove_file(runner.directory().join("libcoreclr.dylib")).unwrap();
+    let error = runner.ensure(&github).await.unwrap_err().to_string();
+    assert!(error.contains(".staging") && error.contains(".installing"));
+    assert_eq!(fixture.requests().len(), 5);
+    assert!(bin.contents().is_empty());
+    assert_eq!(fs::read(other.join("notes")).unwrap(), b"keep");
     assert_eq!(fs::read(old.join("personal")).unwrap(), b"mine");
 }
 
@@ -1147,6 +1264,8 @@ async fn an_interrupted_swap_is_recoverable_when_trash_becomes_available() {
     *bin.broken.lock().unwrap() = true;
     assert!(runner.ensure(&github).await.unwrap());
     let stage = fixture.root.join("data/runners/skua/.staging");
+    assert!(!runner.ensure(&github).await.unwrap());
+    assert!(runner.ready().unwrap().is_some());
     assert_eq!(
         fs::read(stage.join("unpacked/crash.log")).unwrap(),
         b"keep this"

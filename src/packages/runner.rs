@@ -19,7 +19,7 @@ use super::{
     PackagePath,
     archive::{self, Files, Layout, Limits},
     github::GitHub,
-    store::{Directory, Staged, Trash},
+    store::{Directory, Staged, Trash, random_name},
 };
 
 const ASSET: &str = "Mira.Skua-osx-arm64.zip";
@@ -66,6 +66,26 @@ struct Record {
     directory: Option<u64>,
     manifest: Manifest,
     files: Files,
+}
+
+impl Record {
+    fn owns(&self, dir: &Path, inode: u64) -> bool {
+        match self.directory {
+            Some(expected) => inode == expected,
+            None => REQUIRED.iter().any(|name| {
+                let file = dir.join(name);
+                file.symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= LIMITS.file)
+                    && archive::hash(&file)
+                        .is_ok_and(|hash| self.files[&PackagePath::parse(name).unwrap()] == hash)
+            }),
+        }
+    }
+
+    fn write(&self, mut file: File) -> io::Result<()> {
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()
+    }
 }
 
 pub(crate) struct Runner {
@@ -157,44 +177,75 @@ impl Runner {
     pub(crate) fn ready(&self) -> Result<Option<PathBuf>> {
         self.check_root()?;
         let dir = self.directory();
-        let Some(metadata) = dir.symlink_metadata().map(Some).or_else(missing)? else {
+        let Some(folder) = open_runner(&dir)? else {
             return Ok(None);
         };
-        ensure!(metadata.is_dir(), "{} isn't a runner folder", dir.display());
-        let Some(files) = self.record(&dir)? else {
+        let Some(record) = self.record(&dir)? else {
             return Ok(None);
         };
-        Ok(inspect(&dir, &files)?.then(|| dir.join(HOST)))
+        let intact = inspect(&dir, &record.files)?;
+        folder.check(&dir)?;
+        Ok(intact.then(|| dir.join(HOST)))
     }
 
-    fn record(&self, dir: &Path) -> Result<Option<Files>> {
+    fn record(&self, dir: &Path) -> Result<Option<Record>> {
         let path = dir.join(RECORD);
-        let Some(metadata) = path.symlink_metadata().map(Some).or_else(missing)? else {
+        let read_error = || format!("Couldn’t read the C# support record at {}", path.display());
+        let Some(metadata) = path
+            .symlink_metadata()
+            .map(Some)
+            .or_else(missing)
+            .with_context(read_error)?
+        else {
             return Ok(None);
         };
         if !metadata.is_file() || metadata.len() > 4 << 20 {
             return Ok(None);
         }
-        let Ok(record) = serde_json::from_slice::<Record>(&fs::read(path)?) else {
+        let Ok(record) =
+            serde_json::from_slice::<Record>(&fs::read(&path).with_context(read_error)?)
+        else {
             return Ok(None);
         };
         if record.manifest != self.manifest || !complete(&record.files) {
             return Ok(None);
         }
-        let owned = match record.directory {
-            Some(inode) => dir.symlink_metadata()?.ino() == inode,
-            None => REQUIRED.iter().any(|name| {
-                let file = dir.join(name);
-                file.symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() <= LIMITS.file)
-                    && archive::hash(&file)
-                        .is_ok_and(|hash| record.files[&PackagePath::parse(name).unwrap()] == hash)
-            }),
-        };
-        Ok(owned.then_some(record.files))
+        Ok(Some(record))
     }
 
-    fn staging(&self) -> Result<PathBuf> {
+    fn refresh_record(
+        &self,
+        target: &Path,
+        original: &Directory,
+        mut record: Record,
+    ) -> Result<()> {
+        let inode = original.ino()?;
+        if record.directory == Some(inode) {
+            return Ok(());
+        }
+        let previous = record.directory.replace(inode);
+        let next = self.root.join(format!(".runner-{}.tmp", random_name()?));
+        let file = File::create_new(&next)?;
+        let result = (|| {
+            record.write(file)?;
+            ensure!(
+                self.record(target)?.is_some_and(
+                    |current| current.directory == previous && current.files == record.files
+                ),
+                "The C# support record at {} changed during verification",
+                target.join(RECORD).display()
+            );
+            original.check(target)?;
+            fs::rename(&next, target.join(RECORD))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(next);
+        }
+        result
+    }
+
+    fn staging(&self) -> Result<Option<PathBuf>> {
         let mut available = None;
         for name in [".staging", ".installing"] {
             let path = self.root.join(name);
@@ -205,7 +256,9 @@ impl Runner {
             if !metadata.is_dir() {
                 continue;
             }
-            let folder = Directory::open(&path)?;
+            let folder = Directory::open(&path).with_context(|| {
+                format!("Couldn’t open the staging folder at {}", path.display())
+            })?;
             let archive = path.join(ASSET);
             let pinned = || {
                 archive
@@ -224,12 +277,7 @@ impl Runner {
                 available.get_or_insert(path);
             }
         }
-        available.with_context(|| {
-            format!(
-                "Move the unrecognized staging folders out of {} and try again.",
-                self.root.display()
-            )
-        })
+        Ok(available)
     }
 
     pub(crate) async fn ensure(&self, github: &GitHub) -> Result<bool> {
@@ -245,21 +293,37 @@ impl Runner {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
         root.check(&self.root)?;
-        let staging = self.staging()?;
         let target = self.directory();
-        let original = Directory::open(&target).map(Some).or_else(missing)?;
+        let original = open_runner(&target)?;
         if let Some(original) = &original {
-            let files = self.record(&target)?.with_context(|| {
+            let unmanaged = || {
                 format!(
                     "Mira can’t replace an unmanaged folder at {}. Move it aside and try again.",
                     target.display()
                 )
-            })?;
-            if inspect(&target, &files)? {
+            };
+            let record = self.record(&target)?.with_context(unmanaged)?;
+            if inspect(&target, &record.files)? {
+                root.check(&self.root)?;
+                self.refresh_record(&target, original, record)
+                    .with_context(|| {
+                        format!("Couldn’t refresh {}", target.join(RECORD).display())
+                    })?;
+                if let Err(error) = self.staging() {
+                    tracing::warn!(error = %format!("{error:#}"), "couldn't clean up an interrupted C# download");
+                }
                 original.check(&target)?;
                 return Ok(false);
             }
+            ensure!(record.owns(&target, original.ino()?), unmanaged());
         }
+        let staging = self.staging()?.with_context(|| {
+            format!(
+                "Move the unrecognized staging folders at {} and {} aside and try again.",
+                self.root.join(".staging").display(),
+                self.root.join(".installing").display()
+            )
+        })?;
         let mut staged = Staged::new(staging)?;
         let archive = staged.file(ASSET);
         tokio::task::yield_now().await;
@@ -293,7 +357,7 @@ impl Runner {
         );
         tokio::task::yield_now().await;
         self.verify_identity(&dir).await?;
-        let mut record = File::create_new(dir.join(RECORD))?;
+        let record = File::create_new(dir.join(RECORD))?;
         ensure!(
             inspect(&dir, &files)?,
             "The C# runner files changed during verification"
@@ -303,15 +367,17 @@ impl Runner {
             manifest: self.manifest.clone(),
             files,
         };
-        record.write_all(&serde_json::to_vec(&verified)?)?;
-        record.sync_all()?;
+        verified.write(record)?;
         tokio::task::yield_now().await;
         self.check_root()?;
         root.check(&self.root)?;
         if let Some(original) = original {
+            let inode = original.ino()?;
             let owned = |path: &Path| -> Result<()> {
                 ensure!(
-                    self.record(path)?.as_ref() == Some(&verified.files),
+                    self.record(path)?.is_some_and(
+                        |record| record.files == verified.files && record.owns(path, inode)
+                    ),
                     "Mira can’t verify the previous C# installation at {}",
                     path.display()
                 );
@@ -384,6 +450,13 @@ impl Drop for Probe {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn open_runner(path: &Path) -> Result<Option<Directory>> {
+    Directory::open(path)
+        .map(Some)
+        .or_else(missing)
+        .with_context(|| format!("Couldn’t open the C# support folder at {}", path.display()))
 }
 
 fn missing<T>(error: io::Error) -> io::Result<Option<T>> {
