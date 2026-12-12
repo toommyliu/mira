@@ -184,6 +184,9 @@ impl RuffleView {
     }
 
     fn script_event(&mut self, event: Event<Run>, cx: &mut Context<Self>) {
+        if !self.player_available(cx) && !matches!(event, Event::RunEnded(_)) {
+            return;
+        }
         let effects = self.script.jobs.handle(event, &self.tab());
         self.carry_out(effects, cx);
     }
@@ -201,6 +204,9 @@ impl RuffleView {
                 Effect::Retreat(walk) => self.retreat(walk, cx),
                 Effect::Recall(walk) => drop(self.script.walk.take_if(|sent| sent.id == walk)),
                 Effect::Launch(launch) => {
+                    if !self.player_available(cx) {
+                        return;
+                    }
                     let run = self.launch(launch, cx);
                     let launched = Event::Launched(run);
                     effects.extend(self.script.jobs.handle(launched, &self.tab()));
@@ -242,7 +248,7 @@ impl RuffleView {
     }
 
     pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
-        if self.status.is_err() {
+        if !self.player_available(cx) {
             return;
         }
         let load = Event::Load {
@@ -325,7 +331,7 @@ impl RuffleView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                if this.status.is_err() {
+                if !this.player_available(cx) {
                     return;
                 }
                 let latest = this.script.latest(issued);
@@ -515,9 +521,6 @@ impl RuffleView {
     }
 
     fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        if let Some(error) = self.session.failure() {
-            self.player_failed(error.to_owned(), cx);
-        }
         if let Some(dialogs) = &self.script.dialogs {
             dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
@@ -526,6 +529,9 @@ impl RuffleView {
     }
 
     pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
+        if !self.player_available(cx) {
+            return;
+        }
         let effects = self.script.jobs.edit(edit, &self.tab());
         self.carry_out(effects, cx);
         self.changed(cx);
@@ -538,6 +544,9 @@ impl RuffleView {
         replace: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.player_available(cx) {
+            return;
+        }
         let tab = self.tab();
         let skips = replace && !self.script.status().can_run;
         let asked = Asked {
@@ -1028,6 +1037,44 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.player_failed("Renderer failed".into(), cx);
             assert!(!tab.script.asking_inputs(cx));
             assert!(logged(tab, cx).is_empty());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn player_failure_prevents_a_buffered_retreat_from_launching(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, player, cx) = safe_tab(cx);
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(hunt, kills(7), false, cx);
+            tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
+            walks(&player).pop().unwrap().try_send(Ok(true)).unwrap();
+            tab.session.failure.record("Renderer failed");
+        });
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| {
+            assert!(tab.script.jobs.run().is_none());
+            assert_eq!(tab.script.status().waiting, 1);
+            let rows = tab.script.entries();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].values, Some(kills(7)));
+            assert!(matches!(
+                rows[0].state,
+                super::super::queue::State::Ended {
+                    outcome: Outcome::Stopped,
+                    ..
+                }
+            ));
+            assert!(rows[1].waiting());
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Stopped))
+            );
+            assert_eq!(
+                logged(tab, cx).last().unwrap(),
+                "hunt.ts stopped because the player failed"
+            );
         });
         std::fs::remove_dir_all(folder).unwrap();
     }

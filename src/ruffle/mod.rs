@@ -137,17 +137,30 @@ pub(crate) struct Shutdown;
 
 pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
 
+#[derive(Clone, Default)]
+pub(crate) struct PlayerFailure(Arc<OnceLock<String>>);
+
+impl PlayerFailure {
+    pub(crate) fn record(&self, reason: impl ToString) -> &str {
+        self.0.get_or_init(|| reason.to_string())
+    }
+
+    pub(crate) fn get(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+}
+
 // Dropping an unanswered call can finish a script on another thread before
 // the UI receives the player exit. Publish the reason before freeing calls.
 struct PlayerCalls<'a> {
-    failure: &'a OnceLock<String>,
+    failure: &'a PlayerFailure,
     scripts: Calls,
 }
 
 impl PlayerCalls<'_> {
     fn finish(self, result: &anyhow::Result<Shutdown>) {
         if let Err(error) = result {
-            self.failure.get_or_init(|| error.to_string());
+            self.failure.record(error);
         }
     }
 }
@@ -155,14 +168,14 @@ impl PlayerCalls<'_> {
 impl Drop for PlayerCalls<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.failure.get_or_init(|| UNEXPECTED_EXIT.into());
+            self.failure.record(UNEXPECTED_EXIT);
         }
     }
 }
 
 pub(crate) struct Runtime {
     inbox: Inbox,
-    failure: Arc<OnceLock<String>>,
+    pub(crate) failure: PlayerFailure,
     thread: Option<thread::JoinHandle<()>>,
     viewport: Option<Viewport>,
 }
@@ -190,7 +203,7 @@ impl Runtime {
             shown_at: Arc::default(),
         };
         let outbox = inbox.clone();
-        let failure = Arc::new(OnceLock::new());
+        let failure = PlayerFailure::default();
         let failed = failure.clone();
         let thread = thread::Builder::new()
             .name("mira-player".into())
@@ -214,7 +227,7 @@ impl Runtime {
                     roster,
                 );
                 if let Err(error) = &result {
-                    failed.get_or_init(|| error.to_string());
+                    failed.record(error);
                     tracing::error!(%error, "player failed");
                 }
                 let _ = exited.send(result);
@@ -225,10 +238,6 @@ impl Runtime {
             thread: Some(thread),
             viewport: None,
         })
-    }
-
-    pub(crate) fn failure(&self) -> Option<&str> {
-        self.failure.get().map(String::as_str)
     }
 
     pub(crate) fn send(&self, event: ViewEvent) {
@@ -305,7 +314,7 @@ impl Runtime {
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
         let (messages, received) = mpsc::channel();
         let runtime = Self {
-            failure: Arc::default(),
+            failure: PlayerFailure::default(),
             inbox: Inbox {
                 messages,
                 shown_at: Arc::default(),
@@ -332,7 +341,7 @@ fn run(
     storage: PathBuf,
     device: reqwest::header::HeaderValue,
     rx: &mpsc::Receiver<Msg>,
-    failure: &OnceLock<String>,
+    failure: &PlayerFailure,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
     captured: packet_capture::Outbox,

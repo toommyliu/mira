@@ -3465,16 +3465,24 @@ mod tests {
     ) -> (
         tokio::sync::oneshot::Sender<anyhow::Result<crate::ruffle::Shutdown>>,
         async_channel::Sender<crate::ruffle::Output>,
+        tokio::sync::watch::Sender<Option<crate::ruffle::stats::Report>>,
     ) {
         let (exit, exited) = tokio::sync::oneshot::channel();
         let (send, outputs) = async_channel::unbounded();
-        let (_, stats) = tokio::sync::watch::channel(None);
+        let (sample, stats) = tokio::sync::watch::channel(None);
         cx.update(|window, cx| {
-            tab.update(cx, |_, cx| {
-                RuffleView::watch_player(exited, outputs, stats, window, cx)
+            tab.update(cx, |tab, cx| {
+                RuffleView::watch_player(
+                    tab.session.failure.clone(),
+                    exited,
+                    outputs,
+                    stats,
+                    window,
+                    cx,
+                )
             })
         });
-        (exit, send)
+        (exit, send, sample)
     }
 
     #[gpui::test]
@@ -3484,7 +3492,7 @@ mod tests {
 
         let (client, cx, folder) = launching("player-failure", cx);
         let tab = opened_by_hand(&client, cx);
-        let (exit, send) = player_channels(&tab, cx);
+        let (exit, send, _) = player_channels(&tab, cx);
         send.try_send(Output::SignIn(online_as("main"))).unwrap();
         cx.run_until_parked();
         let revision = tab.read_with(cx, |tab, cx| {
@@ -3524,6 +3532,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn player_failure_rejects_buffered_presence_and_stats_before_exit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::domain::world::{Arrival, Location};
+        use crate::ruffle::{Output, stats::Report};
+
+        let (client, cx, folder) = launching("player-failure-outputs", cx);
+        let tab = opened_by_hand(&client, cx);
+        let (exit, send, sample) = player_channels(&tab, cx);
+        send.try_send(Output::SignIn(online_as("main"))).unwrap();
+        cx.run_until_parked();
+        let crate::automation::sign_in::Status::Online { player, .. } = online_as("alt") else {
+            unreachable!()
+        };
+        send.try_send(Output::Location(Some(Arrival {
+            location: Location {
+                map: "battleon".into(),
+                room: None,
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            },
+            identity: Some(player),
+            joined: true,
+        })))
+        .unwrap();
+        sample.send(Some(Report::sample())).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx)
+        });
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| {
+            assert!(tab.seat.viewer().get("alt").is_none());
+            assert!(tab.seat.viewer().get("main").is_none());
+            assert!(tab.bar.location().is_none());
+            assert!(tab.stats.is_none());
+        });
+        assert!(exit.send(Err(anyhow::anyhow!("Renderer failed"))).is_ok());
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| assert!(tab.bar.identity().is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn player_failure_during_a_paced_login_cancels_the_retry(cx: &mut gpui::TestAppContext) {
         use crate::automation::sign_in::Status;
         let (client, cx, folder) = launching("player-failure-login", cx);
@@ -3535,7 +3587,7 @@ mod tests {
         });
         run(&client, &main, Path::new("hunt.ts"), false, cx);
         assert!(client.read_with(cx, |client, _| client.waiting(&main.id()).is_some()));
-        let (exit, _) = player_channels(&tab, cx);
+        let (exit, _, _) = player_channels(&tab, cx);
         drop(exit);
         cx.run_until_parked();
         assert!(client.read_with(cx, |client, _| client.waiting(&main.id()).is_none()));
@@ -3555,12 +3607,12 @@ mod tests {
         use crate::ruffle_view::Login;
         let (client, cx, folder) = launching("player-failure-panic", cx);
         let stopped = opened_by_hand(&client, cx);
-        let (exit, _) = player_channels(&stopped, cx);
+        let (exit, _, _) = player_channels(&stopped, cx);
         let before = stopped.read_with(cx, |tab, cx| tab.summary(cx));
         assert!(exit.send(Ok(crate::ruffle::Shutdown)).is_ok());
 
         let crashed = opened_by_hand(&client, cx);
-        let (exit, _) = player_channels(&crashed, cx);
+        let (exit, _, _) = player_channels(&crashed, cx);
         let worker = std::thread::spawn(move || {
             let _exit = exit;
             panic!("player panic");

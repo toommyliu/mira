@@ -135,7 +135,7 @@ impl Summary {
 
 impl RuffleView {
     pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
-        if self.status.is_err() {
+        if !self.player_available(cx) {
             return;
         }
         self.link(account);
@@ -192,7 +192,7 @@ impl RuffleView {
     }
 
     pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
-        if self.status.is_err() {
+        if !self.player_available(cx) {
             return;
         }
         if let Status::Online { player, .. } = &status {

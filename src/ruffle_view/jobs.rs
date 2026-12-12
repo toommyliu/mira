@@ -189,6 +189,15 @@ impl Queue {
         self.ended.clear();
     }
 
+    fn finish(&mut self, job: &Job, outcome: &Outcome, took: Duration) {
+        if job.listed() {
+            self.ended.push(job.row(State::Ended {
+                outcome: outcome.clone(),
+                took,
+            }));
+        }
+    }
+
     fn take_next(&mut self) -> Option<Job> {
         match self.waiting.first() {
             None => {
@@ -549,19 +558,27 @@ impl<R> Default for Jobs<R> {
 impl<R> Jobs<R> {
     pub(super) fn disable(&mut self) -> Option<PathBuf> {
         let (stopping, stopped) = match self.current.take() {
-            Some(Current::Running { run, job, .. } | Current::Stopping { run, job, .. }) => {
-                (Some(run), Some(job.script))
-            }
             Some(
-                Current::Starting {
-                    job,
-                    step: Step::Retreating { .. } | Step::Launching { .. },
-                    ..
+                Current::Running {
+                    run, job, since, ..
                 }
-                | Current::Held { job, .. },
-            ) => (None, Some(job.script)),
+                | Current::Stopping {
+                    run, job, since, ..
+                },
+            ) => (Some(run), Some((job, since.elapsed()))),
+            Some(Current::Starting {
+                job,
+                since,
+                step: Step::Retreating { .. } | Step::Launching { .. },
+                ..
+            }) => (None, Some((job, since.elapsed()))),
+            Some(Current::Held { job, .. }) => (None, Some((job, Duration::ZERO))),
             _ => (None, None),
         };
+        let stopped = stopped.map(|(job, took)| {
+            self.queue.finish(&job, &Outcome::Stopped, took);
+            job.script
+        });
         self.queue.pause();
         self.leaving = None;
         self.current = Some(Current::Disabled {
@@ -1193,13 +1210,7 @@ impl<R> Jobs<R> {
             script: job.script.clone(),
             outcome: outcome.clone(),
         });
-        if job.listed() {
-            let state = State::Ended {
-                outcome: outcome.clone(),
-                took: took.unwrap_or_default(),
-            };
-            self.queue.ended.push(job.row(state));
-        }
+        self.queue.finish(&job, &outcome, took.unwrap_or_default());
         if let Outcome::Exited { logout, close_tab } = outcome
             && (logout || close_tab)
         {

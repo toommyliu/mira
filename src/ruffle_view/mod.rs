@@ -273,7 +273,7 @@ impl RuffleView {
             })
             .detach();
             let packets = cx.new(|cx| packet_log::PacketLog::new(captured, cx));
-            Self::watch_player(exited, outputs, stats, window, cx);
+            Self::watch_player(session.failure.clone(), exited, outputs, stats, window, cx);
             let full_screen = window.is_fullscreen();
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
@@ -361,14 +361,19 @@ impl RuffleView {
     }
 
     fn watch_player(
+        failure: crate::ruffle::PlayerFailure,
         mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
         outputs: async_channel::Receiver<Output>,
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let stats_failure = failure.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
+                if stats_failure.get().is_some() {
+                    break;
+                }
                 let report = *stats.borrow_and_update();
                 if this
                     .update(cx, |this: &mut Self, cx| {
@@ -386,6 +391,9 @@ impl RuffleView {
         cx.spawn_in(window, async move |this, cx| {
             let listen = async {
                 while let Ok(output) = outputs.recv().await {
+                    if failure.get().is_some() {
+                        break;
+                    }
                     let menu = match output {
                         Output::Menu(menu) => menu,
                         Output::Beep => {
@@ -544,6 +552,9 @@ impl RuffleView {
                     };
                     let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
                     let selection = menu::show(view, menu, extras).await;
+                    if failure.get().is_some() {
+                        break;
+                    }
                     menu::sync_modifiers(&input_view);
                     if cx
                         .update(|window, cx| {
@@ -591,10 +602,22 @@ impl RuffleView {
         .detach();
     }
 
+    fn player_available(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status.is_err() {
+            return false;
+        }
+        if let Some(error) = self.session.failure.get() {
+            self.player_failed(error.to_owned(), cx);
+            return false;
+        }
+        true
+    }
+
     fn player_failed(&mut self, error: String, cx: &mut Context<Self>) {
         if self.status.is_err() {
             return;
         }
+        let error = self.session.failure.record(error).to_owned();
         if let Some(entry) = self.script.disable(cx) {
             self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
         }
@@ -618,7 +641,7 @@ impl RuffleView {
     }
 
     fn command(&self, command: crate::ruffle::Command) {
-        if self.status.is_ok() {
+        if self.status.is_ok() && self.session.failure.get().is_none() {
             self.session.command(command);
         }
     }
