@@ -29,7 +29,7 @@ pub(super) struct Launch {
 impl Launch {
     pub(super) fn target_tab(&self) -> Option<TabId> {
         match self.login {
-            Some(Login::Tab(tab)) if self.asked.next().is_none() => Some(tab),
+            Some(Login::Tab(tab)) if !self.asked.has_account_request() => Some(tab),
             _ => None,
         }
     }
@@ -98,8 +98,14 @@ impl Launches {
     }
 
     pub(super) fn reload(&mut self, account: &AccountId, asked: Queue) -> bool {
-        let launch = self.waiting_mut(account);
-        launch.map(|launch| launch.asked.take(asked)).is_some()
+        let Some(launch) = self.waiting_mut(account) else {
+            return false;
+        };
+        if !asked.has_account_request() && !launch.asked.has_account_request() {
+            return false;
+        }
+        launch.asked.take(asked);
+        true
     }
 
     fn waiting_mut(&mut self, account: &AccountId) -> Option<&mut Launch> {

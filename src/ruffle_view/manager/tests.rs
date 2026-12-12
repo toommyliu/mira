@@ -4577,6 +4577,11 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             super::stop_saved_setup(setup, cx);
             tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
             assert!(client::log_in(&tab, cx));
+            tab.update(cx, |tab, cx| {
+                tab.edit_queue(cx, |queue| {
+                    queue.add("own.ts".into(), crate::scripting::Values::new());
+                });
+            });
             start_one(setup, saved, cx);
             assert_eq!(super::setup_at_work(setup, cx), (0, 1));
             super::stop_saved_setup(setup, cx);
