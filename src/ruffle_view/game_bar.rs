@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight,
@@ -242,16 +242,39 @@ impl Setting {
     }
 }
 
+struct SettingInput {
+    input: Entity<Input>,
+    shown: RefCell<SharedString>,
+}
+
 #[derive(Clone)]
-pub(super) struct Inputs([Entity<Input>; Setting::ALL.len()]);
+pub(super) struct Inputs(Rc<[SettingInput; Setting::ALL.len()]>);
 
 impl Inputs {
     fn new(cx: &mut App) -> Self {
-        Self(Setting::ALL.map(|setting| setting.input(cx)))
+        Self(Rc::new(Setting::ALL.map(|setting| SettingInput {
+            input: setting.input(cx),
+            shown: RefCell::default(),
+        })))
     }
 
     fn get(&self, setting: Setting) -> &Entity<Input> {
-        &self.0[setting as usize]
+        &self.0[setting as usize].input
+    }
+
+    fn edited(&self, setting: Setting, text: &str) -> bool {
+        text != self.0[setting as usize].shown.borrow().as_str()
+    }
+
+    fn show(&self, setting: Setting, value: &str, cx: &mut App) {
+        let field = &self.0[setting as usize];
+        let shown = SharedString::from(value);
+        if field.input.read(cx).text() != value {
+            field
+                .input
+                .update(cx, |input, cx| input.set_text(&shown, cx));
+        }
+        field.shown.replace(shown);
     }
 }
 
@@ -514,12 +537,11 @@ impl RuffleView {
     }
 
     fn commit(&mut self, setting: Setting, cx: &mut Context<Self>) {
-        let input = self.bar.inputs.get(setting).clone();
-        let text = input.read(cx).text().to_owned();
-        if setting.enabled(&self.automation, self.in_game())
-            && text != setting.value(&self.automation)
+        let text = self.bar.inputs.get(setting).read(cx).text();
+        if self.bar.inputs.edited(setting, text)
+            && setting.enabled(&self.automation, self.in_game())
         {
-            setting.commit(text, self, cx);
+            setting.commit(text.to_owned(), self, cx);
         }
         self.show_value(setting, cx);
     }
@@ -531,11 +553,7 @@ impl RuffleView {
 
     fn show_value(&self, setting: Setting, cx: &mut Context<Self>) {
         let value = setting.value(&self.automation);
-        self.bar.inputs.get(setting).update(cx, |input, cx| {
-            if input.text() != value {
-                input.set_text(value, cx);
-            }
-        });
+        self.bar.inputs.show(setting, &value, cx);
     }
 
     fn bar_dismissed(
@@ -1236,18 +1254,20 @@ fn setting_input(
     let value = setting.value(automation);
     let numeric = setting.numeric(&automation.auto_relogin());
     let focused = input.focus_handle(cx).is_focused(window);
-    input.update(cx, |input, cx| {
+    let refresh = input.update(cx, |input, cx| {
         input.set_disabled(!enabled, cx);
         if let Some(numeric) = numeric {
             input.set_numeric(numeric);
         }
-        if !focused && input.text() != value {
-            input.set_text(value.clone(), cx);
-        }
+        !focused && input.text() != value && !inputs.edited(setting, input.text())
     });
-    div().child(input.clone()).on_key_down(move |event, _, cx| {
+    if refresh {
+        inputs.show(setting, &value, cx);
+    }
+    let inputs = inputs.clone();
+    div().child(input).on_key_down(move |event, _, cx| {
         if event.keystroke.key == "escape" {
-            input.update(cx, |input, cx| input.set_text(value.clone(), cx));
+            inputs.show(setting, &value, cx);
         }
     })
 }
@@ -2233,6 +2253,101 @@ mod tests {
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         assert!(focused(Setting::CustomName, cx));
+    }
+
+    fn dismiss_options_after_run(
+        name: Option<&str>,
+        rate: Option<&str>,
+        cx: &mut gpui::TestAppContext,
+    ) -> crate::characters::Options {
+        use crate::{accounts::AccountId, characters, scripting::RunId};
+
+        let folder = std::env::temp_dir().join(format!(
+            "mira-options-{}-{}",
+            std::process::id(),
+            name.is_some()
+        ));
+        let account = AccountId::of("Artix");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            characters::init(folder.clone(), cx);
+            characters::change(&account, cx, |settings| {
+                settings.options.game.custom_name = Some("Saved".into());
+                settings.options.frame_rate = Some(24);
+            });
+        });
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            RuffleView::detached(window, cx)
+        });
+        let automation = tab.update(cx, |view, cx| {
+            view.use_account_settings(account.clone(), cx);
+            view.bar.location = Some(Location {
+                map: "battleon".into(),
+                room: None,
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            });
+            view.automation.clone()
+        });
+        for (run, setting, temporary, edit) in [
+            (RunId(1), Setting::CustomName, "Temporary", name),
+            (RunId(2), Setting::FrameRate, "30", rate),
+        ] {
+            automation.configure_run(
+                run,
+                serde_json::from_str(r#"{"settings":{"customName":"Temporary","frameRate":30}}"#)
+                    .unwrap(),
+            );
+            automation.settle_frame_rate(30);
+            let input = tab.update(cx, |view, cx| {
+                view.toggle_panel("options", cx);
+                view.bar.inputs.get(setting).clone()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+            cx.run_until_parked();
+            assert_eq!(
+                input.read_with(cx, |input, _| input.text().to_owned()),
+                temporary
+            );
+            if let Some(edit) = edit {
+                cx.simulate_keystrokes("cmd-a");
+                cx.simulate_input(edit);
+            }
+            automation.end_run(run);
+            automation.settle_frame_rate(24);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let panel = cx.debug_bounds("popover-panel").unwrap();
+            cx.simulate_click(
+                point(panel.right() + px(5.0), panel.center().y),
+                gpui::Modifiers::none(),
+            );
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("options-form").is_none());
+        }
+        let saved = characters::Store::open(folder.clone())
+            .get(&account)
+            .options;
+        std::fs::remove_dir_all(folder).unwrap();
+        saved
+    }
+
+    #[gpui::test]
+    fn dismissing_options_after_a_run_leaves_untouched_fields_alone(cx: &mut gpui::TestAppContext) {
+        let saved = dismiss_options_after_run(None, None, cx);
+        assert_eq!(saved.game.custom_name.as_deref(), Some("Saved"));
+        assert_eq!(saved.frame_rate, Some(24));
+    }
+
+    #[gpui::test]
+    fn dismissing_options_after_a_run_saves_edits(cx: &mut gpui::TestAppContext) {
+        let saved = dismiss_options_after_run(Some("Edited"), Some("45"), cx);
+        assert_eq!(saved.game.custom_name.as_deref(), Some("Edited"));
+        assert_eq!(saved.frame_rate, Some(45));
     }
 
     fn tuned() -> Automation {
