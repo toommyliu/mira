@@ -283,9 +283,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function tagCommit(remote: string, tag: string) {
+  return run("git", ["ls-remote", "--refs", remote, `refs/tags/${tag}`])
+    .trim()
+    .split("\t")[0];
+}
+
 function checkTag(remote: string, tag: string, sha: string | null) {
-  const ref = run("git", ["ls-remote", "--refs", remote, `refs/tags/${tag}`]).trim();
-  if (ref && ref.split("\t")[0] !== sha) throw new Error(`${tag} points to another commit`);
+  const ref = tagCommit(remote, tag);
+  if (ref && ref !== sha) throw new Error(`${tag} points to another commit`);
   return Boolean(ref);
 }
 
@@ -573,12 +579,17 @@ async function verifyAssets({ version, sha }: Release) {
   ) {
     throw new Error(`Embedded manifest does not match ${runnerName} for ${version}+${sha}`);
   }
-  const identity: unknown = JSON.parse(run("scripts/smoke-skua", [runner]));
+  const identity: unknown = JSON.parse(
+    run("python3", ["scripts/package_skua.py", "--smoke", runner]),
+  );
   if (
     !isObject(identity) ||
     ["name", "build", "rid", "protocol", "runtime"].some((key) => identity[key] !== metadata[key])
   ) {
     throw new Error("Packaged runner identity does not match the embedded manifest");
+  }
+  if ((await fingerprint(runner)).sha256 !== archive.sha256) {
+    throw new Error("The runner archive changed during verification");
   }
   return new Map([
     [runnerName, archive],

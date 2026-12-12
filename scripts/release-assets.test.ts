@@ -36,7 +36,7 @@ function fixture(t: TestContext, version: string) {
   ]) {
     mkdirSync(file(path), { recursive: true });
   }
-  for (const name of ["release.ts", "nightly.ts"]) {
+  for (const name of ["release.ts", "nightly.ts", "package_skua.py"]) {
     copyFileSync(new URL(name, import.meta.url), file(`scripts/${name}`));
   }
   write("packages/docs/src/content/docs/changelog.md", "# Changelog\n");
@@ -70,7 +70,15 @@ touch packaged
 grep -Fx 'version = "${version}"' Cargo.toml
 test "$(cat head)" = "${sha}"`,
   );
-  script("scripts/smoke-skua", 'unzip -p "$1" identity.json');
+  script(
+    "scripts/smoke-skua",
+    `
+unzip -p "$1" identity.json
+case "$FAIL" in
+  late-writer) (sleep 0.3; echo late >> "$1") & ;;
+  smoke-write) echo changed >> "$1" ;;
+esac`,
+  );
   script(
     "hdiutil",
     `
@@ -279,6 +287,23 @@ test("a same-commit nightly retry validates published assets without changing th
   assert.equal(f.read("writes"), writes);
 });
 
+test("the nightly cooldown cannot hide a published tag with a different release target", (t) => {
+  const f = fixture(t, nightly);
+  f.pack();
+  const first = f.run();
+  assert.equal(first.status, 0, first.stderr);
+  const writes = f.read("writes");
+  f.edit(
+    `.target_commitish = "main" | .published_at = "${new Date().toISOString()}" | .assets[0].size = 0`,
+  );
+  for (const mode of ["check", "publish"]) {
+    const result = f.run("", mode);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /does not match/);
+  }
+  assert.equal(f.read("writes"), writes);
+});
+
 test("direct nightly publication refuses a private runner before changing the build", (t) => {
   const f = fixture(t, nightly);
   f.write("skua/runner-notice.txt", "Private test build. Do not distribute.");
@@ -348,6 +373,18 @@ test("local identity, integrity and provenance failures stop before any remote w
     assert.notEqual(result.status, 0, fault);
     assert.equal(f.read("writes"), "", fault);
   }
+});
+
+test("the final smoke check cannot leave a writer or publish changed bytes", (t) => {
+  const f = fixture(t, stable);
+  f.pack();
+  const changed = f.run("smoke-write");
+  assert.notEqual(changed.status, 0);
+  assert.equal(f.read("writes"), "");
+  f.pack();
+  const clean = f.run("late-writer");
+  assert.equal(clean.status, 0, clean.stderr);
+  f.checkPublished();
 });
 
 test("publication stops when another writer publishes the draft or changes the tag", (t) => {

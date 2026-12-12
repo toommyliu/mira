@@ -190,5 +190,7 @@ if __name__ == "__main__":
     handle_interrupts()
     if len(sys.argv) == 1:
         build_local()
+    elif sys.argv[1] == "--smoke":
+        print(capture(["scripts/smoke-skua", sys.argv[2]]), end="")
     else:
         print(f"Verified private runner in {build_runner(sys.argv[1])}")

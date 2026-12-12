@@ -10,6 +10,7 @@ import {
   publishAssets,
   releaseCommit,
   run,
+  tagCommit,
   withVersion,
   type Publication,
   type Version,
@@ -139,7 +140,10 @@ async function prepare(slug: string, sha: string) {
   }
 
   const prior = releases(slug, sha);
-  if (prior.nightly?.target_commitish === sha) {
+  if (
+    prior.nightly &&
+    (prior.nightly.target_commitish === sha || tagCommit("origin", prior.nightly.tag_name) === sha)
+  ) {
     const tag = prior.nightly.tag_name;
     const published = findRelease({
       slug,
