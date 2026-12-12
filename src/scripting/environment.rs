@@ -1,9 +1,15 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{automation::apply, calls::Reply};
+use super::calls::Reply;
 use crate::{
-    automation::{quests::Registered, register_items, settings::Automation, unregister_items},
+    automation::{
+        config::{BoostPatch, DropPatch, QuestPatch},
+        quests::Registered,
+        register_items,
+        settings::Automation,
+        unregister_items,
+    },
     domain::inventory::ItemQuery,
 };
 
@@ -15,20 +21,12 @@ use crate::{
     deny_unknown_fields
 )]
 pub(crate) enum QuestRequest {
-    Register {
-        quests: Vec<Registered>,
-    },
-    Unregister {
-        quest_ids: Vec<i32>,
-    },
+    Register { quests: Vec<Registered> },
+    Unregister { quest_ids: Vec<i32> },
     UnregisterAll,
     Registered,
     Config,
-    Configure {
-        enabled: Option<bool>,
-        accept_rewards: Option<bool>,
-        accept_requirements: Option<bool>,
-    },
+    Configure(QuestPatch),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -39,23 +37,12 @@ pub(crate) enum QuestRequest {
     deny_unknown_fields
 )]
 pub(crate) enum DropRequest {
-    Register {
-        items: Vec<ItemQuery>,
-    },
-    Unregister {
-        items: Vec<ItemQuery>,
-    },
+    Register { items: Vec<ItemQuery> },
+    Unregister { items: Vec<ItemQuery> },
     UnregisterAll,
     Registered,
     Config,
-    Configure {
-        enabled: Option<bool>,
-        accept_ac: Option<bool>,
-        accept_ac_member_only: Option<bool>,
-        accept_non_ac: Option<bool>,
-        accept_non_ac_member_only: Option<bool>,
-        reject_others: Option<bool>,
-    },
+    Configure(DropPatch),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -71,7 +58,7 @@ pub(crate) enum BoostRequest {
     UnregisterAll,
     Registered,
     Config,
-    Configure { enabled: Option<bool> },
+    Configure(BoostPatch),
 }
 
 pub(super) fn serve_quests(automation: &Automation, request: QuestRequest) -> Reply {
@@ -90,18 +77,9 @@ pub(super) fn serve_quests(automation: &Automation, request: QuestRequest) -> Re
         }
         QuestRequest::Registered => json!(automation.quests().quests),
         QuestRequest::Config => json!(automation.quests().config),
-        QuestRequest::Configure {
-            enabled,
-            accept_rewards,
-            accept_requirements,
-        } => json!(
+        QuestRequest::Configure(patch) => json!(
             automation
-                .update_quests(|state| {
-                    let config = &mut state.config;
-                    apply(&mut config.enabled, enabled);
-                    apply(&mut config.accept_rewards, accept_rewards);
-                    apply(&mut config.accept_requirements, accept_requirements);
-                })
+                .update_quests(|state| patch.apply(&mut state.config))
                 .config
         ),
     })
@@ -123,27 +101,9 @@ pub(super) fn serve_drops(automation: &Automation, request: DropRequest) -> Repl
         }
         DropRequest::Registered => json!(automation.drops().items),
         DropRequest::Config => json!(automation.drops().config),
-        DropRequest::Configure {
-            enabled,
-            accept_ac,
-            accept_ac_member_only,
-            accept_non_ac,
-            accept_non_ac_member_only,
-            reject_others,
-        } => json!(
+        DropRequest::Configure(patch) => json!(
             automation
-                .update_drops(|state| {
-                    let config = &mut state.config;
-                    apply(&mut config.enabled, enabled);
-                    apply(&mut config.accept_ac, accept_ac);
-                    apply(&mut config.accept_ac_member_only, accept_ac_member_only);
-                    apply(&mut config.accept_non_ac, accept_non_ac);
-                    apply(
-                        &mut config.accept_non_ac_member_only,
-                        accept_non_ac_member_only,
-                    );
-                    apply(&mut config.reject_others, reject_others);
-                })
+                .update_drops(|state| patch.apply(&mut state.config))
                 .config
         ),
     })
@@ -165,9 +125,9 @@ pub(super) fn serve_boosts(automation: &Automation, request: BoostRequest) -> Re
         }
         BoostRequest::Registered => json!(automation.boosts().items),
         BoostRequest::Config => json!(automation.boosts().config),
-        BoostRequest::Configure { enabled } => json!(
+        BoostRequest::Configure(patch) => json!(
             automation
-                .update_boosts(|state| apply(&mut state.config.enabled, enabled))
+                .update_boosts(|state| patch.apply(&mut state.config))
                 .config
         ),
     })
@@ -240,6 +200,53 @@ mod tests {
         serve_drops(&automation, request(json!({ "op": "unregisterAll" }))).unwrap();
         assert!(automation.drops().items.is_empty());
         assert_eq!(automation.drops().sounds, marked);
+    }
+
+    #[test]
+    fn session_calls_can_keep_remove_or_replace_script_registrations() {
+        let tab = Automation::default();
+        let run = crate::scripting::RunId(1);
+        tab.configure_run(
+            run,
+            request(json!({
+                "quests": { "register": [{ "questId": 7, "rewardItemId": 5 }] },
+                "drops": { "register": ["Gem", "Ore"], "enabled": false },
+                "boosts": { "register": ["XP Boost"] }
+            })),
+        );
+        let quest = Registered {
+            quest_id: 7,
+            reward_item_id: Some(10),
+        };
+        serve_quests(
+            &tab,
+            QuestRequest::Register {
+                quests: vec![quest],
+            },
+        )
+        .unwrap();
+        serve_drops(&tab, request(json!({ "op": "register", "items": ["Gem"] }))).unwrap();
+        serve_drops(
+            &tab,
+            request(json!({ "op": "unregister", "items": ["ore"] })),
+        )
+        .unwrap();
+        serve_drops(
+            &tab,
+            request(json!({ "op": "configure", "enabled": true, "acceptAc": true })),
+        )
+        .unwrap();
+        serve_boosts(&tab, BoostRequest::UnregisterAll).unwrap();
+
+        let check = || {
+            assert_eq!(tab.quests().quests, [quest]);
+            assert_eq!(json!(tab.drops().items), json!(["Gem"]));
+            assert!(tab.drops().config.enabled && tab.drops().config.accept_ac);
+            assert!(tab.boosts().items.is_empty());
+        };
+        check();
+        tab.end_run(run);
+        check();
     }
 
     #[test]

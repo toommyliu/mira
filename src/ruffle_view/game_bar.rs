@@ -500,19 +500,16 @@ impl RuffleView {
 
     fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) {
         if self.in_game() {
-            self.change_game_settings(
-                |settings| {
-                    let on = option.field(settings);
-                    *on = !*on;
-                },
-                cx,
-            );
+            let on = !*option.field(&mut self.automation.game_settings());
+            self.change_game_settings(|settings| *option.field(settings) = on, cx);
         }
     }
 
     fn toggle_rendering(&mut self, mode: RenderingMode, cx: &mut Context<Self>) {
         if self.in_game() {
-            self.change_game_settings(|settings| settings.rendering.toggle(mode), cx);
+            let mut rendering = self.automation.game_settings().rendering;
+            rendering.toggle(mode);
+            self.change_game_settings(|settings| settings.rendering.set(rendering.mode()), cx);
         }
     }
 

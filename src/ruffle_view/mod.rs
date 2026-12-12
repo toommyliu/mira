@@ -918,7 +918,7 @@ impl RuffleView {
 
     fn change_game_settings(
         &mut self,
-        change: impl FnOnce(&mut game_settings::Settings),
+        change: impl FnOnce(&mut game_settings::Settings) + Clone,
         cx: &mut Context<Self>,
     ) {
         let game = self.automation.update_game_settings(change);
@@ -1303,7 +1303,12 @@ impl Render for RuffleView {
                         cx.theme(),
                         cx.listener(|this, _, window, cx| {
                             native::present_next_frame_with_players(window);
-                            this.change_game_settings(|settings| settings.rendering.resume(), cx)
+                            let mut rendering = this.automation.game_settings().rendering;
+                            rendering.resume();
+                            this.change_game_settings(
+                                |settings| settings.rendering.set(rendering.mode()),
+                                cx,
+                            )
                         }),
                     )
                 });

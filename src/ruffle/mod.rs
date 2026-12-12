@@ -593,7 +593,7 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu: Option<OpenMenu> = None;
-    let mut scripts = Calls::new(Arc::new(schedule(&inbox)));
+    let mut scripts = Calls::new(Arc::new(schedule(&inbox)), automation.clone());
     let scripts_bridge = bridge.clone();
     let commands_bridge = bridge.clone();
     let mut input = PlayerInput::new(bridge);
@@ -631,7 +631,6 @@ fn run(
                     scripting::answer(
                         scripts_bridge.clone(),
                         logins.clone(),
-                        automation.clone(),
                         armies.clone(),
                         roster.clone(),
                         counter_attacks.clone(),

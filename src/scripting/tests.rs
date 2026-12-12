@@ -35,7 +35,10 @@ use super::{
     world::Request as W,
 };
 use crate::{
-    automation::watchdog::Action,
+    automation::{
+        config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
+        watchdog::Action,
+    },
     bridge::{CallError, Event, Events, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
 };
@@ -2338,24 +2341,15 @@ export default function* () {
                 backoff_cap_seconds: None,
             }),
             Request::Settings(GS::Get),
-            Request::Settings(GS::Update {
-                infinite_range: None,
-                provoke_cell: None,
-                enemy_magnet: None,
-                skip_cutscenes: None,
+            Request::Settings(GS::Update(SettingsPatch {
                 hide_players: Some(true),
-                rendering: None,
-                animations: None,
-                collisions: None,
-                ads: None,
                 walk_speed: Some(12),
-                frame_rate: None,
-                custom_name: None,
                 custom_guild: Some(None),
                 anti_counter: Some(false),
                 anti_afk: Some(true),
                 auto_zone: Some(true),
-            }),
+                ..Default::default()
+            })),
         ]
     );
 }
@@ -2563,6 +2557,79 @@ export default function* () {
 }
 
 #[test]
+fn script_config_lasts_until_the_run_returns_fails_or_is_forced_to_stop() {
+    use crate::automation::settings::Automation;
+
+    let automation = Automation::default();
+    let mut calls = super::Calls::new(
+        Arc::new(|task| {
+            task.run();
+        }),
+        automation.clone(),
+    );
+    for end in ["return", "throw new Error('failed')", "while (true) {}"] {
+        let source = r#"import { Script } from "mira";
+
+export default function* () {
+  const result = yield* Script.configure({
+    settings: { hidePlayers: true, frameRate: 75 },
+    drops: { register: ["Gem"], rejectOthers: true },
+    quests: { register: [7, { questId: 8, rewardItemId: 50 }] },
+    boosts: { register: ["XP Boost"], enabled: false },
+  });
+  if (result !== undefined) throw new Error("unexpected result");
+  END
+}
+"#
+        .replace("END", end);
+        let folder = Folder::new(&[("main.ts", &source)]);
+        let (player, messages) = mpsc::channel();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            Box::new(move |msg| player.send(msg).unwrap()),
+        );
+        let next = || messages.recv_timeout(Duration::from_secs(10)).unwrap();
+        let tab = automation.clone();
+        calls.handle(next(), |call, _| async move {
+            let Request::Script(request) = call.request else {
+                panic!("expected one configure call");
+            };
+            let result = super::script::serve(&tab, call.run, request).await;
+            call.reply.send(Ok(result));
+        });
+        assert!(automation.game_settings().hide_players);
+        assert_eq!(automation.game_settings().run_frame_rate, Some(60));
+        assert!(automation.drops().config.reject_others);
+        assert_eq!(json!(automation.drops().items), json!(["Gem"]));
+        assert_eq!(
+            json!(automation.quests().quests),
+            json!([
+                { "questId": 7, "rewardItemId": null },
+                { "questId": 8, "rewardItemId": 50 }
+            ])
+        );
+        assert!(!automation.boosts().config.enabled);
+        assert_eq!(json!(automation.boosts().items), json!(["XP Boost"]));
+        match end {
+            "return" => assert_eq!(started.finish().outcome, Outcome::Completed),
+            "throw new Error('failed')" => {
+                assert_eq!(failure(&started.finish().outcome).0, "failed")
+            }
+            _ => drop(started.run),
+        }
+        let ended = next();
+        assert!(matches!(ended, ToPlayer::Ended(_)));
+        calls.handle(ended, |_, _| async { unreachable!() });
+        assert_eq!(automation.game_settings(), Default::default());
+        assert_eq!(automation.drops(), Default::default());
+        assert_eq!(automation.quests(), Default::default());
+        assert_eq!(automation.boosts(), Default::default());
+    }
+}
+
+#[test]
 fn a_beep_reaches_the_player_with_how_many_times_to_chime() {
     let folder = Folder::new(&[(
         "main.ts",
@@ -2711,11 +2778,10 @@ export default function* () {
             Request::QuestRegistry(QR::UnregisterAll),
             Request::QuestRegistry(QR::Registered),
             Request::QuestRegistry(QR::Config),
-            Request::QuestRegistry(QR::Configure {
-                enabled: None,
+            Request::QuestRegistry(QR::Configure(QuestPatch {
                 accept_rewards: Some(true),
-                accept_requirements: None,
-            }),
+                ..Default::default()
+            })),
             Request::DropRegistry(DR::Register {
                 items: vec![gem(), ItemQuery::ItemId { item_id: 5 }],
             }),
@@ -2723,14 +2789,11 @@ export default function* () {
             Request::DropRegistry(DR::UnregisterAll),
             Request::DropRegistry(DR::Registered),
             Request::DropRegistry(DR::Config),
-            Request::DropRegistry(DR::Configure {
-                enabled: None,
+            Request::DropRegistry(DR::Configure(DropPatch {
                 accept_ac: Some(true),
-                accept_ac_member_only: None,
-                accept_non_ac: None,
-                accept_non_ac_member_only: None,
                 reject_others: Some(true),
-            }),
+                ..Default::default()
+            })),
             Request::Player(P::HasBoost {
                 kind: crate::domain::player::Boost::Xp,
             }),
@@ -2739,9 +2802,9 @@ export default function* () {
             Request::BoostRegistry(BR::UnregisterAll),
             Request::BoostRegistry(BR::Registered),
             Request::BoostRegistry(BR::Config),
-            Request::BoostRegistry(BR::Configure {
+            Request::BoostRegistry(BR::Configure(BoostPatch {
                 enabled: Some(false),
-            }),
+            })),
         ]
     );
 }

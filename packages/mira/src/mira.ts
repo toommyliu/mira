@@ -109,6 +109,9 @@ const wireProfile = (profile: Profile) => ({
   steps: profile.steps.map(wireStep),
 });
 
+const wireQuestRegistration = (quest: QuestRegistration) =>
+  typeof quest === "number" ? { questId: quest } : quest;
+
 export type Server = {
   readonly name: string;
   readonly players: number;
@@ -283,7 +286,7 @@ export const Player = {
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
     getConfig: () => boostRegistry<BoostConfig>("config"),
-    /** Changes only the given fields and returns the config as stored. */
+    /** Changes only the given fields and returns the current config. */
     configure: (changes: Partial<BoostConfig>) => boostRegistry<BoostConfig>("configure", changes),
   },
   outfits: {
@@ -889,14 +892,12 @@ export const Quests = {
    * scripts end.
    */
   register: (quests: readonly QuestRegistration[]) =>
-    questRegistry<void>("register", {
-      quests: quests.map((quest) => (typeof quest === "number" ? { questId: quest } : quest)),
-    }),
+    questRegistry<void>("register", { quests: quests.map(wireQuestRegistration) }),
   unregister: (questIds: readonly number[]) => questRegistry<void>("unregister", { questIds }),
   unregisterAll: () => questRegistry<void>("unregisterAll"),
   getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
   getConfig: () => questRegistry<QuestConfig>("config"),
-  /** Changes only the given fields and returns the config as stored. */
+  /** Changes only the given fields and returns the current config. */
   configure: (changes: Partial<QuestConfig>) => questRegistry<QuestConfig>("configure", changes),
 };
 
@@ -931,7 +932,7 @@ export const Drops = {
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
   getConfig: () => dropRegistry<DropConfig>("config"),
-  /** Changes only the given fields and returns the config as stored. */
+  /** Changes only the given fields and returns the current config. */
   configure: (changes: Partial<DropConfig>) => dropRegistry<DropConfig>("configure", changes),
 };
 
@@ -1026,10 +1027,10 @@ export type GameSettings = {
   readonly walkSpeed: number;
   /**
    * The game's current frame rate, from 1 to 60, or `null` before the game loads.
-   * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option;
-   * other rates last until the game or Mira changes it again.
-   * Minimal rendering caps the rate at 2 FPS once the world is ready.
-   * Frame rate changes are ignored while minimal rendering is selected.
+   * Setting 30, 48, 60 or the game's own rate with `Settings.update` also changes its
+   * Max FPS option. Other rates last until the game or Mira changes them again.
+   * Minimal rendering ignores frame rate changes from `Settings.update` and caps the
+   * rate at 2 FPS once the world is ready, even when `Script.configure` requests more.
    */
   readonly frameRate: number | null;
   /** Shown only to this client. `null` restores the character's own name. */
@@ -1058,7 +1059,10 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 /** Read and change client settings. */
 export const Settings = {
   get: () => settings<GameSettings>("get"),
-  /** Changes only the given fields and returns the settings as stored, with fractions rounded and out-of-range values clamped. */
+  /**
+   * Changes only the given fields and returns the current settings, including temporary changes.
+   * Mira rounds fractions and clamps out-of-range values.
+   */
   update: (patch: SettingsPatch) => settings<GameSettings>("update", patch),
 };
 
@@ -1175,11 +1179,34 @@ export type ScriptOptionsPatch = {
     : ScriptOptions[K];
 };
 
+export type ScriptConfig = {
+  readonly settings?: SettingsPatch;
+  readonly drops?: Partial<DropConfig> & { readonly register?: readonly ItemQuery[] };
+  readonly quests?: Partial<QuestConfig> & { readonly register?: readonly QuestRegistration[] };
+  readonly boosts?: Partial<BoostConfig> & { readonly register?: readonly ItemQuery[] };
+};
+
 /** Read inputs and control the current script run. */
 export const Script = {
+  /**
+   * Each call overrides only the fields you pass and adds to existing registrations without
+   * duplicates. The latest registration for a quest sets its reward choice. Mira removes
+   * these changes when the run ends, even on a forced stop.
+   */
+  configure: (config: ScriptConfig) => {
+    const { quests } = config;
+    return call<null>({
+      domain: "script",
+      op: "configure",
+      config: {
+        ...config,
+        quests: quests && { ...quests, register: quests.register?.map(wireQuestRegistration) },
+      },
+    }).pipe(Effect.asVoid);
+  },
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
-    /** Changes only the given fields and returns the options as stored. */
+    /** Saves the given fields for the logged-in character and returns the stored options. */
     update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
   },
   /** Waits until the user dismisses it. Interrupting the effect closes the dialog. */
