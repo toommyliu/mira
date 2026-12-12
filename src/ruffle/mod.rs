@@ -163,13 +163,20 @@ impl PlayerExit {
 // the UI receives the player exit. Publish the reason before freeing calls.
 struct PlayerCalls<'a> {
     exit: &'a PlayerExit,
+    bridge: &'a Bridge,
     scripts: Calls,
 }
 
 impl PlayerCalls<'_> {
+    fn fail(&self, reason: impl ToString) {
+        // Cancelling a suspended task can call back into the game from Drop.
+        self.bridge.detach();
+        self.exit.fail(reason);
+    }
+
     fn finish(self, result: &anyhow::Result<Shutdown>) {
         if let Err(error) = result {
-            self.exit.fail(error);
+            self.fail(error);
         }
     }
 }
@@ -177,7 +184,7 @@ impl PlayerCalls<'_> {
 impl Drop for PlayerCalls<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.exit.fail(UNEXPECTED_EXIT);
+            self.fail(UNEXPECTED_EXIT);
         }
     }
 }
@@ -332,6 +339,7 @@ impl Runtime {
     pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
         let mut calls = PlayerCalls {
             exit: &self.exit,
+            bridge: &Bridge::default(),
             scripts: Calls::new(Arc::new(|task| {
                 task.run();
             })),
@@ -694,11 +702,10 @@ fn run(
     let mut open_menu: Option<OpenMenu> = None;
     let mut calls = PlayerCalls {
         exit,
+        bridge: &bridge,
         scripts: Calls::new(Arc::new(schedule(&inbox))),
     };
-    let scripts_bridge = bridge.clone();
-    let commands_bridge = bridge.clone();
-    let mut input = PlayerInput::new(bridge);
+    let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
@@ -731,7 +738,7 @@ fn run(
                 }
                 Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
                     scripting::answer(
-                        scripts_bridge.clone(),
+                        bridge.clone(),
                         logins.clone(),
                         automation.clone(),
                         armies.clone(),
@@ -747,7 +754,7 @@ fn run(
                     credentials,
                     server,
                 }) => {
-                    let bridge = commands_bridge.clone();
+                    let bridge = bridge.clone();
                     let attempt = sign_in::run(
                         bridge.clone(),
                         logins.clone(),
@@ -763,7 +770,7 @@ fn run(
                 }
                 Some(Msg::Relog) => match logins.last() {
                     Some(last) => {
-                        if let Err(error) = bridge::auth::logout(&commands_bridge) {
+                        if let Err(error) = bridge::auth::logout(&bridge) {
                             tracing::warn!(%error, "couldn't log out to relog");
                         }
                         inbox.post(Msg::SignIn {
@@ -777,7 +784,7 @@ fn run(
                     &inbox,
                     &tasks,
                     run_command(
-                        commands_bridge.clone(),
+                        bridge.clone(),
                         automation.clone(),
                         cooldown.clone(),
                         command,
@@ -868,7 +875,7 @@ fn run(
             drop(player.lock().unwrap().replace_renderer(next));
             pacing.minimal = minimal;
             if !minimal {
-                let _ = bridge::flash::call_game_function0(&commands_bridge, "world.applySmoothBG");
+                let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
         let mut player = player.lock().unwrap();
@@ -1058,6 +1065,51 @@ fn stage_fit(player: &mut Player) -> Option<view::StageFit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {
+        use crate::bridge::{Loader, Value};
+
+        struct Cleanup(Bridge, mpsc::Sender<Result<Value, CallError>>);
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self
+                    .1
+                    .send(self.0.call("probe.echo", vec!["cleanup".into()]));
+            }
+        }
+
+        let (_player, bridge) = bridge::tests::fixture();
+        let (session, rx) = Runtime::observed();
+        let tasks = Tasks::default();
+        let calls = PlayerCalls {
+            exit: &session.exit,
+            bridge: &bridge,
+            scripts: Calls::new(Arc::new(schedule(&session.inbox))),
+        };
+        let start = || {
+            let (send, reply) = mpsc::channel();
+            let cleanup = Cleanup(bridge.clone(), send);
+            spawn_local(&session.inbox, &tasks, async move {
+                let _cleanup = cleanup;
+                std::future::pending::<()>().await;
+            });
+            let Msg::Poll(first) = rx.try_recv().unwrap() else {
+                panic!("expected the task to start");
+            };
+            first.run();
+            reply
+        };
+        let healthy = start();
+        cancel_player_tasks(None, &tasks, &rx);
+        assert_eq!(healthy.try_recv().unwrap(), Ok("cleanup".into()));
+
+        let interrupted = start();
+        calls.finish(&Err(anyhow::anyhow!("Renderer failed")));
+        cancel_player_tasks(None, &tasks, &rx);
+        assert_eq!(interrupted.try_recv().unwrap(), Err(CallError::Stopped));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn player_failure_discards_a_sign_in_wakeup_without_taking_the_next_login_slot() {
