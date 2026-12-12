@@ -3582,7 +3582,7 @@ fn saving_refuses_a_setup_whose_saved_inputs_cannot_be_read(cx: &mut gpui::TestA
         "schedule-inputs-unreadable",
         "Warlord farm",
         |_, dir, cx| {
-            let saved = dir.join("script-inputs.json");
+            let saved = dir.join("unreadable-inputs.json");
             std::fs::write(&saved, "{ not json").unwrap();
             crate::script_inputs::init(saved, cx);
         },

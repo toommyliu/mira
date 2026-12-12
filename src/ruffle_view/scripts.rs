@@ -2273,6 +2273,10 @@ impl ScriptsWindow {
                 inputs: Ok(Some(definition)),
             }) = &read
             && form.inputs.read(cx).definition() == Some(definition)
+            && match &key {
+                FormKey::Script(path) => form.inputs.read(cx).still_shows(path),
+                FormKey::Entry(_) => true,
+            }
         {
             form.generation = generation;
             let meta = meta.clone();
@@ -5892,6 +5896,8 @@ Cells visited: Enter, r1, r2, r3, r4.";
 
     #[gpui::test]
     fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -5901,7 +5907,15 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         };
-        write("scripts/hunt.ts", "export const meta = { name: \"Hunt\" };");
+        let hunt = temp.join("scripts/hunt.ts");
+        let source = include_str!("../../examples/hunt.ts");
+        write("first.ts", source);
+        write(
+            "second.ts",
+            &source.replace("name: \"Hunt\"", "name: \"Hunt Ultra\""),
+        );
+        fs::create_dir(temp.join("scripts")).unwrap();
+        symlink(temp.join("first.ts"), &hunt).unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
             crate::settings::init(temp.join("settings.json"), |_| {}, cx);
@@ -5912,6 +5926,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
+            crate::script_inputs::save(
+                &hunt,
+                [("kills".into(), 10.into())].into_iter().collect(),
+                cx,
+            );
             window.activate_window();
             let client = Client::empty_for_tests(&temp, cx);
             ScriptsWindow::new(
@@ -5937,12 +5956,20 @@ Cells visited: Enter, r1, r2, r3, r4.";
             })
         };
         assert_eq!(names(cx), ["Hunt"]);
+        let kills = |cx: &mut gpui::VisualTestContext| {
+            scripts.read_with(cx, |scripts, cx| {
+                scripts.launch_values(&hunt, cx).unwrap()["kills"].clone()
+            })
+        };
+        assert_eq!(kills(cx), 10);
 
         cx.deactivate_window();
-        write(
-            "scripts/hunt.ts",
-            "export const meta = { name: \"Hunt Ultra\" };",
-        );
+        fs::remove_file(&hunt).unwrap();
+        symlink(temp.join("second.ts"), &hunt).unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(kills(cx), 5);
+        cx.deactivate_window();
         write("scripts/daily.ts", "");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -6412,7 +6439,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::start_fresh(cx));
+        cx.update(|_, cx| script_inputs::start_fresh(&hunt, cx));
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };

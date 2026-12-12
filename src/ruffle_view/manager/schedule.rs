@@ -282,7 +282,7 @@ impl Manager {
                     match ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)) {
                         Err(Unready::Broken) => Some(SCRIPT_BROKEN),
                         Err(Unready::Inputs) => Some(INPUTS_UNREADY),
-                        Ok(()) if script_inputs::unreadable(cx) => Some(INPUTS_UNREADABLE),
+                        Ok(()) if script_inputs::unreadable(&script, cx) => Some(INPUTS_UNREADABLE),
                         Ok(()) => None,
                     };
                 match refused {

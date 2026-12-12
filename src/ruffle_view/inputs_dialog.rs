@@ -128,7 +128,7 @@ impl InputsDialog {
             return self.step(1, cx);
         }
         match self.purpose {
-            Purpose::Start if script_inputs::unreadable(cx) => {}
+            Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
             Purpose::Start => {
                 let Some(values) = self.form.read(cx).ready_values(cx) else {
                     return;
@@ -204,7 +204,7 @@ impl Render for InputsDialog {
         let errors = self.form.read(cx).errored(cx).len();
         let title: SharedString = script_names::name(&self.script, cx);
         let start = self.purpose == Purpose::Start;
-        let blocked = start && script_inputs::unreadable(cx);
+        let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
             let step = cx.listener(|this, by: &isize, _, cx| this.step(*by, cx));
             h_flex()
@@ -665,12 +665,12 @@ mod tests {
                 dialog.reveal = Some(12);
             })
         });
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         cx.update(|_, cx| {
             script_inputs::save(&folder.join("other.ts"), values(json!({ "kills": 1 })), cx)
         });
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         cx.run_until_parked();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
         settle(cx);
 
         let (viewport, last, offset) = laid_out(13, cx);
@@ -757,18 +757,18 @@ mod tests {
 
         let folder = scratch("unwritable");
         let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Start);
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         text(&host, 1, cx).update(cx, |input, cx| input.set_text("Frogzard", cx));
         cx.run_until_parked();
         press(cx, "enter");
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
             host.read_with(cx, |host, _| host.started.borrow().clone()),
             Some(values(json!({ "kills": 5, "monster": "Frogzard" })))
         );
-        assert!(cx.update(|_, cx| script_inputs::unsaved(cx)));
+        assert!(cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
         assert_eq!(
             cx.update(|_, cx| script_inputs::values(&script, cx).unwrap()),
             values(json!({ "kills": 5, "monster": "Frogzard" })),
@@ -792,7 +792,7 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (true, vec![]));
 
-        cx.update(|_, cx| script_inputs::start_fresh(cx));
+        cx.update(|_, cx| script_inputs::start_fresh(&script, cx));
         cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
@@ -862,8 +862,8 @@ mod tests {
         let folder = scratch("unsaved");
         let script = folder.join("hunt.ts");
         fs::write(&script, HUNT).unwrap();
-        fs::write(folder.join("inputs.json"), "{}").unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::create_dir(folder.join("inputs.d")).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         let inputs = folder.join("inputs.json");
         let paths = mira_ui::snapshot(
             "script-inputs-unsaved",
@@ -876,7 +876,7 @@ mod tests {
                 cx.new(|cx| shown(script, Purpose::Edit, false, window, cx))
             },
         );
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
         for path in paths {
             assert!(path.exists(), "{} was not written", path.display());
         }
