@@ -68,7 +68,7 @@ internal abstract class AvatarItems<T>(IFlashUtil flash, string path) : ICheckIn
         {
             return ItemList.WithId<T>(flash, path, id);
         }
-        catch (OperationCanceledException)
+        catch (Exception error) when (error is OperationCanceledException or InvalidCastException)
         {
             return [];
         }

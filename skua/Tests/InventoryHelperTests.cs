@@ -131,6 +131,40 @@ public class InventoryHelperTests
     }
 
     [Fact]
+    public void Withdrawals_cannot_change_which_items_a_bulk_check_requires()
+    {
+        var game = Stock(bank: Gold);
+        var requested = new[] { 7, 99 }.TakeWhile(_ => !game.Calls.Any(call => call["op"]?.ToString() == "withdraw"));
+
+        Assert.False(game.Bot().InvHelper.HasAll(requested));
+        Assert.Single(game.Calls, call => call["op"]?.ToString() == "withdraw");
+    }
+
+    [Fact]
+    public void Invalid_requests_fail_before_any_inventory_access()
+    {
+        var game = Stock(bank: Gold);
+        var helper = game.Bot().InvHelper;
+        var ids = new[] { "7", "bad" }.Select(int.Parse);
+
+        Assert.Throws<FormatException>(() => helper.HasAny(ids));
+        Assert.Throws<FormatException>(() => helper.HasAll(ids));
+        Assert.Empty(game.Calls);
+    }
+
+    [Theory]
+    [InlineData("42")]
+    [InlineData("\"2026-01-01T00:00:00Z\"")]
+    public void An_unreadable_name_is_an_empty_avatar_lookup_even_when_the_id_matches(string name)
+    {
+        var rows = $$"""[{"ItemID":7,"sName":{{name}},"iQty":2}]""";
+        var bot = Stock(temp: rows, house: rows).Bot();
+
+        Assert.False(bot.TempInv.Contains(7));
+        Assert.Equal(0, bot.House.GetQuantity(7));
+    }
+
+    [Fact]
     public void Empty_groups_succeed_without_loading_and_individual_stacks_are_not_combined()
     {
         var game = Stock(house: Gold, bank: Gold);

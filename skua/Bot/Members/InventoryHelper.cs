@@ -41,9 +41,9 @@ internal sealed class InventoryHelper(IScriptInventory bag, Bank bank, IScriptTe
     private bool CheckGroup<TKey>(IEnumerable<TKey> keys, Func<ItemBase, TKey> key, int quantity, bool move, bool all)
         where TKey : notnull
     {
-        ArgumentNullException.ThrowIfNull(keys);
-        using var requested = keys.GetEnumerator();
-        if (!requested.MoveNext())
+        // A lazy request can depend on inventory state that a withdrawal changes.
+        var requested = keys as TKey[] ?? keys.ToArray();
+        if (requested.Length == 0)
             return true;
 
         bank.Load();
@@ -65,11 +65,9 @@ internal sealed class InventoryHelper(IScriptInventory bag, Bank bank, IScriptTe
             return furniture.GetValueOrDefault(id)?.Quantity >= quantity;
         }
 
-        do
-        {
-            if (Has(requested.Current) != all)
+        foreach (var id in requested)
+            if (Has(id) != all)
                 return !all;
-        } while (requested.MoveNext());
         return all;
     }
 }
