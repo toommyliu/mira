@@ -1623,6 +1623,40 @@ export default function* () {
 }
 
 #[test]
+fn interrupting_a_take_as_it_starts_does_not_strand_the_next_take() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber, Scheduler } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  const messages = yield* Events.subscribe({ type: "message" });
+  for (let budget = 4; budget <= 12; budget++) {
+    const take = messages.take().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget));
+    const first = yield* Effect.forkChild(take, { startImmediately: true });
+    yield* Fiber.interrupt(first);
+    console.log((yield* Effect.timeout(messages.take(), "1 second")).text);
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": "hello", "monMapId": null }
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["hello"; 9]);
+}
+
+#[test]
 fn closing_a_subscription_fails_its_takes_and_ends_the_feed_before_the_script_does() {
     use super::session::Request as SE;
     let player = FakePlayer::default();
