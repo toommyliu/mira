@@ -93,7 +93,7 @@ package mira.game {
     [BridgeExport]
     public static function getShopItemByID(itemID:int, shopItemID:int):* {
       for each (var item:Object in Main.Game.world.shopinfo.items) {
-        if (item.ItemID == itemID && (shopItemID == -1 || item.ShopItemID == shopItemID)) {
+        if (item && item.ItemID == itemID && (shopItemID == -1 || item.ShopItemID == shopItemID)) {
           return item;
         }
       }

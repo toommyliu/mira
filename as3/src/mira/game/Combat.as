@@ -30,7 +30,10 @@ package mira.game {
         return global;
       }
 
-      var haste:Number = Number(world.myAvatar.dataLeaf.sta.$tha) || 0;
+      var me:Object = world.myAvatar;
+      var leaf:Object = me ? me.dataLeaf : null;
+      var stats:Object = leaf ? leaf.sta : null;
+      var haste:Number = (stats && Number(stats.$tha)) || 0;
       var duration:Number = skill.OldCD != null ? skill.OldCD : skill.cd;
       var remaining:Number = Math.round(duration * (1 - Math.min(Math.max(haste, -1), 0.5))) - (now - skill.ts);
       return remaining > global ? remaining : global;

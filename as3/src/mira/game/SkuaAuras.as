@@ -98,9 +98,9 @@ package mira.game {
     [BridgeExport]
     public static function HasAnyActiveAura(subject:String, auraNames:String):String {
       try {
-        var names:String = "," + auraNames.toLowerCase().replace(/^\s+|\s+$/g, "").replace(/\s*,\s*/g, ",") + ",";
+        var names:Array = auraNames.toLowerCase().replace(/^\s+|\s+$/g, "").split(/\s*,\s*/);
         for each (var aura:Object in applied(subject)) {
-          if (active(aura) && names.indexOf("," + aura.nam.toLowerCase() + ",") >= 0) {
+          if (active(aura) && names.indexOf(aura.nam.toLowerCase()) >= 0) {
             return "true";
           }
         }
@@ -125,7 +125,8 @@ package mira.game {
       }
       var monsters:Object = world.monsters;
       for (var i:int = monsters.length - 1; i >= 0; --i) {
-        var data:Object = monsters[i].objData;
+        var monster:Object = monsters[i];
+        var data:Object = monster ? monster.objData : null;
         if (data && data.strMonName.toLowerCase() == wanted) {
           return GetMonsterAuraByID(data.MonMapID);
         }

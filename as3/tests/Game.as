@@ -20,7 +20,7 @@ package {
     public var world:Object;
     public var mcLogin:Object;
     public var litePreference:Object = {data: {}};
-    public var ui:Object = {dropStack: new MovieClip()};
+    public var ui:Object = {visible: true, dropStack: new MovieClip()};
     public var mcExtSWF:MovieClip = new MovieClip();
     public var userPreference:Object = {data: {}};
     public var chatF:Object = {};
@@ -42,7 +42,7 @@ package {
       addDrop("Gem");
       addDrop("Ore x3");
       cDropsUI = {
-        invTree: [{sName: "Gem"}, {sName: "Ore"}, {sName: "Key"}],
+        invTree: [{sName: "Gem"}, null, {sName: "Ore"}, {sName: "Key"}],
         onBtNo: function(item:Object):void {
           history.push("decline " + item.sName);
           cDropsUI.invTree.splice(cDropsUI.invTree.indexOf(item), 1);
@@ -82,7 +82,7 @@ package {
         monTree: {9: rat.dataLeaf}, monsters: [rat], strFrame: "Enter", strMapName: "town",
         auraDescs: {Ward: "Shield"}, auraCatOf: function(aura:Object):String { return aura.cat; },
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
-        invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [ring]},
+        invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [null, ring]},
         questTree: {42: {QuestID: 42, sName: "Daily", sField: "id0", iIndex: 5}},
         isQuestInProgress: function(id:int):Boolean { return world.questTree[id].status != null; },
         getAchievement: function(field:String, index:int):int { return field == "id0" && index == 5 ? 1 : 0; },
@@ -161,7 +161,7 @@ package {
       world = replacement;
     }
 
-    private function addDrop(name:String):void {
+    public function addDrop(name:String):void {
       var frame:DFrame2MC = new DFrame2MC();
       frame.cnt = {strName: {text: name}, nbtn: new MovieClip(), ybtn: new MovieClip()};
       frame.cnt.nbtn.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void {
@@ -182,6 +182,7 @@ package {
       history.push("clear");
       mcExtSWF.removeChildren();
       world.visible = true;
+      ui.visible = true;
     }
   }
 }

@@ -67,21 +67,28 @@ package mira.game {
 
     [BridgeExport]
     public static function enemyMagnet():void {
-      var world:Object = Main.Game.world;
-      if (world.myAvatar && world.myAvatar.target != null && world.myAvatar.target.npcType == "monster") {
-        world.myAvatar.target.pMC.x = world.myAvatar.pMC.x;
-        world.myAvatar.target.pMC.y = world.myAvatar.pMC.y;
+      magnetize(true);
+    }
+
+    internal static function magnetize(monstersOnly:Boolean):void {
+      var me:Object = Main.Game.world.myAvatar;
+      var target:Object = me ? me.target : null;
+      if (target && (!monstersOnly || target.npcType == "monster")) {
+        target.pMC.x = me.pMC.x;
+        target.pMC.y = me.pMC.y;
       }
     }
 
     [BridgeExport]
     public static function skipCutscenes():void {
       var game:Object = Main.Game;
-      if (!game.mcExtSWF || !game.world) {
+      var world:Object = game.world;
+      if (!game.mcExtSWF || !world) {
         return;
       }
-      // A failed external load can leave the world hidden without attaching a child.
-      if (game.mcExtSWF.numChildren || (worldVisible && game.world.visible === false)) {
+      // Failed external loads can hide both layers without attaching a child.
+      if (game.mcExtSWF.numChildren || (worldVisible && world.visible === false &&
+          game.ui && game.ui.visible === false && !world.mapLoadInProgress)) {
         game.clearExternamSWF();
         applyWorldVisibility();
       }

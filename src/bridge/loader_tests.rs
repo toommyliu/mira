@@ -123,9 +123,11 @@ fn loader_callbacks() {
         std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
     let root = game_fixture(true);
     with_game(&root, loader, |game, advance| {
+        game.set("world.monsters.1", Json::Null);
         verify_callbacks(game, advance);
+        game.check_failed_cutscene("settings.skipCutscenes");
+        game.check_classic_drop_names();
         game.check_arrival_guards(advance);
-        game.check_login_timeout(advance);
     });
     if let Some(bytes) = &baseline {
         with_game(&root, bytes, verify_callbacks);
@@ -140,6 +142,8 @@ fn loader_callbacks() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+const TICK_MS: u32 = 50;
 
 fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
     let mut executor = NullExecutor::new();
@@ -171,7 +175,7 @@ fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn
                 );
             }
         });
-    let tick = ruffle_core::FloatDuration::from_std(Duration::from_millis(50));
+    let tick = ruffle_core::FloatDuration::from_std(Duration::from_millis(TICK_MS.into()));
     let mut advance = |ticks| {
         for _ in 0..ticks {
             player.lock().unwrap().tick(tick);
@@ -213,6 +217,7 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     );
     assert_eq!(game.get("chatF.iChat"), 2);
     assert_eq!(game.get("mcLogin.ModalStack.numChildren"), 0);
+    game.check_login_window(advance);
 }
 
 const SERVER: &str =
@@ -249,13 +254,21 @@ impl Callbacks<'_> {
         self.call("flash.setGameObject", json!([path, value]));
     }
 
-    fn check_login_timeout(&self, advance: &mut dyn FnMut(u32)) {
-        self.call("flash.callGameFunction", json!(["account", null]));
-        self.call("skua.connectToServer", json!([SERVER]));
-        advance(340);
-        self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
-        advance(24);
-        assert_eq!(self.history(), json!([]));
+    fn check_login_window(&self, advance: &mut dyn FnMut(u32)) {
+        let connected = json!([["track", "4"], ["connect", "test", 5588]]);
+        for (delay_ms, expected) in [
+            (17_000, &connected),
+            (24_500, &connected),
+            (25_500, &json!([])),
+        ] {
+            self.call("flash.callGameFunction", json!(["account", null]));
+            self.call("skua.connectToServer", json!([SERVER]));
+            advance(delay_ms / TICK_MS);
+            assert_eq!(self.history(), json!([]));
+            self.call("flash.callGameFunction", json!(["account", {"iAge":20}]));
+            advance(24);
+            assert_eq!(&self.history(), expected, "login after {delay_ms} ms");
+        }
     }
 
     fn check_packets(&self) {
@@ -333,6 +346,15 @@ impl Callbacks<'_> {
     }
 
     fn check_pad_choices(&self, advance: &mut dyn FnMut(u32)) {
+        self.start_jump(false);
+        self.set("world.map.label", json!("r2"));
+        self.set("world.bitWalk", json!(true));
+        advance(200 / TICK_MS);
+        assert_eq!(self.history(), json!([]));
+        self.call("flash.callGameFunction0", json!(["land"]));
+        advance(44);
+        assert_eq!(self.history(), json!([["jump", "r2", "Left", false]]));
+
         for (names, bound, plain, expected) in [
             ("Left", true, true, None),
             ("Left", false, false, None),
@@ -419,12 +441,16 @@ impl Callbacks<'_> {
             );
         }
 
-        self.start_jump(false);
-        advance(44);
-        self.call("flash.callGameFunction0", json!(["land"]));
-        self.set("world.bitWalk", json!(true));
-        advance(3);
-        assert_eq!(self.history(), json!([]));
+        for ready_after in [24, 44] {
+            self.start_jump(false);
+            advance(ready_after);
+            self.set("world.map.label", json!("r2"));
+            self.set("world.bitWalk", json!(true));
+            advance(44 - ready_after);
+            self.call("flash.callGameFunction0", json!(["land"]));
+            advance(3);
+            assert_eq!(self.history(), json!([]));
+        }
     }
 
     fn check_uncategorized_inventory(&self) {
@@ -451,13 +477,28 @@ impl Callbacks<'_> {
         );
     }
 
+    fn check_classic_drop_names(&self) {
+        self.set("litePreference.data.bCustomDrops", json!(false));
+        self.call(
+            "flash.callGameFunction0",
+            json!(["ui.dropStack.removeChildren"]),
+        );
+        for label in ["Axe of Xeno", "Axe of Xeno x12"] {
+            self.call("flash.callGameFunction", json!(["addDrop", label]));
+            self.call("skua.rejectExcept", json!(["axe of xeno"]));
+            assert_eq!(self.history(), json!([]));
+            self.call("skua.rejectExcept", json!(["axe of"]));
+            assert_eq!(self.history(), json!([format!("click {label}")]));
+        }
+    }
+
     fn check_inventory(&self) {
         assert_eq!(self.call("skua.rejectExcept", json!(["gem"])), "true");
         assert_eq!(self.history(), json!(["click Ore x3"]));
         self.set("litePreference.data.bCustomDrops", json!(true));
         assert_eq!(self.call("skua.rejectExcept", json!(["key"])), "true");
         assert_eq!(self.history(), json!(["decline Gem", "decline Ore"]));
-        assert_eq!(self.get("cDropsUI.invTree"), json!([{"sName":"Key"}]));
+        assert_eq!(self.get("cDropsUI.invTree"), json!([null, {"sName":"Key"}]));
         self.set("cDropsUI", Json::Null);
         assert_eq!(self.call("skua.rejectExcept", json!([""])), "false");
         assert_eq!(self.history(), json!([]));
@@ -557,13 +598,12 @@ impl Callbacks<'_> {
         );
         self.check_monster_choices();
         self.call("skua.infiniteRange", json!([]));
-        self.call("skua.magnetize", json!([]));
         assert_eq!(self.get("world.actions.active.1.range"), 20000);
-        assert_eq!(self.get("world.myAvatar.target.pMC.x"), 12);
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
         assert_eq!(self.call("skua.skillCooldownRemaining", json!([1])), "0");
         assert_eq!(self.call("skua.useSkill", json!([1])), "true");
         self.check_skill_readiness();
+        self.check_magnets();
         self.set("world.myAvatar.target", Json::Null);
         assert_eq!(self.call("skua.getTargetMonster", json!([])), "{}");
         assert_eq!(self.history(), json!([["cast", 1], ["cancel"]]));
@@ -573,6 +613,20 @@ impl Callbacks<'_> {
             self.call("skua.GetAurasValue", json!(["Target", "Weak"])),
             442.0
         );
+    }
+
+    fn check_magnets(&self) {
+        let position = "world.myAvatar.target.pMC";
+        let here = json!({"x":12,"y":20});
+        let away = json!({"x":45,"y":55});
+        for (kind, expected) in [("monster", &here), ("player", &away)] {
+            self.set("world.myAvatar.target", json!({"npcType":kind, "pMC":away}));
+            self.call("settings.enemyMagnet", json!([]));
+            assert_eq!(&self.get(position), expected);
+            self.set(position, away.clone());
+            self.call("skua.magnetize", json!([]));
+            assert_eq!(self.get(position), here);
+        }
     }
 
     fn check_monster_choices(&self) {
@@ -586,11 +640,6 @@ impl Callbacks<'_> {
             "world.monsters",
             json!([rat(1, 0), rat(2, 80), rat(9, 20), rat(6, 20), rat(7, 50)]),
         );
-        self.set("world.monTree.7", json!({"auras":[{"nam":"Fury","val":2}]}));
-        assert_eq!(
-            self.json_text("skua.GetMonsterAuraByName", json!(["RAT"])),
-            json!([{"nam":"Fury","val":2}])
-        );
         for (name, query) in [
             ("skua.attackMonsterID", json!(52)),
             ("skua.attackMonsterName", json!("at")),
@@ -601,6 +650,15 @@ impl Callbacks<'_> {
         }
         assert_eq!(self.call("skua.attackMonsterID", json!([1])), "true");
         assert_eq!(self.history(), json!([1, ["approach"]]));
+        self.call(
+            "flash.callGameFunction",
+            json!(["world.monsters.push", null]),
+        );
+        self.set("world.monTree.7", json!({"auras":[{"nam":"Fury","val":2}]}));
+        assert_eq!(
+            self.json_text("skua.GetMonsterAuraByName", json!(["RAT"])),
+            json!([{"nam":"Fury","val":2}])
+        );
     }
 
     fn check_skill_readiness(&self) {
@@ -611,9 +669,7 @@ impl Callbacks<'_> {
         self.set("world.lockdownPotsTS", json!(0));
         assert_eq!(self.call("skua.canUseSkill", json!([5])), "true");
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
-        let remaining = self.call("skua.skillCooldownRemaining", json!([1]));
-        let ms = remaining.as_str().unwrap().parse::<u32>().unwrap();
-        assert!((1..=30000).contains(&ms));
+        self.check_fresh_cooldown();
         assert_eq!(self.call("skua.canUseSkill", json!([1])), "false");
         assert_eq!(self.call("skua.skillCooldownRemaining", json!([2])), "0");
         self.call("flash.callGameFunction", json!(["clearGlobalTimestamp"]));
@@ -699,9 +755,30 @@ impl Callbacks<'_> {
             self.call("skua.GetAuraRuleStacks", json!(["Self", "ward"])),
             "7"
         );
+        self.set("world.uoTree.hero.auras", json!([{"nam":"A,B"}]));
+        assert_eq!(
+            self.call("skua.HasAnyActiveAura", json!(["Self", "A,B"])),
+            "false"
+        );
+    }
+
+    fn check_fresh_cooldown(&self) {
+        let remaining = self.call("skua.skillCooldownRemaining", json!([1]));
+        let ms = remaining.as_str().unwrap().parse::<u32>().unwrap();
+        assert!((29_000..=30_000).contains(&ms), "{ms}");
     }
 
     fn check_disconnect(&self) {
+        self.call("flash.callGameFunction0", json!(["startCooldown"]));
+        for field in [
+            "world.myAvatar.dataLeaf.sta",
+            "world.myAvatar.dataLeaf",
+            "world.myAvatar",
+        ] {
+            self.set(field, Json::Null);
+            self.check_fresh_cooldown();
+        }
+
         let missing = "Error: Couldn't get Monster Object Tree";
         assert_eq!(self.call("skua.GetMonsterAuraByID", json!([99])), missing);
         assert_eq!(
@@ -720,6 +797,16 @@ impl Callbacks<'_> {
         }
     }
 
+    fn check_failed_cutscene(&self, skip: &'static str) {
+        self.set("world.visible", json!(false));
+        self.set("ui.visible", json!(false));
+        self.set("world.mapLoadInProgress", json!(false));
+        self.call(skip, json!([]));
+        assert_eq!(self.history(), json!(["clear"]));
+        assert_eq!(self.get("world.visible"), true);
+        assert_eq!(self.get("ui.visible"), true);
+    }
+
     fn check_effects(&self) {
         self.call("skua.disableDeathAd", json!([true]));
         assert_eq!(self.get("userPreference.data.bDeathAd"), false);
@@ -729,12 +816,25 @@ impl Callbacks<'_> {
         self.call("skua.skipCutscenes", json!([]));
         assert_eq!(self.history(), json!(["clear"]));
         self.call("skua.killLag", json!([false]));
-        self.set("world.visible", json!(false));
-        self.call("skua.skipCutscenes", json!([]));
-        assert_eq!(self.get("world.visible"), true);
+        for skip in ["skua.skipCutscenes", "settings.skipCutscenes"] {
+            for (world, ui, loading) in [
+                (false, true, false),
+                (true, false, false),
+                (false, false, true),
+            ] {
+                self.set("world.visible", json!(world));
+                self.set("ui.visible", json!(ui));
+                self.set("world.mapLoadInProgress", json!(loading));
+                self.call(skip, json!([]));
+                assert_eq!(self.history(), json!([]), "{skip}");
+                assert_eq!(self.get("world.visible"), world);
+                assert_eq!(self.get("ui.visible"), ui);
+            }
+        }
+        self.check_failed_cutscene("skua.skipCutscenes");
         self.call("skua.hidePlayers", json!([true]));
         self.call("skua.hidePlayers", json!([false]));
-        assert_eq!(self.history(), json!(["clear", ["hide"], ["show"]]));
+        assert_eq!(self.history(), json!([["hide"], ["show"]]));
         self.call("skua.disableFX", json!([true]));
         assert!(self.get("world.myAvatar.rootClass.spFX").is_null());
         self.call("skua.disableFX", json!([false]));

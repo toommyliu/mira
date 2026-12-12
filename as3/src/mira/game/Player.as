@@ -54,7 +54,7 @@ package mira.game {
         return;
       }
 
-      // The timeline and bitWalk can settle after the last display-list event.
+      // The timeline, bitWalk and pad bindings can settle after the last display-list event.
       var attempts:int = 40;
       arrival = setInterval(function():void {
         if (!Main.Game || Main.Game.world !== world || world.map !== map || world.strMapName != mapName ||
@@ -62,19 +62,20 @@ package mira.game {
           cancelArrival();
           return;
         }
-        if (!world.bitWalk || map.isPlaying || map.currentLabel != cell) {
-          if (--attempts == 0) {
+        if (world.bitWalk && !map.isPlaying && map.currentLabel == cell) {
+          if (pad in map && map[pad]) {
             cancelArrival();
+            return;
           }
-          return;
-        }
-
-        cancelArrival();
-        if (!(pad in map) || !map[pad]) {
           var fallback:String = fallbackPad(map);
           if (fallback) {
+            cancelArrival();
             world.moveToCell(cell, fallback, clientOnly);
+            return;
           }
+        }
+        if (--attempts == 0) {
+          cancelArrival();
         }
       }, 50);
     }

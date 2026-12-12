@@ -1,8 +1,8 @@
 package mira.game {
   import flash.events.MouseEvent;
   import flash.utils.Dictionary;
-  import flash.utils.clearTimeout;
-  import flash.utils.setTimeout;
+  import flash.utils.clearInterval;
+  import flash.utils.setInterval;
   import mira.Main;
 
   [BridgeNamespace("skua")]
@@ -19,26 +19,34 @@ package mira.game {
 
     private static var pendingServer:uint;
 
+    private static function cancelConnect():void {
+      clearInterval(pendingServer);
+      pendingServer = 0;
+    }
+
     [BridgeExport]
     public static function connectToServer(server:String):String {
       var selected:Object = JSON.parse(server);
-      clearTimeout(pendingServer);
-      pendingServer = setTimeout(connect, 1000, Main.Game, selected, 15);
+      var game:Object = Main.Game;
+      var attempts:int = 25;
+      cancelConnect();
+      pendingServer = setInterval(function():void {
+        if (!game || Main.Game !== game) {
+          cancelConnect();
+          return;
+        }
+        var login:Object = Auth.getLoginInfo(game);
+        if (login && game.mcLogin) {
+          cancelConnect();
+          connect(game, selected, login);
+        } else if (--attempts == 0) {
+          cancelConnect();
+        }
+      }, 1000);
       return "true";
     }
 
-    private static function connect(game:Object, selected:Object, attempts:int):void {
-      pendingServer = 0;
-      if (!game || Main.Game !== game) {
-        return;
-      }
-      var login:Object = Auth.getLoginInfo(game);
-      if (!login || !game.mcLogin) {
-        if (attempts > 1) {
-          pendingServer = setTimeout(connect, 1000, game, selected, attempts - 1);
-        }
-        return;
-      }
+    private static function connect(game:Object, selected:Object, login:Object):void {
       game.showTracking("4");
       if (game.serialCmdMode) {
         return;
@@ -67,8 +75,7 @@ package mira.game {
       for (var i:int = 0; i < list.numChildren; ++i) {
         var row:Object = list.getChildAt(i);
         if (row.tName && row.tName.ti.text.toLowerCase().indexOf(name) >= 0) {
-          clearTimeout(pendingServer);
-          pendingServer = 0;
+          cancelConnect();
           row.dispatchEvent(new MouseEvent(MouseEvent.CLICK));
           return "true";
         }
@@ -130,7 +137,7 @@ package mira.game {
         }
         // onBtNo removes matching entries from invTree synchronously.
         for each (var item:Object in drops.invTree.slice()) {
-          if (keep.indexOf(item.sName.toLowerCase()) < 0) {
+          if (item && keep.indexOf(item.sName.toLowerCase()) < 0) {
             drops.onBtNo(item);
           }
         }
@@ -142,12 +149,8 @@ package mira.game {
           if (!DropList.isDropFrame(frame)) {
             continue;
           }
-          var name:String = frame.cnt.strName.text.toLowerCase();
-          var quantity:int = name.lastIndexOf(" x");
-          if (quantity >= 0) {
-            name = name.slice(0, quantity);
-          }
-          if (keep.indexOf(name.replace(/^\s+|\s+$/g, "")) < 0) {
+          var shown:Array = DropList.nameAndCount(frame.cnt.strName.text.toLowerCase());
+          if (shown && keep.indexOf(shown[1]) < 0) {
             frame.cnt.nbtn.dispatchEvent(new MouseEvent(MouseEvent.CLICK));
           }
         }
@@ -230,7 +233,7 @@ package mira.game {
     public static function availableMonsters():String {
       var rows:Array = [];
       for each (var monster:Object in cellMonsters()) {
-        if (monster.pMC) {
+        if (monster && monster.pMC) {
           rows.push(monsterData(monster));
         }
       }
@@ -241,7 +244,9 @@ package mira.game {
     public static function getMonsters():String {
       var rows:Array = [];
       for each (var monster:Object in Main.Game.world.monsters) {
-        rows.push(monsterData(monster));
+        if (monster) {
+          rows.push(monsterData(monster));
+        }
       }
       return JSON.stringify(rows);
     }
@@ -305,7 +310,7 @@ package mira.game {
       var bestHP:int;
       var bestMapID:int;
       for each (var monster:Object in cellMonsters()) {
-        if (!monster.pMC) {
+        if (!monster || !monster.pMC) {
           continue;
         }
         var data:Object = monster.objData;
@@ -354,8 +359,7 @@ package mira.game {
     [BridgeExport]
     public static function skillCooldownRemaining(index:int):String {
       var skill:Object = action(index);
-      var me:Object = Main.Game.world.myAvatar;
-      return skill && me && me.dataLeaf && me.dataLeaf.sta ? String(Combat.cooldown(skill)) : "0";
+      return skill ? String(Combat.cooldown(skill)) : "0";
     }
 
     [BridgeExport]
@@ -381,7 +385,7 @@ package mira.game {
 
     [BridgeExport]
     public static function magnetize():void {
-      Settings.enemyMagnet();
+      Settings.magnetize(false);
     }
   }
 }
