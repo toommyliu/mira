@@ -16,6 +16,7 @@ test("shop rows select a listing to buy and an inventory item to sell", async ()
     cancel: () => assert.fail(),
     ask: () => assert.fail(),
     dismiss: () => assert.fail(),
+    status: () => assert.fail(),
   });
 
   function* script() {
