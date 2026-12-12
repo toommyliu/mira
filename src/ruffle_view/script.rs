@@ -2442,6 +2442,171 @@ export default function* () { yield* Player.getMap(); }"#,
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    async fn continue_saved_setup(
+        saved: &crate::accounts::Accounts,
+        id: crate::setups::SetupId,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{SetupConflicts, SetupStart},
+            schedules::{Request, SavedSetup, start_as_saved},
+        };
+        let request = Request {
+            setup: SavedSetup::Id(id),
+            start: SetupStart::Continue,
+            conflicts: SetupConflicts::Ask,
+            attention: client::Attention::Background,
+            script: None,
+        };
+        let reached = start_as_saved(saved.path(), request, |_| true, &mut cx.to_async()).await;
+        assert!(reached.ok().unwrap().await);
+    }
+
+    #[gpui::test]
+    async fn setup_job_continue_keeps_completed_overrides_until_their_effective_inputs_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{ruffle_view, setups::Assignment};
+
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        saved
+            .save(None, crate::accounts::Draft::of(&account("alt")))
+            .unwrap();
+        let hunt = folder.join("hunt.ts");
+        let other = folder.join("failed.ts");
+        let next = folder.join("next.ts");
+        std::fs::write(&hunt, format!("{DEFAULT_KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&other, BROKEN).unwrap();
+        std::fs::write(&next, QUICK).unwrap();
+        let preset = cx.update(|cx| {
+            script_inputs::edit(&hunt, cx, |inputs| inputs.create("Daily", Values::new()));
+            script_inputs::inputs(&hunt, cx).unwrap().selected_preset_id
+        });
+        let mut setup = setup_for_main(1, &other);
+        setup.members[0].assignment = Some(Assignment {
+            script: hunt.clone(),
+            preset,
+        });
+        setup.add(["alt".to_owned()]);
+        let id = saved.create_setup(setup.script, setup.members).unwrap();
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        let done = |saved: &crate::accounts::Accounts, cx: &App| {
+            ruffle_view::setup_done(saved.setup(id).unwrap(), cx)
+        };
+        for step in 0..2 {
+            if step == 1 {
+                saved
+                    .edit_setup(id, |setup| setup.set_script(Some(next.clone())))
+                    .unwrap();
+            }
+            continue_saved_setup(&saved, id, cx).await;
+            until(cx, |cx| {
+                cx.read(|cx| {
+                    [main.read(cx), alt.read(cx)]
+                        .iter()
+                        .all(|tab| tab.script.jobs.run().is_none())
+                })
+            });
+            cx.read(|cx| {
+                assert_eq!(starts(main.read(cx), cx), 1);
+                assert_eq!(done(&saved, cx).len(), step + 1);
+            });
+        }
+        for (count, expected) in [(5, 2), (6, 1), (5, 2)] {
+            cx.update(|cx| {
+                script_inputs::edit(&hunt, cx, |inputs| inputs.presets[0].values = kills(count))
+            });
+            cx.read(|cx| assert_eq!(done(&saved, cx).len(), expected));
+        }
+        saved
+            .edit_setup(id, |setup| {
+                setup.members[0].assignment.as_mut().unwrap().preset = None
+            })
+            .unwrap();
+        cx.read(|cx| assert_eq!(done(&saved, cx), [AccountId::of("alt")].into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_changing_a_paused_preset_starts_only_the_new_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
+        let tab = held_tab(game, "main", Status::LoggedOut, cx);
+        let setup = setup_for_main(1, &script);
+        let id = saved.create_setup(setup.script, setup.members).unwrap();
+        let [first, second] = cx.update(|cx| {
+            script_inputs::edit(&script, cx, |inputs| {
+                inputs.create("First", kills(1));
+                inputs.create("Second", kills(2));
+            });
+            let presets = &script_inputs::inputs(&script, cx).unwrap().presets;
+            [presets[0].id, presets[1].id]
+        });
+        saved
+            .edit_setup(id, |setup| setup.preset = Some(first))
+            .unwrap();
+        continue_saved_setup(&saved, id, cx).await;
+        tab.update(cx, |tab, cx| {
+            tab.stop_script(cx);
+            tab.signed_in(online_as("main"), cx);
+            assert!(!tab.script.status().playing);
+            assert_eq!(tab.script.entries()[0].values, Some(kills(1)));
+        });
+        saved
+            .edit_setup(id, |setup| setup.preset = Some(second))
+            .unwrap();
+        continue_saved_setup(&saved, id, cx).await;
+        cx.update(|cx| {
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries[0].values, Some(kills(2)));
+            assert!(entries[0].underway());
+            assert_eq!(entries.len(), 1);
+            tab.update(cx, |tab, cx| tab.stop_script(cx));
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn setup_job_joins_a_manual_retry_with_untouched_defaults(cx: &mut gpui::TestAppContext) {
+        let (game, folder) = live_client(cx).await;
+        let mut saved = main_accounts(&folder);
+        let script = folder.join("hunt.ts");
+        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{BROKEN}")).unwrap();
+        let id = saved
+            .create_setup(Some(script.clone()), setup_for_main(1, &script).members)
+            .unwrap();
+        let setup = saved.setup(id).unwrap();
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        tab.update(cx, |tab, cx| tab.load_script(script.clone(), true, cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.status().can_retry)
+        });
+        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{FOREVER}")).unwrap();
+        tab.update(cx, |tab, cx| tab.retry_script(cx));
+        let running = tab.read_with(cx, |tab, _| tab.watched_run().unwrap());
+        let mut start = cx.update(|cx| crate::remote::start_fresh(id, &setup.name, cx));
+        cx.run_until_parked();
+        assert_eq!(start.reply(), Some(Ok(())));
+        cx.read(|cx| {
+            assert_eq!(tab.read(cx).watched_run(), Some(running));
+            assert!(tab.read(cx).script.entries().is_empty());
+        });
+        tab.update(cx, |tab, cx| tab.stop_script(cx));
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[gpui::test]
     async fn setup_job_joining_a_manual_run_observes_completion_without_offering_stop(
         cx: &mut gpui::TestAppContext,

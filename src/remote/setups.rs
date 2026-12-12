@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 use super::{Remote, devices::DeviceId, now};
 use crate::{
     accounts::Accounts,
-    ruffle_view::{self, Attention, SetupConflicts, SetupStart, Unready},
+    ruffle_view::{self, Attention, SetupConflicts, SetupStart},
     schedules::{self, Request, SavedSetup, Unstarted},
     setups::{Setup, SetupId},
 };
@@ -53,17 +53,9 @@ pub(super) enum Refusal {
     Conflicts(Vec<String>),
     Broken,
     Inputs,
+    InputsUnreadable,
     Window,
     Unreadable,
-}
-
-impl From<Unready> for Refusal {
-    fn from(unready: Unready) -> Self {
-        match unready {
-            Unready::Broken => Refusal::Broken,
-            Unready::Inputs => Refusal::Inputs,
-        }
-    }
 }
 
 pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
@@ -121,11 +113,10 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Unstarted::Gone => Refusal::Gone,
         Unstarted::NoScript => Refusal::NoScript,
         Unstarted::PlayersFailed => Refusal::PlayersFailed,
-        Unstarted::Unready(unready) => unready.into(),
-        Unstarted::Conflicts(accounts) => {
-            Refusal::Conflicts(accounts.into_iter().map(|account| account.name).collect())
-        }
-        Unstarted::InputsUnreadable => Refusal::Inputs,
+        Unstarted::ScriptBroken(_) => Refusal::Broken,
+        Unstarted::Conflicts(conflicts) => Refusal::Conflicts(conflicts.names),
+        Unstarted::NeedsInputs(_) => Refusal::Inputs,
+        Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
     })?;
     reached.await.then_some(()).ok_or(Refusal::Window)
 }
@@ -237,10 +228,9 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
             Row {
                 id: setup.id(),
                 name: setup.name.clone(),
-                script: setup
-                    .script
-                    .as_deref()
-                    .map(|script| ruffle_view::script_name(script, cx)),
+                script: ruffle_view::setup_script_label(setup, |script| {
+                    ruffle_view::script_name(script, cx)
+                }),
                 members: setup.members.len(),
                 running,
                 waiting,
@@ -288,6 +278,12 @@ export default function* () {}"#,
                 "setups": [
                     { "id": 1, "name": "Broken", "script": broken, "members": main },
                     { "id": 2, "name": "Hunt", "script": hunt, "members": main },
+                    { "id": 3, "name": "Override", "script": hunt,
+                      "members": [{ "username": "main", "assignment": { "script": broken } }] },
+                    { "id": 4, "name": "Duplicate", "script": hunt,
+                      "members": [{ "username": "main" }, { "username": "Main" }] },
+                    { "id": 5, "name": "Custom", "script": hunt,
+                      "members": [{ "username": "main", "assignment": { "script": hunt } }] },
                 ],
             }))
             .unwrap(),
@@ -324,15 +320,23 @@ export default function* () {}"#,
 
         assert_eq!(replace(1, "Broken", cx), Err(Refusal::Broken));
         assert_eq!(replace(2, "Hunt", cx), Err(Refusal::Inputs));
+        assert_eq!(replace(3, "Override", cx), Err(Refusal::Broken));
+        assert_eq!(replace(5, "Custom", cx), Err(Refusal::Inputs));
         cx.update(|cx| {
             let kills = json!({ "kills": 5 }).as_object().unwrap().clone();
             crate::script_inputs::save(&hunt, kills, cx);
         });
+        assert_eq!(replace(4, "Duplicate", cx), Err(Refusal::Unreadable));
+        assert!(!cx.read(|cx| cx.has_global::<ruffle_view::SetupRuns>()));
         assert_eq!(
             replace(2, "Hunt", cx),
             Err(Refusal::Window),
             "a ready script reaches the start, which has no game client to open"
         );
+        let damaged = folder.join("damaged.json");
+        std::fs::write(&damaged, "{").unwrap();
+        cx.update(|cx| crate::script_inputs::init(damaged, cx));
+        assert_eq!(replace(5, "Custom", cx), Err(Refusal::InputsUnreadable));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

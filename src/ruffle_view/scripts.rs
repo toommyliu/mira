@@ -2267,6 +2267,11 @@ impl ScriptsWindow {
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        if let FormKey::Script(path) = &key
+            && generation == self.generation
+        {
+            super::SetupRuns::refresh_script(path, &read, cx);
+        }
         if let Some(form) = self.forms.get_mut(&key)
             && let Ok(Declared {
                 meta,

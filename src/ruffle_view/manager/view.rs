@@ -28,7 +28,7 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, done_with_saved_script, join_names, plural,
+    Problem, StartSetup, View, join_names, plural,
     run::{
         Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, stoppable,
     },
@@ -45,7 +45,7 @@ use crate::{
         script_names,
         scripts::{fit_path_to, home_relative},
     },
-    schedules,
+    schedules, script_inputs,
     setups::{Setup, SetupId},
 };
 
@@ -483,6 +483,7 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
 }
 
 struct Frame {
+    done: usize,
     now: Instant,
     presences: Rc<HashMap<AccountId, Presence>>,
     cards: Rc<[(Account, Card)]>,
@@ -516,6 +517,7 @@ impl Manager {
             })
             .collect();
         Frame {
+            done: done.len(),
             now,
             presences: Rc::new(presences),
             cards,
@@ -597,7 +599,7 @@ impl Manager {
                     id: setup.id(),
                     name: setup.name.clone().into(),
                     statuses: base(&mut setup.members.iter().map(|member| member.id())),
-                    script: setup.script.as_deref().map(home_relative),
+                    script: super::setup_script_label(setup, home_relative),
                     card: planned
                         .as_ref()
                         .map(|planned| card_rows(planned, now, **hours))
@@ -707,7 +709,7 @@ impl Manager {
                         .px(layout.space(4.0))
                         .text_caption(typography)
                         .text_color(theme.muted_foreground)
-                        .child("Setups run one script on a group of accounts."),
+                        .child("Setups run scripts on a group of accounts."),
                 )
             })
             .child(drag_area().flex_1())
@@ -891,7 +893,7 @@ impl Manager {
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
         let gap = layout.space(2.0);
-        let start = self.start_label(setup, cx);
+        let start = self.start_label(setup, frame.done, cx);
         let short = start
             .as_ref()
             .map_or_else(|| "Start".to_owned(), StartLabel::short);
@@ -956,16 +958,27 @@ impl Manager {
             )
     }
 
-    fn start_label(&self, setup: &Setup, cx: &App) -> Option<StartLabel> {
+    fn start_label(&self, setup: &Setup, done: usize, cx: &App) -> Option<StartLabel> {
         let script = setup.script.as_deref()?;
-        let name = script_names::name(script, cx);
-        let done = done_with_saved_script(setup, cx).len();
-        Some(match self.primary_start(setup, cx) {
+        let name = if setup.members.iter().any(|m| m.assignment.is_some()) {
+            "Setup".into()
+        } else if let Some(id) = setup.preset {
+            script_inputs::inputs(script, cx)
+                .and_then(|i| i.preset(id))
+                .map_or_else(|| "Missing preset".into(), |p| p.name.clone().into())
+        } else {
+            script_names::name(script, cx)
+        };
+        Some(match Self::primary_start(setup, done) {
             Some(Start::Fresh) => StartLabel {
                 verb: "Start",
                 again: true,
                 start: Start::Fresh,
-                tooltip: Some(format!("Runs {name} on every account again")),
+                tooltip: Some(if setup.customized() {
+                    "Runs each account’s assignment again".into()
+                } else {
+                    format!("Runs {name} on every account again")
+                }),
                 name,
             },
             _ if done > 0 => StartLabel {
@@ -2111,6 +2124,7 @@ impl Manager {
             Ask::Start {
                 name, conflicts, ..
             } => {
+                let conflicts = &conflicts.names;
                 let one = conflicts.len() == 1;
                 (
                     format!("Start {name}?"),

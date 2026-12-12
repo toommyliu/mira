@@ -52,6 +52,7 @@ impl Receipt {
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn new() -> (Self, Rc<Claim>) {
         Self::with_preset(None)
     }
