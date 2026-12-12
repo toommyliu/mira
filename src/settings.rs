@@ -500,26 +500,101 @@ impl Settings {
         Ok(data_file::read_json(path)?.unwrap_or_default())
     }
 
-    fn open(path: &Path) -> Self {
-        let settings: Self = data_file::load_json(path);
-        if let Err(error) = settings.save(path) {
-            tracing::warn!(%error, path = %path.display(), "couldn't save settings");
-        }
-        settings
-    }
-
+    #[cfg(test)]
     fn save(&self, path: &Path) -> io::Result<()> {
         data_file::write_json(path, self)
     }
 }
 
+#[derive(Default)]
+struct Preferences {
+    value: Settings,
+    pending: bool,
+    needs_backup: bool,
+}
+
+impl From<Settings> for Preferences {
+    fn from(value: Settings) -> Self {
+        Self {
+            value,
+            pending: false,
+            needs_backup: false,
+        }
+    }
+}
+
+impl std::ops::Deref for Preferences {
+    type Target = Settings;
+
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl Preferences {
+    fn load(path: &Path) -> Self {
+        match data_file::read_json::<Settings>(path) {
+            Ok(value) => Self::from(value.unwrap_or_default()),
+            Err(error) => {
+                data_file::set_aside(path, &error);
+                Self {
+                    needs_backup: !matches!(path.try_exists(), Ok(false)),
+                    ..Self::default()
+                }
+            }
+        }
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut Settings)) -> bool {
+        let before = self.value.clone();
+        edit(&mut self.value);
+        let changed = self.value != before;
+        self.pending |= changed;
+        changed
+    }
+
+    fn save(&mut self, path: &Path) -> io::Result<()> {
+        if self.pending {
+            if self.needs_backup {
+                if path.try_exists()? {
+                    data_file::move_aside(path)?;
+                }
+                self.needs_backup = false;
+            }
+            data_file::write_json(path, &self.value)?;
+            self.pending = false;
+        }
+        Ok(())
+    }
+}
+
 struct Store {
     path: PathBuf,
-    settings: Settings,
+    settings: Preferences,
     on_change: fn(&mut App),
 }
 
 impl Global for Store {}
+
+impl Store {
+    fn open(path: PathBuf, on_change: fn(&mut App)) -> Self {
+        let mut settings = Preferences::load(&path);
+        settings.pending = !settings.needs_backup;
+        let mut store = Self {
+            path,
+            settings,
+            on_change,
+        };
+        store.save();
+        store
+    }
+
+    fn save(&mut self) {
+        if let Err(error) = self.settings.save(&self.path) {
+            tracing::warn!(%error, path = %self.path.display(), "couldn't save settings");
+        }
+    }
+}
 
 const SETTINGS_WIDTH: f32 = 720.0;
 const SETTINGS_HEIGHT: f32 = 600.0;
@@ -527,12 +602,7 @@ const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
 
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
-    let settings = Settings::open(&path);
-    cx.set_global(Store {
-        path,
-        settings,
-        on_change,
-    });
+    cx.set_global(Store::open(path, on_change));
     apply(cx);
     cx.bind_keys([KeyBinding::new("cmd-,", OpenSettings, None)]);
     cx.on_action(|_: &OpenSettings, cx| cx.defer(open));
@@ -761,15 +831,9 @@ fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 
 fn persist(cx: &mut App, edit: impl FnOnce(&mut Settings)) -> bool {
     let store = cx.global_mut::<Store>();
-    let before = store.settings.clone();
-    edit(&mut store.settings);
-    if store.settings == before {
-        return false;
-    }
-    if let Err(error) = store.settings.save(&store.path) {
-        tracing::warn!(%error, path = %store.path.display(), "couldn't save settings");
-    }
-    true
+    let changed = store.settings.edit(edit);
+    store.save();
+    changed
 }
 
 fn apply(cx: &mut App) {
@@ -2479,7 +2543,10 @@ mod tests {
     fn opening_writes_the_full_settings_and_moves_an_unreadable_file_aside() {
         let folder = crate::storyboard::scratch("settings-open");
         let path = folder.join("settings.json");
-        assert_eq!(Settings::open(&path), Settings::default());
+        assert_eq!(
+            *Store::open(path.clone(), |_| {}).settings,
+            Settings::default()
+        );
         let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             written["shortcuts"].as_object().unwrap().len(),
@@ -2488,15 +2555,96 @@ mod tests {
         assert_eq!(written["shortcuts"]["loadScript"], "cmd-o");
 
         fs::write(&path, r#"{"appearance":"dark"}"#).unwrap();
-        Settings::open(&path);
+        Store::open(path.clone(), |_| {});
         let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["appearance"], "dark");
         assert_eq!(written["shortcuts"]["bank"], "cmd-b");
 
         fs::write(&path, "{ not json").unwrap();
-        assert_eq!(Settings::open(&path), Settings::default());
+        assert_eq!(
+            *Store::open(path.clone(), |_| {}).settings,
+            Settings::default()
+        );
         assert!(data_file::backed_up(&folder, "{ not json"));
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_no_op_after_startup_preserves_settings_that_could_not_be_read_or_backed_up(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = crate::storyboard::scratch("settings-unreadable");
+        let path = folder.join("settings.json");
+        let original = r#"{"appearance":"dark"}"#;
+        fs::write(&path, original).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        cx.update(|cx| {
+            init(path.clone(), |_| {}, cx);
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            set_sidebar(true, cx);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+            set_sidebar(false, cx);
+            assert!(Settings::load(&path).unwrap().hide_sidebar);
+            assert!(data_file::backed_up(&folder, original));
+        });
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_failed_startup_write_retries_the_loaded_settings(cx: &mut gpui::TestAppContext) {
+        let folder = crate::storyboard::scratch("settings-rewrite");
+        let path = folder.join("settings.json");
+        let blocked = folder.join("settings.json.tmp");
+        fs::write(&path, r#"{"appearance":"dark"}"#).unwrap();
+        fs::create_dir(&blocked).unwrap();
+        cx.update(|cx| {
+            init(path.clone(), |_| {}, cx);
+            fs::remove_dir(blocked).unwrap();
+            set_sidebar(true, cx);
+        });
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["appearance"], "dark");
+        assert_eq!(saved["shortcuts"]["bank"], "cmd-b");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn retrying_unsaved_settings_does_not_reapply_them(cx: &mut gpui::TestAppContext) {
+        struct Changes(usize);
+        impl Global for Changes {}
+
+        let folder = crate::storyboard::scratch("settings-retry");
+        let path = folder.join("settings.json");
+        cx.update(|cx| {
+            cx.set_global(Changes(0));
+            init(path.clone(), |cx| cx.global_mut::<Changes>().0 += 1, cx);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            set_sidebar(false, cx);
+            set_confirm_close(false, cx);
+            assert!(!sidebar(cx));
+            assert!(!confirm_close(cx));
+            assert_eq!(cx.global::<Changes>().0, 2);
+            assert!(path.is_dir());
+
+            fs::remove_dir(&path).unwrap();
+            set_sidebar(false, cx);
+            let saved = Settings::load(&path).unwrap();
+            assert!(saved.hide_sidebar);
+            assert!(saved.skip_close_confirmation);
+            assert_eq!(cx.global::<Changes>().0, 2);
+
+            fs::remove_file(&path).unwrap();
+            set_sidebar(false, cx);
+            assert!(!path.exists());
+            assert_eq!(cx.global::<Changes>().0, 2);
+        });
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -2569,7 +2717,7 @@ mod tests {
                 move |_, cx| {
                     cx.set_global(Store {
                         path: PathBuf::new(),
-                        settings: Settings::default(),
+                        settings: Preferences::default(),
                         on_change: |_| {},
                     });
                     let found = update_states().into_iter().find(|(s, _)| *s == state);
@@ -2655,7 +2803,8 @@ mod tests {
                                 .as_ref()
                                 .is_some_and(|reach| *reach != remote::Reach::Off),
                             ..Settings::default()
-                        },
+                        }
+                        .into(),
                         on_change: |_| {},
                     });
                     packages::init(
@@ -2691,7 +2840,8 @@ mod tests {
                     remote_access: true,
                     tailscale: true,
                     ..Settings::default()
-                },
+                }
+                .into(),
                 on_change: |_| {},
             });
             packages::init(
@@ -2737,7 +2887,8 @@ mod tests {
                     remote_access: true,
                     tailscale: true,
                     ..Settings::default()
-                },
+                }
+                .into(),
                 on_change: |_| {},
             });
             remote::fake(
@@ -2978,7 +3129,7 @@ mod tests {
                 move |window, cx| {
                     cx.set_global(Store {
                         path: PathBuf::new(),
-                        settings: settings.clone(),
+                        settings: settings.clone().into(),
                         on_change: |_| {},
                     });
                     packages::init(
@@ -3028,7 +3179,8 @@ mod tests {
                         settings: Settings {
                             quit_shortcut: mode,
                             ..Settings::default()
-                        },
+                        }
+                        .into(),
                         on_change: |_| {},
                     });
                     packages::init(
@@ -3064,7 +3216,7 @@ mod tests {
             move |window, cx| {
                 cx.set_global(Store {
                     path: PathBuf::new(),
-                    settings: settings.clone(),
+                    settings: settings.clone().into(),
                     on_change: |_| {},
                 });
                 packages::init(
