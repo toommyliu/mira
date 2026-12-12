@@ -340,7 +340,7 @@ pub(crate) struct Work {
 #[cfg(test)]
 pub(crate) fn start_saved_setup(
     setup: &Setup,
-    accounts: &[Account],
+    accounts: &Accounts,
     start: Start,
     conflicts: Conflicts,
     attention: Attention,
@@ -426,8 +426,8 @@ fn setup_run(setup: SetupId, cx: &App) -> Option<&Run> {
     cx.try_global::<Runs>()?.run(setup)
 }
 
-fn setup_starting(setup: SetupId, cx: &App) -> Option<&Starting> {
-    cx.try_global::<Runs>()?.starting(setup)
+pub(crate) fn join_saved_setup(setup: SetupId, cx: &App) -> Option<Starting> {
+    cx.try_global::<Runs>()?.openings().get(&setup).cloned()
 }
 
 fn home_of(setup: &Setup) -> Home {
@@ -441,30 +441,28 @@ fn home_of(setup: &Setup) -> Home {
     }
 }
 
-pub(crate) fn join_saved_setup(
-    setup: SetupId,
-    attention: Attention,
-    cx: &mut App,
-) -> Option<Reached> {
-    let Starting { home, reached } = setup_starting(setup, cx)?.clone();
-    if attention == Attention::Background {
-        return Some(reached);
+impl Starting {
+    pub(crate) fn join(self, attention: Attention, cx: &mut App) -> Reached {
+        let Self { home, reached } = self;
+        if attention == Attention::Background {
+            return reached;
+        }
+        cx.spawn(async move |cx| {
+            let reached = reached.await;
+            cx.update(|cx| {
+                if let Some(game) = client::home_window(&home, cx) {
+                    client::reveal(game, cx);
+                }
+            });
+            reached
+        })
+        .shared()
     }
-    let shown = cx.spawn(async move |cx| {
-        let reached = reached.await;
-        cx.update(|cx| {
-            if let Some(game) = client::home_window(&home, cx) {
-                client::reveal(game, cx);
-            }
-        });
-        reached
-    });
-    Some(shown.shared())
 }
 
 pub(crate) fn prepare_saved_setup(
     setup: &Setup,
-    accounts: &[Account],
+    accounts: &Accounts,
     start: Start,
     conflicts: Conflicts,
     cx: &App,
@@ -474,12 +472,13 @@ pub(crate) fn prepare_saved_setup(
     let plan = plan(setup, &presences, &done_with_saved_script(setup, cx), start);
     let replaced = match conflicts {
         Conflicts::Ask if !plan.conflicts.is_empty() => {
-            return Err(Unstartable::Conflicts(named(accounts, &plan.conflicts)));
+            return Err(Unstartable::Conflicts(accounts.named(&plan.conflicts)));
         }
         Conflicts::Ask | Conflicts::Leave => Vec::new(),
-        Conflicts::Replace => named(accounts, &plan.conflicts),
+        Conflicts::Replace => accounts.named(&plan.conflicts),
     };
-    let runs: Vec<(Account, bool)> = named(accounts, &plan.start)
+    let runs: Vec<(Account, bool)> = accounts
+        .named(&plan.start)
         .into_iter()
         .map(|account| (account, false))
         .chain(replaced.into_iter().map(|account| (account, true)))
@@ -493,7 +492,7 @@ pub(crate) fn prepare_saved_setup(
         home: home_of(setup),
         grid: setup.launch.grid,
         runs,
-        logins: named(accounts, &plan.login),
+        logins: accounts.named(&plan.login),
     })
 }
 
@@ -638,12 +637,6 @@ pub(crate) fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
             let _ = game.update(cx, |client, _, cx| client.stop_script(account, cx));
         }
     }
-}
-
-fn named(accounts: &[Account], ids: &[AccountId]) -> Vec<Account> {
-    ids.iter()
-        .filter_map(|id| accounts.iter().find(|account| &account.id() == id).cloned())
-        .collect()
 }
 
 fn presences_of(
@@ -873,14 +866,13 @@ impl Manager {
     }
 
     fn members(&self, setup: &Setup) -> Vec<Account> {
-        let mut accounts = HashMap::with_capacity(self.account_list().len());
-        for account in self.account_list() {
-            accounts.entry(account.id()).or_insert(account);
-        }
+        let Ok(accounts) = &self.accounts else {
+            return Vec::new();
+        };
         setup
             .members
             .iter()
-            .filter_map(|member| accounts.get(&member.id()).copied().cloned())
+            .filter_map(|member| accounts.get(&member.id()).cloned())
             .collect()
     }
 
@@ -904,7 +896,10 @@ impl Manager {
     }
 
     fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        named(self.account_list(), ids)
+        self.accounts
+            .as_ref()
+            .map(|accounts| accounts.named(ids))
+            .unwrap_or_default()
     }
 
     fn act(
@@ -1475,11 +1470,15 @@ impl Manager {
         let manager = cx.weak_entity();
         let script = with.clone().map(|script| Chosen {
             script: script.clone(),
-            keep: Box::new(move |cx| {
+            keep: Box::new(move |saved, cx| {
                 manager
                     .update(cx, |manager, cx| {
                         manager.remember(&script, cx);
-                        manager.change_setup(id, cx, |setup| setup.script = Some(script))
+                        let Ok(accounts) = &mut manager.accounts else {
+                            return false;
+                        };
+                        let result = accounts.save_chosen_script(saved, id, script);
+                        manager.report_setup_edit(result, cx)
                     })
                     .unwrap_or(false)
             }),
@@ -1779,16 +1778,15 @@ impl Manager {
         cx.notify();
     }
 
-    fn change_setup(
-        &mut self,
-        id: SetupId,
-        cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Setup),
-    ) -> bool {
+    fn change_setup(&mut self, id: SetupId, cx: &mut Context<Self>, edit: impl FnOnce(&mut Setup)) {
         let Ok(accounts) = &mut self.accounts else {
-            return false;
+            return;
         };
         let saved = accounts.edit_setup(id, edit);
+        self.report_setup_edit(saved, cx);
+    }
+
+    fn report_setup_edit(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) -> bool {
         match &saved {
             Ok(()) => self.settle(Topic::Edits),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
