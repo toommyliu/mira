@@ -154,6 +154,29 @@ public class BotTests
     }
 
     [Fact]
+    public void Checking_a_daily_loads_the_quest_before_reading_its_achievement()
+    {
+        var loaded = false;
+        var bot = new Offline((key, request) =>
+        {
+            if (key == "quests.loadBatch")
+            {
+                Assert.Equal("[2566]", request["questIds"]?.ToJsonString());
+                loaded = true;
+                return new JsonArray(true);
+            }
+            return key switch
+            {
+                "flash.getGameObject:world.questTree.2566" when loaded => """{"QuestID":2566,"sField":"id0","iIndex":7}""",
+                "flash.callGameFunction:world.getAchievement" when request["args"]?.ToJsonString() == """["world.getAchievement","id0",7]""" => "1",
+                _ => null,
+            };
+        }).Bot();
+
+        Assert.True(bot.Quests.IsDailyComplete(2566));
+    }
+
+    [Fact]
     public void The_player_state_is_skuas_number_for_miras_state()
     {
         int State(JsonNode? state) => Offline.Bot(new() { ["player.state"] = state }).Player.State;
