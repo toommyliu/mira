@@ -23,7 +23,13 @@ public interface ISkillProvider
     int SkillCount { get; }
     bool ResetOnTarget { get; set; }
     (int, int) GetNextSkill();
+
+    /// <summary>
+    /// Return true to attempt the skill or null to try the next step immediately.
+    /// Returning false ends the turn in WaitForCooldown mode and skips this step in UseIfAvailable mode.
+    /// </summary>
     bool? ShouldUseSkill(int skillIndex, bool canUse);
+
     bool OnTargetReset();
     void OnPlayerDeath();
     void Stop();
@@ -50,8 +56,14 @@ public interface IScriptSkill
     void Stop();
 
     SkillUseMode SkillUseMode { get; set; }
+
+    /// <summary>Time between skill checks in milliseconds.</summary>
     int SkillInterval { get; set; }
+
+    /// <summary>Maximum number of skill intervals to wait for a cooldown. A nonpositive value removes the limit.</summary>
     int SkillTimeout { get; set; }
+
+    /// <summary>Cooldown timeout in milliseconds. The default setter rounds a positive duration up to whole intervals.</summary>
     int SkillTimeoutMs
     {
         get

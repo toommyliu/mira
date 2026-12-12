@@ -2,6 +2,10 @@ using Skua.Core.Models;
 
 namespace Skua.Core.Interfaces;
 
+/// <summary>
+/// A positive timeout counts sleeps between checks. The first check is immediate.
+/// Each sleep lasts WAIT_SLEEP milliseconds unless the caller supplies a sleep override.
+/// </summary>
 public interface IScriptWait
 {
     int WAIT_SLEEP { get; set; }
