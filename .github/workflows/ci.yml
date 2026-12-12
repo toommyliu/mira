@@ -31,6 +31,15 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm check:bridge
+      - name: Identify the release docs
+        id: docs
+        run: |
+          key=$(node packages/docs/build-versions.ts cache-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/docs/node_modules/.cache/mira-docs
+          key: docs-${{ steps.docs.outputs.key }}
       - run: pnpm --filter @mira/docs build
 
   clippy:
