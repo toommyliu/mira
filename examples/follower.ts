@@ -54,7 +54,7 @@ const touched = ({
 }: GameSettings) => ({ infiniteRange, skipCutscenes, antiCounter, antiAfk, autoZone, rendering });
 
 export default function* () {
-  const { settings } = Script.inputs<typeof inputs>();
+  const { settings } = Script.inputs(inputs);
   if (!settings) {
     yield* followLeader();
     return;
@@ -76,7 +76,7 @@ export default function* () {
 }
 
 function* followLeader() {
-  const { leader, fight, profile } = Script.inputs<typeof inputs>();
+  const { leader, fight, profile } = Script.inputs(inputs);
   yield* Player.follow(leader);
   if (!fight) {
     yield* Script.sleep(Infinity);
