@@ -120,6 +120,7 @@ pub struct Client {
     layout: Layout,
     layout_change: Option<Layout>,
     grid_move: Option<(usize, usize)>,
+    grid_slots: Option<Vec<usize>>,
     sidebar: Sidebar,
     sidebar_change: Option<Sidebar>,
     presentation: Presentation,
@@ -1195,6 +1196,7 @@ impl Client {
                 layout: Layout::Single,
                 layout_change: None,
                 grid_move: None,
+                grid_slots: None,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
@@ -1271,6 +1273,7 @@ impl Client {
                 layout: Layout::Single,
                 layout_change: None,
                 grid_move: None,
+                grid_slots: None,
                 sidebar: Sidebar::Hidden,
                 sidebar_change: None,
                 presentation: Presentation::Idle,
@@ -1312,6 +1315,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.preserve_grid_slots();
         self.numbered += 1;
         self.sessions.push(Session {
             number: self.numbered,
@@ -1900,6 +1904,7 @@ impl Client {
         self.launches = Launches::default();
         launches_changed(cx);
         if waiting < self.sessions.len() {
+            self.preserve_grid_slots();
             self.sessions.retain(|session| {
                 if session.view.read(cx).closing() {
                     return true;
@@ -2138,6 +2143,7 @@ impl Client {
         if !self.sessions[index].view.read(cx).closing() {
             self.release_account(index, cx);
         }
+        self.preserve_grid_slots();
         let session = self.sessions.remove(index);
         cx.emit(SessionsChanged);
         if let Some(Closing {
@@ -2211,8 +2217,19 @@ impl Client {
         false
     }
 
+    fn preserve_grid_slots(&mut self) {
+        // A closed player's view goes away immediately. Keep the other players
+        // and their hitboxes in their current slots until the next layout commits.
+        if self.layout == Layout::Grid && !self.sessions.is_empty() && self.grid_slots.is_none() {
+            self.grid_slots = Some(self.sessions.iter().map(|session| session.number).collect());
+        }
+    }
+
     fn layout_pending(&self) -> bool {
-        self.layout_change.is_some() || self.sidebar_change.is_some() || self.grid_move.is_some()
+        self.layout_change.is_some()
+            || self.sidebar_change.is_some()
+            || self.grid_move.is_some()
+            || self.grid_slots.is_some()
     }
 
     fn prepare_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2254,6 +2271,7 @@ impl Client {
         self.sidebar = sidebar;
         self.sidebar_change = None;
         self.grid_move = None;
+        self.grid_slots = None;
         if let Some((from, to)) = reorder {
             self.reorder_sessions(from, to, cx);
         }
@@ -2737,7 +2755,9 @@ impl Client {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let area = self.sidebar.game_area(window, cx);
-        let shape = grid_shape(self.sessions.len());
+        let slots = self.grid_slots.as_deref();
+        let shape = grid_shape(slots.map_or(self.sessions.len(), |slots| slots.len()));
+        let mut sessions = self.sessions.iter().enumerate().peekable();
         div()
             .relative()
             .flex_1()
@@ -2753,7 +2773,11 @@ impl Client {
                     .top(origin.y)
                     .w(bounds.size.width)
                     .h(bounds.size.height);
-                let Some(session) = self.sessions.get(index) else {
+                // New tabs append and reorders wait for commit, so survivors
+                // occur in the same order even when several slots are vacant.
+                let Some((current, session)) = sessions.next_if(|(_, session)| {
+                    slots.is_none_or(|slots| slots.get(index) == Some(&session.number))
+                }) else {
                     return cell.bg(theme.background);
                 };
                 session
@@ -2772,7 +2796,7 @@ impl Client {
                         .border_b(border.bottom)
                         .child(session.view.clone()),
                 )
-                .when(index == self.active, |cell| cell.children(status.take()))
+                .when(current == self.active, |cell| cell.children(status.take()))
             }))
     }
 
@@ -6414,29 +6438,113 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn mounted_grid<const N: usize>(
+        client: &Entity<Client>,
+        selected: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) -> [(
+        Entity<RuffleView>,
+        std::sync::mpsc::Receiver<crate::ruffle::Msg>,
+    ); N] {
         use crate::ruffle::{Runtime, Surface};
-        let (client, cx) = client_window(cx);
-        let (first, a) = Runtime::observed();
-        let (second, b) = Runtime::observed();
-        let (active, other) = cx.update(|window, cx| {
+        let tabs = cx.update(|window, cx| {
             client.update(cx, |client, cx| {
-                let active = hold_player(client, first, window, cx);
-                let other = hold_player(client, second, window, cx);
+                let tabs = std::array::from_fn(|_| {
+                    let (runtime, messages) = Runtime::observed();
+                    (hold_player(client, runtime, window, cx), messages)
+                });
                 client.layout = Layout::Grid;
-                client.show(window, cx);
-                (active, other)
+                client.select(selected, window, cx);
+                tabs
             })
         });
         cx.run_until_parked();
-        for messages in [&a, &b] {
+        for (_, messages) in &tabs {
             let (tile, reply) = next_frame_request(messages);
             assert!(reply.send(Surface::new(tile)).is_ok());
         }
         cx.run_until_parked();
+        tabs
+    }
+
+    #[gpui::test]
+    fn closing_a_grid_tab_during_a_switch_keeps_clicks_on_the_visible_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::Surface;
+        let (client, cx) = client_window(cx);
+        let [(closed, _), (visible, incoming), _, (_, outgoing)] = mounted_grid(&client, 3, cx);
+        let upper_right = visible.read_with(cx, |view, _| view.player_bounds.center());
+        let upper_left = closed.read_with(cx, |view, _| view.player_bounds.center());
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.run_until_parked();
+        let (full, delayed) = next_frame_request(&outgoing);
+        cx.update(|window, cx| client.update(cx, |client, cx| client.close_session(0, window, cx)));
+        cx.run_until_parked();
+        assert!(!delayed.is_closed());
+        cx.simulate_click(upper_right, Modifiers::none());
+        cx.run_until_parked();
+        client.read_with(cx, |client, cx| {
+            assert!(client.layout == Layout::Grid);
+            assert_eq!(client.sessions[client.active].view, visible);
+            assert_eq!(visible.read(cx).player_bounds.center(), upper_right);
+        });
+        assert!(cx.update(|window, cx| visible.focus_handle(cx).is_focused(window)));
+        cx.simulate_click(upper_left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(visible.read_with(cx, |view, _| view.selected));
+        let _ = delayed.send(Surface::new(full));
+        let (size, reply) = next_frame_request(&incoming);
+        assert_eq!(size, full);
+        assert!(reply.send(Surface::new(size)).is_ok());
+        cx.run_until_parked();
+        client.read_with(cx, |client, cx| {
+            assert!(client.layout == Layout::Single);
+            assert!(visible.read(cx).pointer_ready());
+        });
+    }
+
+    #[gpui::test]
+    fn adding_a_grid_row_keeps_the_old_tiles_clickable_until_the_new_row_is_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let [(_, a), (right, b)] = mounted_grid(&client, 0, cx);
+        let original = right.read_with(cx, |view, _| view.player_bounds);
+        let (third, c) = Runtime::observed();
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                hold_player(client, third, window, cx);
+                client.show(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (tile, delayed) = next_frame_request(&c);
+        for messages in [&a, &b] {
+            let (smaller, reply) = next_frame_request(messages);
+            assert!(reply.send(Surface::new(smaller)).is_ok());
+        }
+        cx.run_until_parked();
+        let lower_right = original.center() + point(px(0.), original.size.height / 4.);
+        cx.simulate_click(lower_right, Modifiers::none());
+        cx.run_until_parked();
+        assert!(right.read_with(cx, |view, _| view.selected
+            && view.player_bounds == original));
+        assert!(delayed.send(Surface::new(tile)).is_ok());
+        cx.run_until_parked();
+        assert!(right.read_with(cx, |view, _| {
+            view.pointer_ready() && view.player_bounds.center().y < original.center().y
+        }));
+    }
+
+    #[gpui::test]
+    fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::Surface;
+        let (client, cx) = client_window(cx);
+        let [(active, a), (other, b)] = mounted_grid(&client, 0, cx);
         let check_positions = |cx: &mut gpui::VisualTestContext, index: usize| {
             client.read_with(cx, |client, cx| {
                 assert_eq!(client.active, index);

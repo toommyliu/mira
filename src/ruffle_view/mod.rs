@@ -1439,6 +1439,10 @@ impl Render for RuffleView {
                 let this = cx.weak_entity();
                 view.child(player_cover(inactive_tile, panel, move |_, _, cx| {
                     this.update(cx, |this, cx| {
+                        // A live resize can move the cover ahead of its mounted player.
+                        if this.native.needs_apply(Some(this.player_bounds), None) {
+                            return;
+                        }
                         this.mouse.reset_click_count();
                         cx.emit(TabRequest::Select);
                     })
