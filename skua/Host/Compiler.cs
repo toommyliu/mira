@@ -12,11 +12,12 @@ namespace Mira.Skua;
 
 sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
 {
+    private readonly JsonObject? outputs = snapshot is null ? new() : null;
     private readonly Files files = new(scripts, snapshot);
     private readonly Lazy<List<MetadataReference>> references = new(References);
     private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
 
-    private const string Version = "mira-skua-compile-5";
+    private const string Version = "mira-skua-compile-6";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);
@@ -63,7 +64,9 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             ["core"] = core?.Assembly,
             ["class"] = built.Class,
             ["sources"] = compiler.files.Sources,
-            ["options"] = Describe(built, core),
+            ["sourceHashes"] = compiler.files.SourceHashes,
+            ["options"] = compiler.Describe(built, core),
+            ["outputs"] = compiler.outputs,
         };
     }
 
@@ -93,6 +96,13 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return (build, sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal));
     }
 
+    private byte[] Output(string path, byte[] digest)
+    {
+        if (outputs is not null)
+            outputs[path] = Convert.ToHexStringLower(digest);
+        return digest;
+    }
+
     private Built Build(
         string name, List<Source> sources, Lazy<List<MetadataReference>> references, string label,
         string? depends = null, Source? entry = null)
@@ -100,12 +110,49 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         var key = Key(sources, depends, entry);
         var folder = Path.Combine(cache, key);
         var assembly = Path.Combine(folder, name + ".dll");
-        var className = Path.Combine(folder, "class.txt");
-        if (File.Exists(assembly) && (entry is null || File.Exists(className)))
+        string? found = null;
+        string Checksum(string directory)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(Encoding.UTF8.GetBytes(key));
+            void Add(string file)
+            {
+                using var stream = File.OpenRead(Path.Combine(directory, file));
+                hash.AppendData(Output(Path.Combine(folder, file), SHA256.HashData(stream)));
+            }
+            Add(name + ".dll");
+            Add(name + ".pdb");
+            if (entry is not null)
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(directory, "class.txt"));
+                found = Encoding.UTF8.GetString(bytes);
+                hash.AppendData(Output(Path.Combine(folder, "class.txt"), SHA256.HashData(bytes)));
+            }
+            var checksum = Convert.ToHexString(hash.GetHashAndReset());
+            Output(Path.Combine(folder, "build.sha256"), SHA256.HashData(Encoding.UTF8.GetBytes(checksum)));
+            return checksum;
+        }
+
+        bool Intact()
+        {
+            try
+            {
+                return File.ReadAllText(Path.Combine(folder, "build.sha256")) == Checksum(folder);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        if (Directory.Exists(folder) && Intact())
         {
             Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow);
-            return new Built(key, assembly, entry is null ? null : File.ReadAllText(className), folder);
+            return new Built(key, assembly, found, folder);
         }
+
+        if (Directory.Exists(folder))
+            Directory.Move(folder, $"{folder}{Pruned}{Guid.NewGuid():N}");
 
         var trees = sources.Select(source => CSharpSyntaxTree.ParseText(source.Text, Parsing, source.Path, Encoding.UTF8)).ToList();
         trees = Rewrite.Stubs(trees);
@@ -118,7 +165,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             nullableContextOptions: NullableContextOptions.Disable));
         compilation = Rewrite.Semantic(compilation);
         inspect?.Invoke(compilation);
-        string? found = null;
         if (entry is not null)
             found = EntryClass(compilation, compilation.SyntaxTrees.First(tree => tree.FilePath == entry.Path))
                 ?? throw new Failure($"{entry.Path} has no class with ScriptMain(IScriptInterface).");
@@ -136,11 +182,12 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             }
             if (found is not null)
                 File.WriteAllText(Path.Combine(staging, "class.txt"), found);
+            File.WriteAllText(Path.Combine(staging, "build.sha256"), Checksum(staging));
             try
             {
                 Directory.Move(staging, folder);
             }
-            catch (IOException) when (Directory.Exists(folder))
+            catch (IOException) when (Intact())
             {
             }
         }
@@ -197,15 +244,34 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return type.ContainingNamespace is { IsGlobalNamespace: false } space ? space.ToDisplayString() + "." + name : name;
     }
 
-    private static JsonNode Describe(Built entry, Built? core)
+    private JsonNode Describe(Built entry, Built? core)
     {
         var described = Path.Combine(entry.Folder, "options.json");
+        string Checksum(byte[] digest) =>
+            Convert.ToHexString(SHA256.HashData([.. Encoding.UTF8.GetBytes(entry.Key), .. digest]));
+
+        void Record(byte[] digest, string checksum)
+        {
+            Output(described, digest);
+            Output(described + ".sha256", SHA256.HashData(Encoding.UTF8.GetBytes(checksum)));
+        }
+
         try
         {
-            if (File.Exists(described) && JsonNode.Parse(File.ReadAllText(described)) is JsonObject cached)
-                return cached;
+            if (File.Exists(described))
+            {
+                var bytes = File.ReadAllBytes(described);
+                var digest = SHA256.HashData(bytes);
+                var checksum = Checksum(digest);
+                if (File.ReadAllText(described + ".sha256") == checksum
+                    && JsonNode.Parse(bytes) is JsonObject cached && cached["unread"] is null)
+                {
+                    Record(digest, checksum);
+                    return cached;
+                }
+            }
         }
-        catch (System.Text.Json.JsonException)
+        catch (Exception error) when (error is IOException or JsonException)
         {
         }
         byte[] options;
@@ -229,10 +295,19 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         {
             context.Unload();
         }
-        var staging = described + ".tmp-" + Environment.ProcessId;
-        File.WriteAllBytes(staging, options);
-        File.Move(staging, described, overwrite: true);
-        return JsonNode.Parse(options)!;
+        var result = JsonNode.Parse(options)!;
+        if (result["unread"] is null)
+        {
+            var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllBytes(staging, options);
+            File.Move(staging, described, overwrite: true);
+            var digest = SHA256.HashData(options);
+            var checksum = Checksum(digest);
+            File.WriteAllText(staging, checksum);
+            File.Move(staging, described + ".sha256", overwrite: true);
+            Record(digest, checksum);
+        }
+        return result;
     }
 
     private static List<MetadataReference> References()
@@ -253,11 +328,15 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
     }
 
-    private static string Key(List<Source> sources, string? depends, Source? entry)
+    private string Key(List<Source> sources, string? depends, Source? entry)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
         Add(Version);
+        Add(typeof(Compiler).Module.ModuleVersionId.ToString());
+        Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());
+        Add(Environment.GetEnvironmentVariable("MIRA_SKUA_COMPILER_ID") ?? string.Empty);
+        Add(scripts);
         Add(RuntimeInformation.FrameworkDescription);
         Add(depends ?? string.Empty);
         if (entry is not null)
@@ -268,6 +347,8 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         {
             Add(source.Path);
             Add(source.Text);
+            if (source.Target is { } target)
+                Add(target);
         }
         return Convert.ToHexString(hash.GetHashAndReset())[..32].ToLowerInvariant();
     }
@@ -277,7 +358,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     [LibraryImport("libc", EntryPoint = "realpath", StringMarshalling = StringMarshalling.Utf8)]
     private static partial string? RealPath(string path, nint buffer);
 
-    private sealed record Source(string Path, string Text);
+    private sealed record Source(string Path, string Text, string? Target = null);
 
     private sealed class Files
     {
@@ -285,19 +366,42 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         private readonly IReadOnlyDictionary<string, string>? snapshot;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
 
+        private readonly HashSet<string> indexed = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Source> read = new();
         public JsonObject Sources { get; } = new();
+        public JsonObject SourceHashes { get; } = new();
 
         public Files(string root, IReadOnlyDictionary<string, string>? snapshot)
         {
             this.root = root;
             this.snapshot = snapshot;
-            if (snapshot is null && !Directory.Exists(root))
-                return;
-            var names = snapshot?.Keys ?? Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-                .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'));
-            foreach (var path in names)
-                paths.TryAdd(path, path);
+            if (snapshot is not null)
+                foreach (var path in snapshot.Keys)
+                    paths.TryAdd(path, path);
+        }
+
+        private string? Resolve(string relative)
+        {
+            if (snapshot is not null)
+                return paths.GetValueOrDefault(relative);
+            var directory = string.Empty;
+            foreach (var part in relative.Split('/'))
+            {
+                var parent = Path.Combine(root, directory);
+                if (indexed.Add(directory) && Directory.Exists(parent))
+                {
+                    foreach (var child in Directory.EnumerateFileSystemEntries(parent))
+                    {
+                        var path = Path.Combine(directory, Path.GetFileName(child));
+                        paths.TryAdd(path, path);
+                    }
+                }
+                if (!paths.TryGetValue(Path.Combine(directory, part), out var actual))
+                    return null;
+                directory = actual;
+            }
+            return directory.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(Path.Combine(root, directory)) ? directory : null;
         }
 
         public Source? Find(string relative)
@@ -305,7 +409,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             var normalized = relative.Trim().Replace('\\', '/');
             if (normalized.StartsWith("Scripts/", StringComparison.OrdinalIgnoreCase))
                 normalized = normalized["Scripts/".Length..];
-            if (paths.TryGetValue(normalized, out var actual))
+            if (!Path.IsPathRooted(normalized) && Resolve(normalized) is { } actual)
                 return Read(actual);
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))
@@ -314,7 +418,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
                     Sources[Path.Combine(root, normalized)] = null;
                 return null;
             }
-            if (paths.TryGetValue(Path.GetRelativePath(root, outside).Replace('\\', '/'), out var inside))
+            if (Resolve(Path.GetRelativePath(root, outside).Replace('\\', '/')) is { } inside)
                 return Read(inside);
             if (snapshot is not null)
                 throw new Failure($"The compatibility check doesn't support absolute includes outside the snapshot ({outside}).");
@@ -329,8 +433,11 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
                 return source;
             var path = Path.Combine(root, name);
             var target = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
+            var bytes = File.ReadAllBytes(target);
             Sources[path] = target;
-            return read[name] = new Source(name, File.ReadAllText(target));
+            SourceHashes[path] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            using var reader = new StreamReader(new MemoryStream(bytes));
+            return read[name] = new Source(name, reader.ReadToEnd(), target);
         }
 
         public List<Source> Closure(IEnumerable<Source> starts, bool stopAtCore = false)

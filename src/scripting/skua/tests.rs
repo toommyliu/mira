@@ -28,6 +28,8 @@ fn compiled() -> Compiled {
         core: None,
         class: "FreeDailyBoost".into(),
         sources: Default::default(),
+        source_hashes: None,
+        outputs: Default::default(),
         definition: Definition::new(Vec::new()),
         unread: None,
     }
@@ -100,7 +102,9 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
     fs::write(&entry, "").unwrap();
     Harness {
         session: Session {
-            files: Some(SkuaScripts::acquire(&home.0, &packages, &entry).unwrap()),
+            files: Some(Arc::new(
+                SkuaScripts::acquire(&home.0, &packages, &entry).unwrap(),
+            )),
             worker,
             link,
             log: Box::new(move |_, text| {
@@ -1086,15 +1090,21 @@ fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell(
     let next = fake("next", "Microsoft.NETCore.App 11.0.0 [/x]\\n");
     let path =
         std::env::join_paths([temp.join("empty"), temp.join("old"), temp.join("current")]).unwrap();
-    assert_eq!(usable(on_path(Some(path)), &|| false), Some(current));
-    assert_eq!(usable([old.clone(), next.clone()], &|| false), Some(next));
-    assert_eq!(usable([old], &|| false), None);
+    assert_eq!(
+        usable(on_path(Some(path)), &|| false).unwrap().path,
+        current
+    );
+    assert_eq!(
+        usable([old.clone(), next.clone()], &|| false).unwrap().path,
+        next
+    );
+    assert!(usable([old], &|| false).is_none());
     let hung = temp.join("hung/dotnet");
     std::fs::create_dir_all(hung.parent().unwrap()).unwrap();
     std::fs::write(&hung, "#!/bin/sh\nexec sleep 30\n").unwrap();
     std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
     let probing = Instant::now();
-    assert!(!runs_skua(&hung, Duration::from_millis(200), &|| false));
+    assert!(probe(hung.clone(), Duration::from_millis(200), &|| false).is_none());
     assert!(probing.elapsed() < Duration::from_secs(5));
 
     let started = hung.with_extension("started");

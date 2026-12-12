@@ -7907,19 +7907,28 @@ fi"#;
             entries[0].id
         });
 
+        let assert_compiles = |expected: &[&str]| {
+            let log = fs::read_to_string(&calls).unwrap();
+            let entries: Vec<_> = log
+                .lines()
+                .filter_map(|line| line.split_once(" --entry "))
+                .map(|(_, entry)| entry)
+                .collect();
+            assert_eq!(entries, expected);
+            log
+        };
         let load = |cx: &mut gpui::VisualTestContext| {
             tab_to(&scripts, "Load options", cx);
             press_enter(cx);
             assert_eq!(focused_label(cx).as_deref(), Some("Count"));
         };
         load(cx);
+        let inspected = assert_compiles(&["s39.cs"]);
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert_eq!(focused_label(cx).as_deref(), Some("Count"));
-        let inspected = fs::read_to_string(&calls).unwrap();
-        assert!(inspected.lines().last().unwrap().ends_with("s39.cs"));
-        assert_eq!(inspected.matches(".cs\n").count(), 1);
+        assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
         let form = scripts.read_with(cx, |scripts, _| {
             scripts
                 .inputs_form(&FormKey::Entry(entry))
@@ -7948,8 +7957,7 @@ fi"#;
         cx.run_until_parked();
         assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
         load(cx);
-        let inspected = fs::read_to_string(&calls).unwrap();
-        assert!(inspected.lines().last().unwrap().ends_with("s38.cs"));
+        let inspected = assert_compiles(&["s39.cs", "s38.cs"]);
         scripts.update(cx, |scripts, cx| {
             scripts.rescan(cx);
             scripts.set_page(Page::Queue, cx);
@@ -7971,8 +7979,7 @@ fi"#;
         cx.run_until_parked();
         let other = skua.join("s37.cs");
         form_of(&scripts, &other, cx);
-        let inspected = fs::read_to_string(&calls).unwrap();
-        assert_eq!(inspected.matches(".cs\n").count(), 3);
+        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s37.cs"]);
         fs::write(&other, "// changed").unwrap();
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
