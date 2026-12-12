@@ -4,8 +4,9 @@ mod skua;
 use std::{collections::VecDeque, path::PathBuf};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Tone, h_flex,
@@ -29,7 +30,7 @@ pub(super) enum PackageEvent {
 }
 
 struct Install {
-    cancel_focus: gpui::FocusHandle,
+    background_focus: gpui::FocusHandle,
     link: Entity<Input>,
     branch: Entity<Input>,
     error: Option<SharedString>,
@@ -141,7 +142,7 @@ impl PackageDialogs {
             });
         });
         self.install = Some(Install {
-            cancel_focus: cx.focus_handle(),
+            background_focus: cx.focus_handle(),
             link,
             branch,
             error: None,
@@ -230,13 +231,15 @@ impl PackageDialogs {
     }
 
     fn begin_install(&mut self, locator: Locator, window: &mut Window, cx: &mut Context<Self>) {
-        let packages = packages::packages(cx);
-        if self.installing.is_some() || packages.read(cx).activity().is_some() {
-            return;
-        }
         let Some(install) = &mut self.install else {
             return;
         };
+        let packages = packages::packages(cx);
+        if self.installing.is_some() || packages.read(cx).activity().is_some() {
+            install.error = Some(packages::BUSY.into());
+            cx.notify();
+            return;
+        }
         let label = if packages::is_skua(&locator) {
             "Installing Skua scripts…"
         } else {
@@ -244,7 +247,8 @@ impl PackageDialogs {
         };
         let (cancel, task) = packages.update(cx, |state, cx| state.install(locator, cx));
         install.error = None;
-        window.focus(&install.cancel_focus, cx);
+        window.focus(&install.background_focus, cx);
+        let window = window.window_handle();
         self.installing = Some(Progress::Dialog { cancel, label });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -271,6 +275,9 @@ impl PackageDialogs {
                     Err(error) => {
                         if let Some(install) = &mut this.install {
                             install.error = Some(error.to_string().into());
+                            let _ = cx.update_window(window, |_, window, cx| {
+                                window.focus(&install.link.focus_handle(cx), cx);
+                            });
                         }
                         cx.notify();
                     }
@@ -415,7 +422,7 @@ impl Render for PackageDialogs {
         let typography = theme.typography;
         let state = packages::packages(cx).read(cx);
         let installing = matches!(self.installing, Some(Progress::Dialog { .. }));
-        let busy = installing || state.activity().is_some();
+        let busy = self.installing.is_some() || state.activity().is_some();
         let skua_link = self
             .install
             .as_ref()
@@ -456,6 +463,9 @@ impl Render for PackageDialogs {
                                 .child(Field::new("Branch", install.branch.clone())),
                         ),
                 )
+                .when(busy && install.error.is_none(), |body| {
+                    body.child(note(packages::BUSY, true, &theme))
+                })
                 .when_some(install.error.clone(), |body, error| {
                     body.child(
                         Alert::new("install-error", Tone::Danger, "Couldn't install").body(error),
@@ -600,11 +610,11 @@ impl Render for PackageDialogs {
                     .when_some(install, |dialog, body| dialog.body(body))
                     .when(installing, |dialog| dialog.alert().action(
                         Button::new("hide-install", "Continue in background")
+                            .when_some(self.install.as_ref(), |button, install| button.focus(install.background_focus.clone()))
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(false, cx))),
                     ))
                     .action(
                         Button::new("cancel-install", "Cancel")
-                            .when_some(self.install.as_ref(), |button, install| button.focus(install.cancel_focus.clone()))
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(true, cx))),
                     )
                     .when(!installing, |dialog| dialog.action(
@@ -612,6 +622,7 @@ impl Render for PackageDialogs {
                             .variant(Variant::Primary)
                             .when(skua_link, |button| button.description(packages::SKUA_DESCRIPTION))
                             .disabled(busy || !has_link)
+                            .when(!busy && !has_link, |button| button.tooltip("Enter a GitHub link to install a package."))
                             .on_click(cx.listener(|this, _, window, cx| this.install_link(window, cx))),
                     ))
                     .on_close({

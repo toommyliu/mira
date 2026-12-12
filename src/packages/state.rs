@@ -18,7 +18,7 @@ use super::{
     token,
 };
 
-const BUSY: &str = "Wait for the current package action to finish.";
+pub(crate) const BUSY: &str = "Wait for the current package action to finish.";
 type InstallResult = Result<Installed, Failure>;
 
 pub(crate) struct Changed;

@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crate::packages::SkuaFixture;
-use gpui::{Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext};
 
 fn press(cx: &mut VisualTestContext, keys: &'static str) {
     for key in keys.split(' ') {
@@ -118,6 +118,68 @@ fn escape_before_delivery(cx: &mut VisualTestContext) {
         window.draw(cx).clear(cx);
         window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     });
+}
+
+#[gpui::test]
+fn submitting_during_a_package_check_keeps_the_link_for_retry(cx: &mut TestAppContext) {
+    let fixture = SkuaFixture::new();
+    fixture.scripts();
+    let (dialogs, cx) = open(&fixture, cx);
+    cx.simulate_input("github.com/auqw/Scripts");
+    cx.update(|window, cx| {
+        let check = packages::packages(cx).update(cx, |state, cx| state.check(true, cx));
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        check.detach();
+    });
+    cx.run_until_parked();
+    assert!(fixture.requests().is_empty());
+    dialogs.read_with(cx, |dialogs, _| {
+        assert_eq!(
+            dialogs.install.as_ref().unwrap().error.as_deref(),
+            Some("Wait for the current package action to finish.")
+        );
+    });
+    press(cx, "enter");
+    assert_eq!(fixture.requests().len(), 3);
+}
+
+#[gpui::test]
+fn failed_installs_return_focus_to_the_link_for_retry(cx: &mut TestAppContext) {
+    let fixture = SkuaFixture::new();
+    let (dialogs, cx) = open(&fixture, cx);
+    cx.simulate_input("github.com/auqw/Scripts");
+    press(cx, "enter");
+    cx.update(|window, cx| {
+        let install = dialogs.read(cx).install.as_ref().unwrap();
+        assert!(install.error.is_some());
+        assert!(install.link.focus_handle(cx).is_focused(window));
+    });
+    fixture.scripts();
+    press(cx, "enter");
+    assert!(cx.update(|_, cx| packages::packages(cx).read(cx).skua_scripts().is_dir()));
+}
+
+#[gpui::test]
+fn another_enter_during_install_leaves_the_download_running(cx: &mut TestAppContext) {
+    let fixture = SkuaFixture::new();
+    fixture.scripts();
+    let (_dialogs, cx) = open(&fixture, cx);
+    press(cx, "tab tab");
+    cx.update(|window, cx| {
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        for _ in 0..2 {
+            window.dispatch_keystroke(enter.clone(), cx);
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                    keystroke: enter.clone(),
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        }
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| packages::packages(cx).read(cx).skua_scripts().is_dir()));
 }
 
 #[gpui::test]
@@ -296,7 +358,7 @@ fn focused_control(cx: &mut VisualTestContext) -> serde_json::Value {
 }
 
 #[gpui::test]
-fn install_controls_describe_the_download_and_permissions(cx: &mut TestAppContext) {
+fn install_controls_describe_the_source_and_permissions(cx: &mut TestAppContext) {
     let fixture = SkuaFixture::new();
     let (_dialogs, cx) = open(&fixture, cx);
     cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
@@ -340,6 +402,15 @@ fn snapshot_skua_install() {
             cancel: tokio::sync::oneshot::channel().0,
             label: "Installing Skua scripts…",
         });
+    });
+    dialogs("skua-busy", |dialogs, window, cx| {
+        dialogs.open_install(window, cx);
+        let toast = Toaster::push(
+            &dialogs.toasts,
+            Toast::new("Installing package…").loading(),
+            cx,
+        );
+        dialogs.installing = Some(Progress::Toast(toast));
     });
     dialogs("skua-link", |dialogs, window, cx| {
         dialogs.open_install(window, cx);

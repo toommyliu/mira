@@ -22,7 +22,7 @@ pub(crate) use skua::{
     BRANCH as SKUA_BRANCH, DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER,
     NAME as SKUA_NAME, is as is_skua, listed as skua_listed,
 };
-pub(crate) use state::{Activity, Changed, Status, init, packages, start};
+pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
 #[cfg(test)]
 pub(crate) use state::{init_against, skua_tests::Fixture as SkuaFixture};
 pub(crate) use store::{Edits, Receipt, SkuaScripts};
