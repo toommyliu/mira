@@ -138,6 +138,9 @@ fn loader_callbacks() {
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
     with_game(&root, loader, |game, _| {
+        game.check_cell_players();
+    });
+    with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
         game.check_sparse_drops();
         game.check_farm_goals();
@@ -307,6 +310,26 @@ impl Callbacks<'_> {
                 ["move", 7, 8, 13]
             ])
         );
+    }
+
+    fn check_cell_players(&self) {
+        let players = || self.json_text("skua.cellPlayers", json!([]));
+        let guest = json!({"uoName":"Guest", "entID":4, "strFrame":"enter", "strPad":"Left",
+            "intHP":87,"intHPMax":120,"intMP":44,"intLevel":42,"intState":2,"afk":false,
+            "tx":1.5,"ty":11,"sta":{"$STR":9,"$tha":0.125}});
+        self.set("world.uoTree.guest", guest.clone());
+        assert_eq!(
+            players(),
+            json!([{"strFrame":"Enter","intHP":50,"intMP":20,"sta":{"$tha":0,"$cmc":1}}])
+        );
+        self.set("world.strFrame", json!("enter"));
+        assert_eq!(players(), json!([guest]));
+        self.set("world.strFrame", json!("Elsewhere"));
+        assert_eq!(players(), json!([]));
+        self.set("world.uoTree.guest", Json::Null);
+        assert_eq!(players(), json!([null]));
+        self.set("world.uoTree", Json::Null);
+        assert_eq!(players(), Json::Null);
     }
 
     fn check_skua_jumps(&self, advance: &mut dyn FnMut(u32)) {
