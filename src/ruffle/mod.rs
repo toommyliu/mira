@@ -938,13 +938,20 @@ fn run(
         }
     };
     calls.finish(&result);
-    tasks.borrow_mut().clear();
-    while let Ok(message) = rx.try_recv() {
-        if let Msg::Poll(task) = message {
-            task.run();
-        }
-    }
+    cancel_player_tasks(signing_in, &tasks, rx);
     result
+}
+
+fn cancel_player_tasks(
+    signing_in: Option<async_task::Task<()>>,
+    tasks: &Tasks,
+    rx: &mpsc::Receiver<Msg>,
+) {
+    drop(signing_in);
+    tasks.borrow_mut().clear();
+    // Cancellation queues a final wake. Drop local futures on the player
+    // thread without polling any other work that was already ready.
+    rx.try_iter().for_each(drop);
 }
 
 fn renderer(
@@ -1051,6 +1058,45 @@ fn stage_fit(player: &mut Player) -> Option<view::StageFit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn player_failure_discards_a_sign_in_wakeup_without_taking_the_next_login_slot() {
+        use crate::domain::{auth::LoginGate, testing::FakeLoader};
+
+        static GATE: LoginGate = LoginGate::new();
+        let (session, rx) = Runtime::observed();
+        let loader = Rc::new(FakeLoader::new(|_, _| Err(CallError::Stopped)));
+        let settings = auto_relogin::Settings::default();
+        let delay = Duration::from_secs(settings.delay_seconds.into());
+        let signing_in = spawn(&session.inbox, {
+            let loader = loader.clone();
+            async move {
+                let _ = auto_relogin::recover(
+                    &loader,
+                    &Logins::gated(&GATE),
+                    &Credentials {
+                        username: "player".into(),
+                        password: String::new(),
+                    },
+                    None,
+                    &settings,
+                    |_| {},
+                )
+                .await;
+            }
+        });
+        let Msg::Poll(first) = rx.try_recv().unwrap() else {
+            panic!("expected the sign-in task");
+        };
+        first.run();
+        tokio::time::sleep(delay).await;
+        let wakeup = rx.try_recv().expect("the login delay elapsed");
+        session.inbox.post(wakeup);
+        session.exit.fail("Renderer failed");
+        cancel_player_tasks(Some(signing_in), &Tasks::default(), &rx);
+        assert_eq!(loader.total_calls(), 0);
+        assert_eq!(Logins::gated(&GATE).reserve_slot(), Duration::ZERO);
+    }
 
     #[test]
     fn unchanged_layout_sends_no_resize() {
