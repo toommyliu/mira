@@ -435,7 +435,9 @@ pub(crate) fn monsters(
     loader: &impl Loader,
     cell: Option<&str>,
 ) -> Result<Vec<Monster>, CallError> {
-    let Value::List(rows) = bridge::world::get_monsters(loader)? else {
+    // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
+    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
         return Ok(Vec::new());
     };
     Ok(rows
@@ -907,6 +909,11 @@ mod tests {
                 "player.getCell" => Value::String(scene.cell.into()),
                 "world.getMonsters" => Value::List(
                     LAIR.into_iter()
+                        .filter(|(_, _, cell, ..)| match args {
+                            [Value::Null] => true,
+                            [Value::String(wanted)] => cell.eq_ignore_ascii_case(wanted),
+                            _ => panic!("unexpected monster scope {args:?}"),
+                        })
                         .map(|(id, name, cell, state, available)| {
                             monster_row(id, name, cell, state, available)
                         })
@@ -993,10 +1000,17 @@ mod tests {
 
     #[test]
     fn monsters_cover_the_whole_map_and_filter_by_cell() {
-        let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
+        let (game, _) = scene(quiet("r2"), Rc::default(), Vec::new());
+        let mut scopes = [Value::Null, Value::String("R2".into())].into_iter();
+        let loader = FakeLoader::new(move |callback, args| {
+            assert_eq!(args, [scopes.next().unwrap()]);
+            game.call(callback, args.to_vec())
+        });
         let all = monsters(&loader, None).unwrap();
         assert_eq!(all.len(), 3);
-        assert_eq!(monsters(&loader, Some("R2")).unwrap().len(), 2);
+        assert_eq!(loader.calls(), ["world.getMonsters"]);
+        assert_eq!(monsters(&loader, Some("R2")).unwrap(), all[..2]);
+        assert_eq!(loader.calls(), ["world.getMonsters", "world.getMonsters"]);
         assert_eq!(
             serde_json::to_value(&all[0]).unwrap(),
             json!({ "monMapId": 1.0, "monsterId": 101.0, "name": "Frogzard", "race": "Beast",

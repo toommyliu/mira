@@ -134,8 +134,9 @@ impl PacketLog {
         self.lines.len()
     }
 
-    pub(crate) fn get(&self, index: usize) -> Option<&Line> {
-        self.lines.get(index)
+    pub(crate) fn line(&self, id: u64) -> Option<&Line> {
+        let index = id.checked_sub(self.dropped)?;
+        self.lines.get(usize::try_from(index).ok()?)
     }
 
     pub(crate) fn lines(&self) -> impl Iterator<Item = &Line> {
@@ -153,19 +154,35 @@ pub(crate) struct Filter {
     pub(crate) query: String,
 }
 
-impl Filter {
-    fn shows(&self, line: &Line) -> bool {
-        let query = self.query.trim().as_bytes();
-        match line {
-            Line::Lost { .. } => query.is_empty(),
-            Line::Packet(packet) => {
-                self.from.is_none_or(|from| from == packet.from)
-                    && (query.is_empty()
-                        || packet
-                            .text
-                            .as_bytes()
-                            .windows(query.len())
-                            .any(|window| window.eq_ignore_ascii_case(query)))
+#[derive(Default)]
+struct Search {
+    needle: String,
+    scratch: String,
+}
+
+impl Search {
+    const CHUNK_BYTES: usize = 4 * 1024;
+
+    fn matches(&mut self, text: &str) -> bool {
+        match self.needle.as_bytes() {
+            [] => true,
+            [byte] => {
+                text.as_bytes().contains(byte)
+                    || (byte.is_ascii_lowercase()
+                        && text.as_bytes().contains(&byte.to_ascii_uppercase()))
+            }
+            needle if needle.len() > text.len() => false,
+            needle if text.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle) => true,
+            needle => {
+                // A match can start on the last byte of a chunk and finish in the next one.
+                let step = needle.len().max(Self::CHUNK_BYTES);
+                (0..=text.len() - needle.len()).step_by(step).any(|offset| {
+                    let start = text.floor_char_boundary(offset);
+                    let end = text.ceil_char_boundary(offset + step + needle.len() - 1);
+                    text[start..end].clone_into(&mut self.scratch);
+                    self.scratch.make_ascii_lowercase();
+                    self.scratch.contains(&self.needle)
+                })
             }
         }
     }
@@ -174,6 +191,7 @@ impl Filter {
 #[derive(Default)]
 pub(crate) struct Visible {
     filter: Filter,
+    search: Search,
     ids: VecDeque<u64>,
     scanned: u64,
     dropped: u64,
@@ -181,26 +199,48 @@ pub(crate) struct Visible {
 
 impl Visible {
     pub(crate) fn refresh(&mut self, log: &PacketLog, filter: &Filter) {
-        if *filter != self.filter {
-            self.filter = filter.clone();
-            self.ids.clear();
-            self.scanned = 0;
+        let changed = *filter != self.filter;
+        let mut narrow = false;
+        if changed {
+            let needle = filter.query.trim().to_ascii_lowercase();
+            // Extending the search can only remove matches from the rows already scanned.
+            let extends =
+                needle.starts_with(&self.search.needle) || needle.ends_with(&self.search.needle);
+            if filter.from != self.filter.from || !extends {
+                self.ids.clear();
+                self.scanned = 0;
+            } else {
+                narrow = needle != self.search.needle;
+            }
+            self.filter.clone_from(filter);
+            self.search.needle = needle;
+        }
+        let mut shows = |&id: &u64| match log.line(id) {
+            Some(Line::Lost { .. }) => self.search.needle.is_empty(),
+            Some(Line::Packet(packet)) => {
+                filter.from.is_none_or(|from| from == packet.from)
+                    && self.search.matches(&packet.text)
+            }
+            None => false,
+        };
+        if narrow {
+            self.ids.retain(&mut shows);
         }
         let first = log.dropped();
         while self.ids.front().is_some_and(|id| *id < first) {
             self.ids.pop_front();
-            self.dropped += 1;
-        }
-        let end = first + log.len() as u64;
-        for id in self.scanned.max(first)..end {
-            if log
-                .get((id - first) as usize)
-                .is_some_and(|line| self.filter.shows(line))
-            {
-                self.ids.push_back(id);
+            if !changed {
+                self.dropped += 1;
             }
         }
+        let end = first + log.len() as u64;
+        self.ids
+            .extend((self.scanned.max(first)..end).filter(shows));
         self.scanned = end;
+        // Retain at most one chunk plus its overlap between batches.
+        if self.search.scratch.capacity() > 2 * Search::CHUNK_BYTES {
+            self.search.scratch = String::new();
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -228,13 +268,6 @@ impl Visible {
 
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
-    }
-}
-
-impl PacketLog {
-    pub(crate) fn line(&self, id: u64) -> Option<&Line> {
-        let index = id.checked_sub(self.dropped)?;
-        self.lines.get(usize::try_from(index).ok()?)
     }
 }
 
@@ -459,6 +492,96 @@ mod tests {
         assert_eq!(log.dropped(), 2);
         assert!(log.line(0).is_none());
         assert!(log.line(2).is_some());
+    }
+
+    #[test]
+    fn packet_search_is_literal_and_folds_only_ascii_in_the_full_text() {
+        let mut log = PacketLog::default();
+        let filler = "a".repeat(Search::CHUNK_BYTES - 1);
+        log.extend(vec![
+            packet(Sender::Server, format!("{filler}É{filler}XÉ.[a]+?\\Z")),
+            packet(Sender::Server, format!("{filler}xYzXé.[A]+?\\z")),
+            packet(Sender::Server, format!("{filler}pxyzÉxaaz")),
+            packet(Sender::Client, "XÉ.[A]+?\\z"),
+            Captured::Lost {
+                at: SystemTime::UNIX_EPOCH,
+            },
+        ]);
+        let mut visible = Visible::default();
+        let mut search = |query: &str| {
+            let filter = Filter {
+                from: Some(Sender::Server),
+                query: query.into(),
+            };
+            visible.refresh(&log, &filter);
+            visible.ids().collect::<Vec<_>>()
+        };
+        assert_eq!(search("\u{2003}xÉ.[A]+?\\z \t"), [0]);
+        assert_eq!(search("xyz"), [1, 2]);
+        assert_eq!(search("z"), [0, 1, 2]);
+        assert_eq!(search("."), [0, 1]);
+        assert_eq!(search(" \n\t"), [0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn editing_a_search_includes_new_packets_and_restores_excluded_rows() {
+        let mut log = PacketLog::default();
+        let mut visible = Visible::default();
+        let mut search = |log: &PacketLog, from, query: &str| {
+            visible.refresh(
+                log,
+                &Filter {
+                    from,
+                    query: query.into(),
+                },
+            );
+            visible.ids().collect::<Vec<_>>()
+        };
+        log.extend(vec![
+            packet(Sender::Server, "getDrops"),
+            packet(Sender::Server, "getQuests"),
+            packet(Sender::Client, "getDrop"),
+        ]);
+        assert_eq!(search(&log, Some(Sender::Server), "get"), [0, 1]);
+        log.extend(vec![packet(Sender::Server, "getDrop")]);
+        assert_eq!(search(&log, Some(Sender::Server), " GETd"), [0, 3]);
+        assert_eq!(search(&log, None, "getDrop"), [0, 2, 3]);
+        assert_eq!(search(&log, None, "get"), [0, 1, 2, 3]);
+        assert_eq!(search(&log, None, "quest"), [1]);
+        assert_eq!(search(&log, None, "getquest"), [1]);
+
+        log.clear();
+        log.extend(vec![packet(Sender::Server, "getQuests")]);
+        assert_eq!(search(&log, None, " GETQUEST "), [4]);
+        assert_eq!(visible.dropped(), 0);
+    }
+
+    #[test]
+    fn a_long_query_matches_across_appends_and_clear() {
+        let mut log = PacketLog::default();
+        let mut visible = Visible::default();
+        let filter = Filter {
+            from: None,
+            query: format!("{}B", "A".repeat(Search::CHUNK_BYTES)),
+        };
+        let prefix = "a".repeat(3 * filter.query.len());
+        log.extend(vec![
+            packet(Sender::Server, prefix.clone()),
+            packet(Sender::Server, "ab"),
+        ]);
+        visible.refresh(&log, &filter);
+        assert_eq!(visible.len(), 0);
+
+        let hit = || packet(Sender::Server, format!("{prefix}b"));
+        log.extend(vec![hit()]);
+        visible.refresh(&log, &filter);
+        assert_eq!(visible.ids().collect::<Vec<_>>(), [2]);
+
+        log.clear();
+        log.extend(vec![hit()]);
+        visible.refresh(&log, &filter);
+        assert_eq!(visible.ids().collect::<Vec<_>>(), [3]);
+        assert_eq!(visible.dropped(), 1);
     }
 
     #[test]
