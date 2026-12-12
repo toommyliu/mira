@@ -675,6 +675,9 @@ impl RuffleView {
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
         cx.emit(TabRequest::CancelLogin);
+        if self.closing() {
+            cx.emit(TabRequest::Close);
+        }
         self.changed(cx);
     }
 
