@@ -14,6 +14,16 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
 
     public const string Core = "SkuaCore";
 
+    // JSON and TypeDescriptor cache script types. Resolve their dependencies and type
+    // forwarders together so, for example, Color gets the script's own ColorConverter.
+    private static readonly HashSet<string> Framework = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System.Text.Json", "System.Net.Http.Json",
+        "System.ComponentModel.TypeConverter", "System", "System.Drawing", "netstandard",
+        "System.Data.Common", "System.Data", "System.Data.DataSetExtensions",
+        "System.ComponentModel.Annotations", "System.ComponentModel.DataAnnotations"
+    };
+
     private IRunner? runner;
 
     public static void ContainFaults() => ExceptionHandling.SetUnhandledExceptionHandler(Contain);
@@ -22,14 +32,8 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
     {
         if (assembly.Name == Core && core is not null)
             return LoadFromAssemblyPath(core);
-        // System.Text.Json and the TypeDescriptor cache used by Newtonsoft.Json retain script types.
-        // Assemblies that expose or forward their types must resolve them in the same context.
-        // For example, Color names its converter in System.Drawing, which forwards it to TypeConverter.
-        if (assembly.Name is "System.Text.Json" or "System.Net.Http.Json"
-            or "System.ComponentModel.TypeConverter" or "System" or "System.Drawing" or "netstandard"
-            or "System.Data.Common" or "System.Data" or "System.Data.DataSetExtensions"
-            or "System.ComponentModel.Annotations" or "System.ComponentModel.DataAnnotations")
-            return LoadFromAssemblyPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), assembly.Name + ".dll"));
+        if (assembly.Name is { } name && Framework.TryGetValue(name, out var canonical))
+            return LoadFromAssemblyPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), canonical + ".dll"));
         return Private.Contains(assembly.Name) ? LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, assembly.Name + ".dll")) : null;
     }
 

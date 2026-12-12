@@ -470,6 +470,12 @@ public class RunnerTests
                         using var content = JsonContent.Create(new { ItemId = 7 }, options: new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         bot.Log(content.ReadAsStringAsync().GetAwaiter().GetResult());
                         bot.Log(JsonConvert.SerializeObject(new { Sequence = 42 }));
+                        CheckType(typeof(ColorConverter), "system.drawing");
+                        CheckType(typeof(TypeConverter), "system");
+                        CheckType(typeof(TypeDescriptor), "NETSTANDARD");
+                        CheckType(typeof(System.Data.DataTable), "system.data");
+                        CheckType(typeof(System.Data.DataRowExtensions), "system.data.datasetextensions");
+                        CheckType(typeof(RequiredAttribute), "system.componentmodel.dataannotations");
                         RoundTrip(Color.Red, "Red");
                         RoundTrip(new Point(3, 4), "3, 4");
                         RoundTrip(new Size(5, 6), "5, 6");
@@ -507,7 +513,7 @@ public class RunnerTests
                     private static void CheckType(Type type, string assembly)
                     {
                         var name = $"{type.FullName}, {assembly}";
-                        if (Type.GetType(name) != type)
+                        if (Type.GetType(name) != type || JsonConvert.DeserializeObject<Type>(JsonConvert.SerializeObject(name)) != type)
                             throw new InvalidOperationException($"Could not resolve {name} to the script's type.");
                     }
                 }
