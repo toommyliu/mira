@@ -1961,6 +1961,18 @@ impl ScriptsWindow {
                 source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
             })
         });
+        let support = skua
+            .then(|| state.support().action())
+            .flatten()
+            .map(|label| {
+                let dialogs = self.package_dialogs.clone();
+                Button::new("source-support", label)
+                    .size(Size::Small)
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| {
+                        dialogs.update(cx, |dialogs, cx| dialogs.open_support(cx))
+                    })
+            });
         let pages = skua.then(|| {
             let this = cx.weak_entity();
             let root = row.root.clone();
@@ -2000,6 +2012,7 @@ impl ScriptsWindow {
                                 .text_title(typography)
                                 .child(row.name.clone()),
                         )
+                        .children(support)
                         .children(status)
                         .child(menu),
                 )
@@ -2013,6 +2026,14 @@ impl ScriptsWindow {
                                 .map(|description| div().child(description)),
                         )
                         .child(facts)
+                        .when(skua, |body| {
+                            body.when_some(state.support_error(), |body, error| {
+                                body.child(inputs_form::status_text(
+                                    "source-support-error",
+                                    error.to_owned(),
+                                ))
+                            })
+                        })
                         .children(
                             failure
                                 .map(|message| div().text_color(theme.foreground).child(message)),
@@ -4775,7 +4796,48 @@ mod tests {
             }
         }
         let smallest = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
-        let shots: [(&str, Interaction); 3] = [
+        let shots: [(&str, Interaction); 5] = [
+            (
+                "scripts-skua-unavailable-min",
+                Box::new({
+                    let pick = select(temp.join("skua/Scripts"));
+                    move |cx, window| {
+                        cx.update(|cx| {
+                            packages::packages(cx).update(cx, |p, _| {
+                                p.mark_support(
+                                    packages::SupportStatus::Unavailable(
+                                        "Mira’s C# support manifest is incompatible. Reinstall Mira.".into(),
+                                    ),
+                                    None,
+                                );
+                            });
+                        });
+                        pick(cx, window);
+                    }
+                }),
+            ),
+            (
+                "scripts-skua-repair-min",
+                Box::new({
+                    let skua = temp.join("skua/Scripts");
+                    let pick = select(skua.clone());
+                    move |cx, window| {
+                        cx.update(|cx| {
+                            let commit = packages::Sha::parse(&"c".repeat(40)).unwrap();
+                            let error =
+                                "Couldn’t download C# support. GitHub is temporarily unavailable.";
+                            packages::packages(cx).update(cx, |p, _| {
+                                p.mark(skua.clone(), Status::Available(commit));
+                                p.mark_support(
+                                    packages::SupportStatus::Damaged(74_600_000),
+                                    Some(error.into()),
+                                );
+                            });
+                        });
+                        pick(cx, window);
+                    }
+                }),
+            ),
             ("scripts-sources-min", Box::new(|_, _| {})),
             ("scripts-source-package-min", all_current()),
             (
