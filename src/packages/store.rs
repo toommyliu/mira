@@ -130,6 +130,14 @@ pub(crate) enum StoreError {
     Io(#[from] io::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReplaceError {
+    #[error("This package has local edits.")]
+    Edited(Edits),
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
@@ -200,14 +208,34 @@ impl Store {
         }
     }
 
-    pub(crate) fn replace(
+    pub(super) fn replace(
         &self,
         mut staged: Staged,
         dir: &str,
+        original: Directory,
+        previous: &Receipt,
         receipt: &Receipt,
-    ) -> io::Result<()> {
+        overwrite_edits: bool,
+    ) -> Result<(), ReplaceError> {
+        let verify = |path: &Path| -> Result<(), ReplaceError> {
+            if Receipt::read(path).map_err(io::Error::other)?.as_ref() != Some(previous) {
+                return Err(
+                    io::Error::other("The installed package changed during the update.").into(),
+                );
+            }
+            if !overwrite_edits {
+                let edits = Edits::find(path, &previous.files, self.kind)?;
+                if !edits.is_empty() {
+                    return Err(ReplaceError::Edited(edits));
+                }
+            }
+            Ok(())
+        };
         receipt.write(&staged.unpacked())?;
-        rename(&staged.unpacked(), &self.package(dir), libc::RENAME_SWAP)?;
+        let target = self.package(dir);
+        original.check(&target)?;
+        verify(&target)?;
+        staged.swap(&target, original, verify)?;
         if let Err(error) = (self.trash)(&staged.unpacked()) {
             tracing::warn!(%error, path = %staged.dir.display(), "couldn't move the previous copy to the Trash");
             staged.kept = true;
@@ -529,7 +557,14 @@ pub(crate) mod tests {
 
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new"), ("scripts/b.ts", "b")]);
         store
-            .replace(staged, "o-r", &receipt(next.clone()))
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &receipt(files),
+                &receipt(next.clone()),
+                true,
+            )
             .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
@@ -568,11 +603,21 @@ pub(crate) mod tests {
         let store = Store::new(root.join("packages"), trash, Kind::Mira);
         store.sweep().unwrap();
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "old")]);
-        let installed = store.publish(staged, "o-r", &receipt(files)).unwrap();
+        let previous = receipt(files);
+        let installed = store.publish(staged, "o-r", &previous).unwrap();
 
         *bin.broken.lock().unwrap() = true;
         let (staged, next) = stage_files(&store, &[("scripts/a.ts", "new")]);
-        store.replace(staged, "o-r", &receipt(next)).unwrap();
+        store
+            .replace(
+                staged,
+                "o-r",
+                Directory::open(&installed).unwrap(),
+                &previous,
+                &receipt(next),
+                false,
+            )
+            .unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("scripts/a.ts")).unwrap(),
             "new"

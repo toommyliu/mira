@@ -87,6 +87,20 @@ impl Fixture {
         );
     }
 
+    fn newer_scripts(&self) {
+        let commit = "b".repeat(40);
+        self.api.route(
+            "/repos/auqw/Scripts/branches/Skua",
+            Reply::json(
+                json!({"commit":{"sha":commit,"commit":{"tree":{"sha":commit}}}}).to_string(),
+            ),
+        );
+        self.api.route(
+            &format!("/repos/auqw/Scripts/zipball/{commit}"),
+            Reply::bytes(fs::read(self.root.join("scripts.zip")).unwrap()),
+        );
+    }
+
     fn source(&self) -> runner::Source {
         runner::Source {
             resources: Some(self.root.join("Resources")),
@@ -571,4 +585,41 @@ async fn retry_preserves_unidentified_files_displaced_by_an_interrupted_repair()
     assert!(fs::read_dir(root).unwrap().flatten().any(|entry| {
         fs::read(entry.path().join("unpacked/personal")).is_ok_and(|bytes| bytes == b"mine")
     }));
+}
+
+#[tokio::test]
+async fn an_edit_after_extraction_stays_in_the_installed_folder() {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let github = GitHub::at(&fixture.api.url(), None).unwrap();
+    let (bin, trash) = Bin::new(&fixture.root);
+    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let installed = service::install(&github, &store, &skua::locator())
+        .await
+        .unwrap();
+    let entry = installed.root.join("Example.cs");
+    let receipt = fs::read(installed.root.join(RECEIPT)).unwrap();
+    fixture.newer_scripts();
+    let mut update = std::pin::pin!(service::update(&github, &store, "Scripts", false, None));
+    let outcome = std::future::poll_fn(|cx| {
+        let poll = update.as_mut().poll(cx);
+        if poll.is_pending()
+            && fs::read_dir(store.root().join(".staging"))
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().join("unpacked/Example.cs").exists())
+        {
+            fs::write(&entry, "my latest edit").unwrap();
+        }
+        poll
+    })
+    .await
+    .unwrap();
+    let Updated::Edited(edits) = outcome else {
+        panic!("expected an edit confirmation")
+    };
+    assert_eq!(edits.changed[0].as_str(), "Example.cs");
+    assert_eq!(fs::read(entry).unwrap(), b"my latest edit");
+    assert_eq!(fs::read(installed.root.join(RECEIPT)).unwrap(), receipt);
+    assert!(bin.contents().is_empty());
 }

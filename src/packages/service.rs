@@ -9,7 +9,7 @@ use super::{
     archive::{self, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
     runner, skua,
-    store::{Edits, Receipt, Staged, Store, StoreError},
+    store::{Directory, Edits, Receipt, ReplaceError, Staged, Store, StoreError},
 };
 
 pub(crate) const LIMITS: Limits = Limits {
@@ -198,6 +198,7 @@ pub(crate) async fn update(
     support: Option<runner::Source>,
 ) -> Result<Updated, String> {
     let package = store.package(dir);
+    let original = Directory::open(&package).map_err(|e| e.to_string())?;
     let receipt = Receipt::read(&package)?
         .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
     if let Some(support) = support {
@@ -220,31 +221,22 @@ pub(crate) async fn update(
     let (staged, files, _) = fetch(github, store, &source, &head)
         .await
         .map_err(|failure| failure.to_string())?;
-    if !overwrite_edits {
-        let edits = Edits::find(&package, &receipt.files, store.kind())
-            .map_err(|error| format!("Couldn't check the package for edits: {error}."))?;
-        if !edits.is_empty() {
-            return Ok(Updated::Edited(edits));
-        }
-    }
     tokio::task::yield_now().await;
-    if store.kind() == Kind::Skua
-        && (package.is_symlink() || Receipt::read(&package)?.as_ref() != Some(&receipt))
-    {
-        return Err("The installed package changed during the update. Try again.".into());
-    }
     let next = Receipt {
         owner: source.owner,
         repo: source.repo,
         commit: head.commit,
         tree: head.tree,
         files,
-        ..receipt
+        repository: receipt.repository,
+        branch: receipt.branch.clone(),
+        path: receipt.path.clone(),
     };
-    store
-        .replace(staged, dir, &next)
-        .map_err(|error| format!("Couldn't update it: {error}."))?;
-    Ok(Updated::Replaced)
+    match store.replace(staged, dir, original, &receipt, &next, overwrite_edits) {
+        Ok(()) => Ok(Updated::Replaced),
+        Err(ReplaceError::Edited(edits)) => Ok(Updated::Edited(edits)),
+        Err(ReplaceError::Io(error)) => Err(format!("Couldn't update it: {error}.")),
+    }
 }
 
 struct Source {
