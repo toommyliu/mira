@@ -57,7 +57,14 @@ case "$*" in
   "commit "*) echo '${bump}' > head ;;
   "push "*) echo push >> writes ;;
   "ls-remote origin refs/heads/main") cat head ;;
-  "ls-remote --refs origin refs/tags/"*) if test -f tag; then cat tag; fi ;;
+  "ls-remote origin refs/tags/"*)
+    if test -f tag; then
+      if test "$FAIL" = annotated; then
+        printf '%s\\t%s\\n' 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' "$3" "$(cat tag)" "$4"
+      else
+        printf '%s\\t%s\\n' "$(cat tag)" "$3"
+      fi
+    fi ;;
   *) echo "Unexpected git $*" >&2; exit 1 ;;
 esac`,
   );
@@ -77,6 +84,8 @@ unzip -p "$1" identity.json
 case "$FAIL" in
   late-writer) (sleep 0.3; echo late >> "$1") & ;;
   smoke-write) echo changed >> "$1" ;;
+  smoke-zip) echo changed >> "$(dirname "$1")/Mira.zip" ;;
+  smoke-dmg) echo changed >> "$(dirname "$1")/Mira.dmg" ;;
 esac`,
   );
   script(
@@ -296,10 +305,12 @@ test("the nightly cooldown cannot hide a published tag with a different release 
   f.edit(
     `.target_commitish = "main" | .published_at = "${new Date().toISOString()}" | .assets[0].size = 0`,
   );
-  for (const mode of ["check", "publish"]) {
-    const result = f.run("", mode);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /does not match/);
+  for (const tag of ["lightweight", "annotated"]) {
+    for (const mode of ["check", "publish"]) {
+      const result = f.run(tag, mode);
+      assert.notEqual(result.status, 0, tag);
+      assert.match(result.stderr, /does not match/);
+    }
   }
   assert.equal(f.read("writes"), writes);
 });
@@ -377,10 +388,12 @@ test("local identity, integrity and provenance failures stop before any remote w
 
 test("the final smoke check cannot leave a writer or publish changed bytes", (t) => {
   const f = fixture(t, stable);
-  f.pack();
-  const changed = f.run("smoke-write");
-  assert.notEqual(changed.status, 0);
-  assert.equal(f.read("writes"), "");
+  for (const fault of ["smoke-write", "smoke-zip", "smoke-dmg"]) {
+    f.pack();
+    const changed = f.run(fault);
+    assert.notEqual(changed.status, 0, fault);
+    assert.equal(f.read("writes"), "", fault);
+  }
   f.pack();
   const clean = f.run("late-writer");
   assert.equal(clean.status, 0, clean.stderr);

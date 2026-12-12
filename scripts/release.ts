@@ -284,9 +284,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function tagCommit(remote: string, tag: string) {
-  return run("git", ["ls-remote", "--refs", remote, `refs/tags/${tag}`])
-    .trim()
-    .split("\t")[0];
+  const ref = `refs/tags/${tag}`;
+  const peeled = `${ref}^{}`;
+  const lines = run("git", ["ls-remote", remote, ref, peeled]).trim().split("\n");
+  const target = lines.find((line) => line.endsWith(`\t${peeled}`)) ?? lines[0];
+  return target?.split("\t")[0];
 }
 
 function checkTag(remote: string, tag: string, sha: string | null) {
@@ -540,6 +542,12 @@ async function verifyAssets({ version, sha }: Release) {
   const runner = join(out, runnerName);
   const zip = join(out, zipName);
   const dmg = join(out, dmgName);
+  const archive = await fingerprint(runner);
+  const files = new Map([
+    [runnerName, archive],
+    [zipName, await fingerprint(zip)],
+    [dmgName, await fingerprint(dmg)],
+  ]);
   const notices = run("unzip", ["-p", runner, "notices/README.txt"]);
   checkRunnerNotice(notices);
   const contents = "Mira.app/Contents";
@@ -561,7 +569,6 @@ async function verifyAssets({ version, sha }: Release) {
   } finally {
     await rmdir(mount);
   }
-  const archive = await fingerprint(runner);
   const metadata: unknown = JSON.parse(embedded);
   if (
     !isObject(metadata) ||
@@ -588,14 +595,7 @@ async function verifyAssets({ version, sha }: Release) {
   ) {
     throw new Error("Packaged runner identity does not match the embedded manifest");
   }
-  if ((await fingerprint(runner)).sha256 !== archive.sha256) {
-    throw new Error("The runner archive changed during verification");
-  }
-  return new Map([
-    [runnerName, archive],
-    [zipName, await fingerprint(zip)],
-    [dmgName, await fingerprint(dmg)],
-  ]);
+  return files;
 }
 
 export type Publication = Release & { body: string } & (
@@ -633,6 +633,11 @@ export async function publishAssets(release: Publication) {
   const files = await verifyAssets(release);
   const existing = findRelease(release, nightly ? "resume" : release.step);
   if (existing && !existing.draft) return;
+  for (const [name, expected] of files) {
+    if ((await fingerprint(expected.file)).sha256 !== expected.sha256) {
+      throw new Error(`${name} changed during verification`);
+    }
+  }
   if (!nightly && release.step === "bump") {
     run("git", ["push", "--quiet", remote, `${sha}:refs/heads/${release.branch}`], true);
   }
