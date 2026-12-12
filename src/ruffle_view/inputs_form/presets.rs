@@ -295,6 +295,11 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
     let this = form.downgrade();
     Dialog::new("preset-dialog", prompt.is_some(), title)
         .width(px(340.0))
+        .when(prompt.is_some_and(|p| p.action == Action::Save), |d| {
+            d.description(
+                "A preset saves this script’s current inputs so you can reuse them later.",
+            )
+        })
         .when_some(prompt.and_then(|p| p.message.clone()), Dialog::description)
         .when_some(prompt.and_then(|p| p.name.clone()), |d, name| {
             let duplicate = !valid && !name.read(cx).text().trim().is_empty();
@@ -437,7 +442,7 @@ pub(in crate::ruffle_view) fn control(
     let trigger = Button::new("presets-trigger", label.to_owned())
         .size(Size::Small)
         .variant(Variant::Ghost)
-        .tooltip(label.to_owned())
+        .when(!manage, |button| button.tooltip(label.to_owned()))
         .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0));
     let this = form.downgrade();
     let button = if saved.presets.is_empty() {
