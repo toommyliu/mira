@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { commentText } from "../src/reference/comment.ts";
+import {
+  commentMarkdown,
+  commentText,
+  deprecationMarkdown,
+  isDeprecated,
+} from "../src/reference/comment.ts";
 import { failure, reference } from "../src/reference/model.ts";
 import { convert } from "../src/reference/project.ts";
 import { signatureTokens, typeTokens } from "../src/reference/tokens.ts";
@@ -134,8 +139,47 @@ test("a member names each way its overloads fail once", () => {
 test("members of a nested object read as paths", () => {
   assert.deepEqual(
     page("world").members.map((member) => member.path),
-    ["find", "cells.list", "on"],
+    ["find", "listCells", "cells.list", "on"],
   );
+});
+
+test("a deprecated alias links to its replacement and keeps the migration searchable", () => {
+  const world = page("world");
+  const alias = world.members.find((member) => member.path === "listCells");
+  assert.ok(alias?.comment);
+  assert.equal(
+    deprecationMarkdown(alias.comment, links),
+    "**Deprecated** since 1.2.0. Use [`World.cells.list`](/reference/world/#cells.list) before removal in 2.0.0.",
+  );
+  assert.equal(
+    commentText(alias.comment),
+    "Deprecated since 1.2.0. Use World.cells.list before removal in 2.0.0.",
+  );
+  const replacement = world.members.find((member) => member.path === "cells.list");
+  assert.ok(replacement);
+  assert.doesNotMatch(commentText(replacement.comment), /Deprecated/);
+});
+
+test("a deprecated field links to the replacement on its type's page", () => {
+  const aura = page("combat").types.find((type) => type.name === "Aura");
+  assert.ok(aura?.body.kind === "shape");
+  const label = aura.body.properties.find((field) => field.path === "label");
+  assert.ok(label?.comment);
+  assert.ok(
+    deprecationMarkdown(label.comment, links).includes(
+      "[`Aura.name`](/reference/combat/#Aura.name)",
+    ),
+  );
+});
+
+test("a deprecation is flagged on its symbol and kept out of the description", () => {
+  const world = page("world");
+  const alias = world.members.find((member) => member.path === "listCells");
+  const replacement = world.members.find((member) => member.path === "cells.list");
+  assert.ok(alias?.comment && replacement);
+  assert.equal(isDeprecated(alias.comment), true);
+  assert.equal(isDeprecated(replacement.comment), false);
+  assert.equal(commentMarkdown(alias.comment, links), "");
 });
 
 test("a module without namespaces is one page imported as a namespace", () => {

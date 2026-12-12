@@ -172,11 +172,20 @@ export const AutoRelogin = {
 
 export type State = "dead" | "idle" | "combat";
 export type Position = { readonly x: number; readonly y: number };
+/** Names match regardless of case and surrounding spaces. */
+export type FactionQuery = string | { readonly factionId: number };
+/**
+ * You can pass a faction directly to any function that accepts a {@link FactionQuery}.
+ * If you construct one yourself in 0.5.x, set `factionId` and `id` to the same number.
+ */
 export type Faction = {
-  readonly id: number;
+  readonly factionId: number;
   readonly name: string;
   readonly rank: number;
+  /** Total reputation across all ranks. */
   readonly rep: number;
+  /** @deprecated since 0.5.0. Use {@link Faction.factionId} before `id` is removed in 0.6.0. */
+  readonly id: number;
 };
 export type Boost = "gold" | "xp" | "rep" | "classPoints";
 export type BoostConfig = {
@@ -201,6 +210,9 @@ export type Aura = {
   readonly expiresAt: number | null;
 };
 
+const getFactions = () => player<readonly Faction[]>("factions");
+const getFactionRank = (query: FactionQuery) => player<number>("factionRank", { query });
+
 /** Check your character's status and move around the game. */
 export const Player = {
   isReady: () => player<boolean>("ready"),
@@ -222,7 +234,6 @@ export const Player = {
   getCharId: () => player<number>("charId"),
   isMember: () => player<boolean>("member"),
   isAfk: () => player<boolean>("afk"),
-  getFactions: () => player<readonly Faction[]>("factions"),
   getAuras: () => player<readonly Aura[]>("auras"),
   getAura: (name: string) => player<Aura | null>("aura", { name }),
   hasAura: (name: string) => player<boolean>("hasAura", { name }),
@@ -286,6 +297,19 @@ export const Player = {
     /** Changes only the given fields and returns the config as stored. */
     configure: (changes: Partial<BoostConfig>) => boostRegistry<BoostConfig>("configure", changes),
   },
+  factions: {
+    /** All factions in your reputation list. */
+    getAll: getFactions,
+    /** Returns `null` if the faction isn't in your reputation list. */
+    get: (query: FactionQuery) => player<Faction | null>("faction", { query }),
+    /** Returns 0 for an unlisted faction. */
+    getRank: getFactionRank,
+    /** Total reputation, or 0 for an unlisted faction. */
+    getRep: (query: FactionQuery) => player<number>("factionRep", { query }),
+    /** Whether you've reached at least `rank` in the faction. Defaults to rank 1. */
+    hasRank: (query: FactionQuery, rank = 1) =>
+      Effect.map(getFactionRank(query), (current) => current > 0 && current >= rank),
+  },
   outfits: {
     getNames: () => player<readonly string[]>("outfits"),
     /**
@@ -298,6 +322,10 @@ export const Player = {
     wear: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("wearOutfit", { name, ...options }),
   },
+  /**
+   * @deprecated since 0.5.0. Use {@link Player.factions.getAll} before `getFactions` is removed in 0.6.0.
+   */
+  getFactions,
 };
 
 export type MonsterQuery = string | { readonly monMapId: number };

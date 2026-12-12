@@ -24,7 +24,13 @@ let section = -1;
               : undefined
           }
         >
-          <a href={`#${heading.slug}`}>{heading.text}</a>
+          <a
+            href={`#${heading.slug}`}
+            class:list={{ deprecated: heading.deprecated }}
+            aria-label={heading.deprecated ? `${heading.text} (deprecated)` : undefined}
+          >
+            {heading.text}
+          </a>
         </li>
       );
     })

@@ -1931,6 +1931,87 @@ export default function* () {
     );
 }
 
+#[tokio::test]
+async fn scripts_can_list_factions_read_one_and_check_rank_requirements() {
+    use crate::{bridge::Value, domain::testing::value, roster::Roster};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player } from "mira";
+
+export default function* () {
+  const all = yield* Player.factions.getAll();
+  const legacy = yield* Player.getFactions();
+  console.log(all[0].factionId, legacy[0].id, legacy[0].name);
+  const faction = yield* Player.factions.get("  ArCanGrove ");
+  if (!faction) throw new Error("Expected Arcangrove");
+  console.log(faction.factionId, faction.id, faction.name, faction.rank, faction.rep);
+  const query = { factionId: faction.factionId };
+  console.log(yield* Player.factions.getRank(query), yield* Player.factions.getRep(query));
+  for (const rank of [6, 7, 8]) console.log(yield* Player.factions.hasRank(query, rank));
+  console.log(yield* Player.factions.get("Missing"), yield* Player.factions.hasRank("Missing"));
+}
+"#,
+    )]);
+    let (send, messages) = mpsc::channel();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        Box::new(move |message| {
+            let _ = send.send(message);
+        }),
+    );
+    let loader = FakeLoader::new(|callback, args| {
+        Ok(match (callback, args) {
+            ("player.getFactions", []) => value(json!([{ "FactionID": 8, "sName": "Good" }])),
+            ("player.getFaction", [Value::String(name)]) if name == "arcangrove" => value(json!({
+                "FactionID": "20", "sName": "Arcangrove", "iRank": 7, "iRep": 80000
+            })),
+            ("player.getFactionRank", [Value::Number(20.0)]) => Value::Number(7.0),
+            ("player.getFactionRep", [Value::Number(20.0)]) => Value::Number(80000.0),
+            ("player.getFaction", [Value::String(name)]) if name == "missing" => Value::Null,
+            ("player.getFactionRank", [Value::String(name)]) if name == "missing" => {
+                Value::Number(0.0)
+            }
+            _ => panic!("unexpected {callback} {args:?}"),
+        })
+    });
+    let events = Events::default();
+    let viewer = Roster::default().seat().viewer();
+    while let ToPlayer::Call(call) = messages.recv_timeout(Duration::from_secs(5)).unwrap() {
+        let Request::Player(request) = call.request else {
+            panic!("unexpected {:?}", call.request);
+        };
+        call.reply.send(
+            super::player::serve(
+                &loader,
+                |wants| events.subscribe(wants),
+                Rooms::Public,
+                &viewer,
+                request,
+            )
+            .await,
+        );
+    }
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "8 8 Good",
+            "20 20 Arcangrove 7 80000",
+            "7 80000",
+            "true",
+            "true",
+            "false",
+            "null false"
+        ]
+    );
+    assert_eq!(loader.count("player.getFactions"), 2);
+    assert_eq!(loader.total_calls(), 10);
+}
+
 #[test]
 fn catch_sees_failed_calls_and_callbacks_and_an_uncaught_failure_runs_every_finally() {
     let folder = Folder::new(&[(
@@ -3131,7 +3212,7 @@ export default function* () {
 }
 
 #[test]
-fn fractional_item_ids_and_counts_never_reach_the_player() {
+fn invalid_ids_and_counts_never_reach_the_player() {
     let folder = Folder::new(&[
         (
             "count.ts",
@@ -3142,6 +3223,14 @@ fn fractional_item_ids_and_counts_never_reach_the_player() {
             "import { House } from \"mira\";\nexport default function* () { yield* House.getItem({ itemId: 3.5 }); }\n",
         ),
         (
+            "faction.ts",
+            "import { Player } from \"mira\";\nexport default function* () { yield* Player.factions.get(20); }\n",
+        ),
+        (
+            "faction-id.ts",
+            "import { Player } from \"mira\";\nexport default function* () { yield* Player.factions.get({ factionId: 3.5 }); }\n",
+        ),
+        (
             "beep.ts",
             "import { Script } from \"mira\";\nexport default function* () { yield* Script.beep(1.5); }\n",
         ),
@@ -3150,7 +3239,14 @@ fn fractional_item_ids_and_counts_never_reach_the_player() {
             "import { Script } from \"mira\";\nexport default function* () { yield* Script.beep(0); }\n",
         ),
     ]);
-    for entry in ["count.ts", "id.ts", "beep.ts", "silent.ts"] {
+    for entry in [
+        "count.ts",
+        "id.ts",
+        "faction.ts",
+        "faction-id.ts",
+        "beep.ts",
+        "silent.ts",
+    ] {
         let player = FakePlayer::default();
         let finished = start(
             &folder,

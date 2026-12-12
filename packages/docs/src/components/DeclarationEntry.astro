@@ -1,4 +1,5 @@
 ---
+import { isDeprecated } from "../reference/comment.ts";
 import type { Declaration } from "../reference/model.ts";
 import { declarationTokens, signatureTokens, typeTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
@@ -15,7 +16,9 @@ const body = declaration.body;
 
 <section class="entry" id={declaration.anchor}>
   <h3>
-    <a href={`#${declaration.anchor}`}>{declaration.name}</a>
+    <a href={`#${declaration.anchor}`} class:list={{ deprecated: isDeprecated(declaration.comment) }}>
+      {declaration.name}
+    </a>
     <span class="kind">{declaration.keyword}</span>
   </h3>
   {
@@ -33,7 +36,7 @@ const body = declaration.body;
             property.body.kind === "value" ? (
               <div class="shape-row" id={`${declaration.anchor}.${property.anchor}`}>
                 <dt>
-                  <code>
+                  <code class:list={{ deprecated: isDeprecated(property.comment) }}>
                     {property.path}
                     {property.body.optional ? "?" : ""}
                   </code>
@@ -64,7 +67,9 @@ const body = declaration.body;
                   {described.map((property) => (
                     <div>
                       <dt>
-                        <code>{property.path}</code>
+                        <code class:list={{ deprecated: isDeprecated(property.comment) }}>
+                          {property.path}
+                        </code>
                       </dt>
                       <dd>
                         <Comment comment={property.comment} links={links} />

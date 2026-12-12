@@ -1,5 +1,5 @@
 import type { Route } from "./routes.ts";
-import { commentMarkdown } from "./reference/comment.ts";
+import { commentMarkdown, deprecationMarkdown } from "./reference/comment.ts";
 import {
   type Comment,
   type Declaration,
@@ -21,8 +21,10 @@ const text = (tokens: readonly Token[]) => tokens.map((token) => token.text).joi
 const fence = (code: string) => `\`\`\`ts\n${code}\n\`\`\``;
 
 function comment(value: Comment | undefined, links: ReadonlyMap<number, string>): string[] {
-  const markdown = value === undefined ? "" : commentMarkdown(value, links);
-  return markdown === "" ? [] : [markdown];
+  return [
+    deprecationMarkdown(value, links),
+    value === undefined ? "" : commentMarkdown(value, links),
+  ].filter((markdown) => markdown !== "");
 }
 
 function member(entry: Member, owner: string | undefined, links: ReadonlyMap<number, string>) {

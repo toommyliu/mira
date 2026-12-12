@@ -1,4 +1,5 @@
 ---
+import { isDeprecated } from "../reference/comment.ts";
 import { failure, type Member } from "../reference/model.ts";
 import { signatureTokens, typeTokens, valueTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
@@ -18,7 +19,9 @@ const error = body.kind === "call" ? failure(body.signatures) : undefined;
 
 <section class="entry" id={member.anchor}>
   <h3>
-    <a href={`#${member.anchor}`}>{member.path}</a>
+    <a href={`#${member.anchor}`} class:list={{ deprecated: isDeprecated(member.comment) }}>
+      {member.path}
+    </a>
     <span class="kind">{body.kind === "call" ? "function" : "property"}</span>
   </h3>
   {
