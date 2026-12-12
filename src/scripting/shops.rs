@@ -112,6 +112,22 @@ mod tests {
         domain::testing::{FakeLoader, readiness},
     };
 
+    #[test]
+    fn a_shop_row_selects_the_listing_without_setting_the_purchase_count() {
+        let request: Request = serde_json::from_value(json!({
+            "op": "buy",
+            "query": { "shopItemId": 9740, "itemId": 11482, "name": "Gem", "quantity": 5 }
+        }))
+        .unwrap();
+        assert_eq!(
+            request,
+            Request::Buy {
+                query: ShopItemQuery::ShopItemId { shop_item_id: 9740 },
+                quantity: None,
+            }
+        );
+    }
+
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {

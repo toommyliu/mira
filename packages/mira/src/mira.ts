@@ -952,6 +952,10 @@ export const Drops = {
   configure: (changes: Partial<DropConfig>) => dropRegistry<DropConfig>("configure", changes),
 };
 
+/**
+ * Pass a `ShopItem` directly to select its listing by `shopItemId`, even when several listings
+ * share an `itemId`. `canBuy` and `buy` default to one purchase. Use `{ quantity }` for more.
+ */
 export type ShopItemQuery = ItemQuery | { readonly shopItemId: number };
 export type ShopItem = {
   readonly shopItemId: number;
@@ -982,22 +986,32 @@ export type Shop = {
 };
 export type QuantityOptions = { readonly quantity?: number };
 
+const wireItemQuery = (query: ItemQuery) =>
+  typeof query === "string" ? query : { itemId: query.itemId };
+
+const wireShopItemQuery = (query: ShopItemQuery) =>
+  typeof query !== "string" && "shopItemId" in query
+    ? { shopItemId: query.shopItemId }
+    : wireItemQuery(query);
+
 /** Buy, sell, and enhance items. */
 export const Shops = {
   load: (shopId: number) => shops<boolean>("load", { shopId }),
   getCurrent: () => shops<Shop | null>("current"),
   getItems: () => shops<readonly ShopItem[]>("items"),
-  getItem: (query: ShopItemQuery) => shops<ShopItem | null>("item", { query }),
+  getItem: (query: ShopItemQuery) =>
+    shops<ShopItem | null>("item", { query: wireShopItemQuery(query) }),
   isOpen: (shopId?: number) => shops<boolean>("isOpen", { shopId }),
   close: (shopId?: number) => shops<boolean>("close", { shopId }),
   canBuy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("canBuy", { query, ...options }),
-  getMaxBuyQuantity: (query: ShopItemQuery) => shops<number>("maxBuyQuantity", { query }),
+    shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
+  getMaxBuyQuantity: (query: ShopItemQuery) =>
+    shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("buy", { query, ...options }),
+    shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
   /** Sells the whole stack unless `quantity` is given. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("sell", { query, ...options }),
+    shops<boolean>("sell", { query: wireItemQuery(query), ...options }),
   /**
    * Opens the shop that sells the enhancement, joining /forge or /museum first when the shop is
    * there, and applies the highest level the player can buy, skipping listings locked by level,
@@ -1005,7 +1019,7 @@ export const Shops = {
    * that enhancement at the best level on offer.
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
-    shops<boolean>("enhanceItem", { query, ...selector }),
+    shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
 };
 
 /**
