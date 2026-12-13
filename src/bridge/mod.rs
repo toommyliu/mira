@@ -743,6 +743,48 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn skua_scoped_reads_keep_the_original_rows_for_full_queries() {
+        use serde_json::json;
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/skua-reads.swf");
+        let world = json!({
+            "strFrame":"Enter",
+            "monsters":[
+                {"objData":{"strFrame":"Enter","strMonFileName":"frog.swf","MonMapID":1},
+                 "dataLeaf":{"strFrame":"r2","intHP":37,"intState":1}},
+                {"objData":{"strFrame":"enter","MonMapID":2}},
+                {"objData":{"strFrame":"r2","MonMapID":3}}
+            ],
+            "myAvatar":{"items":[
+                {"ItemID":4,"sName":" Dust ","iQty":2,"sType":"Item","sDesc":"Full item"},
+                {"ItemID":5,"sName":"Dust","iQty":3,"sType":"Class"}
+            ]}
+        });
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        let parse =
+            |s: Option<String>| serde_json::from_str::<serde_json::Value>(&s.unwrap()).unwrap();
+        let all = parse(skua::get_monsters(&bridge, None).unwrap());
+        let here = parse(skua::get_monsters(&bridge, Some(true)).unwrap());
+        assert_eq!(all.as_array().unwrap().len(), 3);
+        assert_eq!(here, json!([all[0]]));
+        assert_eq!(here[0]["intHP"], 37);
+        assert_eq!(here[0]["strMonFileName"], "frog.swf");
+
+        let path = "world.myAvatar.items";
+        let rows = parse(skua::find_items_by_name(&bridge, path, "Dust", Some(true)).unwrap());
+        assert_eq!(
+            rows,
+            json!([
+                {"ItemID":4,"sName":" Dust ","iQty":2,"sType":"Item"},
+                {"ItemID":5,"sName":"Dust","iQty":3,"sType":"Class"}
+            ])
+        );
+        let full = parse(skua::find_items_by_id(&bridge, path, 4, None).unwrap());
+        assert_eq!(full[0]["sDesc"], "Full item");
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
         let world = serde_json::json!({"monsters": [

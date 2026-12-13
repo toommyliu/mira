@@ -17,7 +17,7 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
         ? paths.Get<string>("ui.mcInterface.areaList.title.t1.text", null!)?.Split(' ').Last().Replace("\"", string.Empty) ?? string.Empty
         : string.Empty;
     public bool Loaded => !Loading && flash.IsNull("mcConnDetail.stage");
-    public int RoomID => paths.Get<int>("world.curRoom");
+    public int RoomID => game.ReadId("world", "areaId");
     public int PlayerCount => paths.Get<int>("world.areaUsers.length");
     public List<string> Cells => flash.SelectArrayObjects<string>("world.map.currentScene.labels", "name");
     public List<string>? PlayerNames => paths.Get<List<string>>("world.areaUsers", []);
