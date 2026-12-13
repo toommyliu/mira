@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 
@@ -104,7 +104,7 @@ impl Armies {
         let Some((name, config)) = fresh else {
             return Ok(None);
         };
-        let army = Army::new(name, config);
+        let army = Army::new(&self.0, name, config);
         let player = army.seat(run, username)?;
         armies.insert(key.to_owned(), army.clone());
         Ok(Some((army, player)))
@@ -115,6 +115,7 @@ impl Armies {
 struct Army(Arc<Shared>);
 
 struct Shared {
+    registry: Weak<Registry>,
     name: String,
     config: Config,
     state: Mutex<State>,
@@ -204,9 +205,10 @@ enum EndCause<'a> {
 }
 
 impl Army {
-    fn new(name: &str, config: Config) -> Self {
+    fn new(registry: &Arc<Registry>, name: &str, config: Config) -> Self {
         let size = config.players.len();
         Self(Arc::new(Shared {
+            registry: Arc::downgrade(registry),
             name: name.to_owned(),
             config,
             state: Mutex::new(State::Forming(vec![None; size])),
@@ -227,6 +229,20 @@ impl Army {
             State::Forming(seats) if seats.iter().any(Option::is_some) => Phase::Gathering,
             State::Active(_) => Phase::Running,
             State::Forming(_) | State::Ended(..) => Phase::Over,
+        }
+    }
+
+    fn unregister(&self) {
+        let Some(registry) = self.0.registry.upgrade() else {
+            return;
+        };
+        let key = self.0.name.to_lowercase();
+        let mut armies = registry.armies.lock().unwrap();
+        if let Some(current) = armies.get(&key)
+            && Arc::ptr_eq(&current.0, &self.0)
+            && matches!(current.phase(), Phase::Over)
+        {
+            armies.remove(&key);
         }
     }
 
@@ -333,6 +349,7 @@ impl Army {
         *state = State::Ended(message.clone(), settled);
         drop(state);
         self.notify();
+        self.unregister();
         ArmyError(message)
     }
 
@@ -556,12 +573,10 @@ impl Seating {
             }
         }
         self.armed = false;
-        let mut state = self.army.lock();
-        match &mut *state {
-            State::Forming(seats) => {
-                if seats[self.player] == Some(self.run) {
-                    seats[self.player] = None;
-                }
+        let state = self.army.lock();
+        match &*state {
+            State::Forming(_) => {
+                self.leave(state);
                 Ok(None)
             }
             State::Active(_) => Ok(Some(Member {
@@ -573,18 +588,16 @@ impl Seating {
             State::Ended(message, _) => Err(ArmyError(message.clone())),
         }
     }
-}
 
-impl Drop for Seating {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let mut state = self.army.lock();
+    fn leave(&self, mut state: MutexGuard<'_, State>) {
         match &mut *state {
             State::Forming(seats) => {
                 if seats[self.player] == Some(self.run) {
                     seats[self.player] = None;
+                    if seats.iter().all(Option::is_none) {
+                        drop(state);
+                        self.army.unregister();
+                    }
                 }
             }
             State::Active(_) => {
@@ -597,6 +610,14 @@ impl Drop for Seating {
                 );
             }
             State::Ended(..) => {}
+        }
+    }
+}
+
+impl Drop for Seating {
+    fn drop(&mut self) {
+        if self.armed {
+            self.leave(self.army.lock());
         }
     }
 }
@@ -1135,6 +1156,7 @@ mod tests {
                 .map(|member| member.is_some()),
             Ok(false)
         );
+        assert!(armies.0.armies.lock().unwrap().is_empty());
         let members = form(&armies, "duo", &["player1", "player2"]).await;
         assert_eq!(members.len(), 2);
     }
@@ -1152,8 +1174,7 @@ mod tests {
             error(armies.start("Missing", RunId(1), "player1", None).await),
             format!("{} doesn't exist", folder.0.join("Missing.yaml").display())
         );
-        let waiting = armies.start("duo", RunId(1), "player1", Some(Duration::from_secs(1)));
-        tokio::pin!(waiting);
+        let mut waiting = Box::pin(armies.start("duo", RunId(1), "player1", None));
         let gathering = || {
             armies
                 .0
@@ -1174,7 +1195,8 @@ mod tests {
             error(armies.start("duo", RunId(2), "player1", None).await),
             "player1 already started the duo army in another tab"
         );
-        assert!(matches!(waiting.await, Ok(None)));
+        drop(waiting);
+        assert!(armies.0.armies.lock().unwrap().is_empty());
         let _members = form(&armies, "duo", &["player1", "player2"]).await;
         assert_eq!(
             error(armies.start("DUO", RunId(9), "player1", None).await),
@@ -1363,6 +1385,30 @@ mod tests {
         ])
         .await;
         assert_eq!(gathered[0], Ok(vec![json!(1), json!(2), json!(3)]));
+    }
+
+    #[tokio::test]
+    async fn a_late_gather_survives_name_reuse_until_its_last_reader_leaves() {
+        let folder = Folder::new(&[("duo.yaml", DUO)]);
+        let armies = folder.armies();
+        let mut members = form(&armies, "duo", &["player1", "player2"]).await;
+        let first = members.remove(0);
+        let old = Arc::downgrade(&first.army.0);
+        let mut late = Box::pin(members[0].gather("loot", json!(2), None));
+        assert!(pending(&mut late));
+        let values = vec![json!(1), json!(2)];
+        assert_eq!(first.gather("loot", json!(1), None).await.unwrap(), values);
+        drop(first);
+
+        let next = form(&armies, "duo", &["player1", "player2"]).await;
+        assert_eq!(late.await.unwrap(), values);
+        drop(members);
+        assert!(old.upgrade().is_none());
+        let current = Arc::downgrade(&next[0].army.0);
+        assert_eq!(armies.0.armies.lock().unwrap().len(), 1);
+        drop(next);
+        assert!(current.upgrade().is_none());
+        assert!(armies.0.armies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
