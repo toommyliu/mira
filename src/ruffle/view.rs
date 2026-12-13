@@ -7,14 +7,14 @@ use ruffle_core::{PlayerEvent, StageAlign, ViewportDimensions};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
-    MouseMove(Point),
+    MouseMove(StagePoint),
     MouseDown {
-        at: Point,
+        at: StagePoint,
         button: MouseButton,
         clicks: usize,
     },
     MouseUp {
-        at: Point,
+        at: StagePoint,
         button: MouseButton,
     },
     MouseLeave,
@@ -66,13 +66,6 @@ impl Viewport {
         self.scale
     }
 
-    pub(super) fn view_point(self, x: f64, y: f64) -> Point {
-        Point {
-            x: (x / self.scale) as f32,
-            y: (y / self.scale) as f32,
-        }
-    }
-
     pub(crate) fn dimensions(self) -> ViewportDimensions {
         ViewportDimensions {
             width: self.width(),
@@ -89,10 +82,12 @@ pub struct StageFit {
     pub align: StageAlign,
 }
 
+// Fractions of the displayed stage. A queued resize can be superseded
+// before the player processes input from that layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
+pub struct StagePoint {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,8 +221,8 @@ impl Edit {
 
 pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effect>) {
     use PlayerEvent as Event;
-    let x = |at: Point| f64::from(at.x) * viewport.scale;
-    let y = |at: Point| f64::from(at.y) * viewport.scale;
+    let x = |at: StagePoint| at.x * f64::from(viewport.width());
+    let y = |at: StagePoint| at.y * f64::from(viewport.height());
     let button = |button| match button {
         MouseButton::Left => ruffle_core::events::MouseButton::Left,
         MouseButton::Right => ruffle_core::events::MouseButton::Right,
@@ -571,11 +566,11 @@ mod tests {
         let cases = [
             (
                 ViewEvent::MouseDown {
-                    at: Point { x: 10.0, y: 20.5 },
+                    at: StagePoint { x: 0.25, y: 0.5 },
                     button: MouseButton::Left,
                     clicks: 2,
                 },
-                "[MouseInStage(true), Event(MouseDown { x: 20.0, y: 41.0, button: Left, index: Some(1) })]",
+                "[MouseInStage(true), Event(MouseDown { x: 512.0, y: 740.0, button: Left, index: Some(1) })]",
             ),
             (
                 ViewEvent::MouseLeave,

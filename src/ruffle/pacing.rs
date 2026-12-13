@@ -37,13 +37,8 @@ impl Pacing {
     }
 
     // AQW can reveal the world when it closes a cutscene or the camera.
-    pub(super) fn refresh_interface(
-        &mut self,
-        now: Instant,
-        mode: RenderingMode,
-        preparing: bool,
-    ) -> bool {
-        if mode != RenderingMode::InterfaceOnly || (!preparing && !self.presenting()) {
+    pub(super) fn refresh_interface(&mut self, now: Instant, mode: RenderingMode) -> bool {
+        if mode != RenderingMode::InterfaceOnly || !self.presenting() {
             self.next_interface_refresh = None;
             return false;
         }
@@ -116,25 +111,19 @@ mod tests {
     fn only_a_visible_interface_needs_the_world_hidden_before_drawing() {
         let start = Instant::now();
         let mut pacing = Pacing::new(start);
-        assert!(!pacing.refresh_interface(start, RenderingMode::Full, false));
-        assert!(!pacing.refresh_interface(start, RenderingMode::Minimal, false));
+        assert!(!pacing.refresh_interface(start, RenderingMode::Full));
+        assert!(!pacing.refresh_interface(start, RenderingMode::Minimal));
         let interface = RenderingMode::InterfaceOnly;
-        assert!(pacing.refresh_interface(start, interface, false));
-        assert!(!pacing.refresh_interface(start + STAGE_FRAME, interface, false));
-        assert!(pacing.refresh_interface(start + Duration::from_millis(500), interface, false));
+        assert!(pacing.refresh_interface(start, interface));
+        assert!(!pacing.refresh_interface(start + STAGE_FRAME, interface));
+        assert!(pacing.refresh_interface(start + Duration::from_millis(500), interface));
         let mut resumed = start + Duration::from_millis(500);
         for (cause, hide) in HIDE {
             resumed += STAGE_FRAME;
             hide(&mut pacing, true);
-            assert!(
-                !pacing.refresh_interface(resumed, interface, false),
-                "{cause}"
-            );
+            assert!(!pacing.refresh_interface(resumed, interface), "{cause}");
             hide(&mut pacing, false);
-            assert!(
-                pacing.refresh_interface(resumed, interface, false),
-                "{cause}"
-            );
+            assert!(pacing.refresh_interface(resumed, interface), "{cause}");
         }
     }
 

@@ -7,13 +7,14 @@ license = "MIT"
 repository = "https://github.com/toommyliu/mira"
 
 [workspace]
-members = ["crates/platform", "crates/ui"]
+members = ["crates/platform", "crates/ui", "crates/gpui-apple"]
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
 
 [workspace.dependencies]
 anyhow = "1"
+font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false, features = ["source"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", features = ["font-kit"] }
 gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
@@ -42,10 +43,14 @@ http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
+gpui_platform_apple.workspace = true
 libc = "0.2"
 mira-platform.workspace = true
 mira-ui.workspace = true
 objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary", "CFNumber", "CFBase", "std"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLTexture", "MTLEvent", "block2", "MTLDevice"] }
 percent-encoding = "2"
 oxc = { version = "0.157", features = ["codegen", "semantic", "transformer"] }
 objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSView", "NSResponder", "NSGraphics", "NSWindow"] }
@@ -85,6 +90,9 @@ gpui = { workspace = true, features = ["test-support"] }
 mira-ui = { workspace = true, features = ["test-support"] }
 swf = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e" }
 tokio = { version = "1", features = ["test-util"] }
+
+[patch."https://github.com/zed-industries/gpui"]
+gpui_platform_apple = { path = "crates/gpui-apple" }
 
 [patch.crates-io]
 naga = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e" }

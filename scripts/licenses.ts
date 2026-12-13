@@ -34,7 +34,10 @@ function dependencyName(crate: unknown): string | null {
   if (!isRecord(crate) || typeof crate.name !== "string" || typeof crate.version !== "string") {
     throw new Error("cargo-about listed a crate without a name and version");
   }
-  return crate.source === null ? null : `${crate.name} ${crate.version}`;
+  if (crate.source === null && (crate.name === "mira" || crate.name.startsWith("mira-"))) {
+    return null;
+  }
+  return `${crate.name} ${crate.version}`;
 }
 
 export function crateNotices(report: unknown): Notice[] {

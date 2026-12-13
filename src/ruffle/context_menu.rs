@@ -5,13 +5,13 @@ use ruffle_core::{
 
 use super::{
     extras::Extra,
-    view::{Point, Viewport},
+    view::{StagePoint, Viewport},
 };
 use crate::bridge::Bridge;
 
 pub(crate) struct ContextMenu {
     pub(crate) items: Vec<ContextMenuItem>,
-    pub(crate) at: Point,
+    pub(crate) at: StagePoint,
     pub(crate) smooth_motion: bool,
     pub(crate) stats: bool,
 }
@@ -106,8 +106,11 @@ impl PlayerInput {
 }
 
 impl OpenMenu {
-    pub(super) fn position(&self, viewport: Viewport) -> Point {
-        viewport.view_point(self.x, self.y)
+    pub(super) fn position(&self, viewport: Viewport) -> StagePoint {
+        StagePoint {
+            x: self.x / f64::from(viewport.width()),
+            y: self.y / f64::from(viewport.height()),
+        }
     }
 
     pub(super) fn close(self, player: &mut Player, selection: Option<MenuSelection>) {
@@ -197,7 +200,7 @@ mod tests {
         let menu = right_click(&mut input, &mut player);
         assert_eq!(
             menu.position(Viewport::new(500.0, 300.0, 2.0).unwrap()),
-            Point { x: 20.0, y: 30.0 }
+            StagePoint { x: 0.04, y: 0.1 }
         );
         let low = menu
             .items
