@@ -7,13 +7,20 @@ const registry = "registry+https://github.com/rust-lang/crates.io-index";
 const regex = { name: "regex", version: "1.12.2", source: registry };
 const mira = { name: "mira", version: "0.1.0", source: null };
 
-test("lists dependencies and leaves out Mira's own crates", () => {
+test("lists third-party crates including local patches and leaves out Mira's own crates", () => {
+  const apple = { name: "gpui_platform_apple", version: "0.3.0", source: null };
+  const ui = { name: "mira-ui", version: "0.1.0", source: null };
   const report = {
     licenses: [
       {
         name: "MIT License",
         text: "Copyright (c) Someone\r\n\r\nPermission is hereby granted\r\n",
-        used_by: [{ crate: regex }, { crate: mira }],
+        used_by: [{ crate: regex }, { crate: mira }, { crate: ui }],
+      },
+      {
+        name: "Apache License 2.0",
+        text: "Terms and conditions\n",
+        used_by: [{ crate: apple }],
       },
       {
         name: "SIL Open Font License 1.1",
@@ -21,7 +28,7 @@ test("lists dependencies and leaves out Mira's own crates", () => {
         used_by: [{ crate: mira }],
       },
     ],
-    crates: [{ package: regex }, { package: mira }],
+    crates: [regex, mira, ui, apple].map((pkg) => ({ package: pkg })),
   };
   assert.equal(
     render(crateNotices(report)),
@@ -37,6 +44,14 @@ Mira includes the following third-party software.
 Copyright (c) Someone
 
 Permission is hereby granted
+\`\`\`
+
+## Apache License 2.0
+
+- gpui_platform_apple 0.3.0
+
+\`\`\`
+Terms and conditions
 \`\`\`
 `,
   );

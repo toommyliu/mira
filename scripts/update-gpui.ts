@@ -230,8 +230,8 @@ function gpuiCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
     if (found === undefined) throw new Error(`cargo metadata has no ${name} at ${short(rev)}`);
     return dirname(found.manifestPath);
   };
-  const apple = crateDir("gpui_platform_apple");
-  return { gpui: crateDir("gpui"), apple, repo: join(apple, "..", "..") };
+  const gpui = crateDir("gpui");
+  return { gpui, apple: join(gpui, "..", "gpui_platform_apple"), repo: join(gpui, "..", "..") };
 }
 
 function rustfmt(source: string): string {
@@ -293,11 +293,11 @@ async function syncPlatformDependencies(
   const fontKitRev = fontKitPin.exec(gpuiManifest)?.[2];
   if (fontKitRev === undefined)
     throw new Error("GPUI's Cargo.toml no longer pins font-kit by git rev");
+  const workspace = await readFile(manifestPath, "utf8");
+  if (!fontKitPin.test(workspace)) throw new Error("Cargo.toml no longer pins font-kit by git rev");
+  await writeFile(manifestPath, workspace.replace(fontKitPin, `$1${fontKitRev}$3`));
   const path = join(platformDir, "Cargo.toml");
   let ours = await readFile(path, "utf8");
-  if (!fontKitPin.test(ours))
-    throw new Error("crates/platform/Cargo.toml no longer pins font-kit by git rev");
-  ours = ours.replace(fontKitPin, `$1${fontKitRev}$3`);
   const gpuiDependencies = section(gpuiManifest, "[workspace.dependencies]");
   const declared = new Set(
     [...section(ours, "[dependencies]").matchAll(/^([\w-]+)(?:\.workspace)?\s*=/gm)].flatMap(
