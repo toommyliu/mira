@@ -53,7 +53,7 @@ pub(crate) enum Signal {
 pub(crate) fn wants(event: &Event) -> bool {
     match event {
         Event::Connection { .. } => true,
-        Event::ExtensionResponse { packet } if !packet.is_local() => {
+        Event::ExtensionResponse { packet } => {
             packet.is::<CtPacket>()
                 || Kind::MonsterRespawn.wants(event)
                 || Kind::MapJoined.wants(event)

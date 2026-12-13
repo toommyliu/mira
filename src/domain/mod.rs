@@ -21,7 +21,6 @@ pub(crate) mod rooms;
 pub(crate) mod rotation;
 pub(crate) mod server_clock;
 pub(crate) mod shops;
-pub(crate) mod state;
 pub(crate) mod taunt;
 #[cfg(test)]
 pub(crate) mod testing;

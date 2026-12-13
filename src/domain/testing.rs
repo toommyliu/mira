@@ -49,10 +49,6 @@ impl FakeLoader {
 pub(crate) use crate::bridge::from_json as value;
 
 impl<L: Loader> Loader for std::rc::Rc<L> {
-    fn state(&self) -> Option<&crate::domain::state::TabState> {
-        (**self).state()
-    }
-
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
         (**self).call(callback, args)
     }

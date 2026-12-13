@@ -1,9 +1,9 @@
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use tokio::{
     pin, select,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::{
@@ -19,16 +19,12 @@ use super::{
     players::{self, FightPlayer, RoomPlayer},
     poll,
     rotation::Fighter,
-    state::Session,
     taunt::{Acknowledged, Applied},
-    world::{
-        self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, ReplaceMonsterLine,
-        RespawnMonLine,
-    },
+    world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Lagged, Loader, Packet, Packets, Subscription, Value,
-    packets::wire,
+    self, CallError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
+    Value, packets::wire,
 };
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
@@ -168,13 +164,13 @@ pub(super) fn attack_id(loader: &impl Loader, id: f64) -> Result<bool, CallError
 
 pub(crate) async fn hunt(
     loader: &impl Loader,
-    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     query: &MonsterQuery,
     most_matches: bool,
 ) -> Result<Option<Monster>, CallError> {
     let Sought::Found { here, prey } = wait_for_target(
         loader,
-        &subscribe,
+        subscribe(target_changes),
         query,
         TargetSearch::Map { most_matches },
     )
@@ -204,46 +200,23 @@ pub(crate) enum TargetSearch {
     Map { most_matches: bool },
 }
 
-#[derive(Deserialize)]
-struct DungeonMove {
-    _cmd: IgnoredAny,
-    _room: IgnoredAny,
-    result: String,
-    #[serde(default)]
-    _destination: Option<IgnoredAny>,
-}
-
-impl Packet for DungeonMove {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "dungeonMTC";
-}
-
-fn interrupted(event: &Event) -> bool {
-    let Event::ExtensionResponse { packet } = event else {
-        return matches!(event, Event::Connection { .. } | Event::Loaded);
-    };
-    // A forced cell change can bypass the outgoing move and reuse the same slot.
-    // mtcid doesn't say whether the client found the exit, so retire the old target.
-    match packet.command() {
-        Some("loginResponse" | "loginIterator" | "multiLoginWarning") => true,
-        Some("moveToArea" | "mtcid" | "gtc" | "resTimed") => true,
-        Some("dungeonMTC") => packet
-            .read::<DungeonMove>()
-            .is_none_or(|line| line.result == "true"),
-        _ => false,
-    }
+fn target_changes(event: &Event) -> bool {
+    Packets::<RespawnMonLine>::wants(event)
+        || Packets::<MonsterStateLine>::wants(event)
+        || Packets::<MonsterStatePacket>::wants(event)
+        || Packets::<CtPacket>::wants(event)
+        || world::moves(event)
 }
 
 async fn wait_for_target(
     loader: &impl Loader,
-    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    changes: Subscription,
     query: &MonsterQuery,
     search: TargetSearch,
 ) -> Result<Sought, CallError> {
-    let session = loader.state().map(|state| state.session());
-    let ended = || session.as_ref().is_some_and(|session| session.ended.get());
     let mut calm = loader.moves().calm().await;
-    if ended() || !auth::in_game(loader)? {
+    changes.clear();
+    if !auth::in_game(loader)? {
         return Ok(Sought::OutOfGame);
     }
     let Some(here) = bridge::player::get_cell(loader)? else {
@@ -253,12 +226,9 @@ async fn wait_for_target(
         TargetSearch::Cell => Some(here.as_str()),
         TargetSearch::Map { .. } => None,
     };
-    let mut movement = None;
-    let expired = Session::expired(session.as_deref());
-    pin!(expired);
     loop {
-        let mut matches = world::matching_monsters(loader, cell, query)?;
-        matches.retain(|monster| !monster.cell.is_empty());
+        let mut matches = world::monsters(loader, cell)?;
+        matches.retain(|monster| !monster.cell.is_empty() && query.matches(monster));
         if matches.is_empty() {
             return Ok(Sought::Absent);
         }
@@ -279,43 +249,44 @@ async fn wait_for_target(
                 prey: prey.clone(),
             });
         }
-        let loading = matches.iter().any(|monster| {
-            monster.cell.eq_ignore_ascii_case(&here)
-                && !monster.available
-                && matches!(monster.state, Some(State::Idle | State::Combat))
-        });
-        // Keep movement separate so a queued respawn can't hide a later transfer.
-        let moves = movement
-            .get_or_insert_with(|| subscribe(|event| interrupted(event) || world::moves(event)));
-        let slots: Vec<_> = matches
-            .into_iter()
-            .map(|monster| {
-                let id = monster.mon_map_id;
-                (id, id.to_string())
+        let rescan = matches
+            .iter()
+            .any(|monster| {
+                monster.cell.eq_ignore_ascii_case(&here)
+                    && !monster.available
+                    && matches!(monster.state, Some(State::Idle | State::Combat))
             })
-            .collect();
-        let changes =
-            subscribe(|_| true).first_matching(move |event| monster_returned(event, &slots));
-        let rescan = sleep(TICK);
-        pin!(rescan);
+            .then(|| Instant::now() + TICK);
         loop {
-            select! {
+            let drained = async {
+                match rescan {
+                    Some(deadline) => timeout_at(deadline, changes.drain()).await.ok(),
+                    None => Some(changes.drain().await),
+                }
+            };
+            let batch = select! {
                 biased;
-                () = &mut expired => return Ok(Sought::OutOfGame),
                 () = calm.breaks() => return Ok(Sought::Moved),
-                event = moves.next() => {
-                    let Ok(event) = event else {
-                        return Ok(Sought::Moved);
-                    };
-                    if interrupted(&event) || world::left_cell(loader, event, &here) {
+                batch = drained => batch,
+            };
+            let Some(batch) = batch else {
+                break;
+            };
+            let mut recheck = batch.lagged;
+            for event in batch.events {
+                if world::moves(&event) {
+                    if world::left_cell(loader, event, &here) {
                         return Ok(Sought::Moved);
                     }
+                } else if !recheck {
+                    recheck = monster_returned(&event, &matches);
                 }
-                _ = changes.next() => break,
-                () = &mut rescan, if loading => break,
+            }
+            if recheck {
+                break;
             }
         }
-        if ended() || !auth::in_game(loader)? {
+        if !auth::in_game(loader)? {
             return Ok(Sought::OutOfGame);
         }
         if !bridge::player::get_cell(loader)?.is_some_and(|cell| cell.eq_ignore_ascii_case(&here)) {
@@ -324,34 +295,25 @@ async fn wait_for_target(
     }
 }
 
-fn monster_returned(event: &Event, slots: &[(f64, String)]) -> bool {
-    let matching = |id: f64| slots.iter().any(|(slot, _)| *slot == id);
+fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
+    let matching = |id: f64| matches.iter().any(|monster| monster.mon_map_id == id);
     let Event::ExtensionResponse { packet } = event else {
         return false;
     };
-    if let Some(tick) = packet.read::<CtPacket>() {
-        return slots
-            .iter()
-            .any(|(_, key)| tick.monster(key).is_some_and(MonsterState::alive));
-    }
     if let Some(respawn) = packet.read::<RespawnMonLine>() {
         return respawn.ids.iter().copied().map(f64::from).any(matching);
     }
-    if let Some(replaced) = packet.read::<ReplaceMonsterLine>() {
-        return replaced.id.is_none_or(matching);
+    if let Some(line) = packet.read::<MonsterStateLine>() {
+        return line.id.is_some_and(matching);
     }
-    monster_update(packet).is_some_and(matching)
-}
-
-fn monster_update(packet: &bridge::Response) -> Option<f64> {
-    packet
-        .read::<MonsterStateLine>()
-        .and_then(|line| line.id)
-        .or_else(|| {
-            packet
-                .read::<MonsterStatePacket>()
-                .and_then(|update| update.id)
+    if let Some(update) = packet.read::<MonsterStatePacket>() {
+        return update.id.is_some_and(matching);
+    }
+    packet.read::<CtPacket>().is_some_and(|packet| {
+        packet.monsters.iter().any(|(id, monster)| {
+            monster.state.is_some_and(|state| state > 0.0) && id.parse().is_ok_and(matching)
         })
+    })
 }
 
 pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
@@ -488,7 +450,7 @@ async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, CallError> {
 #[derive(Deserialize)]
 pub(crate) struct CtPacket {
     #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, Option<MonsterState>>,
+    monsters: HashMap<String, MonsterState>,
     #[serde(default, deserialize_with = "section")]
     pub(super) anims: Vec<Option<Animation>>,
     #[serde(rename = "a", default, deserialize_with = "section")]
@@ -505,37 +467,11 @@ pub(crate) struct CtPacket {
 struct MonsterState {
     #[serde(rename = "intState", default, deserialize_with = "wire::number")]
     state: Option<f64>,
-    #[serde(rename = "intHP", default, deserialize_with = "wire::number")]
-    hp: Option<f64>,
-}
-
-#[derive(PartialEq, Eq)]
-enum Death {
-    Confirmed,
-    Conflicting,
-}
-
-impl MonsterState {
-    fn alive(&self) -> bool {
-        self.state.is_some_and(|state| state > 0.0) || self.hp.is_some_and(|hp| hp > 0.0)
-    }
-
-    fn death(&self) -> Option<Death> {
-        let signaled = self.state == Some(0.0) || self.hp.is_some_and(|hp| hp <= 0.0);
-        if !signaled {
-            None
-        } else if self.alive() {
-            Some(Death::Conflicting)
-        } else {
-            Some(Death::Confirmed)
-        }
-    }
 }
 
 impl Packet for CtPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "ct";
-    const ALIASES: &'static [&'static str] = &["cb"];
 }
 
 fn section<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
@@ -592,17 +528,17 @@ impl CtPacket {
         let mut deaths: Vec<i32> = self
             .monsters
             .iter()
-            .filter(|(_, monster)| {
-                monster.as_ref().and_then(MonsterState::death) == Some(Death::Confirmed)
-            })
+            .filter(|(_, monster)| monster.state == Some(0.0))
             .filter_map(|(id, _)| id.parse().ok())
             .collect();
         deaths.sort_unstable();
         deaths
     }
 
-    fn monster(&self, key: &str) -> Option<&MonsterState> {
-        self.monsters.get(key)?.as_ref()
+    fn killed(&self, id: f64) -> bool {
+        self.deaths()
+            .into_iter()
+            .any(|death| f64::from(death) == id)
     }
 }
 
@@ -615,25 +551,24 @@ pub(crate) async fn kill(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, CallError> {
-    let Sought::Found { here, prey } =
-        wait_for_target(loader, &subscribe, query, TargetSearch::Cell).await?
+    let Sought::Found { prey, .. } =
+        wait_for_target(loader, subscribe(target_changes), query, TargetSearch::Cell).await?
     else {
         return Ok(false);
     };
-    let session = loader.state().map(|state| state.session());
-    let engaged = Engaged(loader, session.as_deref());
-    let death = fight(
+    let engaged = Engaged(loader);
+    let killed = fight(
         loader,
         &subscribe,
         counter_attacks,
-        (&here, prey.mon_map_id),
+        prey.mon_map_id,
         &mut fighter,
         interval,
         priority,
     )
     .await;
     std::mem::forget(engaged);
-    Ok(death? == Some(Death::Confirmed))
+    killed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -662,69 +597,59 @@ pub(crate) async fn farm(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<Farmed, CallError> {
-    let session = loader.state().map(|state| state.session());
-    let run = async {
-        loader.moves().calm().await;
-        let Some(start) = bridge::player::get_cell(loader)? else {
-            return Ok(Farmed::Interrupted);
-        };
-        let (ensured, initial) =
-            items::ensure_for_farm(loader, &subscribe, goal.item, goal.quantity).await?;
-        match ensured {
-            Ensured::Held => return Ok(Farmed::Held),
-            Ensured::Stuck => return Ok(Farmed::NoRoom),
-            Ensured::Missing => {}
-        }
-        let news = subscribe(item_news);
-        let mut tally = Tally {
-            loader,
-            item: goal.item,
-            wanted: goal.quantity,
-            held: items::Held::default(),
-        };
-        let progress = match initial {
-            Some(held) => tally.count(held),
-            None => tally.recount()?,
-        };
-        if let Some(done) = progress {
-            return Ok(done);
-        }
-        if drops::item(loader, goal.item)?.is_some()
-            && let Some(done) = tally.take(&subscribe).await?
-        {
-            return Ok(done);
-        }
-        let farming = Farming {
-            loader,
-            subscribe: &subscribe,
-            counter_attacks,
-            goal: &goal,
-            start: &start,
-            interval,
-            priority,
-        };
-        let _engaged = Engaged(loader, session.as_deref());
-        loop {
-            let round = farming.round(&mut fighter);
-            pin!(round);
-            let finished = loop {
-                select! {
-                    biased;
-                    event = news.next() => if let Some(done) = tally.hear(event, &subscribe).await? {
-                        return Ok(done);
-                    },
-                    finished = &mut round => break finished?,
-                }
-            };
-            if let Some(done) = finished {
-                return Ok(done);
-            }
-        }
+    loader.moves().calm().await;
+    let Some(start) = bridge::player::get_cell(loader)? else {
+        return Ok(Farmed::Interrupted);
     };
-    select! {
-        biased;
-        () = Session::expired(session.as_deref()) => Ok(Farmed::Interrupted),
-        outcome = run => outcome,
+    match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
+        Ensured::Held => return Ok(Farmed::Held),
+        Ensured::Stuck => return Ok(Farmed::NoRoom),
+        Ensured::Missing => {}
+    }
+    let news = subscribe(item_news);
+    let mut tally = Tally {
+        loader,
+        item: goal.item,
+        item_id: match goal.item {
+            ItemQuery::ItemId { item_id } => Some(*item_id),
+            ItemQuery::Name(_) => None,
+        },
+        wanted: goal.quantity,
+        held: 0,
+    };
+    if let Some(done) = tally.recount()? {
+        return Ok(done);
+    }
+    if drops::item(loader, goal.item)?.is_some()
+        && let Some(done) = tally.take(&subscribe).await?
+    {
+        return Ok(done);
+    }
+    let farming = Farming {
+        loader,
+        subscribe: &subscribe,
+        counter_attacks,
+        goal: &goal,
+        start: &start,
+        interval,
+        priority,
+    };
+    let _engaged = Engaged(loader);
+    loop {
+        let round = farming.round(&mut fighter);
+        pin!(round);
+        let finished = loop {
+            select! {
+                biased;
+                event = news.next() => if let Some(done) = tally.hear(event, &subscribe).await? {
+                    return Ok(done);
+                },
+                finished = &mut round => break finished?,
+            }
+        };
+        if let Some(done) = finished {
+            return Ok(done);
+        }
     }
 }
 
@@ -737,41 +662,39 @@ fn item_news(event: &Event) -> bool {
 struct Tally<'a, L> {
     loader: &'a L,
     item: &'a ItemQuery,
+    item_id: Option<i32>,
     wanted: i32,
-    held: items::Held,
+    held: i32,
 }
 
 impl<L: Loader> Tally<'_, L> {
-    fn ours(&self, item_id: Option<i32>, name: &str) -> bool {
-        let item_id = item_id.filter(|id| *id > 0);
-        match self.item {
-            ItemQuery::ItemId { .. } => item_id.is_none() || self.item.picks(item_id, name),
-            // Different stacks can share a name. Only use the current ID for nameless updates.
-            ItemQuery::Name(_) if name.is_empty() => self
-                .held
-                .item_id
-                .zip(item_id)
-                .is_none_or(|(held, id)| held == id),
-            ItemQuery::Name(_) => self.item.picks(item_id, name),
+    fn ours(&mut self, item_id: Option<i32>, name: &str) -> bool {
+        if let Some(known) = self.item_id {
+            return item_id == Some(known);
         }
+        if name.is_empty() {
+            return true;
+        }
+        let ours = self.item.picks(item_id, name);
+        if ours {
+            self.item_id = item_id;
+        }
+        ours
     }
 
     fn recount(&mut self) -> Result<Option<Farmed>, CallError> {
         let Some(held) = items::held(self.loader, self.item)? else {
             return Ok(Some(Farmed::Interrupted));
         };
-        Ok(self.count(held))
-    }
-
-    fn count(&mut self, held: items::Held) -> Option<Farmed> {
-        self.held = held;
-        if held.quantity >= self.wanted {
+        self.held = held.quantity;
+        self.item_id = self.item_id.or(held.item_id);
+        Ok(if held.quantity >= self.wanted {
             Some(Farmed::Held)
         } else if held.max_stack.is_some_and(|max| max < self.wanted) {
             Some(Farmed::Capped)
         } else {
             None
-        }
+        })
     }
 
     async fn take(
@@ -781,12 +704,11 @@ impl<L: Loader> Tally<'_, L> {
         if drops::accept(self.loader, subscribe, self.item).await? {
             return Ok(None);
         }
-        let before = self.held.quantity;
+        let before = self.held;
         if let Some(done) = self.recount()? {
             return Ok(Some(done));
         }
-        let refused =
-            self.held.quantity <= before && drops::item(self.loader, self.item)?.is_some();
+        let refused = self.held <= before && drops::item(self.loader, self.item)?.is_some();
         Ok(refused.then_some(Farmed::NoRoom))
     }
 
@@ -796,14 +718,13 @@ impl<L: Loader> Tally<'_, L> {
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     ) -> Result<Option<Farmed>, CallError> {
         let Ok(Event::ExtensionResponse { packet }) = event else {
-            if event.is_ok() {
-                return Ok(Some(Farmed::Interrupted));
-            }
-            if let Some(done) = self.recount()? {
-                return Ok(Some(done));
-            }
-            if drops::item(self.loader, self.item)?.is_some() {
-                return self.take(subscribe).await;
+            if event.is_err() {
+                if let Some(done) = self.recount()? {
+                    return Ok(Some(done));
+                }
+                if drops::item(self.loader, self.item)?.is_some() {
+                    return self.take(subscribe).await;
+                }
             }
             return Ok(None);
         };
@@ -822,11 +743,14 @@ impl<L: Loader> Tally<'_, L> {
             added
                 .items
                 .iter()
-                .any(|item| self.ours(item.item_id, &item.name))
+                .any(|item| self.ours(item.item_id.or(item.key_id), &item.name))
         });
-        let picked_up = packet
-            .read::<GetDropPacket>()
-            .is_some_and(|reply| reply.success && self.ours(reply.item_id, &reply.name));
+        let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
+            reply.success
+                && self
+                    .item_id
+                    .is_none_or(|known| reply.item_id == Some(known))
+        });
         if added || picked_up {
             self.recount()
         } else {
@@ -851,41 +775,37 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
         if goal.search == TargetSearch::Cell && !self.at_start()? {
             return self.recover().await;
         }
-        let (here, id) =
-            match wait_for_target(loader, self.subscribe, goal.monster, goal.search).await? {
-                Sought::Found { here, prey } if prey.cell.eq_ignore_ascii_case(&here) => {
-                    (here, prey.mon_map_id)
+        let changes = || (self.subscribe)(target_changes);
+        let prey = match wait_for_target(loader, changes(), goal.monster, goal.search).await? {
+            Sought::Found { here, prey } if prey.cell.eq_ignore_ascii_case(&here) => prey,
+            Sought::Found { prey, .. } => {
+                if !player::jump(loader, &prey.cell, None, true).await? {
+                    return Ok(Some(Farmed::Interrupted));
                 }
-                Sought::Found { prey, .. } => {
-                    if !player::jump(loader, &prey.cell, None, true).await? {
-                        return Ok(Some(Farmed::Interrupted));
-                    }
-                    match wait_for_target(loader, self.subscribe, goal.monster, TargetSearch::Cell)
-                        .await?
-                    {
-                        Sought::Found { here, prey } => (here, prey.mon_map_id),
-                        Sought::Absent | Sought::Moved => return Ok(None),
-                        Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
-                    }
+                match wait_for_target(loader, changes(), goal.monster, TargetSearch::Cell).await? {
+                    Sought::Found { prey, .. } => prey,
+                    Sought::Absent | Sought::Moved => return Ok(None),
+                    Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
                 }
-                Sought::Absent => return Ok(Some(Farmed::Gone)),
-                Sought::Moved => return self.recover().await,
-                Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
-            };
-        let death = fight(
+            }
+            Sought::Absent => return Ok(Some(Farmed::Gone)),
+            Sought::Moved => return self.recover().await,
+            Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
+        };
+        let killed = fight(
             loader,
             self.subscribe,
             self.counter_attacks,
-            (&here, id),
+            prey.mon_map_id,
             fighter,
             self.interval,
             self.priority,
         )
         .await?;
-        match death {
-            Some(Death::Confirmed) => Ok(None),
-            Some(Death::Conflicting) => Ok(Some(Farmed::Interrupted)),
-            None => self.recover().await,
+        if killed {
+            Ok(None)
+        } else {
+            self.recover().await
         }
     }
 
@@ -924,88 +844,52 @@ fn wanted(
     )
 }
 
-fn ends_fight(event: &Event, id: f64, key: &str, updated: &Cell<bool>) -> bool {
-    let Event::ExtensionResponse { packet } = event else {
-        return interrupted(event);
-    };
-    if let Some(tick) = packet.read::<CtPacket>() {
-        return tick.monster(key).and_then(MonsterState::death).is_some();
-    }
-    if packet.is::<ReplaceMonsterLine>() {
-        return packet
-            .read::<ReplaceMonsterLine>()
-            .and_then(|line| line.id)
-            .is_none_or(|slot| slot == id);
-    }
-    // mtls restores the live monster before respawnMon plays its animation.
-    // A fight started between those packets is already on the new life.
-    if monster_update(packet) == Some(id) {
-        updated.set(true);
-    }
-    if updated.get() && packet.is::<RespawnMonLine>() {
-        return packet
-            .read::<RespawnMonLine>()
-            .is_none_or(|line| line.ids.iter().any(|&slot| f64::from(slot) == id));
-    }
-    interrupted(event)
-}
-
 async fn fight(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
-    (cell, id): (&str, f64),
+    id: f64,
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<Option<Death>, CallError> {
-    let Some(mut calm) = loader.moves().calm_now() else {
-        return Ok(None);
+) -> Result<bool, CallError> {
+    let fights = Packets::<CtPacket>::subscribe(subscribe);
+    let mut calm = loader.moves().calm().await;
+    let Some(cell) = bridge::player::get_cell(loader)? else {
+        return Ok(false);
     };
-    let session = loader.state().map(|state| state.session());
-    let ended = || session.as_ref().is_some_and(|session| session.ended.get());
-    let key = Rc::new(id.to_string());
-    let slot = key.clone();
-    let updated = Cell::new(false);
-    let end =
-        subscribe(|_| true).first_matching(move |event| ends_fight(event, id, &slot, &updated));
-    let expired = Session::expired(session.as_deref());
-    pin!(expired);
     let mut first_attack = true;
     loop {
-        if calm.broken() || ended() {
-            return Ok(None);
+        if calm.broken() {
+            return Ok(false);
         }
         fighter.prepare(subscribe);
         let in_cell = match wanted(loader, counter_attacks, id, priority)? {
             Some(wanted) => fighter.engage(
                 loader,
-                cell,
+                &cell,
                 wanted,
                 std::mem::take(&mut first_attack),
                 counter_attacks,
             )?,
-            None => bridge::player::is_in_game_at(loader, Some(cell))?,
+            None => bridge::player::is_in_game_at(loader, Some(&cell))?,
         };
         if !in_cell {
-            return Ok(None);
+            return Ok(false);
         }
         let tick = sleep(interval);
         pin!(tick);
         loop {
             select! {
-                biased;
-                () = &mut expired => return Ok(None),
-                () = calm.breaks() => return Ok(None),
-                event = end.next() => {
-                    let Ok(Event::ExtensionResponse { packet }) = event else {
-                        return Ok(None);
-                    };
-                    if ended() || packet.is_local() {
-                        return Ok(None);
-                    }
-                    return Ok(packet.read::<CtPacket>().and_then(|tick| tick.monster(&key)?.death()));
-                }
+                () = calm.breaks() => return Ok(false),
+                event = fights.next() => match event {
+                    Ok(packet) if packet.killed(id) => return Ok(true),
+                    Ok(_) => {}
+                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, id)? {
+                        return Ok(true);
+                    },
+                    Err(Interruption::Disconnected) => return Ok(false),
+                },
                 () = fighter.listen(loader, subscribe) => {}
                 () = &mut tick => break,
             }
@@ -1013,13 +897,10 @@ async fn fight(
     }
 }
 
-struct Engaged<'a, L: Loader>(&'a L, Option<&'a Session>);
+struct Engaged<'a, L: Loader>(&'a L);
 
 impl<L: Loader> Drop for Engaged<'_, L> {
     fn drop(&mut self) {
-        if self.1.is_some_and(|session| session.ended.get()) {
-            return;
-        }
         if let Err(error) = bridge::combat::cancel_target(self.0) {
             tracing::debug!(%error, "couldn't cancel the target of an interrupted kill");
         }
@@ -1064,6 +945,7 @@ mod tests {
         cooling_until: Option<Instant>,
         drop_target_after_first_cast: bool,
         leave_after_first_cast: bool,
+        flood_after_death: bool,
         slotted: Option<f64>,
         taken_on_cast: Option<&'static str>,
         cast: Vec<i32>,
@@ -1137,14 +1019,6 @@ mod tests {
     fn json_packet(data: serde_json::Value) -> Event {
         Event::ExtensionResponse {
             packet: serde_json::json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
-    }
-
-    fn line(fields: &[&str]) -> Event {
-        Event::ExtensionResponse {
-            packet: serde_json::json!({"type":"str", "dataObj": fields})
                 .to_string()
                 .into(),
         }
@@ -1249,9 +1123,6 @@ mod tests {
                     ("inventory", number(f64::from(fight.held))),
                     ("house", number(0.0)),
                     ("bank", number(0.0)),
-                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
-                    ("quantity", number(f64::from(fight.held))),
-                    ("maxStack", number(f64::from(fight.max_stack))),
                 ]),
                 "items.held" => row(&[
                     ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
@@ -1272,13 +1143,13 @@ mod tests {
                     number(7.0)
                 }
                 "drops.accept" => number(0.0),
-                "world.getMonsters" | "world.findMonsters" => Value::List(
+                "world.getMonsters" => Value::List(
                     fight
                         .monsters
                         .iter()
-                        .filter(|_| match args.first() {
-                            Some(Value::Null) => true,
-                            Some(Value::String(cell)) => fight.lair().eq_ignore_ascii_case(cell),
+                        .filter(|_| match args {
+                            [Value::Null] => true,
+                            [Value::String(cell)] => fight.lair().eq_ignore_ascii_case(cell),
                             _ => panic!("unexpected monster scope {args:?}"),
                         })
                         .map(|monster| {
@@ -1336,6 +1207,13 @@ mod tests {
                     Value::Null
                 }
                 "combat.cancelAutoAttack" => Value::Null,
+                "world.isMonsterAvailable" => {
+                    let [Value::Number(id)] = args else {
+                        panic!("isMonsterAvailable needs an id: {args:?}");
+                    };
+                    let alive = fight.monsters.iter().any(|m| m.id == *id && m.hp > 0);
+                    Value::Bool(fight.cell == fight.lair() && alive)
+                }
                 "combat.getSkillCooldownRemaining" => number(fight.cooldown()),
                 "combat.engageMonster" => {
                     let [
@@ -1413,6 +1291,11 @@ mod tests {
                             } else {
                                 fight.held += 1;
                                 publisher.publish(&tooth("addItems", true));
+                            }
+                        }
+                        if dead && fight.flood_after_death {
+                            for _ in 0..300 {
+                                publisher.publish(&struck(3.0, 1));
                             }
                         }
                     }
@@ -1514,204 +1397,30 @@ mod tests {
         assert_eq!((fight.monsters[1].hp, fight.monsters[2].hp), (0, 0));
     }
 
-    #[test]
-    fn sparse_combat_updates_report_only_unambiguous_deaths() {
-        for cmd in ["ct", "cb"] {
-            let Event::ExtensionResponse { packet } = json_packet(serde_json::json!({
-                "cmd": cmd, "m": {
-                    "1": null, "2": {}, "3": {"intMP": 0},
-                    "4": {"intHP": "0"}, "5": {"intState": "0"},
-                    "6": {"intHP": 0, "intState": 2},
-                    "7": {"intState": 0, "intHP": 100},
-                    "8": {"intHP": 0, "intState": "0"},
-                    "9": {"intHP": null, "intState": "unknown"}
-                }
-            })) else {
-                unreachable!()
-            };
-            assert_eq!(packet.read::<CtPacket>().unwrap().deaths(), [4, 5, 8]);
-        }
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn a_death_survives_a_respawn_and_a_flood_without_rechecking_the_client() {
+    async fn a_death_lost_to_a_flood_of_packets_still_ends_the_kill() {
         let (loader, fight, events) = fighting(Fight {
             cell: "r2",
-            monsters: sturdy_frogzard(),
+            monsters: frogzards(),
+            flood_after_death: true,
             ..Fight::default()
         });
-        let (counters, prey) = (CounterAttacks::default(), named("Frogzard"));
-        let killed = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counters,
-            &prey,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
-        pin!(killed);
-        assert!(timeout(TICK / 4, &mut killed).await.is_err());
-        let before = loader.total_calls();
-        events.publish(&line(&["dungeonMTC", "-1", "false"]));
-        events.publish(&line(&["spcs", "-1", "3", "707"]));
-        events.publish(&respawned(3));
-        for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&struck(3.0, 0));
-        }
-        assert!(timeout(TICK / 4, &mut killed).await.is_err());
-        events.publish(&json_packet(
-            serde_json::json!({"cmd":"ct","m":{"2":{"intHP":"0"}}}),
-        ));
-        fight.borrow_mut().monsters[0].hp = 100;
-        for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&respawned(2));
-        }
-        advance(TICK).await;
-        assert_eq!(killed.await, Ok(true));
-        assert_eq!(loader.total_calls(), before);
-        assert_eq!(loader.count("player.getCell"), 1);
-        assert_eq!(fight.borrow().cast, [1]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_delayed_respawn_animation_cannot_cancel_a_new_fight() {
-        let (loader, game, events) = fighting(Fight {
-            cell: "r2",
-            monsters: sturdy_frogzard(),
-            ..Fight::default()
-        });
-        game.borrow_mut().monsters[0].hp = 0;
-        let (counters, prey) = (CounterAttacks::default(), named("Frogzard"));
-        let killed = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counters,
-            &prey,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
-        pin!(killed);
-        assert!(timeout(TICK / 4, &mut killed).await.is_err());
-        assert!(game.borrow().attacked.is_empty());
-        game.borrow_mut().monsters[0].hp = 100;
-        events.publish(&json_packet(
-            serde_json::json!({"cmd":"mtls","id":2,"o":{"intState":1,"intHP":100}}),
-        ));
-        assert!(timeout(TICK / 4, &mut killed).await.is_err());
-        assert_eq!(game.borrow().attacked, [2.0]);
-        events.publish(&respawned(2));
-        events.publish(&struck(2.0, 0));
-        assert_eq!(timeout(TICK, killed).await, Ok(Ok(true)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_death_in_a_reused_slot_cannot_finish_the_previous_fight() {
-        let local = Event::parse(
-            "onExtensionResponse",
-            &[Value::List(vec![
-                Value::String("json".into()),
-                Value::String("ct".into()),
-                Value::String(
-                    r#"{"type":"json","dataObj":{"cmd":"ct","m":{"2":{"intState":0}}}}"#.into(),
-                ),
-                Value::Bool(true),
-            ])],
-        )
-        .unwrap()
-        .unwrap();
-        for interruption in [
-            local,
-            Event::Connection {
-                status: "OnConnectionLost".into(),
-            },
-            line(&["loginResponse", "-1", "true", "42", "player"]),
-            json_packet(serde_json::json!({"cmd": "moveToArea", "strMapName": "battleon"})),
-            line(&["dungeonMTC", "-1", "true", "Enter,Spawn"]),
-            line(&["mtcid", "-1", "9"]),
-            line(&["spcs", "-1", "2", "707"]),
-            line(&["respawnMon", "-1", "3,2"]),
-            json_packet(serde_json::json!({"cmd":"ct", "m":{"2":{"intState":0,"intHP":20}}})),
-        ] {
-            let (loader, _, events) = fighting(Fight {
-                cell: "r2",
-                monsters: sturdy_frogzard(),
-                ..Fight::default()
-            });
-            let (counters, prey) = (CounterAttacks::default(), named("Frogzard"));
-            let killed = kill(
+        let frogzard = named("Frogzard");
+        let counter_attacks = CounterAttacks::default();
+        let killed = timeout(
+            Duration::from_secs(5),
+            kill(
                 &loader,
                 |wants| events.subscribe(wants),
-                &counters,
-                &prey,
+                &counter_attacks,
+                &frogzard,
                 Fighter::fixed(Profile::generic()),
                 TICK,
                 &[],
-            );
-            pin!(killed);
-            assert!(timeout(TICK / 2, &mut killed).await.is_err());
-            let before = loader.total_calls();
-            events.publish(&json_packet(
-                serde_json::json!({"cmd":"mtls","id":2,"o":{"intState":1,"intHP":100}}),
-            ));
-            events.publish(&interruption);
-            for _ in 0..=bridge::MAILBOX_CAPACITY {
-                events.publish(&struck(2.0, 0));
-            }
-            advance(TICK).await;
-            assert_eq!(killed.await, Ok(false), "{interruption:?}");
-            assert_eq!(loader.total_calls(), before, "{interruption:?}");
-        }
-    }
-
-    use crate::domain::state::TabState;
-
-    struct Game(FakeLoader, TabState);
-
-    impl Loader for Game {
-        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
-            self.0.call(callback, args)
-        }
-
-        fn moves(&self) -> &bridge::Moves {
-            self.0.moves()
-        }
-
-        fn state(&self) -> Option<&TabState> {
-            Some(&self.1)
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_logout_without_a_disconnect_invalidates_the_search_and_the_fight() {
-        for waiting in [false, true] {
-            let (loader, state, events) = fighting(Fight {
-                cell: "r2",
-                monsters: sturdy_frogzard(),
-                ..Fight::default()
-            });
-            let game = Game(loader, TabState::default());
-            if waiting {
-                state.borrow_mut().monsters[0].hp = 0;
-            }
-            let (counters, prey) = (CounterAttacks::default(), named("Frogzard"));
-            let killed = kill(
-                &game,
-                |wants| events.subscribe(wants),
-                &counters,
-                &prey,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            );
-            pin!(killed);
-            assert!(timeout(TICK / 2, &mut killed).await.is_err());
-            let before = game.0.total_calls();
-            game.1.before_call("auth.logout");
-            assert_eq!(timeout(Duration::ZERO, &mut killed).await, Ok(Ok(false)));
-            assert_eq!(game.0.total_calls(), before);
-        }
+            ),
+        );
+        assert_eq!(killed.await, Ok(Ok(true)));
+        assert_eq!(fight.borrow().cast, [1, 2, 3]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1722,8 +1431,8 @@ mod tests {
             ..Fight::default()
         });
         let loader = FakeLoader::new(move |callback, args| {
-            if callback == "world.findMonsters" {
-                assert_eq!(args.first(), Some(&Value::String("Enter".into())));
+            if callback == "world.getMonsters" {
+                assert_eq!(args, [Value::String("Enter".into())]);
             }
             game.call(callback, args.to_vec())
         });
@@ -1740,8 +1449,7 @@ mod tests {
             .await,
             Ok(false)
         );
-        assert_eq!(loader.count("world.findMonsters"), 1);
-        assert_eq!(loader.count("world.getMonsters"), 0);
+        assert_eq!(loader.count("world.getMonsters"), 1);
         assert!(fight.borrow().cast.is_empty());
     }
 
@@ -1834,7 +1542,6 @@ mod tests {
             Event::SmartFoxDebug {
                 line: "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%".into(),
             },
-            json_packet(serde_json::json!({"cmd":"moveToArea","strMapName":"battleon"})),
         ] {
             let (loader, fight, events) = fighting(Fight {
                 cell: "r2",
@@ -1855,12 +1562,9 @@ mod tests {
             pin!(kill);
             assert!(timeout(TICK, &mut kill).await.is_err());
 
-            fight.borrow_mut().monsters[0].hp = 1;
-            events.publish(&respawned(1));
             match event {
                 Event::Connection { .. } => fight.borrow_mut().in_game_until = Some(Instant::now()),
-                Event::SmartFoxDebug { .. } => fight.borrow_mut().cell = "Enter",
-                _ => {}
+                _ => fight.borrow_mut().cell = "Enter",
             }
             events.publish(&event);
             assert_eq!(timeout(TICK, &mut kill).await.unwrap(), Ok(false));
@@ -1869,7 +1573,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn hunt_ignores_an_unrelated_flood_and_rechecks_once_for_the_target() {
+    async fn hunt_rechecks_for_a_dead_match_after_feed_lag() {
         let (loader, fight, events) = fighting(Fight {
             cell: "r2",
             monsters: frogzards(),
@@ -1880,18 +1584,9 @@ mod tests {
         pin!(hunt);
         assert!(timeout(TICK, &mut hunt).await.is_err());
 
-        let before = loader.total_calls();
-        for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&respawned(2));
-            events.publish(&struck(2.0, 1));
-        }
-        assert!(timeout(TICK, &mut hunt).await.is_err());
-        assert_eq!(loader.total_calls(), before);
         fight.borrow_mut().monsters[0].hp = 1;
-        for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&json_packet(
-                serde_json::json!({"cmd":"cb", "m":{"1":{"intState":"2"}}}),
-            ));
+        for _ in 0..300 {
+            events.publish(&respawned(2));
         }
         assert_eq!(
             timeout(TICK, &mut hunt)
@@ -1902,7 +1597,6 @@ mod tests {
                 .mon_map_id,
             1.0
         );
-        assert_eq!(loader.count("world.findMonsters"), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2131,7 +1825,7 @@ mod tests {
                             .map(|cell| Value::String(cell.into()))
                             .to_vec(),
                     ),
-                    "world.findMonsters" => Value::List(
+                    "world.getMonsters" => Value::List(
                         lair.iter()
                             .zip(1..)
                             .map(|((name, cell, hp_state), id)| {
@@ -2521,111 +2215,6 @@ mod tests {
     };
 
     #[tokio::test(start_paused = true)]
-    async fn a_farm_stops_instead_of_reengaging_after_a_conflicting_death() {
-        for (cmd, state, hp) in [("ct", 0, 100), ("cb", 2, 0)] {
-            let (loader, fight, events) = fighting(Fight {
-                cell: "r2",
-                monsters: sturdy_frogzard(),
-                ..Fight::default()
-            });
-            let farm = farm_teeth(&loader, &events, 1, ROAM);
-            pin!(farm);
-            assert!(timeout(TICK / 4, &mut farm).await.is_err());
-            events.publish(&json_packet(serde_json::json!({
-                "cmd":cmd, "m":{"2":{"intState":state,"intHP":hp}}
-            })));
-            assert_eq!(timeout(TICK, farm).await, Ok(Ok(Farmed::Interrupted)));
-            assert_eq!(fight.borrow().attacked, [2.0]);
-            assert_eq!(loader.count("combat.engageMonster"), 1);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_relogin_discards_queued_loot_without_touching_the_next_avatar() {
-        let (loader, state, events) = fighting(Fight {
-            cell: "r2",
-            monsters: sturdy_frogzard(),
-            ..Fight::default()
-        });
-        let game = Game(loader, TabState::default());
-        let (monster, item) = (named("Frogzard"), ItemQuery::Name("frog tooth".into()));
-        let counters = CounterAttacks::default();
-        let farming = farm(
-            &game,
-            |wants| events.subscribe(wants),
-            &counters,
-            Goal {
-                monster: &monster,
-                item: &item,
-                quantity: 1,
-                search: ROAM,
-            },
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
-        pin!(farming);
-        assert!(timeout(TICK / 4, &mut farming).await.is_err());
-        let calls = game.0.total_calls();
-        events.publish(&another_tooth());
-        game.1.before_call("auth.login");
-        state.borrow_mut().held = 1;
-        assert_eq!(timeout(TICK, farming).await, Ok(Ok(Farmed::Interrupted)));
-        assert_eq!(game.0.total_calls(), calls);
-    }
-
-    #[tokio::test]
-    async fn named_farms_skip_unrelated_pickups_even_if_the_drop_was_not_observed() {
-        let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
-        let item = ItemQuery::Name("Frog Tooth".into());
-        let mut tally = Tally {
-            loader: &loader,
-            item: &item,
-            wanted: 3,
-            held: items::Held::default(),
-        };
-        let unrelated = json_packet(
-            serde_json::json!({"cmd":"getDrop","ItemID":19,"bSuccess":1,"sName":"Gem"}),
-        );
-        assert_eq!(
-            tally.hear(Ok(unrelated), |_| unreachable!()).await,
-            Ok(None)
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn named_farms_filter_nameless_updates_against_the_held_stack() {
-        let (loader, fight, events) = fighting(Fight {
-            cell: "r2",
-            monsters: sturdy_frogzard(),
-            held: 1,
-            ..Fight::default()
-        });
-        let farm = farm_teeth(&loader, &events, 3, TargetSearch::Cell);
-        pin!(farm);
-        assert!(timeout(TICK / 4, &mut farm).await.is_err());
-        events.publish(&json_packet(serde_json::json!({
-            "cmd":"getDrop","ItemID":19,"bSuccess":1
-        })));
-        events.publish(&json_packet(serde_json::json!({
-            "cmd":"addItems","items":{"19":{"iQty":1}}
-        })));
-        assert!(timeout(TICK / 4, &mut farm).await.is_err());
-        assert_eq!(loader.count("items.held"), 0);
-
-        fight.borrow_mut().held = 2;
-        events.publish(&another_tooth());
-        assert!(timeout(TICK / 4, &mut farm).await.is_err());
-        assert_eq!(loader.count("items.held"), 1);
-        fight.borrow_mut().held = 3;
-        events.publish(&json_packet(serde_json::json!({
-            "cmd":"addItems","items":{"23":{"sName":"Frog Tooth","iQty":3}}
-        })));
-        assert_eq!(timeout(TICK, farm).await, Ok(Ok(Farmed::Held)));
-        assert_eq!(loader.count("items.held"), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn farming_counts_the_item_only_when_one_arrives() {
         let (loader, fight, events) = fighting(Fight {
             cell: "r2",
@@ -2641,8 +2230,7 @@ mod tests {
         let fight = fight.borrow();
         assert_eq!(fight.held, 2);
         assert!(fight.monsters.iter().all(|monster| monster.hp == 0));
-        assert_eq!(loader.count("items.locate"), 1);
-        assert_eq!(loader.count("items.held"), 2);
+        assert_eq!(loader.count("items.held"), 3);
         assert_eq!(loader.count("drops.accept"), 0);
     }
 
@@ -2797,9 +2385,6 @@ mod tests {
             assert!(timeout(TICK * due - TICK / 2, &mut kill).await.is_err());
             advance(TICK / 2).await;
             let begun = loader.total_calls();
-            if due % 2 == 0 {
-                events.publish(&struck(2.0, 0));
-            }
             let _moving = loader.moves().begin();
             assert_eq!(kill.await, Ok(false), "attack {due}");
             let after = &loader.calls()[begun..];

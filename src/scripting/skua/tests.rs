@@ -547,19 +547,6 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     );
     tab.turn();
     events.publish(&LoaderEvent::Progress { percent: 40 });
-    events.publish(
-        &LoaderEvent::parse(
-            "onExtensionResponse",
-            &[crate::bridge::from_json(json!([
-                "json",
-                "ccqr",
-                r#"{"dataObj":{"cmd":"ccqr","bSuccess":1}}"#,
-                true
-            ]))],
-        )
-        .unwrap()
-        .unwrap(),
-    );
     events.publish(&LoaderEvent::ExtensionResponse {
         packet: r#"{"cmd":"ct"}"#.into(),
     });

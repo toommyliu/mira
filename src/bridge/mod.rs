@@ -5,11 +5,9 @@ mod moves;
 #[cfg(test)]
 pub(crate) mod packet_bench;
 pub(crate) mod packets;
-#[cfg(test)]
-mod state_tests;
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::VecDeque,
     future::poll_fn,
     rc::{Rc, Weak},
@@ -17,7 +15,6 @@ use std::{
     task::{Poll, Waker},
 };
 
-use crate::domain::state::{Session, TabState};
 use ruffle_core::{
     Player,
     context::UpdateContext,
@@ -110,10 +107,6 @@ pub(crate) trait Loader {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError>;
 
     fn moves(&self) -> &Moves;
-
-    fn state(&self) -> Option<&TabState> {
-        None
-    }
 }
 
 #[derive(Clone, Default)]
@@ -125,7 +118,6 @@ struct Shared {
     loaded: Cell<bool>,
     events: Events,
     moves: Moves,
-    state: TabState,
 }
 
 impl Bridge {
@@ -135,7 +127,6 @@ impl Bridge {
 
     pub(crate) fn detach(&self) {
         self.0.player.take();
-        self.0.state.reset();
     }
 
     pub(crate) fn loaded(&self) -> bool {
@@ -153,9 +144,7 @@ impl Bridge {
     }
 
     pub(crate) fn subscribe(&self, wants: impl Fn(&Event) -> bool + 'static) -> Subscription {
-        let mut subscription = self.0.events.subscribe(wants);
-        subscription.session = Some(Rc::downgrade(&self.0.state.session()));
-        subscription
+        self.0.events.subscribe(wants)
     }
 
     pub(crate) fn subscribe_unbounded(
@@ -167,17 +156,11 @@ impl Bridge {
 }
 
 #[derive(Default)]
-pub(crate) struct Events {
-    slots: RefCell<Vec<Weak<Mailbox>>>,
-    deliveries: Cell<Vec<Rc<Mailbox>>>,
-}
+pub(crate) struct Events(RefCell<Vec<Weak<Mailbox>>>);
 
 impl Events {
     pub(crate) fn subscribe(&self, wants: impl Fn(&Event) -> bool + 'static) -> Subscription {
-        Subscription {
-            mailbox: self.open(wants, MAILBOX_CAPACITY),
-            session: None,
-        }
+        Subscription(self.open(wants, MAILBOX_CAPACITY))
     }
 
     pub(crate) fn subscribe_unbounded(
@@ -190,20 +173,15 @@ impl Events {
     fn open(&self, wants: impl Fn(&Event) -> bool + 'static, capacity: usize) -> Rc<Mailbox> {
         let mailbox = Rc::new(Mailbox {
             wants: Box::new(wants),
-            first: OnceCell::new(),
             queue: Queue::new(capacity),
         });
-        let mut slots = self.slots.borrow_mut();
-        if slots.len() == slots.capacity() {
-            slots.retain(|slot| slot.strong_count() > 0);
-        }
-        slots.push(Rc::downgrade(&mailbox));
+        self.0.borrow_mut().push(Rc::downgrade(&mailbox));
         mailbox
     }
 
     #[cfg(test)]
     pub(crate) fn subscribers(&self) -> usize {
-        self.slots
+        self.0
             .borrow()
             .iter()
             .filter(|mailbox| mailbox.strong_count() > 0)
@@ -211,34 +189,24 @@ impl Events {
     }
 
     pub(crate) fn publish(&self, event: &Event) {
-        // Drop the slots borrow before filters run. Nested delivery gets its own buffer.
-        let mut deliveries = self.deliveries.take();
-        self.slots.borrow_mut().retain(|slot| {
-            let Some(mailbox) = slot.upgrade() else {
-                return false;
-            };
-            deliveries.push(mailbox);
-            true
-        });
-        for mailbox in deliveries.drain(..) {
+        let mailboxes: Vec<_> = {
+            let mut mailboxes = self.0.borrow_mut();
+            mailboxes.retain(|mailbox| mailbox.strong_count() > 0);
+            mailboxes.iter().filter_map(Weak::upgrade).collect()
+        };
+        for mailbox in mailboxes {
             mailbox.deliver(event);
         }
-        self.deliveries.set(deliveries);
     }
 }
 
 impl Loader for Bridge {
-    fn state(&self) -> Option<&TabState> {
-        Some(&self.0.state)
-    }
-
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
         let player = self.0.player.borrow().upgrade().ok_or(CallError::Stopped)?;
         let mut player = player.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => CallError::Reentrant(callback),
             TryLockError::Poisoned(_) => CallError::Stopped,
         })?;
-        self.0.state.before_call(callback);
         player.mutate_with_update_context(|context| {
             let function = context
                 .external_interface
@@ -267,15 +235,10 @@ impl ExternalInterfaceProvider for Bridge {
                 if event == Event::Loaded {
                     self.0.loaded.set(true);
                 }
-                self.publish(&event);
+                self.0.events.publish(&event);
             }
             Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
-            Err(error) => {
-                if matches!(name, "onExtensionResponse" | "onConnection") {
-                    self.0.state.reset();
-                }
-                tracing::warn!(%error, "couldn't read a loader event");
-            }
+            Err(error) => tracing::warn!(%error, "couldn't read a loader event"),
         }
         Value::Undefined
     }
@@ -289,56 +252,23 @@ impl ExternalInterfaceProvider for Bridge {
     }
 }
 
-impl Bridge {
-    fn publish(&self, event: &Event) {
-        self.0.state.observe(event);
-        self.0.events.publish(event);
-    }
-}
-
-pub(crate) struct Subscription {
-    mailbox: Rc<Mailbox>,
-    session: Option<Weak<Session>>,
-}
+pub(crate) struct Subscription(Rc<Mailbox>);
 
 impl Subscription {
-    pub(crate) async fn expired(&self) {
-        let session = match &self.session {
-            Some(current) => match current.upgrade() {
-                Some(session) => Some(session),
-                None => return,
-            },
-            None => None,
-        };
-        Session::expired(session.as_deref()).await;
-    }
-
-    pub(crate) fn first_matching(self, select: impl Fn(&Event) -> bool + 'static) -> Self {
-        let done = Cell::new(false);
-        let first = move |event: &Event| {
-            if done.get() || !select(event) {
-                return false;
-            }
-            !done.replace(true)
-        };
-        assert!(self.mailbox.first.set(Box::new(first)).is_ok());
-        self
-    }
-
     pub(crate) async fn next(&self) -> Result<Event, Lagged> {
-        self.mailbox.queue.next().await
+        self.0.queue.next().await
     }
 
     pub(crate) async fn drain(&self) -> Drained {
-        self.mailbox.queue.drain().await
+        self.0.queue.drain().await
     }
 
     pub(crate) fn try_drain(&self) -> Option<Drained> {
-        self.mailbox.queue.try_drain()
+        self.0.queue.try_drain()
     }
 
     pub(crate) fn clear(&self) {
-        self.mailbox.queue.clear();
+        self.0.queue.clear();
     }
 }
 
@@ -447,17 +377,14 @@ impl<T> Queue<T> {
     }
 }
 
-type Filter = Box<dyn Fn(&Event) -> bool>;
-
 struct Mailbox {
-    wants: Filter,
-    first: OnceCell<Filter>,
+    wants: Box<dyn Fn(&Event) -> bool>,
     queue: Queue<Event>,
 }
 
 impl Mailbox {
     fn deliver(&self, event: &Event) {
-        if (self.wants)(event) && self.first.get().is_none_or(|accept| accept(event)) {
+        if (self.wants)(event) {
             self.queue.push(event.clone());
         }
     }
@@ -720,7 +647,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn as3_fixture(source: &str, output: &str) -> (Arc<Mutex<Player>>, Bridge) {
+    fn as3_fixture(source: &str, output: &str) -> (Arc<Mutex<Player>>, Bridge) {
         let sdk = std::env::var_os("AS3_SDK")
             .or_else(|| std::env::var_os("FLEX_HOME"))
             .unwrap();

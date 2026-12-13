@@ -62,16 +62,6 @@ pub(crate) struct Faction {
     id: i32,
 }
 
-pub(crate) fn user_id(loader: &impl Loader) -> Result<i32, CallError> {
-    if let Some(id) = loader
-        .state()
-        .and_then(|state| state.session().player.as_ref().map(|player| player.id))
-    {
-        return Ok(id);
-    }
-    bridge::player::get_user_id(loader)
-}
-
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
     Ok(State::from_game(bridge::player::get_state(loader)?))
 }
@@ -201,48 +191,10 @@ pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, CallErro
         .collect())
 }
 
+#[derive(Deserialize)]
 pub(crate) struct MoveToAreaPacket {
+    #[serde(rename = "strMapName", default, deserialize_with = "wire::text")]
     pub(crate) map: String,
-    pub(super) area_id: Option<u32>,
-    pub(super) room: Option<u32>,
-    pub(super) monmap: Option<Box<serde_json::value::RawValue>>,
-}
-
-impl<'de> Deserialize<'de> for MoveToAreaPacket {
-    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Fields<'a> {
-            #[serde(rename = "strMapName", default, deserialize_with = "wire::text")]
-            map: String,
-            #[serde(rename = "areaName", default, deserialize_with = "wire::text")]
-            area: String,
-            #[serde(rename = "areaId", default, deserialize_with = "wire::integer")]
-            area_id: Option<u32>,
-            #[serde(default, borrow)]
-            monmap: Option<&'a serde_json::value::RawValue>,
-        }
-
-        const MAX_LAYOUT_BYTES: usize = 256 * 1024;
-        let fields = Fields::deserialize(input)?;
-        let room = world::room_in(&fields.area);
-        let map = if fields.map.is_empty() {
-            match fields.area.rsplit_once('-') {
-                Some((name, _)) if room.is_some() => name.to_owned(),
-                _ => fields.area,
-            }
-        } else {
-            fields.map
-        };
-        Ok(Self {
-            map,
-            area_id: fields.area_id.filter(|id| *id > 0),
-            room,
-            monmap: fields
-                .monmap
-                .filter(|rows| rows.get().len() <= MAX_LAYOUT_BYTES)
-                .map(ToOwned::to_owned),
-        })
-    }
 }
 
 impl Packet for MoveToAreaPacket {
@@ -526,7 +478,7 @@ fn departs(moves: &bridge::Moves, event: &Event) -> bool {
             }
             departs
         }
-        Event::ExtensionResponse { packet } if !packet.is_local() => {
+        Event::ExtensionResponse { packet } => {
             (packet.is::<WarningLine>() || packet.is::<ServerLine>()) && moves.departing()
         }
         event => disconnected(event) && moves.departing(),
@@ -816,7 +768,7 @@ pub(crate) async fn wear_outfit(
     if !bridge::outfits::wear(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let uid = i64::from(user_id(loader)?);
+    let uid = i64::from(bridge::player::get_user_id(loader)?);
     Ok(replies
         .answer(OUTFIT_TIMEOUT, |packet| {
             (packet.uid == uid).then_some(packet.success)
@@ -1835,38 +1787,6 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 assert!(loader.moves().moving());
                 landing.abort();
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_local_warning_cannot_release_a_pending_transfer() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let Watched { loader, events, .. } = watched().await;
-                events.publish(&sent("%xt%zm%cmd%1%tfer%player1%yulgar-1%Enter%Spawn%"));
-                tokio::task::yield_now().await;
-                let warning =
-                    r#"{"type":"str","dataObj":["warning","-1","Room yulgar-1 is full."]}"#;
-                let local = Event::parse(
-                    "onExtensionResponse",
-                    &[Value::List(vec![
-                        "str".into(),
-                        "warning".into(),
-                        warning.into(),
-                        Value::Bool(true),
-                    ])],
-                )
-                .unwrap()
-                .unwrap();
-                events.publish(&local);
-                tokio::task::yield_now().await;
-                assert!(loader.moves().moving());
-                events.publish(&Event::ExtensionResponse {
-                    packet: warning.into(),
-                });
-                tokio::task::yield_now().await;
-                assert!(!loader.moves().moving());
             })
             .await;
     }

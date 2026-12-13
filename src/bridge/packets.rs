@@ -1,10 +1,12 @@
 use std::{any::Any, cell::OnceCell, marker::PhantomData, rc::Rc, time::Duration};
 
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use tokio::time::{Instant, timeout_at};
 
 use super::{Event, Lagged, Subscription, Value, decode::Decode};
-use crate::domain::state::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Interruption {
@@ -80,20 +82,11 @@ impl Format {
 #[derive(Debug, Clone)]
 pub(crate) struct Response(Rc<ResponseData>);
 
-#[derive(Debug, PartialEq)]
-enum Source {
-    Server,
-    Resolved(Box<str>),
-    Local,
-}
-
 #[derive(Debug)]
 struct ResponseData {
     format: Option<Format>,
     command: Option<String>,
     text: String,
-    source: Source,
-    session: OnceCell<Rc<Session>>,
     decoded: OnceCell<Option<Rc<dyn Any>>>,
     username: OnceCell<Option<String>>,
     user_id: OnceCell<Option<i32>>,
@@ -102,59 +95,28 @@ struct ResponseData {
 impl PartialEq for Response {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
-            || (&self.0.source, self.0.format, &self.0.command, &self.0.text)
-                == (
-                    &other.0.source,
-                    other.0.format,
-                    &other.0.command,
-                    &other.0.text,
-                )
+            || (self.0.format, &self.0.command, &self.0.text)
+                == (other.0.format, &other.0.command, &other.0.text)
     }
 }
 
 impl Response {
-    fn new(format: Option<Format>, command: Option<String>, text: String, source: Source) -> Self {
+    fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
         Self(Rc::new(ResponseData {
             format,
             command,
             text,
-            source,
-            session: OnceCell::new(),
             decoded: OnceCell::new(),
             username: OnceCell::new(),
             user_id: OnceCell::new(),
         }))
     }
 
-    pub(crate) fn is_local(&self) -> bool {
-        self.0.source == Source::Local
-    }
-
-    pub(crate) fn stamp(&self, session: &Rc<Session>) {
-        self.0.session.get_or_init(|| session.clone());
-    }
-
     pub(crate) fn username(&self, read: impl FnOnce() -> Option<String>) -> Option<&str> {
-        if let Some(session) = self.0.session.get() {
-            if let Some(player) = &session.player {
-                return Some(&player.name);
-            }
-            if session.ended.get() {
-                return None;
-            }
-        }
         self.0.username.get_or_init(read).as_deref()
     }
 
     pub(crate) fn user_id(&self, read: impl FnOnce() -> Option<i32>) -> Option<i32> {
-        if let Some(session) = self.0.session.get() {
-            if let Some(player) = &session.player {
-                return Some(player.id);
-            }
-            if session.ended.get() {
-                return None;
-            }
-        }
         *self.0.user_id.get_or_init(read)
     }
 
@@ -171,12 +133,7 @@ impl Response {
     }
 
     pub(crate) fn is<T: Packet>(&self) -> bool {
-        self.0.format == Some(T::FORMAT)
-            && self
-                .0
-                .command
-                .as_deref()
-                .is_some_and(|command| command == T::CMD || T::ALIASES.contains(&command))
+        self.matches(T::FORMAT, T::CMD)
     }
 
     pub(crate) fn read<T: Packet>(&self) -> Option<Rc<T>> {
@@ -190,14 +147,10 @@ impl Response {
             data: T,
         }
 
-        let payload = match &self.0.source {
-            Source::Resolved(data) => data.as_ref(),
-            _ => self.text(),
-        };
         let decoded =
             self.0
                 .decoded
-                .get_or_init(|| match serde_json::from_str::<Envelope<T>>(payload) {
+                .get_or_init(|| match serde_json::from_str::<Envelope<T>>(self.text()) {
                     Ok(envelope) => Some(Rc::new(envelope.data)),
                     Err(error) => {
                         tracing::debug!(cmd = T::CMD, %error, "skipped an unreadable packet");
@@ -220,19 +173,8 @@ impl Decode for Response {
     const EXPECTED: &'static str = "an extension response format, command and payload";
 
     fn decode(value: Value) -> Result<Self, Value> {
-        let Value::List(mut parts) = value else {
+        let Value::List(parts) = value else {
             return Err(value);
-        };
-        let source = if parts.len() == 4 {
-            match parts.pop() {
-                Some(Value::Bool(true)) => Source::Local,
-                Some(Value::String(payload)) if matches!(&parts[1], Value::String(cmd) if matches!(cmd.as_str(), "addItems" | "getDrop")) => {
-                    Source::Resolved(payload.into_boxed_str())
-                }
-                _ => return Err(Value::List(parts)),
-            }
-        } else {
-            Source::Server
         };
         match <[Value; 3]>::try_from(parts) {
             Ok(
@@ -241,14 +183,9 @@ impl Decode for Response {
                     Value::String(command),
                     Value::String(text),
                 ],
-            ) => Ok(Self::new(
-                Format::read(&format),
-                Some(command),
-                text,
-                source,
-            )),
+            ) => Ok(Self::new(Format::read(&format), Some(command), text)),
             Ok([Value::String(format), Value::Null, Value::String(text)]) => {
-                Ok(Self::new(Format::read(&format), None, text, source))
+                Ok(Self::new(Format::read(&format), None, text))
             }
             Ok(parts) => Err(Value::List(parts.into())),
             Err(parts) => Err(Value::List(parts)),
@@ -267,7 +204,7 @@ impl From<String> for Response {
             Some(Format::Str) => body[0].as_str(),
             None => None,
         };
-        Self::new(format, command.map(str::to_owned), text, Source::Server)
+        Self::new(format, command.map(str::to_owned), text)
     }
 }
 
@@ -281,7 +218,6 @@ impl From<&str> for Response {
 pub(crate) trait Packet: DeserializeOwned + 'static {
     const FORMAT: Format;
     const CMD: &'static str;
-    const ALIASES: &'static [&'static str] = &[];
 }
 
 pub(crate) struct Packets<T> {
@@ -301,7 +237,7 @@ impl<T: Packet> Packets<T> {
         let Event::ExtensionResponse { packet } = event else {
             return disconnected(event);
         };
-        !packet.is_local() && packet.is::<T>()
+        packet.is::<T>()
     }
 
     pub(crate) async fn next(&self) -> Result<Rc<T>, Interruption> {
@@ -328,18 +264,9 @@ impl<T: Packet> Packets<T> {
         within: Duration,
         mut answer: impl FnMut(&T) -> Option<R>,
     ) -> Option<R> {
-        // A long-lived stream can span logins. An answer belongs to the session
-        // in which the caller subscribed, even if a new login beat its first poll.
-        let expired = self.events.expired();
-        tokio::pin!(expired);
         let deadline = Instant::now() + within;
         loop {
-            let next = tokio::select! {
-                biased;
-                () = &mut expired => return None,
-                next = timeout_at(deadline, self.next()) => next,
-            };
-            match next {
+            match timeout_at(deadline, self.next()).await {
                 Ok(Ok(packet)) => {
                     if let Some(result) = answer(&packet) {
                         return Some(result);
@@ -415,6 +342,33 @@ pub(crate) mod wire {
         }
 
         input.deserialize_map(Keyed(PhantomData))
+    }
+
+    pub(crate) fn values<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        input: D,
+    ) -> Result<Vec<T>, D::Error> {
+        struct Values<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Values<T> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Vec<T>, A::Error> {
+                let mut values = Vec::new();
+                while let Some((_, value)) = map.next_entry::<IgnoredAny, T>()? {
+                    values.push(value);
+                }
+                Ok(values)
+            }
+        }
+
+        input.deserialize_map(Values(PhantomData))
     }
 
     pub(crate) fn text<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {

@@ -36,7 +36,7 @@ package mira.game {
         classRank: item.sType == "Class" ? Main.Game.getRankFromPoints(item.iQty) : null,
         enhId: item.EnhID,
         enhLevel: item.EnhLvl,
-        enhPatternId: item.EnhPatternID != null ? item.EnhPatternID : item.PatternID,
+        enhPatternId: item.EnhPatternID,
         enhProcId: item.ProcID,
         enhDps: item.EnhDPS,
         enhRange: item.EnhRng,
@@ -47,53 +47,6 @@ package mira.game {
     [BridgeIgnore]
     public static function find(selector:Object):Object {
       return ItemLookup.find(Main.Game.world.myAvatar.items, selector);
-    }
-
-    // The game overlays addItems on invTree. Only fill omitted fields for typed
-    // events. Raw packet listeners still need the original server response.
-    [BridgeIgnore]
-    public static function resolveItemUpdate(body:Object):String {
-      var world:Object = Main.Game ? Main.Game.world : null;
-      if (!world || !world.invTree) {
-        return null;
-      }
-      if (body.cmd == "getDrop") {
-        var pickup:Object = world.invTree[body.ItemID];
-        if (!pickup || !pickup.sName || body.sName != null || body.bSuccess != 1) {
-          return null;
-        }
-        return JSON.stringify({dataObj:{cmd:"getDrop", ItemID:body.ItemID, bSuccess:body.bSuccess, sName:pickup.sName}});
-      }
-      var items:Object = body.items;
-      var resolved:Object;
-      for (var key:String in items) {
-        var item:Object = items[key];
-        if (!item || (item.sName != null && item.hasOwnProperty("bTemp"))) {
-          continue;
-        }
-        var known:Object = world.invTree[key];
-        if (!known) {
-          continue;
-        }
-        if (!resolved) {
-          resolved = {};
-          for (var id:String in items) {
-            resolved[id] = items[id];
-          }
-        }
-        var row:Object = {};
-        for (var field:String in item) {
-          row[field] = item[field];
-        }
-        if (!row.hasOwnProperty("bTemp") && known.hasOwnProperty("bTemp")) {
-          row.bTemp = known.bTemp;
-        }
-        if (row.sName == null && known.sName != null) {
-          row.sName = known.sName;
-        }
-        resolved[key] = row;
-      }
-      return resolved ? JSON.stringify({dataObj:{cmd:"addItems", items:resolved}}) : null;
     }
 
     [BridgeExport]
@@ -136,23 +89,6 @@ package mira.game {
     public static function getItem(selector:Object):Object {
       var item:Object = find(selector);
       return item ? row(item) : null;
-    }
-
-    [BridgeExport]
-    public static function getQuantity(selector:Object, temporary:Boolean):int {
-      if (!Player.hasAvatar()) {
-        return 0;
-      }
-
-      var avatar:Object = Main.Game.world.myAvatar;
-      var item:Object = ItemLookup.find(temporary ? avatar.tempitems : avatar.items, selector);
-      return item != null && int(item.ItemID) > 0 ? int(item.iQty) : 0;
-    }
-
-    [BridgeExport]
-    public static function isEquipped(selector:Object):Boolean {
-      var item:Object = Player.hasAvatar() ? find(selector) : null;
-      return item != null && int(item.ItemID) > 0 && item.bEquip == 1;
     }
 
     [BridgeExport]

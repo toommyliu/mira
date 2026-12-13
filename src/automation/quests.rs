@@ -3,15 +3,15 @@ use std::{collections::HashMap, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::watch,
-    time::{Instant, sleep_until},
+    time::{Instant, sleep},
 };
 
 use crate::{
-    bridge::{CallError, Event, Loader, Subscription},
+    bridge::{CallError, Event, Loader, Packets, Subscription},
     domain::{
         drops::GetDropPacket,
         inventory::AddItemsPacket,
-        quests::{self, Action, Completion, Eligibility, Requirements},
+        quests::{self, Action, Completion},
     },
 };
 
@@ -86,27 +86,25 @@ impl State {
             .collect()
     }
 
-    pub(super) async fn drop_items(
+    pub(super) async fn drop_names(
         &self,
         loader: &impl Loader,
-    ) -> Result<quests::QuestDrops, CallError> {
+    ) -> Result<(Vec<String>, bool), CallError> {
         let Config {
             accept_rewards,
             accept_requirements,
             ..
         } = self.config;
         if self.quests.is_empty() || (!accept_rewards && !accept_requirements) {
-            return Ok(quests::QuestDrops::default());
+            return Ok((Vec::new(), true));
         }
         let quest_ids = self.quest_ids();
         let loaded = quests::load_batch(loader, &quest_ids, true)
             .await?
             .into_iter()
             .all(|loaded| loaded);
-        let mut drops =
-            quests::drop_items(loader, &quest_ids, accept_rewards, accept_requirements)?;
-        drops.unresolved |= !loaded;
-        Ok(drops)
+        let names = quests::drop_names(loader, &quest_ids, accept_rewards, accept_requirements)?;
+        Ok((names, loaded))
     }
 }
 
@@ -137,89 +135,8 @@ impl Memory {
     }
 }
 
-fn quest_change(event: &Event) -> bool {
-    match event {
-        Event::ExtensionResponse { packet } => {
-            packet.is::<AddItemsPacket>()
-                || packet.is::<GetDropPacket>()
-                || matches!(
-                    packet.command(),
-                    Some(
-                        "ccqr"
-                            | "acceptQuest"
-                            | "getQuests"
-                            | "getQuests2"
-                            | "updateQuest"
-                            | "loginResponse"
-                            | "loginIterator"
-                            | "multiLoginWarning"
-                    )
-                )
-        }
-        Event::Connection { .. } | Event::Loaded => true,
-        _ => false,
-    }
-}
-
-struct Active {
-    ids: Vec<i32>,
-    changes: Subscription,
-    waiting: Option<Requirements>,
-    refresh: Instant,
-}
-
-impl Active {
-    fn new(ids: Vec<i32>, changes: Subscription) -> Self {
-        Self {
-            ids,
-            changes,
-            waiting: None,
-            refresh: Instant::now(),
-        }
-    }
-
-    fn check(
-        &mut self,
-        loader: &impl Loader,
-        selected: Option<&[i32]>,
-    ) -> Result<Vec<(i32, Action)>, CallError> {
-        if selected.is_none() {
-            // This live read covers every change queued during the preceding action.
-            self.changes.clear();
-            self.refresh = Instant::now() + CHECK_EVERY;
-        }
-        let batch = quests::eligibility(loader, selected.unwrap_or(&self.ids))
-            .inspect_err(|_| self.waiting = None)?;
-        match batch {
-            Eligibility::Waiting(waiting) => {
-                if selected.is_none() {
-                    self.waiting = Some(waiting);
-                } else if let Some(index) = &self.waiting
-                    && !index.covers(&waiting)
-                {
-                    self.waiting = None;
-                }
-                Ok(Vec::new())
-            }
-            Eligibility::Actions(actions) => {
-                self.waiting = None;
-                Ok(actions)
-            }
-        }
-    }
-
-    async fn next_check(&self) -> Option<Vec<i32>> {
-        loop {
-            let batch = self.changes.drain().await;
-            if batch.lagged {
-                return None;
-            }
-            let ids = self.waiting.as_ref()?.affected(&batch.events)?;
-            if !ids.is_empty() {
-                return (ids.len() < self.ids.len()).then_some(ids);
-            }
-        }
-    }
+fn gained_items(event: &Event) -> bool {
+    Packets::<AddItemsPacket>::wants(event) || Packets::<GetDropPacket>::wants(event)
 }
 
 pub(crate) async fn run(
@@ -236,22 +153,12 @@ pub(crate) async fn run(
         else {
             return;
         };
-        let mut active = Active::new(quest_ids, subscribe(quest_change));
-        let mut selected: Option<Vec<i32>> = None;
+        let gained = subscribe(gained_items);
         loop {
-            if let Err(error) = settle(
-                &loader,
-                &subscribe,
-                &state,
-                &mut active,
-                selected.as_deref(),
-                &mut memory,
-            )
-            .await
-            {
+            if let Err(error) = settle(&loader, &subscribe, &state, &quest_ids, &mut memory).await {
                 tracing::debug!(%error, "registered quests skipped a check");
             }
-            selected = tokio::select! {
+            tokio::select! {
                 biased;
                 changed = state.changed() => {
                     if changed.is_err() {
@@ -259,9 +166,9 @@ pub(crate) async fn run(
                     }
                     break;
                 },
-                () = sleep_until(active.refresh) => None,
-                ids = active.next_check() => ids,
-            };
+                _ = gained.next() => gained.clear(),
+                () = sleep(CHECK_EVERY) => {}
+            }
         }
     }
 }
@@ -270,11 +177,10 @@ async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     state: &watch::Receiver<State>,
-    active: &mut Active,
-    selected: Option<&[i32]>,
+    quest_ids: &[i32],
     memory: &mut Memory,
 ) -> Result<(), CallError> {
-    let mut actions = active.check(loader, selected)?;
+    let mut actions = quests::eligibility(loader, quest_ids)?;
     let missing: Vec<_> = actions
         .iter()
         .filter_map(|(id, action)| matches!(action, Action::Load).then_some(*id))
@@ -284,13 +190,13 @@ async fn settle(
         if unless_changed(state, load).await?.is_none() {
             return Ok(());
         }
-        actions = active.check(loader, None)?;
+        actions = quests::eligibility(loader, quest_ids)?;
     }
     while advance(loader, subscribe, state, memory, actions).await? {
         if state.has_changed().unwrap_or(true) {
             break;
         }
-        actions = active.check(loader, None)?;
+        actions = quests::eligibility(loader, quest_ids)?;
     }
     Ok(())
 }
@@ -378,7 +284,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use serde_json::json;
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::task::LocalSet;
 
     use super::*;
     use crate::{
@@ -388,11 +294,9 @@ mod tests {
 
     #[derive(Default)]
     struct Log {
-        waiting: HashMap<i32, Value>,
         in_progress: bool,
         has_items: bool,
         choice: bool,
-        reaccepted: bool,
         unregister_on_complete: bool,
         refuse_complete: bool,
         action_blocked: bool,
@@ -440,17 +344,7 @@ mod tests {
                     } else if log.has_items {
                         value(json!([{ "id": 7, "action": "complete", "needsChoice": log.choice }]))
                     } else {
-                        Value::List(
-                            ids.iter()
-                                .map(|id| {
-                                    let Value::Number(id) = id else { panic!() };
-                                    log.waiting
-                                        .get(&(*id as i32))
-                                        .cloned()
-                                        .unwrap_or(Value::Null)
-                                })
-                                .collect(),
-                        )
+                        Value::List(vec![])
                     }
                 }
                 "quests.getPresence" => Value::List(vec![Value::Bool(!log.missing)]),
@@ -483,7 +377,7 @@ mod tests {
                         ));
                         return Ok(Value::String("sent".into()));
                     }
-                    log.in_progress = log.reaccepted;
+                    log.in_progress = false;
                     log.has_items = false;
                     if log.unregister_on_complete {
                         script.send_modify(|state| state.unregister(&[7]));
@@ -522,185 +416,37 @@ mod tests {
         });
     }
 
-    fn register_ids(state: &watch::Sender<State>, ids: impl IntoIterator<Item = i32>) {
-        state.send_modify(|state| {
-            state.register(ids.into_iter().map(|quest_id| Registered {
-                quest_id,
-                reward_item_id: None,
-            }))
-        });
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn unrelated_items_skip_checks_for_static_accepted_quests() {
+    async fn an_unrelated_item_gain_checks_all_registered_quests_in_constant_calls() {
         for count in [1, 10, 30] {
             LocalSet::new()
                 .run_until(async {
                     let (log, events, state) = start(Log {
                         in_progress: true,
-                        waiting: (1..=count).map(|id| (id, value(json!([id, id])))).collect(),
                         ..Log::default()
                     });
-                    register_ids(&state, 1..=count);
+                    state.send_modify(|state| {
+                        state.register((1..=count).map(|quest_id| Registered {
+                            quest_id,
+                            reward_item_id: None,
+                        }))
+                    });
                     settle().await;
                     let before = log.borrow().calls;
-                    events.publish(&packet(
-                        json!({"cmd":"addItems", "items":{"99":{"ItemID":99,"iQty":1}}}),
-                    ));
-                    settle().await;
-                    assert_eq!(log.borrow().calls - before, 0);
-                    events.publish(&packet(
-                        json!({"cmd":"addItems","items":{"1":{"CharItemID":"42","iQtyNow":"2"}}}),
-                    ));
+                    gain_items(&events);
                     settle().await;
                     let log = log.borrow();
                     assert_eq!(log.calls - before, 2);
                     assert_eq!(log.checks, 2);
-                    assert_eq!(log.checked_ids, [Value::Number(1.0)]);
+                    assert_eq!(
+                        log.checked_ids,
+                        (1..=count)
+                            .map(|id| Value::Number(f64::from(id)))
+                            .collect::<Vec<_>>()
+                    );
                 })
                 .await;
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dynamic_incomplete_or_mismatched_definitions_keep_the_whole_batch_live() {
-        for unknown in [json!(null), json!([8]), json!([8, 5, null]), json!([7, 9])] {
-            LocalSet::new()
-                .run_until(async {
-                    let (log, events, state) = start(Log {
-                        in_progress: true,
-                        waiting: HashMap::from([(7, value(json!([7, 4]))), (8, value(unknown))]),
-                        ..Log::default()
-                    });
-                    register_ids(&state, [7, 8]);
-                    settle().await;
-                    let before = log.borrow().calls;
-                    events.publish(&packet(
-                        json!({"cmd":"getDrop", "ItemID":"99", "bSuccess":"1"}),
-                    ));
-                    settle().await;
-                    let log = log.borrow();
-                    assert_eq!(log.calls - before, 2);
-                    assert_eq!(log.checked_ids, [Value::Number(7.0), Value::Number(8.0)]);
-                })
-                .await;
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_burst_checks_shared_requirements_once_in_registration_order() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    in_progress: true,
-                    waiting: HashMap::from([
-                        (7, value(json!([7, 4, 6]))),
-                        (8, value(json!([8, 5]))),
-                        (9, value(json!([9, 4]))),
-                    ]),
-                    ..Log::default()
-                });
-                register_ids(&state, [9, 8, 7]);
-                settle().await;
-                let before = log.borrow().calls;
-                events.publish(&packet(
-                    json!({"cmd":"getDrop","ItemID":"6","bSuccess":"1"}),
-                ));
-                events.publish(&packet(json!({"cmd":"getDrop","ItemID":5,"bSuccess":0})));
-                events.publish(&packet(
-                    json!({"cmd":"addItems","items":{"4":{"iQty":1},"6":{"ItemID":"6"}}}),
-                ));
-                settle().await;
-                assert_eq!(log.borrow().calls - before, 2);
-                assert_eq!(
-                    log.borrow().checked_ids,
-                    [Value::Number(9.0), Value::Number(7.0)]
-                );
-
-                for _ in 0..=crate::bridge::MAILBOX_CAPACITY {
-                    events.publish(&packet(json!({"cmd":"addItems","items":{"99":{"iQty":1}}})));
-                }
-                settle().await;
-                assert_eq!(log.borrow().calls - before, 4);
-                assert_eq!(log.borrow().checked_ids.len(), 3);
-
-                state.send_modify(|state| state.config.enabled = false);
-                settle().await;
-                assert_eq!(events.subscribers(), 0);
-                gain_items(&events);
-                sleep(CHECK_EVERY * 2).await;
-                assert_eq!(log.borrow().calls - before, 4);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn changed_requirements_and_conflicting_item_ids_force_a_full_check() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    in_progress: true,
-                    waiting: HashMap::from([(7, value(json!([7, 4]))), (8, value(json!([8, 5])))]),
-                    ..Log::default()
-                });
-                register_ids(&state, [7, 8]);
-                settle().await;
-                log.borrow_mut().waiting.insert(7, value(json!([7, 6])));
-                for (items, expected) in [
-                    (json!({"4":{"iQty":1}}), 1),
-                    (json!({"6":{"iQty":1}}), 2),
-                    (json!({"4":{"ItemID":99}}), 2),
-                ] {
-                    let before = log.borrow().calls;
-                    events.publish(&packet(json!({"cmd":"addItems","items":items})));
-                    settle().await;
-                    assert_eq!(log.borrow().calls - before, 2);
-                    assert_eq!(log.borrow().checked_ids.len(), expected);
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_clients_immediate_reaccept_needs_only_one_live_follow_up() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, _, state) = start(Log {
-                    reaccepted: true,
-                    in_progress: true,
-                    has_items: true,
-                    waiting: HashMap::from([(7, value(json!([7, 4])))]),
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                let log = log.borrow();
-                assert_eq!(log.completed, [-1.0]);
-                assert_eq!(log.accepted, 0);
-                assert_eq!(log.checks, 2);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unrelated_traffic_does_not_delay_reaccepting_a_locally_abandoned_quest() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    in_progress: true,
-                    waiting: HashMap::from([(7, value(json!([7, 4])))]),
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                log.borrow_mut().in_progress = false;
-                for _ in 0..5 {
-                    events.publish(&packet(json!({"cmd":"getDrop","ItemID":99,"bSuccess":1})));
-                    sleep(Duration::from_secs(1)).await;
-                }
-                assert_eq!(log.borrow().accepted, 1);
-            })
-            .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -908,15 +654,13 @@ mod tests {
             }
         });
         let mut memory = Memory::default();
-        let mut active = Active::new(ids.to_vec(), events.subscribe(quest_change));
         for expected in [vec![7], vec![7, 8]] {
             item.set(true);
             super::settle(
                 &loader,
                 &|wants| events.subscribe(wants),
                 &receiver,
-                &mut active,
-                None,
+                &ids,
                 &mut memory,
             )
             .await
