@@ -1,11 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFile, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const effect = join(root, "packages", "mira", "node_modules", "effect");
-const RUST_NOTICES = "RUST_STANDARD_LIBRARY_LICENSES.html";
 
 const BUNDLED = [
   { license: "MIT License", user: "effect", path: join(effect, "LICENSE") },
@@ -81,6 +80,50 @@ export function vendoredNotices(file: string, source: string): Notice[] {
     }));
 }
 
+const BLOCKS: Record<string, boolean> = {
+  h1: true,
+  h2: true,
+  h3: true,
+  p: true,
+  ul: true,
+  li: false,
+  div: false,
+  details: false,
+  summary: false,
+};
+
+export function stdNotice(html: string): Notice {
+  const body = /<body>([\s\S]*)<\/body>/.exec(html)?.[1];
+  if (body === undefined) throw new Error("The Rust standard library's notices have no <body>");
+  const decode = (text: string) =>
+    text.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)));
+  const lines: string[] = [];
+  let depth = 0;
+  let text = "";
+  const end = (gap: boolean) => {
+    const line = text.replace(/\s+/g, " ").trim();
+    if (line) lines.push("  ".repeat(depth) + decode(line));
+    if (gap && lines.length > 0 && lines.at(-1) !== "") lines.push("");
+    text = "";
+  };
+  for (const [, pre, close, tag, chars] of body.matchAll(
+    /<pre>([\s\S]*?)<\/pre>|<(\/?)(\w+)[^>]*>|([^<]+)/g,
+  )) {
+    if (pre !== undefined) {
+      end(true);
+      lines.push(decode(pre.replace(/^\n+/, "").trimEnd()), "");
+    } else if (tag !== undefined) {
+      const gap = BLOCKS[tag];
+      if (gap !== undefined) end(gap);
+      if (tag === "div") depth += close ? -1 : 1;
+    } else {
+      text += chars;
+    }
+  }
+  end(false);
+  return { license: "Rust standard library", users: ["std"], text: lines.join("\n").trimEnd() };
+}
+
 export function render(notices: readonly Notice[]): string {
   const sections = notices.map(
     ({ license, users, text }) =>
@@ -127,9 +170,8 @@ async function main(): Promise<void> {
     throw new Error("Usage: node scripts/licenses.ts <output>");
   }
   const sysroot = execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" });
-  await copyFile(
-    join(sysroot.trim(), "share", "doc", "rust", "COPYRIGHT-library.html"),
-    join(dirname(output), RUST_NOTICES),
+  const std = stdNotice(
+    await readFile(join(sysroot.trim(), "share", "doc", "rust", "COPYRIGHT-library.html"), "utf8"),
   );
   const bundled = await Promise.all(
     BUNDLED.map(async ({ license, user, path }) => ({
@@ -138,11 +180,6 @@ async function main(): Promise<void> {
       text: await readFile(path, "utf8"),
     })),
   );
-  const std = {
-    license: "Rust standard library",
-    users: ["std"],
-    text: `The Rust standard library's notices are in ${RUST_NOTICES}, next to this file.`,
-  };
   await writeFile(
     output,
     render([...crateNotices(cargoAbout()), std, ...bundled, ...(await effectNotices())]),

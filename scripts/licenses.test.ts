@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { crateNotices, render, vendoredNotices } from "./licenses.ts";
+import { crateNotices, render, stdNotice, vendoredNotices } from "./licenses.ts";
 
 const registry = "registry+https://github.com/rust-lang/crates.io-index";
 const regex = { name: "regex", version: "1.12.2", source: registry };
@@ -70,4 +70,72 @@ This is a derivative work copyright (c) 2018, William P. "Mac" McMeans.
       text: 'This is a derivative work copyright (c) 2018, William P. "Mac" McMeans.',
     },
   ]);
+});
+
+test("turns the Rust standard library's notice page into text", () => {
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+    <title>Copyright notices for The Rust Standard Library</title>
+</head>
+<body>
+
+<h1>Copyright notices for The Rust Standard Library</h1>
+
+<p>For full authorship information, see <a href="https://thanks.rust-lang.org">https://thanks.rust-lang.org</a>.</p>
+
+<div style="border:1px solid black; padding: 5px;">
+    <p>
+    <b>File/Directory:</b> <code>.</code>
+    </p>
+    <p><b>Exceptions:</b></p>
+<div style="border:1px solid black; padding: 5px;">
+    <p>
+    <b>File/Directory:</b> <code>library/core/src/unicode</code>
+    </p>
+    <p><b>License:</b> Unicode-3.0</p>
+</div>
+</div>
+
+    <h3>📦 aho-corasick-1.1.4</h3>
+    <p><b>Authors:</b> Andrew Gallant &#60;jamslam@gmail.com&#62;</p>
+        <p><b>Notices:</b>
+            <details>
+                <summary><code>LICENSE-APACHE</code></summary>
+                <pre>
+                              Apache License
+
+   &#34;License&#34; shall mean
+                </pre>
+            </details>
+        </p>
+</body>
+</html>`;
+  assert.deepEqual(stdNotice(html), {
+    license: "Rust standard library",
+    users: ["std"],
+    text: `Copyright notices for The Rust Standard Library
+
+For full authorship information, see https://thanks.rust-lang.org.
+
+  File/Directory: .
+
+  Exceptions:
+
+    File/Directory: library/core/src/unicode
+
+    License: Unicode-3.0
+
+📦 aho-corasick-1.1.4
+
+Authors: Andrew Gallant <jamslam@gmail.com>
+
+Notices:
+LICENSE-APACHE
+
+                              Apache License
+
+   "License" shall mean`,
+  });
+  assert.throws(() => stdNotice("<html></html>"), /no <body>/);
 });
