@@ -4563,6 +4563,57 @@ fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
 }
 
 #[gpui::test]
+fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::TestAppContext) {
+    use crate::{automation::sign_in::Status, domain::player::Identity};
+
+    overlapping_setups("tab-login", cx, |[setup, _], saved, _, cx| {
+        cx.update(|_, cx| start_one(setup, saved, cx));
+        cx.run_until_parked();
+        let game = cx.update(|_, cx| {
+            let tab = open_main(cx);
+            let game = client::holding(&id("main"), cx).unwrap();
+            super::stop_saved_setup(setup, cx);
+            tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+            assert!(client::log_in(&tab, cx));
+            tab.update(cx, |tab, cx| {
+                tab.edit_queue(cx, |queue| {
+                    queue.add("own.ts".into(), crate::scripting::Values::new());
+                });
+            });
+            start_one(setup, saved, cx);
+            assert_eq!(super::setup_at_work(setup, cx), (0, 1));
+            super::stop_saved_setup(setup, cx);
+            assert!(game.read(cx).unwrap().waiting(&id("main")).is_some());
+
+            let player = Identity {
+                name: "alt1".into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            };
+            tab.update(cx, |tab, cx| {
+                tab.signed_in(
+                    Status::Online {
+                        server: None,
+                        player,
+                    },
+                    cx,
+                );
+            });
+            game
+        });
+        game.update(cx, |client, window, cx| client.take_turn(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(client::holding(&id("alt1"), cx), Some(game));
+            assert_eq!(client::open_tabs(cx), 1);
+            assert!(client::holding(&id("main"), cx).is_none());
+        });
+    });
+}
+
+#[gpui::test]
 fn setup_stop_releases_only_its_share_of_a_script_and_preserves_an_explicit_login(
     cx: &mut gpui::TestAppContext,
 ) {

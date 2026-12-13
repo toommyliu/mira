@@ -92,6 +92,10 @@ impl Script {
         self.jobs.status()
     }
 
+    pub(super) fn has_account_request(&self) -> bool {
+        self.jobs.has_account_request()
+    }
+
     pub(super) fn entry(&self) -> Option<&PathBuf> {
         self.jobs.script()
     }

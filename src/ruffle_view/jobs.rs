@@ -90,6 +90,10 @@ impl Job {
         self.origin == Origin::Setup && self.claims.is_empty()
     }
 
+    fn follows_account(&self) -> bool {
+        self.origin != Origin::Tab || !self.claims.is_empty()
+    }
+
     fn listed(&self) -> bool {
         matches!(self.inputs, Inputs::Listed(_))
     }
@@ -148,6 +152,10 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn has_account_request(&self) -> bool {
+        self.playing && self.waiting.iter().any(Job::follows_account)
+    }
+
     pub(super) fn next(&self) -> Option<&Path> {
         self.waiting.first().map(|job| job.script.as_path())
     }
@@ -190,10 +198,11 @@ impl Queue {
     fn release(&mut self) -> Queue {
         let (asked, own) = mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|job| job.origin != Origin::Tab || !job.claims.is_empty());
+            .partition(Job::follows_account);
         self.waiting = own;
         Queue {
             waiting: asked,
+            playing: self.playing,
             ..Queue::default()
         }
     }
@@ -769,6 +778,19 @@ impl<R> Jobs<R> {
         let (job, character) = self.current.as_mut()?.active_job()?;
         (self.status.keeps && (character.is_none() || character == self.owner.as_ref()))
             .then_some(job)
+    }
+
+    pub(super) fn has_account_request(&self) -> bool {
+        if self.queue.has_account_request() {
+            return true;
+        }
+        match &self.current {
+            Some(Current::Held { job, character, .. }) => {
+                self.owner.as_ref() == Some(character) && job.follows_account()
+            }
+            Some(current) if self.status.keeps => current.job().is_some_and(Job::follows_account),
+            _ => false,
+        }
     }
 
     pub(super) fn needs_login(&mut self) -> bool {

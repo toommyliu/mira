@@ -44,7 +44,7 @@ use crate::{
     army::Armies,
     characters,
     file_panel::{self, Pick},
-    roster::{Roster, TabId},
+    roster::Roster,
     ruffle::extras,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     setups::SetupId,
@@ -914,9 +914,13 @@ pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
     };
     handle
         .update(cx, |client, window, cx| {
-            client
-                .wait_to_launch(account, Some(tab), Attention::Front, window, cx)
-                .explicit_login = true;
+            client.wait_to_launch(
+                account,
+                Some(launches::Login::Tab(tab)),
+                Attention::Front,
+                window,
+                cx,
+            );
         })
         .is_ok()
 }
@@ -1382,8 +1386,13 @@ impl Client {
             return;
         };
         if !self.holds(&account, cx) && !Self::held_elsewhere(&account, cx) {
-            self.wait_to_launch(account, None, Attention::Front, window, cx)
-                .explicit_login = true;
+            self.wait_to_launch(
+                account,
+                Some(launches::Login::Account),
+                Attention::Front,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1489,8 +1498,13 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         if !self.closing_window && self.needs_login(&account.id(), cx) {
-            self.wait_to_launch(account.id(), None, attention, window, cx)
-                .explicit_login = true;
+            self.wait_to_launch(
+                account.id(),
+                Some(launches::Login::Account),
+                attention,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1566,7 +1580,7 @@ impl Client {
     fn wait_to_launch(
         &mut self,
         account: AccountId,
-        tab: Option<TabId>,
+        login: Option<launches::Login>,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1576,7 +1590,7 @@ impl Client {
         if self.pacing.is_none() {
             self.pace_launches(window, cx);
         }
-        self.launches.add(account, tab, attention)
+        self.launches.add(account, login, attention)
     }
 
     fn pace_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1616,16 +1630,19 @@ impl Client {
             return;
         };
         launches_changed(cx);
+        let tab = launch.target_tab();
         let Launch {
             account: id,
             asked,
-            tab,
             attention,
             ..
         } = launch;
         let session = self.session_of(&id, cx);
         let kept = match (session, tab) {
-            (Some(index), Some(tab)) => self.sessions[index].view.read(cx).tab_id() == tab,
+            (Some(index), Some(tab)) => {
+                let view = self.sessions[index].view.read(cx);
+                view.tab_id() == tab || view.script.has_account_request()
+            }
             (None, Some(_)) => false,
             (_, None) => true,
         };
@@ -3856,6 +3873,62 @@ mod tests {
         assert_eq!(scripts(&alt, cx), [farm.clone(), hunt.clone()]);
         take_turn(&client, cx);
         assert_eq!(scripts(&alt, cx), [farm, hunt]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn request_tab_login(
+        tab: &Entity<RuffleView>,
+        client: &Entity<Client>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            let account = tab.read(cx).account_id().unwrap();
+            let login = launches::Login::Tab(tab.read(cx).tab_id());
+            client.update(cx, |client, cx| {
+                client.wait_to_launch(account, Some(login), Attention::Front, window, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_stopped_script_cannot_redirect_a_tab_login(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("stopped-tab-login", cx);
+        let main = account("main");
+        let tab = opened_by_hand(&client, cx);
+        drops_while_signing_in(&tab, "main", cx);
+        run(&client, &main, &folder.join("hunt.ts"), false, cx);
+        client.update(cx, |client, cx| client.stop_script(&main.id(), cx));
+        request_tab_login(&tab, &client, cx);
+        tab.update(cx, |tab, cx| tab.signed_in(online_as("alt"), cx));
+
+        take_turn(&client, cx);
+
+        assert!(!client.read_with(cx, |client, cx| client.holds(&main.id(), cx)));
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.account_id()),
+            Some(account("alt").id())
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn an_account_script_keeps_its_login_when_another_tab_adopts_it(cx: &mut gpui::TestAppContext) {
+        let (client, cx, folder) = launching("adopted-tab-login", cx);
+        let main = account("main");
+        let hunt = folder.join("hunt.ts");
+        let first = opened_by_hand(&client, cx);
+        drops_while_signing_in(&first, "main", cx);
+        request_tab_login(&first, &client, cx);
+        run(&client, &main, &hunt, false, cx);
+        first.update(cx, |tab, cx| tab.signed_in(online_as("alt"), cx));
+        let second = opened_by_hand(&client, cx);
+        drops_while_signing_in(&second, "main", cx);
+        assert_eq!(queued(&second, cx), Some(hunt.clone()));
+
+        take_turn(&client, cx);
+
+        assert!(!second.read_with(cx, |tab, _| tab.signed_out()));
+        assert_eq!(listed(&client, &main, cx), [(hunt, Some(Values::new()))]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
