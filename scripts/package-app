@@ -8,7 +8,7 @@ fi
 scripts/build-app --release
 app=target/Mira.app
 if [ -n "${MIRA_LICENSE_DIR:-}" ]; then
-    cp "$MIRA_LICENSE_DIR/THIRD_PARTY_LICENSES.md" "$MIRA_LICENSE_DIR/RUST_STANDARD_LIBRARY_LICENSES.html" "$app/Contents/Resources/"
+    cp "$MIRA_LICENSE_DIR/THIRD_PARTY_LICENSES.md" "$app/Contents/Resources/"
 else
     node scripts/licenses.ts "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
 fi
