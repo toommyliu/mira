@@ -5,32 +5,29 @@ using Skua.Core.Models.Items;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class ItemList<T>(IFlashUtil flash, string path) where T : ItemBase
+public sealed class ItemList(IFlashUtil flash, string path)
 {
-    public List<T> All => flash.GetGameObject<List<T>>(path, []) ?? [];
+    public List<InventoryItem> All => flash.GetGameObject<List<InventoryItem>>(path, []) ?? [];
 
-    public T? Get(string name) => Named(name).FirstOrDefault();
-    public T? Get(int id) => WithId(id).FirstOrDefault();
+    public InventoryItem? Get(string name) => Named(name).FirstOrDefault();
 
-    public int Quantity(string name) => Named(name, countsOnly: true).FirstOrDefault()?.Quantity ?? 0;
-    public int Quantity(int id) => WithId(id, countsOnly: true).FirstOrDefault()?.Quantity ?? 0;
+    public InventoryItem? Get(int id) => WithId(id).FirstOrDefault();
 
-    public bool Contains(string name, int quantity) => quantity == 0 || Named(name, countsOnly: true).Any(item => Holds(item, quantity));
-    public bool Contains(int id, int quantity) => quantity == 0 || WithId(id, countsOnly: true).Any(item => Holds(item, quantity));
+    public bool Contains(string name, int quantity) => quantity == 0 || Named(name).Exists(item => Holds(item, quantity));
 
-    private static bool Holds(T item, int quantity) => item.Quantity >= quantity || item.Category == ItemCategory.Class;
+    public bool Contains(int id, int quantity) => quantity == 0 || WithId(id).Exists(item => Holds(item, quantity));
 
-    private IEnumerable<T> Named(string name, bool countsOnly = false) =>
-        Find("findItemsByName", name, countsOnly).Where(item => item.Name == name);
+    private static bool Holds(InventoryItem item, int quantity) => item.Quantity >= quantity || item.Category == ItemCategory.Class;
 
-    private IEnumerable<T> WithId(int id, bool countsOnly = false) =>
-        Find("findItemsById", id, countsOnly).Where(item => item.ID == id);
+    private List<InventoryItem> Named(string name) => Find("findItemsByName", name).FindAll(item => item.Name == name);
 
-    private List<T> Find(string function, object key, bool countsOnly)
+    private List<InventoryItem> WithId(int id) => Find("findItemsById", id).FindAll(item => item.ID == id);
+
+    private List<InventoryItem> Find(string function, object key)
     {
         try
         {
-            return flash.Call(function, path, key, countsOnly) is { } found ? JsonConvert.DeserializeObject<List<T>>(found) ?? [] : [];
+            return flash.Call(function, path, key) is { } found ? JsonConvert.DeserializeObject<List<InventoryItem>>(found) ?? [] : [];
         }
         catch (Exception error) when (error is MiraException or JsonException)
         {

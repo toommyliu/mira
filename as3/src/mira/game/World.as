@@ -252,7 +252,26 @@ public class World
     [BridgeExport]
     public static function getMonsters(cell:String = null):Array
     {
-      return findMonsters(cell, 0, "*");
+      var game:Object = Main.Game;
+      var monsters:Array = [];
+      var wanted:String = cell == null ? null : cell.toLowerCase();
+      if (!game || !game.world || !game.world.monsters)
+      {
+        return monsters;
+      }
+
+      for each (var mon:Object in game.world.monsters)
+      {
+        if (!mon || !mon.objData || !mon.dataLeaf
+            || (wanted != null && String(mon.dataLeaf.strFrame || "").toLowerCase() != wanted))
+        {
+          continue;
+        }
+
+        monsters.push(monsterRow(mon));
+      }
+
+      return monsters;
     }
 
     private static var nonAscii:RegExp = /[^\x00-\x7f]/;

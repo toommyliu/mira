@@ -141,24 +141,9 @@ public class Skua
     }
 
     [BridgeExport]
-    public static function getMonsters(hereOnly:Boolean = false):String
+    public static function getMonsters():String
     {
-      if (!hereOnly)
-      {
-        return skua.api.Monster.getMonsters();
-      }
-
-      var world:Object = game.world;
-      var rows:Array = [];
-      // Skua exposes the frame from objData even when the live dataLeaf differs.
-      for each (var mon:Object in world.monsters)
-      {
-        if (mon && mon.objData && mon.objData.strFrame === world.strFrame)
-        {
-          rows.push(skua.api.Monster.getMonData(mon));
-        }
-      }
-      return JSON.stringify(rows);
+      return skua.api.Monster.getMonsters();
     }
 
     [BridgeExport]
@@ -381,34 +366,32 @@ public class Skua
     }
 
     [BridgeExport]
-    public static function findItemsByName(path:String, name:String, countsOnly:Boolean = false):String
+    public static function findItemsByName(path:String, name:String):String
     {
       return findItems(path, function(item:Object):Boolean
       {
         return String(item.sName).indexOf(name) >= 0;
-      }, countsOnly);
+      });
     }
 
     [BridgeExport]
-    public static function findItemsById(path:String, itemId:int, countsOnly:Boolean = false):String
+    public static function findItemsById(path:String, itemId:int):String
     {
       return findItems(path, function(item:Object):Boolean
       {
         return int(item.ItemID) == itemId;
-      }, countsOnly);
+      });
     }
 
     [BridgeIgnore]
-    public static function findItems(path:String, matches:Function, countsOnly:Boolean):String
+    public static function findItems(path:String, matches:Function):String
     {
       var found:Array = [];
       for each (var item:Object in Main.resolvePath(game, path.split("."), true) as Array)
       {
         if (matches(item))
         {
-          found.push(countsOnly
-            ? {ItemID:item.ItemID, sName:item.sName, iQty:item.iQty, sType:item.sType}
-            : item);
+          found.push(item);
         }
       }
       return JSON.stringify(found);

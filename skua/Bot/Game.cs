@@ -32,18 +32,6 @@ public sealed class Game
         return Json.Parse(connection.Call(Json.Bytes(request), cancel));
     }
 
-    internal int ReadId(string domain, string op)
-    {
-        try
-        {
-            return (int)(Request(domain, op)?.GetValue<double>() ?? 0);
-        }
-        catch (MiraException)
-        {
-            return 0;
-        }
-    }
-
     public JsonNode? Ask(JsonObject dialog) => Json.Parse(connection.Ask(Json.Bytes(dialog), Calls));
 
     public JsonNode? Loader(string callback, IEnumerable<object?> args) =>
