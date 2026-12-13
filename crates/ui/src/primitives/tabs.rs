@@ -134,6 +134,7 @@ pub struct Tabs {
     small: bool,
     scroll: Option<ScrollHandle>,
     on_select: Option<IndexHandler>,
+    on_activate: Option<IndexHandler>,
     on_reorder: Option<ReorderHandler>,
 }
 
@@ -155,6 +156,7 @@ impl Tabs {
             small: false,
             scroll: None,
             on_select: None,
+            on_activate: None,
             on_reorder: None,
         }
     }
@@ -194,6 +196,11 @@ impl Tabs {
         self
     }
 
+    pub fn on_activate(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(f));
+        self
+    }
+
     pub fn on_reorder(mut self, f: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_reorder = Some(Rc::new(f));
         self
@@ -213,6 +220,7 @@ struct Render {
     focus: gpui::FocusHandle,
     menu: Entity<MenuState>,
     on_select: Option<IndexHandler>,
+    on_activate: Option<IndexHandler>,
     theme: Theme,
 }
 
@@ -223,6 +231,8 @@ impl Render {
         let theme = &self.theme;
         let focus = self.focus.clone();
         let on_select = self.on_select.clone();
+        let on_activate = self.on_activate.clone();
+        let clickable = on_select.is_some() || on_activate.is_some();
         let base = div()
             .id(index)
             .role(Role::Tab)
@@ -238,15 +248,18 @@ impl Render {
             })
             .relative()
             .pointer_cursor(theme)
-            .when_some(
-                on_select.filter(|_| pose == Pose::Rest),
-                |tab, on_select| {
-                    tab.on_click(move |_, window, cx| {
-                        window.focus(&focus, cx);
+            .when(clickable && pose == Pose::Rest, |tab| {
+                tab.on_click(move |event, window, cx| {
+                    window.focus(&focus, cx);
+                    if event.click_count() >= 2
+                        && let Some(on_activate) = &on_activate
+                    {
+                        on_activate(index, window, cx);
+                    } else if let Some(on_select) = &on_select {
                         on_select(index, window, cx);
-                    })
-                },
-            );
+                    }
+                })
+            });
         let label = tab.label.clone();
         let menu = tab.menu.take().filter(|_| pose != Pose::Lifted);
         let more = menu
@@ -547,6 +560,7 @@ impl RenderOnce for Tabs {
             focus: focus.clone(),
             menu: menu.clone(),
             on_select: self.on_select.clone(),
+            on_activate: self.on_activate.clone(),
             theme: cx.theme().clone(),
         };
         let (selected, count) = (self.selected, self.count);
@@ -557,6 +571,7 @@ impl RenderOnce for Tabs {
             Axis::Horizontal
         };
         let on_key = self.on_select;
+        let on_activate = self.on_activate;
         let scrolls = self.scroll.is_some();
         let tab = self.tab;
         let list = div()
@@ -572,6 +587,15 @@ impl RenderOnce for Tabs {
                     {
                         let first = menu::first_navigable(&items(window, cx), false);
                         menu::open(&menu, first, None, window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if stroke.key == "enter" {
+                    if selected < count
+                        && let Some(on_activate) = &on_activate
+                    {
+                        on_activate(selected, window, cx);
                         cx.stop_propagation();
                     }
                     return;

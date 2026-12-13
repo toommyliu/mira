@@ -1343,6 +1343,7 @@ impl Client {
                 if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
                     match request {
                         TabRequest::Select => this.select(index, window, cx),
+                        TabRequest::ShowSingle => this.show_single(index, window, cx),
                         TabRequest::Close => this.close_session(index, window, cx),
                         TabRequest::CancelLogin => {
                             if view.read(cx).status.is_err()
@@ -2196,6 +2197,13 @@ impl Client {
         }
     }
 
+    fn show_single(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(index, window, cx);
+        if self.active == index {
+            self.set_layout(Layout::Single, window, cx);
+        }
+    }
+
     fn requested_layout(&self) -> Layout {
         self.layout_change.unwrap_or(self.layout)
     }
@@ -2586,6 +2594,7 @@ impl Client {
         let active = self.active;
         let client = cx.weak_entity();
         let selector = client.clone();
+        let opener = client.clone();
         let mover = client.clone();
         let customizer = client.clone();
         let face_theme = theme.clone();
@@ -2612,6 +2621,11 @@ impl Client {
         .on_select(move |index, window, cx| {
             selector
                 .update(cx, |client, cx| client.select(index, window, cx))
+                .ok();
+        })
+        .on_activate(move |index, window, cx| {
+            opener
+                .update(cx, |client, cx| client.show_single(index, window, cx))
                 .ok();
         })
         .on_reorder(move |from, to, _, cx| {
@@ -6574,6 +6588,87 @@ mod tests {
         client.read_with(cx, |client, cx| {
             assert!(client.layout == Layout::Single);
             assert!(visible.read(cx).pointer_ready());
+        });
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_grid_tile_shows_that_account_single_without_clicking_its_game(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Msg, Surface, view::ViewEvent};
+        let (client, cx) = client_window(cx);
+        let [(first, _), (second, messages)] = mounted_grid(&client, 0, cx);
+        let tile = second.read_with(cx, |view, _| view.player_bounds);
+        let at = tile.center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let sent: Vec<Msg> = messages.try_iter().collect();
+        assert!(!sent.iter().any(|message| matches!(
+            message,
+            Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. })
+        )));
+        let (full, reply) = sent
+            .into_iter()
+            .find_map(|message| match message {
+                Msg::Resize(viewport, Some(reply)) => Some((viewport, reply)),
+                _ => None,
+            })
+            .expect("the player was asked for a full-size frame");
+        assert!(reply.send(Surface::new(full)).is_ok());
+        cx.run_until_parked();
+        client.read_with(cx, |client, cx| {
+            assert!(client.layout == Layout::Single);
+            assert_eq!(client.sessions[client.active].view, second);
+            assert!(second.read(cx).pointer_ready());
+            assert!(second.read(cx).player_bounds.size.width > tile.size.width);
+            assert!(!first.read(cx).selected);
+        });
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_minimal_grid_tile_shows_that_account_single(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::automation::game_settings::RenderingMode;
+        let (client, cx) = client_window(cx);
+        let [_, (second, _)] = mounted_grid(&client, 0, cx);
+        second.update(cx, |view, cx| {
+            view.change_game_settings(|game| game.rendering.set(RenderingMode::Minimal), cx);
+            view.sync_minimal_state();
+        });
+        cx.run_until_parked();
+        let at = second.read_with(cx, |view, _| view.player_bounds.origin) + point(px(8.), px(8.));
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        client.read_with(cx, |client, _| {
+            assert!(client.requested_layout() == Layout::Single);
+            assert_eq!(client.sessions[client.active].view, second);
         });
     }
 
