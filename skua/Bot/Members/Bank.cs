@@ -6,15 +6,13 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Bank(Game game, IFlashUtil flash, Paths paths, Func<IScriptInterface> bot) : IScriptBank
 {
-    private readonly ItemList<InventoryItem> items = new(flash, "world.bankinfo.items");
+    private readonly ItemList items = new(flash, "world.bankinfo.items");
 
     private IScriptBank Self => this;
 
     public List<InventoryItem> Items => items.All;
     public InventoryItem? GetItem(string name) => items.Get(name);
     public InventoryItem? GetItem(int id) => items.Get(id);
-    public int GetQuantity(string name) => items.Quantity(name);
-    public int GetQuantity(int id) => items.Quantity(id);
     public bool Contains(string name, int quantity = 1) => items.Contains(name, quantity);
     public bool Contains(int id, int quantity = 1) => items.Contains(id, quantity);
     public int Slots => paths.Get<int>("world.myAvatar.objData.iBankSlots");

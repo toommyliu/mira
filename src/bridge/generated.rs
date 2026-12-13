@@ -1688,12 +1688,10 @@ pub(crate) mod skua {
         loader: &impl Loader,
         path: &str,
         item_id: i32,
-        counts_only: Option<bool>,
     ) -> Result<Option<String>, CallError> {
         let call_args = vec![
             Value::String(path.to_owned()),
             Value::Number(f64::from(item_id)),
-            Value::Bool(counts_only.unwrap_or(false)),
         ];
         let reply = loader.call("skua.findItemsById", call_args)?;
         Ok(decode("skua.findItemsById", reply)?)
@@ -1703,12 +1701,10 @@ pub(crate) mod skua {
         loader: &impl Loader,
         path: &str,
         name: &str,
-        counts_only: Option<bool>,
     ) -> Result<Option<String>, CallError> {
         let call_args = vec![
             Value::String(path.to_owned()),
             Value::String(name.to_owned()),
-            Value::Bool(counts_only.unwrap_or(false)),
         ];
         let reply = loader.call("skua.findItemsByName", call_args)?;
         Ok(decode("skua.findItemsByName", reply)?)
@@ -1785,11 +1781,8 @@ pub(crate) mod skua {
         Ok(decode("skua.GetMonsterAuraByName", reply)?)
     }
 
-    pub(crate) fn get_monsters(
-        loader: &impl Loader,
-        here_only: Option<bool>,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Bool(here_only.unwrap_or(false))];
+    pub(crate) fn get_monsters(loader: &impl Loader) -> Result<Option<String>, CallError> {
+        let call_args = vec![];
         let reply = loader.call("skua.getMonsters", call_args)?;
         Ok(decode("skua.getMonsters", reply)?)
     }

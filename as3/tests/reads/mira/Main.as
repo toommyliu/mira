@@ -7,25 +7,15 @@ package mira {
 	import mira.game.Items;
 	import mira.game.Quests;
 	import mira.game.World;
-	import mira.game.Skua;
 
 	public class Main extends MovieClip {
 		public static var Game:*;
-		public static function resolvePath(root:Object, keys:Array, safe:Boolean):* {
-			for each (var key:String in keys) root = root[key];
-			return root;
-		}
-		public static function getGameObjectS(path:String):String { return null; }
-		public static function getInstance():Main { return null; }
-		public function getExternal():Externalizer { return null; }
-		public function getGameDomain():* { return null; }
+		public static var resolvePath:Function;
+		public static var getInstance:Function;
 
 		public static function sendClientPacket(packet:String, type:String):void {}
 
 		public function Main() {
-			ExternalInterface.addCallback("skua.getMonsters", Skua.getMonsters);
-			ExternalInterface.addCallback("skua.findItemsByName", Skua.findItemsByName);
-			ExternalInterface.addCallback("skua.findItemsById", Skua.findItemsById);
 			ExternalInterface.addCallback("setWorld", function(world:Object):void {
 				Game = {world:world, sfc:{isConnected:true}};
 			});
