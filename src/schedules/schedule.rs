@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, iter};
 
 use chrono::{
-    DateTime, Datelike as _, NaiveDateTime, NaiveTime, SubsecRound as _, TimeDelta, TimeZone, Utc,
-    Weekday, WeekdaySet,
+    DateTime, Datelike as _, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound as _, TimeDelta,
+    TimeZone, Utc, Weekday, WeekdaySet,
 };
 use chrono_tz::America::New_York;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -105,53 +105,47 @@ pub(crate) enum RunResult {
 }
 
 impl Trigger {
-    fn near(self, around: DateTime<Utc>, local: &impl TimeZone) -> Vec<DateTime<Utc>> {
+    fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         match self {
-            Trigger::Daily { at, days } => daily(local, at, days.0, around),
-            Trigger::Reset { days } => daily(&New_York, NaiveTime::MIN, WeekdaySet::ALL, around)
-                .into_iter()
-                .map(|midnight| midnight + RESET_MARGIN)
-                .filter(|at| days.0.contains(at.with_timezone(local).weekday()))
-                .collect(),
+            Trigger::Daily { at, days } if days.0.contains(day.weekday()) => {
+                instant(local, day.and_time(at))
+            }
+            Trigger::Daily { .. } => None,
+            Trigger::Reset { days } => {
+                let midnight = instant(&New_York, day.and_time(NaiveTime::MIN))?;
+                let at = midnight.checked_add_signed(RESET_MARGIN)?;
+                days.0
+                    .contains(at.with_timezone(local).weekday())
+                    .then_some(at)
+            }
         }
     }
 
+    // A local date can differ from UTC by one day. Walk from that outer date until
+    // a match, since a New York reset can skip a local weekday across a clock change.
     fn latest(self, now: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
-        self.near(now, local)
-            .into_iter()
-            .filter(|at| *at <= now)
-            .max()
+        let day = now.date_naive();
+        iter::successors(Some(day.succ_opt().unwrap_or(day)), NaiveDate::pred_opt)
+            .filter_map(|day| self.on(day, local))
+            .find(|at| *at <= now)
     }
 
     pub(super) fn after(self, from: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
-        self.near(from, local)
-            .into_iter()
-            .filter(|at| *at > from)
-            .min()
+        let day = from.date_naive();
+        iter::successors(Some(day.pred_opt().unwrap_or(day)), NaiveDate::succ_opt)
+            .filter_map(|day| self.on(day, local))
+            .find(|at| *at > from)
     }
 }
 
-fn daily(
-    zone: &impl TimeZone,
-    at: NaiveTime,
-    days: WeekdaySet,
-    around: DateTime<Utc>,
-) -> Vec<DateTime<Utc>> {
-    let anchor = around.with_timezone(zone).date_naive();
-    (-8..=8)
-        .map(|offset| anchor + TimeDelta::days(offset))
-        .filter(|day| days.contains(day.weekday()))
-        .map(|day| instant(zone, day.and_time(at)))
-        .collect()
-}
-
-fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
+fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> Option<DateTime<Utc>> {
     if let Some(at) = zone.from_local_datetime(&wall).earliest() {
-        return at.to_utc();
+        return Some(at.to_utc());
     }
     let reaches = |at: DateTime<Utc>| at.with_timezone(zone).naive_local() >= wall;
     let start = wall.and_utc().trunc_subsecs(0);
-    let (mut before, mut after) = (start - TimeDelta::days(1), start + TimeDelta::days(1));
+    let mut before = start.checked_sub_signed(TimeDelta::days(1))?;
+    let mut after = start.checked_add_signed(TimeDelta::days(1))?;
     while after - before > TimeDelta::seconds(1) {
         let middle = before + TimeDelta::seconds((after - before).num_seconds() / 2);
         if reaches(middle) {
@@ -160,7 +154,7 @@ fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> DateTime<Utc> {
             before = middle;
         }
     }
-    after
+    Some(after)
 }
 
 pub(super) fn first_shared(
@@ -170,12 +164,11 @@ pub(super) fn first_shared(
     within: TimeDelta,
     local: &impl TimeZone,
 ) -> Option<DateTime<Utc>> {
-    let until = from + within;
     let runs = |trigger: Trigger| {
         iter::successors(trigger.after(from, local), move |at| {
             trigger.after(*at, local)
         })
-        .take_while(move |at| *at <= until)
+        .take_while(move |at| *at - from <= within)
     };
     let others: Vec<_> = runs(other).collect();
     runs(one).find(|at| others.contains(at))
@@ -206,9 +199,9 @@ pub(super) fn step(
     };
     for (setup, schedule) in schedules.iter_mut() {
         let trigger = schedule.trigger;
-        if let Some(at) = trigger
-            .latest(now, local)
-            .filter(|at| *at > schedule.through)
+        if schedule.through < now
+            && let Some(at) = trigger.latest(now, local)
+            && at > schedule.through
         {
             schedule.through = at;
             step.changed = true;
@@ -217,7 +210,7 @@ pub(super) fn step(
         step.wake = step
             .wake
             .into_iter()
-            .chain(trigger.after(schedule.through, local))
+            .chain(trigger.after(now.max(schedule.through), local))
             .min();
     }
     step
@@ -226,7 +219,11 @@ pub(super) fn step(
 #[cfg(test)]
 mod tests {
     use chrono::Weekday::*;
-    use chrono_tz::{America::Los_Angeles, Europe::London, Tz};
+    use chrono_tz::{
+        America::{Bogota, Los_Angeles},
+        Europe::London,
+        Tz,
+    };
 
     use super::*;
 
@@ -354,6 +351,79 @@ mod tests {
             shown_in(&New_York),
             ["Fri 2026-12-11 00:02 -05:00", "Fri 2026-12-18 00:02 -05:00"]
         );
+    }
+
+    #[test]
+    fn a_missed_sunday_reset_catches_up_once_across_the_fall_time_change() {
+        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        let mut schedules =
+            BTreeMap::from([(DAILY, schedule(trigger, at(&Bogota, "2026-10-20 12:00")))]);
+        let now = at(&Bogota, "2026-11-04 12:00");
+        let missed = at(&Bogota, "2026-10-25 23:02");
+        let next = at(&Bogota, "2026-11-08 00:02");
+        let catch_up = step(&mut schedules, now, &Bogota);
+        assert_eq!(fired(&catch_up), [(DAILY, missed)]);
+        assert!(catch_up.changed);
+        assert_eq!(catch_up.wake, Some(next));
+        let again = step(&mut schedules, now, &Bogota);
+        assert!(again.due.is_empty());
+        assert!(!again.changed);
+        assert_eq!(again.wake, Some(next));
+    }
+
+    #[test]
+    fn sunday_resets_keep_waking_when_new_york_skips_a_local_sunday() {
+        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        let mut schedules =
+            BTreeMap::from([(DAILY, schedule(trigger, at(&Bogota, "2026-10-20 12:00")))]);
+        let first = at(&Bogota, "2026-10-25 23:02");
+        let next = at(&Bogota, "2026-11-08 00:02");
+        let october = step(&mut schedules, first, &Bogota);
+        assert_eq!(fired(&october), [(DAILY, first)]);
+        assert_eq!(october.wake, Some(next));
+        let november = step(&mut schedules, next, &Bogota);
+        assert_eq!(fired(&november), [(DAILY, next)]);
+        assert_eq!(november.wake, Some(at(&Bogota, "2026-11-15 00:02")));
+    }
+
+    #[test]
+    fn both_new_york_resets_on_the_same_local_sunday_count() {
+        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        assert_eq!(
+            upcoming(trigger, &Bogota, "2026-03-07 12:00", 3),
+            [
+                "Sun 2026-03-08 00:02 -05:00",
+                "Sun 2026-03-08 23:02 -05:00",
+                "Sun 2026-03-15 23:02 -05:00",
+            ]
+        );
+    }
+
+    #[test]
+    fn occurrence_search_stops_at_the_limits_of_utc() {
+        let first = DateTime::<Utc>::MIN_UTC;
+        let last = DateTime::<Utc>::MAX_UTC;
+        let reset = Trigger::Reset {
+            days: Days::default(),
+        };
+        assert_eq!(reset.latest(first, &Bogota), None);
+        assert_eq!(reset.after(last, &Bogota), None);
+        let last_reset = reset.latest(last, &Bogota).unwrap();
+        assert_eq!(
+            first_shared(
+                reset,
+                reset,
+                last - TimeDelta::days(1),
+                TimeDelta::days(7),
+                &Bogota
+            ),
+            Some(last_reset)
+        );
+
+        let midnight = daily_at("00:00", &[first.weekday()]);
+        assert_eq!(midnight.latest(first, &chrono_tz::Asia::Tokyo), None);
+        let late = daily_at("23:00", &[last.weekday()]);
+        assert_eq!(late.after(last, &Los_Angeles), None);
     }
 
     #[test]
