@@ -7,8 +7,7 @@ use crate::{
     domain::{
         self,
         drops::{self, DropItemPacket, DroppedItem},
-        inventory::{Item, ItemQuery},
-        quests::QuestDrops,
+        inventory::{Item, ItemQuery, same_name},
     },
 };
 
@@ -92,12 +91,12 @@ impl State {
         }
     }
 
-    fn rings_for(&self, dropped: &DroppedItem, quest_items: &QuestDrops) -> bool {
+    fn rings_for(&self, dropped: &DroppedItem, quest_items: &[String]) -> bool {
         let matches = |query: &ItemQuery| query.picks(dropped.item_id, &dropped.name);
         let shown = self.items.iter().any(matches)
-            || dropped
-                .item_id
-                .is_some_and(|id| quest_items.ids.contains(&id));
+            || quest_items
+                .iter()
+                .any(|name| same_name(name, &dropped.name));
         shown && self.sounds.iter().any(matches)
     }
 }
@@ -117,7 +116,7 @@ pub(crate) async fn run(
     report: impl Fn(&[String]),
 ) {
     let dropped = Packets::<DropItemPacket>::subscribe(&subscribe);
-    let mut quest_items = QuestDrops::default();
+    let mut quest_items = Vec::new();
     loop {
         state.borrow_and_update();
         quest_state.borrow_and_update();
@@ -174,7 +173,7 @@ async fn settle(
     live_quests: &watch::Receiver<quests::State>,
     release: &impl Fn(&[i32]),
     report: &impl Fn(&[String]),
-    quest_items: &mut QuestDrops,
+    quest_items: &mut Vec<String>,
 ) -> Result<(), CallError> {
     let state = live.borrow().clone();
     let quests = live_quests.borrow().clone();
@@ -182,7 +181,7 @@ async fn settle(
     let quest_drops = !quests.quests.is_empty()
         && (quests.config.accept_rewards || quests.config.accept_requirements);
     if !quest_drops {
-        show(quest_items, QuestDrops::default(), report);
+        show(quest_items, &[], report);
     }
     if !config.enabled
         || (state.items.is_empty() && !quest_drops && !config.acts_on_unregistered())
@@ -190,7 +189,9 @@ async fn settle(
     {
         return Ok(());
     }
-    show(quest_items, quests.drop_items(loader).await?, report);
+    let (quest_names, all_quests_loaded) = quests.drop_names(loader).await?;
+    let quest_names = distinct(quest_names);
+    show(quest_items, &quest_names, report);
     let waiting = drops::items(loader)?;
     let gone: Vec<i32> = state
         .held
@@ -202,16 +203,16 @@ async fn settle(
         release(&gone);
         return Ok(());
     }
+    let mut registered = state.items;
+    registered.extend(quest_names.into_iter().map(ItemQuery::Name));
     for item in waiting {
         if state.held.contains(&item.item_id()) {
             continue;
         }
-        let action = if state.items.iter().any(|query| item.matches(query))
-            || quest_items.ids.contains(&item.item_id())
-            || config.accepts(&item)
+        let action = if registered.iter().any(|query| item.matches(query)) || config.accepts(&item)
         {
             Action::Accept
-        } else if config.reject_others && !quest_items.unresolved {
+        } else if config.reject_others && all_quests_loaded {
             Action::Reject
         } else {
             continue;
@@ -239,11 +240,21 @@ async fn settle(
     Ok(())
 }
 
-fn show(current: &mut QuestDrops, next: QuestDrops, report: &impl Fn(&[String])) {
-    if current.names != next.names {
-        report(&next.names);
+fn distinct(names: Vec<String>) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for name in names {
+        if !distinct.iter().any(|known| same_name(known, &name)) {
+            distinct.push(name);
+        }
     }
-    *current = next;
+    distinct
+}
+
+fn show(quest_items: &mut Vec<String>, names: &[String], report: &impl Fn(&[String])) {
+    if quest_items.as_slice() != names {
+        *quest_items = names.to_vec();
+        report(names);
+    }
 }
 
 pub(crate) async fn newly_taken(
@@ -255,14 +266,17 @@ pub(crate) async fn newly_taken(
     if !drops.config.enabled || !domain::has_avatar(loader)? {
         return Ok(Vec::new());
     }
-    let before = before.drop_items(loader).await?;
-    let after = after.drop_items(loader).await?;
+    let queries =
+        |names: Vec<String>| -> Vec<ItemQuery> { names.into_iter().map(ItemQuery::Name).collect() };
+    let before = queries(before.drop_names(loader).await?.0);
+    let after = queries(after.drop_names(loader).await?.0);
     Ok(drops::items(loader)?
         .into_iter()
         .filter(|item| {
-            after.ids.contains(&item.item_id())
-                && !before.ids.contains(&item.item_id())
-                && !drops.items.iter().any(|query| item.matches(query))
+            let taken = |queries: &[ItemQuery]| queries.iter().any(|query| item.matches(query));
+            taken(&after)
+                && !taken(&before)
+                && !taken(&drops.items)
                 && !drops.config.accepts(item)
                 && !drops.held.contains(&item.item_id())
         })
@@ -323,8 +337,6 @@ mod tests {
     #[derive(Default)]
     struct List {
         quest_loaded: bool,
-        missing_reward_name: bool,
-        unknown_reward: bool,
         register_on_accept: Option<&'static str>,
         rings: u32,
         loading: bool,
@@ -407,19 +419,10 @@ mod tests {
                     None => Value::Bool(false),
                 },
                 "quests.getPresence" => Value::List(vec![Value::Bool(list.quest_loaded)]),
-                "quests.getDropItems" if list.quest_loaded && args[1] == Value::Bool(true) => {
-                    if list.unknown_reward {
-                        Value::List(vec![Value::Null])
-                    } else {
-                        let name = if list.missing_reward_name {
-                            Value::Null
-                        } else {
-                            Value::String(PRIZE.name.into())
-                        };
-                        Value::List(vec![Value::List(vec![Value::Number(PRIZE.id), name])])
-                    }
+                "quests.getDropNames" if list.quest_loaded && args[1] == Value::Bool(true) => {
+                    Value::List(vec![Value::String(PRIZE.name.into())])
                 }
-                "quests.getDropItems" => Value::List(Vec::new()),
+                "quests.getDropNames" => Value::List(Vec::new()),
                 "quests.load" => {
                     list.quest_loaded = true;
                     Value::String("sent".into())
@@ -571,32 +574,6 @@ mod tests {
                     ["Gem"],
                     "an accept waiting on the player is dropped when the rules pause"
                 );
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn nameless_quest_rewards_use_ids_and_unresolved_rewards_disable_rejection() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, _events, rules, quests) = start(vec![PRIZE, CAPE]);
-                list.borrow_mut().unknown_reward = true;
-                rules.send_modify(|state| state.config.reject_others = true);
-                quests.send_modify(|state| {
-                    state.register([Registered {
-                        quest_id: 7,
-                        reward_item_id: None,
-                    }]);
-                    state.config.accept_rewards = true;
-                });
-                settle().await;
-                assert!(list.borrow().rejected.is_empty());
-                list.borrow_mut().unknown_reward = false;
-                list.borrow_mut().missing_reward_name = true;
-                rules.send_modify(|_| {});
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Prize"]);
-                assert_eq!(list.borrow().rejected, ["Cape"]);
             })
             .await;
     }

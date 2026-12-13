@@ -86,9 +86,6 @@ fn progress(event: &Event) -> bool {
     let Event::ExtensionResponse { packet } = event else {
         return false;
     };
-    if packet.is_local() {
-        return false;
-    }
     packet.is::<GoldExpPacket>()
         || packet.is::<DropItemPacket>()
         || packet.is::<AddItemsPacket>()
@@ -287,18 +284,6 @@ mod tests {
             json!({ "cmd": "ccqr", "QuestID": 7, "sName": "Hunt", "bSuccess": 1 }),
             json!({ "cmd": "moveToArea", "strMapName": "battleon" }),
         ]
-    }
-
-    #[test]
-    fn locally_replayed_rewards_do_not_reset_the_watchdog() {
-        for body in progress_packets() {
-            let payload = json!({"type":"json", "dataObj":body}).to_string();
-            let fields = json!(["json", body["cmd"], payload, true]);
-            let local = Event::parse("onExtensionResponse", &[crate::bridge::from_json(fields)])
-                .unwrap()
-                .unwrap();
-            assert!(!progress(&local));
-        }
     }
 
     #[tokio::test(start_paused = true)]

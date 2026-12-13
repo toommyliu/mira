@@ -184,9 +184,6 @@ impl Kind {
         let Event::ExtensionResponse { packet } = event else {
             return disconnected(event);
         };
-        if packet.is_local() {
-            return false;
-        }
         match self {
             Kind::MonsterDeath | Kind::AuraAdded | Kind::AuraRemoved => packet.is::<CtPacket>(),
             Kind::ItemDrop => packet.is::<DropItemPacket>(),
@@ -306,7 +303,9 @@ impl Kind {
                     username,
                     joined: true,
                     ..
-                }) = player_update(packet)
+                }) = packet
+                    .read::<PlayerUpdatePacket>()
+                    .map(|packet| PlayerUpdate::from(packet.as_ref()))
                 {
                     events.push(GameEvent::PlayerJoined {
                         is_self: me.is_me(packet, &username),
@@ -491,7 +490,6 @@ fn player_update(packet: &Response) -> Option<PlayerUpdate> {
                 .read::<PlayerUpdateLine>()
                 .map(|packet| PlayerUpdate::from(packet.as_ref()))
         })
-        .filter(|player| !player.username.trim().is_empty())
 }
 
 pub(crate) fn targets(references: &str) -> impl Iterator<Item = (TargetType, i32)> + '_ {

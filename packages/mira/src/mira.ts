@@ -502,10 +502,7 @@ export const Combat = {
   cancelAutoAttack: () => combat<void>("cancelAutoAttack"),
   /** May change cells. Gives up after 10 seconds. */
   exit: () => combat<boolean>("exit"),
-  /**
-   * Waits for respawns. Returns `false` if interrupted, your cell has no match,
-   * or another monster replaces the target during a phase change.
-   */
+  /** Waits for respawns. Returns `false` if interrupted or your cell has no match. */
   kill: (query: MonsterQuery, { skillInterval, profile, ...options }: KillOptions = {}) =>
     combat<boolean>("kill", {
       query,
@@ -1524,10 +1521,7 @@ export const Packets = {
     Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).take, handler)),
   /** Requires a full `%xt%zm%cmd%room%...%` packet. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
-  /**
-   * Delivers `data` locally to the game. Local messages do not appear in packet
-   * or game event subscriptions and cannot confirm a server action.
-   */
+  /** The game treats `data` as a JSON packet from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
     packets<boolean>("sendToClient", { data }),
 };

@@ -73,10 +73,8 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.getBoostCandidates",
     "inventory.getItem",
     "inventory.getItems",
-    "inventory.getQuantity",
     "inventory.getSlots",
     "inventory.getUsedSlots",
-    "inventory.isEquipped",
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
@@ -129,7 +127,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.fakeComplete",
     "quests.get",
     "quests.getAccepted",
-    "quests.getDropItems",
+    "quests.getDropNames",
     "quests.getEligibility",
     "quests.getHistory",
     "quests.getLoaded",
@@ -225,7 +223,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.walkTo",
     "tempInventory.getItem",
     "tempInventory.getItems",
-    "world.findMonsters",
     "world.getAvailableMonsterMapIds",
     "world.getAvailableMonstersHere",
     "world.getCellPads",
@@ -862,16 +859,6 @@ pub(crate) mod inventory {
         Ok(decode("inventory.getItems", reply)?)
     }
 
-    pub(crate) fn get_quantity(
-        loader: &impl Loader,
-        selector: Value,
-        temporary: bool,
-    ) -> Result<i32, CallError> {
-        let call_args = vec![selector, Value::Bool(temporary)];
-        let reply = loader.call("inventory.getQuantity", call_args)?;
-        Ok(decode("inventory.getQuantity", reply)?)
-    }
-
     pub(crate) fn get_slots(loader: &impl Loader) -> Result<i32, CallError> {
         let call_args = vec![];
         let reply = loader.call("inventory.getSlots", call_args)?;
@@ -882,12 +869,6 @@ pub(crate) mod inventory {
         let call_args = vec![Value::String(pool.to_owned())];
         let reply = loader.call("inventory.getUsedSlots", call_args)?;
         Ok(decode("inventory.getUsedSlots", reply)?)
-    }
-
-    pub(crate) fn is_equipped(loader: &impl Loader, selector: Value) -> Result<bool, CallError> {
-        let call_args = vec![selector];
-        let reply = loader.call("inventory.isEquipped", call_args)?;
-        Ok(decode("inventory.isEquipped", reply)?)
     }
 
     pub(crate) fn unequip(loader: &impl Loader, selector: Value) -> Result<bool, CallError> {
@@ -918,12 +899,8 @@ pub(crate) mod items {
         Ok(decode("items.held", reply)?)
     }
 
-    pub(crate) fn locate(
-        loader: &impl Loader,
-        selector: Value,
-        for_farm: bool,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![selector, Value::Bool(for_farm)];
+    pub(crate) fn locate(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
+        let call_args = vec![selector];
         let reply = loader.call("items.locate", call_args)?;
         Ok(decode("items.locate", reply)?)
     }
@@ -1287,7 +1264,7 @@ pub(crate) mod quests {
         Ok(decode("quests.getAccepted", reply)?)
     }
 
-    pub(crate) fn get_drop_items(
+    pub(crate) fn get_drop_names(
         loader: &impl Loader,
         quest_ids: Value,
         include_rewards: bool,
@@ -1298,8 +1275,8 @@ pub(crate) mod quests {
             Value::Bool(include_rewards),
             Value::Bool(include_requirements),
         ];
-        let reply = loader.call("quests.getDropItems", call_args)?;
-        Ok(decode("quests.getDropItems", reply)?)
+        let reply = loader.call("quests.getDropNames", call_args)?;
+        Ok(decode("quests.getDropNames", reply)?)
     }
 
     pub(crate) fn get_eligibility(
@@ -2086,25 +2063,6 @@ pub(crate) mod temp_inventory {
 
 pub(crate) mod world {
     use crate::bridge::{CallError, Loader, Value, decode};
-
-    pub(crate) fn find_monsters(
-        loader: &impl Loader,
-        cell: Option<&str>,
-        id: Option<f64>,
-        name: Option<&str>,
-        first: Option<bool>,
-        index: Option<i32>,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![
-            cell.map_or(Value::Null, |value| Value::String(value.to_owned())),
-            Value::Number(id.unwrap_or(0.0)),
-            name.map_or(Value::Null, |value| Value::String(value.to_owned())),
-            Value::Bool(first.unwrap_or(false)),
-            Value::Number(f64::from(index.unwrap_or(-1))),
-        ];
-        let reply = loader.call("world.findMonsters", call_args)?;
-        Ok(decode("world.findMonsters", reply)?)
-    }
 
     pub(crate) fn get_available_monster_map_ids(loader: &impl Loader) -> Result<Value, CallError> {
         let call_args = vec![];

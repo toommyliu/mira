@@ -230,7 +230,7 @@ pub(super) async fn serve(
             json!(domain::player::position(loader)?.map(|(x, y)| json!({ "x": x, "y": y })))
         }
         Request::ClassName => json!(player::get_class_name(loader)?),
-        Request::UserId => json!(domain::player::user_id(loader)?),
+        Request::UserId => json!(player::get_user_id(loader)?),
         Request::CharId => json!(player::get_char_id(loader)?),
         Request::Member => json!(player::is_member(loader)?),
         Request::Afk => json!(player::is_afk(loader)?),
