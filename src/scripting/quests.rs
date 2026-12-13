@@ -156,6 +156,162 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    async fn quest_window_reads_sparse_rewards_and_indexes_only_static_waiting_quests() {
+        let (_player, loader) = bridge::tests::as3_fixture("as3/tests/reads", "target/quests.swf");
+        let mut world = json!({
+            "questTree": {
+                "7": {
+                    "QuestID":"7", "status":"p",
+                    "turnin":[{"ItemID":"14","iQty":"3"}],
+                    "oItems":{"14":{"sName":"Shard"}},
+                    "reward":[{"ItemID":"8","iQty":"2","iRate":"12.5","iType":1}],
+                    "oRewards":{
+                        "itemsR":{"8":{"ItemID":"8","sName":"Dust","iStk":"25"}},
+                        "itemsC":{"0":{"ItemID":"12","sName":"Token","iQty":1}}
+                    }
+                },
+                "8":{"sName":"Once","bOnce":"1","iSlot":-1},
+                "9":{"QuestID":9,"sField":"iw0","iIndex":0},
+                "10":{"QuestID":10,"status":"p","turnin":[{"ItemID":14,"iQty":1}],"strDynamic":""},
+                "11":{"QuestID":11,"status":"p","turnin":[{"ItemID":14,"iQty":1},{"ItemID":15}]},
+                "12":{"QuestID":12,"status":"p","reward":[{"ItemID":"501","iType":"2","iQty":2}]}
+            },
+            "invTree":{}
+        });
+        let set = |world: &serde_json::Value| {
+            loader
+                .call("setQuestWorld", vec![value(world.clone())])
+                .unwrap()
+        };
+        set(&world);
+        let sparse = quests::drop_items(&loader, &[12], true, false).unwrap();
+        assert_eq!(sparse.ids, [501]);
+        assert!(sparse.names.is_empty());
+        assert!(!sparse.unresolved);
+        let get = |quest_id| {
+            serve(
+                &loader,
+                |_| unreachable!(),
+                Request::Get {
+                    quest_id,
+                    silent: None,
+                },
+            )
+        };
+        let quest = get(7).await.unwrap();
+        assert_eq!(quest["status"], "inProgress");
+        assert_eq!(
+            quest["requirements"],
+            json!([{"itemId":14,"name":"Shard","quantity":3}])
+        );
+        assert_eq!(
+            quest["rewards"],
+            json!([
+                {"itemId":12,"name":"Token","quantity":1,"maxStack":1,"kind":"choice","dropChance":100.0},
+                {"itemId":8,"name":"Dust","quantity":2,"maxStack":25,"kind":"roll","dropChance":12.5}
+            ])
+        );
+        let once = get(8).await.unwrap();
+        assert_eq!(once["id"], 8);
+        assert_eq!(once["status"], "done");
+        assert_eq!(get(9).await.unwrap()["status"], "waitingForReset");
+
+        let check = |ids: &[i32]| quests::eligibility(&loader, ids).unwrap();
+        use quests::Eligibility;
+        assert!(matches!(check(&[7]), Eligibility::Waiting(_)));
+        for id in [10, 11] {
+            assert!(matches!(check(&[7, id]), Eligibility::Actions(actions) if actions.is_empty()));
+        }
+        assert_eq!(get(12).await.unwrap()["rewards"][0]["kind"], "choice");
+        assert_eq!(
+            bridge::quests::complete_max(&loader, 12, -1)
+                .unwrap()
+                .as_deref(),
+            Some("blocked")
+        );
+        world["invTree"]["14"] = json!({"iQty":"3"});
+        set(&world);
+        assert!(matches!(
+            check(&[7]),
+            Eligibility::Actions(actions) if matches!(actions.as_slice(), [(7, quests::Action::Complete { needs_choice: true })])
+        ));
+        world["equipped"] = json!(14);
+        set(&world);
+        assert_eq!(
+            bridge::quests::complete_max(&loader, 7, 12)
+                .unwrap()
+                .as_deref(),
+            Some("ineligible")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_quest_replies_cannot_confirm_actions_or_hide_the_server_answer() {
+        for success in [false, true] {
+            let events = std::rc::Rc::new(Events::default());
+            let publisher = events.clone();
+            let loader = FakeLoader::new(move |callback, _| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "world.isActionAvailable" => Value::Bool(true),
+                    "quests.getPresence" => value(json!([true])),
+                    "quests.isInProgress" => Value::Bool(false),
+                    "quests.accept" | "quests.complete" => {
+                        let cmd = if callback == "quests.accept" {
+                            "acceptQuest"
+                        } else {
+                            "ccqr"
+                        };
+                        let text = |ok: bool| {
+                            json!({"type":"json","dataObj":{
+                                "cmd":cmd, "QuestID":"7", "bSuccess": if ok {"1"} else {"0"}
+                            }})
+                            .to_string()
+                        };
+                        let local = Event::parse(
+                            "onExtensionResponse",
+                            &[Value::List(vec![
+                                "json".into(),
+                                cmd.into(),
+                                text(!success).into(),
+                                Value::Bool(true),
+                            ])],
+                        )
+                        .unwrap()
+                        .unwrap();
+                        publisher.publish(&local);
+                        publisher.publish(&Event::ExtensionResponse {
+                            packet: text(success).into(),
+                        });
+                        for _ in 0..=crate::bridge::MAILBOX_CAPACITY {
+                            publisher.publish(&local);
+                        }
+                        Value::Bool(true)
+                    }
+                    other => panic!("unexpected {other}"),
+                })
+            });
+            for request in [
+                Request::Accept {
+                    quest_id: 7,
+                    silent: None,
+                },
+                Request::Complete {
+                    quest_id: 7,
+                    turn_ins: quests::TurnIns::Exact(1),
+                    reward_item_id: None,
+                },
+            ] {
+                assert_eq!(
+                    serve(&loader, |wants| events.subscribe(wants), request).await,
+                    Ok(json!(success))
+                );
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn history_loads_silently_when_a_modal_blocks_the_quest_log() {
         let mut loaded = false;

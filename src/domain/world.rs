@@ -1,3 +1,7 @@
+mod area;
+
+pub(crate) use area::WorldState;
+
 use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -9,8 +13,7 @@ use super::{
     player, poll, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
-    Value,
+    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Subscription, Value,
     packets::{disconnected, wire},
 };
 
@@ -415,18 +418,30 @@ pub(crate) async fn track_location(
 }
 
 pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, CallError> {
+    if let Some(id) = loader
+        .state()
+        .and_then(|state| state.world.assigned()?.area_id)
+    {
+        return Ok(f64::from(id));
+    }
     Ok(bridge::flash::get_game_object(loader, "world.curRoom")?
         .and_then(|json| serde_json::from_str::<f64>(&json).ok())
         .unwrap_or(0.0))
 }
 
 pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, CallError> {
+    if let Some(room) = loader
+        .state()
+        .and_then(|state| state.world.assigned()?.room)
+    {
+        return Ok(Some(room));
+    }
     let area = bridge::flash::get_game_object(loader, "world.strAreaName")?
         .and_then(|json| serde_json::from_str::<String>(&json).ok());
     Ok(area.as_deref().and_then(room_in))
 }
 
-fn room_in(area: &str) -> Option<u32> {
+pub(super) fn room_in(area: &str) -> Option<u32> {
     let (_, number) = area.rsplit_once('-')?;
     number.parse().ok()
 }
@@ -451,11 +466,54 @@ pub(crate) fn monster(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<Monster>, CallError> {
-    let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-    Ok(monsters(loader, None)?
+    let matches = find_monsters(loader, None, query, true)?;
+    if matches.len() <= 1 {
+        return Ok(matches.into_iter().next());
+    }
+    let here = bridge::player::get_cell(loader)?.unwrap_or_default();
+    Ok(matches
         .into_iter()
-        .filter(|monster| query.matches(monster))
-        .min_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&cell)))
+        .min_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&here)))
+}
+
+pub(super) fn matching_monsters(
+    loader: &impl Loader,
+    cell: Option<&str>,
+    query: &MonsterQuery,
+) -> Result<Vec<Monster>, CallError> {
+    find_monsters(loader, cell, query, false)
+}
+
+fn find_monsters(
+    loader: &impl Loader,
+    cell: Option<&str>,
+    query: &MonsterQuery,
+    first: bool,
+) -> Result<Vec<Monster>, CallError> {
+    let (id, name, index) = match query {
+        MonsterQuery::Name(name) => (0.0, Some(name.trim().to_lowercase()), None),
+        MonsterQuery::MonMapId { mon_map_id } => (
+            *mon_map_id,
+            None,
+            loader
+                .state()
+                .and_then(|state| state.world.position(*mon_map_id, cell)),
+        ),
+    };
+    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let Value::List(rows) =
+        bridge::world::find_monsters(loader, scope, Some(id), name.as_deref(), Some(first), index)?
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(monster_from)
+        .filter(|monster| {
+            cell.is_none_or(|cell| monster.cell.eq_ignore_ascii_case(cell))
+                && query.matches(monster)
+        })
+        .collect())
 }
 
 pub(crate) fn monster_here(
@@ -463,9 +521,9 @@ pub(crate) fn monster_here(
     query: &MonsterQuery,
 ) -> Result<Option<Monster>, CallError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-    Ok(monsters(loader, Some(&cell))?
+    Ok(find_monsters(loader, Some(&cell), query, true)?
         .into_iter()
-        .find(|monster| query.matches(monster)))
+        .next())
 }
 
 pub(crate) fn monster_available(
@@ -539,7 +597,7 @@ pub(super) fn hunt_target<'a>(
 
 pub(crate) async fn monster_drops(
     loader: &impl Loader,
-    replies: Packets<MonsterDropsPacket>,
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     query: &MonsterQuery,
 ) -> Result<Option<Vec<Drop>>, CallError> {
     if !wait_until_ready(loader).await? {
@@ -548,16 +606,43 @@ pub(crate) async fn monster_drops(
     let Some(monster) = monster_here(loader, query)? else {
         return Ok(None);
     };
-    replies.clear();
-    if !bridge::world::request_monster_drops(loader, monster.mon_map_id)? {
+    let id = monster.mon_map_id;
+    let replies = subscribe(|_| true).first_matching(move |event| {
+        let Event::ExtensionResponse { packet } = event else {
+            return matches!(event, Event::Connection { .. } | Event::Loaded);
+        };
+        if packet.is::<player::MoveToAreaPacket>() {
+            return true;
+        }
+        if packet.is::<ReplaceMonsterLine>() {
+            return packet
+                .read::<ReplaceMonsterLine>()
+                .and_then(|line| line.id)
+                .is_none_or(|slot| slot == id);
+        }
+        !packet.is_local()
+            && packet
+                .read::<MonsterDropsPacket>()
+                .is_some_and(|reply| reply.mon_map_id == Some(id))
+    });
+    if !bridge::world::request_monster_drops(loader, id)? {
         return Ok(None);
     }
-    Ok(replies
-        .answer(DROPS_TIMEOUT, |packet| {
-            (packet.mon_map_id == Some(monster.mon_map_id))
-                .then(|| packet.items.iter().filter_map(DropItem::as_drop).collect())
-        })
-        .await)
+    let event = tokio::select! {
+        biased;
+        () = replies.expired() => return Ok(None),
+        event = tokio::time::timeout(DROPS_TIMEOUT, replies.next()) => event,
+    };
+    let Ok(Ok(Event::ExtensionResponse { packet })) = event else {
+        return Ok(None);
+    };
+    Ok(packet.read::<MonsterDropsPacket>().map(|packet| {
+        packet
+            .items
+            .iter()
+            .filter_map(|(id, item)| item.as_drop(id))
+            .collect()
+    }))
 }
 
 pub(crate) async fn set_spawn_point(
@@ -652,7 +737,10 @@ pub(crate) fn monster_from(value: Value) -> Option<Monster> {
         hp: number("hp"),
         max_hp: number("maxHp"),
         level: number("level"),
-        state: State::from_game(number("state") as i32),
+        state: match fields.get("state") {
+            Some(Value::Number(state)) => wire::whole(*state).and_then(State::from_game),
+            _ => None,
+        },
         auras,
         available: matches!(fields.get("available"), Some(Value::Bool(true))),
         aggressive: matches!(fields.get("aggressive"), Some(Value::Bool(true))),
@@ -686,6 +774,21 @@ pub(crate) struct RespawnMonLine {
 impl Packet for RespawnMonLine {
     const FORMAT: Format = Format::Str;
     const CMD: &'static str = "respawnMon";
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ReplaceMonsterLine {
+    _cmd: String,
+    _room: serde::de::IgnoredAny,
+    #[serde(default, deserialize_with = "wire::number")]
+    pub(crate) id: Option<f64>,
+    #[serde(default)]
+    _monster: Option<serde::de::IgnoredAny>,
+}
+
+impl Packet for ReplaceMonsterLine {
+    const FORMAT: Format = Format::Str;
+    const CMD: &'static str = "spcs";
 }
 
 #[derive(Deserialize)]
@@ -729,8 +832,8 @@ fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<i32>, D::Error> {
 pub(crate) struct MonsterDropsPacket {
     #[serde(rename = "MonMapID", default, deserialize_with = "wire::number")]
     mon_map_id: Option<f64>,
-    #[serde(default, deserialize_with = "wire::values")]
-    items: Vec<DropItem>,
+    #[serde(default, deserialize_with = "wire::keyed")]
+    items: Vec<(String, DropItem)>,
 }
 
 impl Packet for MonsterDropsPacket {
@@ -788,8 +891,11 @@ fn names<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
 }
 
 impl DropItem {
-    fn as_drop(&self) -> Option<Drop> {
-        let item_id = self.item_id.filter(|id| *id > 0)?;
+    fn as_drop(&self, key: &str) -> Option<Drop> {
+        let item_id = self
+            .item_id
+            .or_else(|| key.parse().ok())
+            .filter(|id| *id > 0)?;
         let quantity = self.quantity.unwrap_or(1);
         let divisor = if self.varies {
             f64::from(quantity.max(1))
@@ -907,6 +1013,34 @@ mod tests {
                 }
                 "world.isCellReady" => Value::Bool(scene.loading == 0 && scene.old_cell_survives),
                 "player.getCell" => Value::String(scene.cell.into()),
+                "world.findMonsters" => {
+                    let [
+                        _cell,
+                        Value::Number(id),
+                        name,
+                        Value::Bool(true),
+                        Value::Number(-1.0),
+                    ] = args
+                    else {
+                        panic!("unexpected monster lookup {args:?}");
+                    };
+                    let found = LAIR
+                        .into_iter()
+                        .filter(|(slot, label, ..)| match name {
+                            Value::Null => slot == id,
+                            Value::String(name) => name == "*" || name.eq_ignore_ascii_case(label),
+                            _ => panic!("unexpected selector {name:?}"),
+                        })
+                        .min_by_key(|(_, _, cell, ..)| *cell != scene.cell);
+                    Value::List(
+                        found
+                            .into_iter()
+                            .map(|(id, name, cell, state, available)| {
+                                monster_row(id, name, cell, state, available)
+                            })
+                            .collect(),
+                    )
+                }
                 "world.getMonsters" => Value::List(
                     LAIR.into_iter()
                         .filter(|(_, _, cell, ..)| match args {
@@ -991,7 +1125,7 @@ mod tests {
                         "iRate": 200, "iRateBoosted": "300", "sReqQuests": "7, 3,7,x,0",
                         "sType": "Resource", "bUpg": 1, "bCoins": "0", "iRty": 16, "iStk": 100,
                         "questGated": ["Spin the Wheel"], "questObjective": ["Bounty Hunter"] },
-                "12": { "ItemID": 12, "sName": "Frog Hat", "iQty": 1, "iRate": 2.5,
+                "12": { "sName": "Frog Hat", "iQty": 1, "iRate": 2.5,
                         "bEventDrop": 1, "questGated": [] },
                 "13": { "ItemID": 0 }
             }
@@ -1041,6 +1175,7 @@ mod tests {
         assert_eq!(id(MonsterQuery::MonMapId { mon_map_id: 3.0 }), Some(3.0));
         assert_eq!(id(MonsterQuery::Name("Slime".into())), Some(3.0));
         assert_eq!(id(MonsterQuery::Name("Goblin".into())), None);
+        assert_eq!(loader.calls(), ["world.findMonsters"; 6]);
         let slime = MonsterQuery::Name("Slime".into());
         assert_eq!(crate::domain::taunt::sight(&loader, &slime).unwrap(), None);
         let (elsewhere, _) = scene(quiet("r3"), Rc::default(), Vec::new());
@@ -1052,6 +1187,67 @@ mod tests {
         assert_eq!(loader.total_calls() - calls, 1);
         assert!(!available(MonsterQuery::MonMapId { mon_map_id: 2.0 }));
         assert!(!available(MonsterQuery::Name("Slime".into())));
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn live_lookup_preserves_order_duplicates_and_sparse_fields() {
+        let (_player, loader) =
+            bridge::tests::as3_fixture("as3/tests/reads", "target/find-monsters.swf");
+        let layout = json!([
+            {"MonMapID":"5","strFrame":"r1"},
+            {"MonMapID":5,"strFrame":"r2"},
+            {"MonMapID":7,"strFrame":"r2"},
+            {"MonMapID":8,"strFrame":"r1"}
+        ]);
+        let scene = json!({"strFrame":"R2","monmap":layout,"monsters":[
+            {"objData":{"MonID":41,"strMonName":"Bat"},"dataLeaf":{"MonMapID":5,"strFrame":"r1","intState":"1"}},
+            {"objData":{"MonID":"42","strMonName":" BAT ","bRed":"1"},"dataLeaf":{"MonMapID":"5","strFrame":"r2","intState":"0"}},
+            {"objData":{"MonID":43,"strMonName":"Rat"},"dataLeaf":{"MonMapID":7,"strFrame":"r2"}},
+            {"objData":{"MonID":44,"strMonName":"Rat"},"dataLeaf":{"MonMapID":8,"strFrame":"r1","intState":"2"}}
+        ]});
+        loader.call("setWorld", vec![value(scene.clone())]).unwrap();
+        let joined = Event::ExtensionResponse {
+            packet: json!({"type":"json","dataObj":{"cmd":"moveToArea","areaName":"lair-3","monmap":layout}}).to_string().into(),
+        };
+        loader.state().unwrap().observe(&joined);
+        let slot = |mon_map_id| MonsterQuery::MonMapId { mon_map_id };
+        let name = |text: &str| MonsterQuery::Name(text.to_owned());
+        let one = |query| monster(&loader, &query).unwrap().unwrap();
+        let all = monsters(&loader, None).unwrap();
+        assert_eq!(one(slot(5.0)), all[1]);
+        assert_eq!(one(name("  bat ")), all[1]);
+        assert_eq!(one(name("*")), all[1]);
+        assert!(all[1].aggressive);
+        assert_eq!(all[1].state, Some(State::Dead));
+        assert_eq!(one(slot(7.0)).state, None);
+        assert_eq!(one(slot(8.0)), all[3]);
+        assert_eq!(
+            matching_monsters(&loader, None, &slot(5.0)).unwrap(),
+            all[..2]
+        );
+        assert_eq!(
+            matching_monsters(&loader, Some("R1"), &name("rat")).unwrap(),
+            all[3..]
+        );
+        assert_eq!(
+            bridge::world::find_monsters(&loader, None, Some(5.0), None, Some(true), None)
+                .map(|rows| match rows {
+                    Value::List(rows) => rows.len(),
+                    _ => panic!("missing row"),
+                })
+                .unwrap(),
+            1
+        );
+        let mut changed = scene;
+        changed["monsters"][2]["dataLeaf"]["MonMapID"] = json!(9);
+        changed["monsters"][3]["dataLeaf"]["MonMapID"] = json!(7);
+        changed["monsters"][0]["objData"]["strMonName"] = json!("Éclair");
+        loader.call("setWorld", vec![value(changed)]).unwrap();
+        assert_eq!(one(slot(7.0)).monster_id, 44.0);
+        assert_eq!(one(slot(9.0)).monster_id, 43.0);
+        assert_eq!(one(name("éclair")).monster_id, 41.0);
+        assert_eq!(one(name("bat")).monster_id, 42.0);
     }
 
     #[test]
@@ -1340,6 +1536,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn replaced_monster_slots_cannot_supply_an_earlier_drop_request() {
+        LocalSet::new()
+            .run_until(async {
+                for interruption in [
+                    json!({"type":"json","dataObj":{"cmd":"moveToArea","areaId":33}}),
+                    json!({"type":"str","dataObj":["spcs","-1","1","99"]}),
+                ] {
+                    let events = Rc::new(Events::default());
+                    let (loader, _) = scene(
+                        quiet("r2"),
+                        events.clone(),
+                        vec![interruption, drops_reply(1.0)],
+                    );
+                    let result = monster_drops(
+                        &loader,
+                        |wants| events.subscribe(wants),
+                        &MonsterQuery::Name("Frogzard".into()),
+                    )
+                    .await;
+                    assert_eq!(result, Ok(None));
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn monster_drops_wait_for_that_monsters_reply() {
         LocalSet::new()
             .run_until(async {
@@ -1349,13 +1571,12 @@ mod tests {
                     events.clone(),
                     vec![drops_reply(9.0), drops_reply(1.0)],
                 );
-                let replies = Packets::subscribe(|wants| events.subscribe(wants));
                 events.publish(&Event::ExtensionResponse {
                     packet:
                         json!({ "type": "json", "dataObj": { "cmd": "monsterDrops", "MonMapID": 1, "items": {} } })
                             .to_string().into(),
                 });
-                let drops = monster_drops(&loader, replies, &MonsterQuery::Name("Frogzard".into()))
+                let drops = monster_drops(&loader, |wants| events.subscribe(wants), &MonsterQuery::Name("Frogzard".into()))
                     .await
                     .unwrap()
                     .unwrap();
@@ -1405,14 +1626,14 @@ mod tests {
                 let frogzard = MonsterQuery::Name("Frogzard".into());
                 let missing = monster_drops(
                     &loader,
-                    Packets::subscribe(|wants| events.subscribe(wants)),
+                    |wants| events.subscribe(wants),
                     &slime,
                 )
                 .await;
                 assert_eq!(missing.unwrap(), None);
                 let unanswered = monster_drops(
                     &loader,
-                    Packets::subscribe(|wants| events.subscribe(wants)),
+                    |wants| events.subscribe(wants),
                     &frogzard,
                 )
                 .await;

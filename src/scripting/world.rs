@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::calls::Reply;
 use crate::{
-    bridge::{Event, Loader, Packets, Subscription},
+    bridge::{Event, Loader, Subscription},
     domain::{
         self, auth,
         world::{self, MonsterQuery},
@@ -71,7 +71,7 @@ pub(super) async fn serve(
 ) -> Reply {
     Ok(match request {
         Request::MonsterDrops { query } => {
-            json!(world::monster_drops(loader, Packets::subscribe(&subscribe), &query).await?)
+            json!(world::monster_drops(loader, subscribe, &query).await?)
         }
         Request::SetSpawnPoint { cell, pad } => {
             json!(world::set_spawn_point(loader, cell.as_deref(), pad.as_deref()).await?)
@@ -98,6 +98,24 @@ mod tests {
         bridge::{Events, Value},
         domain::testing::{FakeLoader, readiness},
     };
+
+    #[tokio::test]
+    async fn a_monster_read_checks_the_avatar_and_preserves_unknown_state() {
+        let loader = FakeLoader::new(|callback, _| match callback {
+            "player.hasAvatar" => Ok(Value::Bool(true)),
+            "world.findMonsters" => Ok(crate::bridge::from_json(json!([
+                {"monMapId": 17, "name": "Slime", "cell": "r2"}
+            ]))),
+            other => panic!("unexpected read {other}"),
+        });
+        let request = Request::Monster {
+            query: MonsterQuery::MonMapId { mon_map_id: 17.0 },
+        };
+        let row = serve(&loader, |_| unreachable!(), request).await.unwrap();
+        assert_eq!(row["name"], "Slime");
+        assert_eq!(row.get("state"), Some(&serde_json::Value::Null));
+        assert_eq!(loader.calls(), ["player.hasAvatar", "world.findMonsters"]);
+    }
 
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
