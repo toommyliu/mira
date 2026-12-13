@@ -12,7 +12,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash, Func<IScrip
     private IScriptPlayer Self => this;
 
     public string Guild => paths.Get<string>("world.myAvatar.objData.guild.Name", null!);
-    public int ID => paths.Get<int>("world.myAvatar.uid");
+    public int ID => game.ReadId("player", "userId");
     public int XP => paths.Get<int>("world.myAvatar.objData.intExp");
     public int RequiredXP => paths.Get<int>("world.myAvatar.objData.intExpToLevel");
     public int AccessLevel
