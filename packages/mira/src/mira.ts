@@ -1370,16 +1370,20 @@ const openFeed = <I extends object, A>(
       Effect.catchCause(Deferred.await(done), (cause) =>
         closed() ? Effect.void : Effect.failCause(cause),
       );
+    const waitForPull = Effect.uninterruptibleMask((restore) => {
+      if (closed() || buffer.length > 0) return Effect.void;
+      if (pulling !== undefined) return restore(pulled(pulling));
+      const done = Deferred.makeUnsafe<void>();
+      pulling = done;
+      return Effect.andThen(
+        Effect.forkIn(pull.pipe(Deferred.into(done)), scope),
+        restore(pulled(done)),
+      );
+    });
     const take: Effect.Effect<A | Lost> = Effect.suspend(() => {
       if (closed()) return Effect.die(new Error(CLOSED));
       if (buffer.length > 0) return Effect.succeed(buffer.shift() as A | Lost);
-      if (pulling !== undefined) return Effect.andThen(pulled(pulling), take);
-      const done = Deferred.makeUnsafe<void>();
-      pulling = done;
-      return Effect.forkIn(pull.pipe(Deferred.into(done)), scope).pipe(
-        Effect.andThen(pulled(done)),
-        Effect.andThen(take),
-      );
+      return Effect.andThen(waitForPull, take);
     });
     const close = Scope.close(scope, Exit.void);
     return { take: () => take, close: () => close };

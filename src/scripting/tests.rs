@@ -1623,6 +1623,47 @@ export default function* () {
 }
 
 #[test]
+fn interrupting_a_take_as_it_starts_does_not_strand_the_next_take() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let count = pulls.clone();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber, Scheduler } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  const messages = yield* Events.subscribe({ type: "message" });
+  for (let budget = 4; budget <= 32; budget++) {
+    const take = messages.take().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget));
+    const first = yield* Effect.forkChild(take, { startImmediately: true });
+    yield* Fiber.interrupt(first);
+    console.log((yield* Effect.timeout(messages.take(), "5 seconds")).text);
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": count.fetch_add(1, Ordering::Relaxed).to_string(), "monMapId": null }
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(pulls.load(Ordering::Relaxed), 29);
+    assert_eq!(
+        finished.logs,
+        (0..29).map(|i| i.to_string()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn closing_a_subscription_fails_its_takes_and_ends_the_feed_before_the_script_does() {
     use super::session::Request as SE;
     let player = FakePlayer::default();
