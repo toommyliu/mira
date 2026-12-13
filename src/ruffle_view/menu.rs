@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use block2::RcBlock;
+use gpui::{Bounds, Pixels};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, rc::Retained,
     runtime::NSObject, sel,
@@ -30,6 +31,7 @@ define_class!(
 // GCD won't drain the main queue while one of its blocks is tracking a menu, which stalls GPUI.
 pub(super) async fn show(
     view: Retained<NSView>,
+    bounds: Bounds<Pixels>,
     context: ContextMenu,
     extras: Extras,
 ) -> Option<MenuSelection> {
@@ -37,7 +39,7 @@ pub(super) async fn show(
     let pending = Cell::new(Some((view, context)));
     let block = RcBlock::new(move || {
         if let Some((view, context)) = pending.take() {
-            let _ = sender.try_send(track(&view, context, extras));
+            let _ = sender.try_send(track(&view, bounds, context, extras));
         }
     });
     // SAFETY: the main run loop runs the block on the main thread, where it was created.
@@ -45,7 +47,12 @@ pub(super) async fn show(
     selection.recv().await.ok().flatten()
 }
 
-fn track(view: &NSView, context: ContextMenu, extras: Extras) -> Option<MenuSelection> {
+fn track(
+    view: &NSView,
+    bounds: Bounds<Pixels>,
+    context: ContextMenu,
+    extras: Extras,
+) -> Option<MenuSelection> {
     let mtm = MainThreadMarker::new().unwrap();
     let target: Retained<MenuTarget> =
         unsafe { msg_send![super(MenuTarget::alloc().set_ivars(Cell::new(None))), init] };
@@ -120,16 +127,12 @@ fn track(view: &NSView, context: ContextMenu, extras: Extras) -> Option<MenuSele
             );
         }
     }
-    let y = if view.isFlipped() {
-        f64::from(context.at.y)
-    } else {
-        view.bounds().size.height - f64::from(context.at.y)
-    };
-    menu.popUpMenuPositioningItem_atLocation_inView(
-        None,
-        NSPoint::new(f64::from(context.at.x), y),
-        Some(view),
-    );
+    let x = f64::from(bounds.left()) + context.at.x * f64::from(bounds.size.width);
+    let mut y = f64::from(bounds.top()) + context.at.y * f64::from(bounds.size.height);
+    if !view.isFlipped() {
+        y = view.bounds().size.height - y;
+    }
+    menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(x, y), Some(view));
     target.ivars().get().map(|index| {
         index
             .checked_sub(context.items.len())
