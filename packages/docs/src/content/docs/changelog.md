@@ -4,6 +4,29 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.5.1
+
+December 13, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.1)
+
+### New
+
+- Press ⌘⇧T to reopen the last closed account tab.
+- Double-click a grid tile or sidebar tab to open it in single view.
+- Scripts can show live updates in the app and on paired dashboards with Script.status.
+
+### Bugfixes and improvements
+
+- The game stays sharp and responsive when switching tabs or changing the grid layout.
+- Closing a window with running scripts now asks for confirmation.
+- Closing a tab, window or account now respects safe stop.
+- Live script logs resume when switching tabs on the dashboard.
+- Weekly reset schedules stay on time across daylight saving changes.
+- Stopping a script no longer redirects a queued login to another tab.
+- Selecting a script folder’s current location no longer removes it from the Library.
+- Failed preference saves are retried without repeated notifications.
+- Completed armies release the memory used by their shared data.
+- After a canceled wait, scripts can keep receiving subscription events.
+
 ## 0.5.0
 
 December 12, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.0)
