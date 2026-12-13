@@ -686,6 +686,9 @@ pub(crate) fn add_script_folder(folder: PathBuf, cx: &mut App) {
 }
 
 pub(crate) fn replace_script_folder(old: &Path, new: PathBuf, cx: &mut App) {
+    if old == new {
+        return;
+    }
     change(cx, |settings| {
         let folders = &mut settings.script_folders;
         if folders.contains(&new) {
@@ -2015,6 +2018,33 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[gpui::test]
+    fn locating_a_script_folder_keeps_its_place_without_duplicates(cx: &mut gpui::TestAppContext) {
+        let dir = crate::storyboard::scratch("locate-script-folder");
+        let path = dir.join("settings.json");
+        let usb = Path::new("/Volumes/USB/bots");
+        let moved = Path::new("/Volumes/Backup/bots");
+        let other = Path::new("/Users/me/scripts");
+        cx.update(|cx| {
+            init(path.clone(), |_| {}, cx);
+            add_script_folder(usb.into(), cx);
+            add_script_folder(other.into(), cx);
+            fs::remove_file(&path).unwrap();
+
+            replace_script_folder(usb, usb.into(), cx);
+            assert_eq!(script_folders(cx), [usb, other]);
+            assert!(!path.exists());
+
+            replace_script_folder(usb, moved.into(), cx);
+            assert_eq!(script_folders(cx), [moved, other]);
+
+            replace_script_folder(moved, other.into(), cx);
+            assert_eq!(script_folders(cx), [other]);
+            assert_eq!(Settings::load(&path).unwrap().script_folders, [other]);
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_restarts() {
