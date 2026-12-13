@@ -1,14 +1,11 @@
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ruffle_core::backend::storage::StorageBackend;
 
-use crate::shared_objects::SaveOrder;
-
-static WRITES: AtomicU64 = AtomicU64::new(0);
+use crate::{data_file, shared_objects::SaveOrder};
 
 pub(crate) struct Storage {
     folder: PathBuf,
@@ -66,22 +63,9 @@ impl StorageBackend for Storage {
 }
 
 fn replace(path: &Path, value: &[u8], writes: &SaveOrder) -> io::Result<()> {
-    let (Some(folder), Some(file)) = (path.parent(), path.file_name()) else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    fs::create_dir_all(folder)?;
-    let temporary = folder.join(format!(
-        ".{}.{}.{}.tmp",
-        file.to_string_lossy(),
-        std::process::id(),
-        WRITES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let renamed = fs::write(&temporary, value)
-        .and_then(|()| writes.commit(path, || fs::rename(&temporary, path)));
-    if !matches!(renamed, Ok(true)) {
-        let _ = fs::remove_file(&temporary);
-    }
-    renamed.map(|_| ())
+    let staged = data_file::stage(path, value, 0o666)?.into_temp_path();
+    writes.commit(path, || Ok(staged.persist(path)?))?;
+    Ok(())
 }
 
 #[cfg(test)]
