@@ -9,28 +9,42 @@ pub(super) struct Mouse {
     pressed: Vec<gpui::MouseButton>,
     swallowed: Vec<gpui::MouseButton>,
     click_count: usize,
+    tile_selected: bool,
+}
+
+pub(super) enum Press {
+    Game(ViewEvent),
+    ShowSingle,
 }
 
 impl Mouse {
-    pub(super) fn reset_click_count(&mut self) {
+    pub(super) fn select_tile(&mut self) {
         self.click_count = 0;
+        self.tile_selected = true;
     }
 
     pub(super) fn down(
         &mut self,
         event: &gpui::MouseDownEvent,
         origin: gpui::Point<Pixels>,
-    ) -> ViewEvent {
+    ) -> Press {
         self.swallowed.retain(|button| *button != event.button);
+        if std::mem::take(&mut self.tile_selected)
+            && event.button == gpui::MouseButton::Left
+            && event.click_count == 2
+        {
+            self.swallow(event.button);
+            return Press::ShowSingle;
+        }
         if !self.pressed.contains(&event.button) {
             self.pressed.push(event.button);
         }
         self.click_count = event.click_count.min(self.click_count + 1);
-        ViewEvent::MouseDown {
+        Press::Game(ViewEvent::MouseDown {
             at: point(event.position, origin),
             button: button(event.button),
             clicks: self.click_count,
-        }
+        })
     }
 
     pub(super) fn up(
@@ -379,7 +393,7 @@ mod tests {
             };
             assert!(matches!(
                 mouse.down(&down, origin),
-                ViewEvent::MouseDown { .. }
+                Press::Game(ViewEvent::MouseDown { .. })
             ));
             assert!(mouse.dragging(Some(button)));
             let up = gpui::MouseUpEvent {
@@ -431,25 +445,56 @@ mod tests {
         );
     }
 
+    fn left_press(click_count: usize) -> gpui::MouseDownEvent {
+        gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            click_count,
+            ..Default::default()
+        }
+    }
+
+    fn game_clicks(press: Press) -> Option<usize> {
+        match press {
+            Press::Game(ViewEvent::MouseDown { clicks, .. }) => Some(clicks),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn a_focus_click_starts_a_new_game_click_sequence() {
+    fn double_clicking_a_tile_shows_it_single_and_keeps_both_presses_from_the_game() {
         let mut mouse = Mouse::default();
         let origin = Default::default();
-        for (native_count, focused, expected) in
-            [(1, false, 1), (2, true, 1), (3, false, 2), (1, false, 1)]
-        {
-            if focused {
-                mouse.reset_click_count();
-            }
-            let event = gpui::MouseDownEvent {
-                click_count: native_count,
-                ..Default::default()
-            };
-            assert!(
-                matches!(mouse.down(&event, origin), ViewEvent::MouseDown { clicks, .. } if clicks == expected)
-            );
-            mouse.up(&Default::default(), origin, true);
-        }
+        let release = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            ..Default::default()
+        };
+        assert_eq!(game_clicks(mouse.down(&left_press(1), origin)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), origin)), Some(2));
+        mouse.up(&release, origin, true);
+        mouse.select_tile();
+        assert!(matches!(
+            mouse.down(&left_press(2), origin),
+            Press::ShowSingle
+        ));
+        assert!(mouse.up(&release, origin, true).is_none());
+        assert_eq!(game_clicks(mouse.down(&left_press(3), origin)), Some(1));
+    }
+
+    #[test]
+    fn a_press_after_selecting_a_tile_reaches_the_game_unless_it_completes_a_double_click() {
+        let mut mouse = Mouse::default();
+        let origin = Default::default();
+        mouse.select_tile();
+        assert_eq!(game_clicks(mouse.down(&left_press(1), origin)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), origin)), Some(2));
+        mouse.select_tile();
+        let right = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            click_count: 2,
+            ..Default::default()
+        };
+        assert_eq!(game_clicks(mouse.down(&right, origin)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), origin)), Some(2));
     }
 
     #[test]

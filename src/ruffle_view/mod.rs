@@ -122,6 +122,7 @@ const UNFOCUSED_FRAME: std::time::Duration =
 
 enum TabRequest {
     Select,
+    ShowSingle,
     Close,
     CancelLogin,
     Return {
@@ -1097,8 +1098,10 @@ fn paint(this: Entity<RuffleView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             down_view.update(cx, |this, cx| {
                 window.focus(&this.focus, cx);
                 this.hovered = true;
-                let event = this.mouse.down(event, down_hitbox.origin);
-                this.session.send(event);
+                match this.mouse.down(event, down_hitbox.origin) {
+                    input::Press::Game(event) => this.session.send(event),
+                    input::Press::ShowSingle => cx.emit(TabRequest::ShowSingle),
+                }
             });
         }
     });
@@ -1317,7 +1320,7 @@ fn minimal_rendering(
 fn player_cover(
     inactive_tile: bool,
     panel: Option<gpui::Div>,
-    select: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     #[expect(
         clippy::disallowed_methods,
@@ -1332,10 +1335,10 @@ fn player_cover(
             Some(panel) => cover.occlude().child(panel),
             None => cover.block_mouse_except_scroll(),
         })
+        .on_click(click.clone())
         .when(inactive_tile, |cover| {
             cover
-                .on_click(select.clone())
-                .on_aux_click(select)
+                .on_aux_click(click)
                 .child(div().absolute().inset_0().bg(dim))
         })
 }
@@ -1437,14 +1440,20 @@ impl Render for RuffleView {
                             )
                         });
                 let this = cx.weak_entity();
-                view.child(player_cover(inactive_tile, panel, move |_, _, cx| {
+                view.child(player_cover(inactive_tile, panel, move |event, _, cx| {
                     this.update(cx, |this, cx| {
                         // A live resize can move the cover ahead of its mounted player.
-                        if this.native.needs_apply(Some(this.player_bounds), None) {
+                        if !this.tiled || this.native.needs_apply(Some(this.player_bounds), None) {
                             return;
                         }
-                        this.mouse.reset_click_count();
-                        cx.emit(TabRequest::Select);
+                        if event.standard_click() && event.click_count() == 2 {
+                            cx.emit(TabRequest::ShowSingle);
+                        } else if !this.selected {
+                            if !this.covering_minimal {
+                                this.mouse.select_tile();
+                            }
+                            cx.emit(TabRequest::Select);
+                        }
                     })
                     .ok();
                 }))
