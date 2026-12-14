@@ -1349,6 +1349,72 @@ fn an_endless_promise_chain_is_killed_at_the_turn_limit() {
 }
 
 #[test]
+fn invalid_wait_callbacks_throw_a_catchable_type_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Wait } from "mira";
+
+export default function* () {
+  for (const condition of [() => true, async () => true, async function* () {}]) {
+    try {
+      yield* Wait.until(condition);
+    } catch (error) {
+      console.log(error instanceof TypeError);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true", "true", "true"]);
+}
+
+#[test]
+fn interrupting_an_inner_finally_still_runs_the_outer_finally() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  try {
+    try {
+      yield* Effect.interrupt;
+    } finally {
+      console.log("inner");
+      yield* Effect.interrupt;
+    }
+  } finally {
+    console.log("outer");
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["inner", "outer"]);
+}
+
+#[test]
+fn a_generator_that_throws_during_interruption_is_closed_only_once() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Wait } from "mira";
+
+export default function* () {
+  const condition = (function* () { yield* Effect.interrupt; })();
+  condition.return = () => {
+    console.log("closing");
+    throw new Error("cleanup failed");
+  };
+  yield* Wait.until(() => condition);
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+    assert_eq!(finished.logs, ["closing"]);
+}
+
+#[test]
 fn waiting_until_a_condition_holds_checks_it_right_away_and_then_on_each_interval() {
     let finished = run(&[(
         "main.ts",
@@ -1900,6 +1966,43 @@ export default function* () {
         ),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_plain_event_handler_fails_the_script_and_runs_cleanup() {
+    let finished = start(
+        &Folder::new(&[(
+            "main.js",
+            r#"import { Effect } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  try {
+    yield* Events.on({ type: "message" }, ({ text }) => console.log(text));
+    yield* Effect.never;
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+        )]),
+        "main.js",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert!(
+        failure(&finished.outcome)
+            .0
+            .contains("generator or an Effect")
+    );
+    assert_eq!(finished.logs, ["first", "cleanup"]);
 }
 
 #[test]
