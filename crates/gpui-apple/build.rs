@@ -4,49 +4,20 @@ use std::{
     process::Command,
 };
 
+#[path = "../upstream.rs"]
+mod upstream;
+
 // GPUI's Apple renderer accepts only bi-planar video. Build its BGRA extension
 // from the same checkout Cargo resolved for GPUI, without editing Cargo's cache.
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let gpui = gpui_dir();
+    let gpui = upstream::package_dir("gpui");
     let apple = gpui.parent().unwrap().join("gpui_platform_apple/src");
     patch_renderer(&apple, &out);
     compile_shaders(&gpui, &out);
 }
 
-fn gpui_dir() -> PathBuf {
-    let target = env::var("TARGET").unwrap();
-    let metadata = Command::new(env::var_os("CARGO").unwrap())
-        .args([
-            "metadata",
-            "--format-version=1",
-            "--locked",
-            "--filter-platform",
-            &target,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        metadata.status.success(),
-        "{}",
-        String::from_utf8_lossy(&metadata.stderr)
-    );
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
-    let gpui = metadata["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "gpui")
-        .unwrap();
-    Path::new(gpui["manifest_path"].as_str().unwrap())
-        .parent()
-        .unwrap()
-        .to_owned()
-}
-
 fn patch_renderer(apple: &Path, out: &Path) {
-    println!("cargo:rerun-if-changed=bgra.patch");
-    println!("cargo:rerun-if-changed=../../Cargo.lock");
     println!("cargo:rerun-if-changed={}", apple.display());
     // Leave unchanged modules in place so relative includes (e.g. test
     // fonts) still resolve against the upstream checkout.
@@ -73,17 +44,7 @@ fn patch_renderer(apple: &Path, out: &Path) {
     for file in ["metal_renderer.rs", "shaders.metal"] {
         fs::copy(apple.join(file), out.join(file)).unwrap();
     }
-    let patch = fs::canonicalize("bgra.patch").unwrap();
-    assert!(
-        Command::new("patch")
-            .current_dir(out)
-            .args(["-s", "-f", "-F0", "-p0", "-i"])
-            .arg(patch)
-            .status()
-            .unwrap()
-            .success(),
-        "GPUI no longer matches bgra.patch"
-    );
+    upstream::apply_patch(out, "bgra.patch");
 }
 
 fn compile_shaders(gpui: &Path, out: &Path) {
