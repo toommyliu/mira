@@ -18,32 +18,49 @@ Object.defineProperty(SingleShotGen.prototype, "throw", {
   },
 });
 
-let closing: symbol | undefined;
+type Pending = { readonly error: unknown };
+type Suspension = [delegate: true, value: Iterable<unknown>] | [delegate: false, value: unknown];
 
-export function preserveThrow(error: unknown): () => void {
-  const atThrow = closing;
-  return () => {
-    if (closing !== undefined && closing !== atThrow)
-      Deferred.doneUnsafe(failed, Effect.fail(error));
-  };
+const interruptedYields = new WeakSet<IteratorYieldResult<unknown>>();
+
+function* relay(...[delegate, value]: Suspension): Generator<unknown, unknown, unknown> {
+  return delegate ? yield* value : yield value;
 }
 
-const close = <R>(generator: Driven<unknown, R>) => {
-  const previous = closing;
-  closing = exiting.request === undefined ? undefined : Symbol();
-  try {
-    return generator.return(undefined);
-  } finally {
-    closing = previous;
-  }
-};
+export function preserveThrow(
+  pending: Pending | null,
+  ...suspension: Suspension
+): Iterable<unknown> {
+  if (pending === null && suspension[0]) return suspension[1];
+  const iterator = relay(...suspension);
+  if (pending === null) return iterator;
+  let step: IteratorResult<unknown>;
+  return {
+    [Symbol.iterator]() {
+      return {
+        next: (value) => (step = iterator.next(value)),
+        throw: (error) => (step = iterator.throw(error)),
+        return(value) {
+          const closing = !step.done && interruptedYields.has(step);
+          step = iterator.return(value);
+          if (closing && step.done) Deferred.doneUnsafe(failed, Effect.fail(pending.error));
+          return step;
+        },
+      };
+    },
+  };
+}
 
 const run = <A, R>(
   generator: Driven<A, R>,
   start: (generator: Driven<A, R>) => IteratorResult<Yielded<unknown, R>, A>,
 ): Yielded<A, R> => {
-  const settle = (step: IteratorResult<Yielded<unknown, R>, A>): Yielded<A, R> =>
-    step.done ? Effect.succeed(step.value) : Effect.matchCauseEffect(step.value, handlers);
+  let suspended: IteratorYieldResult<Yielded<unknown, R>> | undefined;
+  const settle = (step: IteratorResult<Yielded<unknown, R>, A>): Yielded<A, R> => {
+    if (step.done) return Effect.succeed(step.value);
+    suspended = step;
+    return Effect.matchCauseEffect(step.value, handlers);
+  };
   const handlers = {
     onSuccess: (value: unknown): Yielded<A, R> => {
       try {
@@ -68,7 +85,10 @@ const run = <A, R>(
       return Effect.fail(error);
     }
   });
-  return Effect.onInterrupt(started, () => Effect.asVoid(run<unknown, R>(generator, close)));
+  return Effect.onInterrupt(started, () => {
+    if (exiting.request !== undefined && suspended) interruptedYields.add(suspended);
+    return Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined)));
+  });
 };
 
 export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> => {

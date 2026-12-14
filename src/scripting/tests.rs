@@ -1048,11 +1048,16 @@ fn exiting_in_finally_preserves_the_error_and_skips_logout() {
         r#"import { Script } from "mira";
 
 export default function* () {
-  const __pending = "script failed";
+  const __pending0 = "script failed";
   try {
-    throw new Error(__pending);
+    throw new Error(__pending0);
   } finally {
-    yield* Script.exit({ logout: true, closeTab: true });
+    try {
+      yield* Script.exit({ logout: true, closeTab: true });
+    } finally {
+      yield* Script.sleep(1);
+      console.log("cleanup finished");
+    }
   }
 }
 "#,
@@ -1065,10 +1070,114 @@ export default function* () {
         player.answering(|_, _| Some(Ok(json!(null)))),
     )
     .finish();
+    assert_eq!(finished.logs, ["cleanup finished"]);
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "script failed");
     assert!(stack.contains("main.ts:6:"), "{stack}");
     assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn exiting_again_preserves_an_error_raised_during_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      throw new Error("cleanup failed");
+    } finally {
+      try {
+        yield* Script.exit();
+      } finally {
+        yield* Script.sleep(1);
+        try {
+          yield* Effect.fail(new Error("recoverable"));
+        } catch (error) {
+          console.log(error.message);
+        }
+      }
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recoverable"]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_does_not_override_a_catch_after_a_delegate_finishes_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* finish() {
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Script.sleep(1);
+  }
+}
+
+export default function* () {
+  try {
+    try {
+      throw new Error("handled");
+    } finally {
+      yield* finish();
+    }
+  } catch (error) {
+    console.log(error.message);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_ignores_errors_suppressed_by_independent_iterators() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* other() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield 1;
+    return 42;
+  }
+}
+
+export default function* () {
+  const iterator = other();
+  const closed = other();
+  console.log(iterator.next().value, closed.next().value);
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(iterator.next().value, closed.return(7).value);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["1 1", "42 7"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
 }
 
 #[test]
