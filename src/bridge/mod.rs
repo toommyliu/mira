@@ -678,6 +678,24 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn player_position_is_absent_until_the_avatar_is_drawn() {
+        use serde_json::json;
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/position.swf");
+        let position = || crate::domain::player::position(&bridge);
+        let set_world = |world| bridge.call("setWorld", vec![from_json(world)]).unwrap();
+
+        assert_eq!(position(), Ok(None));
+        set_world(json!({"myAvatar": {"pMC": null}}));
+        assert_eq!(position(), Ok(None));
+        set_world(json!({"myAvatar": {"pMC": {"x": 10.5, "y": 20}}}));
+        assert_eq!(position(), Ok(Some((10.5, 20.0))));
+        set_world(json!(null));
+        assert_eq!(position(), Ok(None));
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn action_cooldown_survives_a_disconnect() {
         use serde_json::json;
 

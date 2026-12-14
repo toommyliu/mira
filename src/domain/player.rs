@@ -16,7 +16,7 @@ use crate::bridge::{
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
 const JUMP_TIMEOUT: Duration = Duration::from_secs(5);
-const WALK_TIMEOUT: Duration = Duration::from_secs(3);
+const WALK_STALL_TIMEOUT: Duration = Duration::from_secs(3);
 const REST_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const OUTFIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -71,9 +71,6 @@ pub(crate) fn alive(loader: &impl Loader) -> Result<bool, CallError> {
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, CallError> {
-    if bridge::flash::is_null(loader, "world.myAvatar.pMC")? {
-        return Ok(None);
-    }
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
             [Value::Number(x), Value::Number(y)] => Some((*x, *y)),
@@ -656,15 +653,26 @@ pub(crate) async fn walk_and_arrive(
     {
         return Ok(false);
     }
-    let arrived = poll(POLL, WALK_TIMEOUT, || {
-        Ok(position(loader)?
-            .is_some_and(|(at_x, at_y)| {
-                (at_x - f64::from(x)).abs() < 1.0 && (at_y - f64::from(y)).abs() < 1.0
-            })
-            .then_some(()))
-    })
-    .await?;
-    Ok(arrived.is_some())
+    let mut closest = f64::INFINITY;
+    let mut last_progress = Instant::now();
+    loop {
+        if let Some((at_x, at_y)) = position(loader)? {
+            let dx = at_x - f64::from(x);
+            let dy = at_y - f64::from(y);
+            if dx.abs() < 1.0 && dy.abs() < 1.0 {
+                return Ok(true);
+            }
+            let distance = dx.hypot(dy);
+            if distance < closest {
+                closest = distance;
+                last_progress = Instant::now();
+            }
+        }
+        if last_progress.elapsed() >= WALK_STALL_TIMEOUT {
+            return Ok(false);
+        }
+        sleep(POLL).await;
+    }
 }
 
 pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool, CallError> {
