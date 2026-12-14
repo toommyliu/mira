@@ -389,8 +389,9 @@ export type SkillOptions = {
   /** Waits for both the skill and global cooldowns. */
   readonly waitUntilReady?: boolean;
 };
-/** Points or a percentage of the maximum. */
-export type Amount = number | `${number}%`;
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+/** Whole points or a whole percentage of the maximum. */
+export type Amount = number | `${Digit}%` | `${Exclude<Digit, 0>}${Digit}%` | "100%";
 export type TimeUnit =
   | "milli"
   | "millis"
