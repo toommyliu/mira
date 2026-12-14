@@ -1283,7 +1283,13 @@ export type Subscription<A> = {
 export type Work<A> =
   | Effect.Effect<A, unknown>
   | Generator<Effect.Effect<unknown, unknown>, A, never>;
-export type Handler<A> = (value: A) => Work<unknown>;
+
+export type Listener = {
+  /** Interrupts the current handler and waits for cleanup. */
+  readonly stop: () => Effect.Effect<void>;
+};
+
+export type Handler<A> = (value: A, listener: Listener) => Work<unknown>;
 
 export type ClientPacket = {
   readonly from: "client";
@@ -1413,14 +1419,23 @@ const failingTheScript = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E
   );
 
 const listen = <A>(
-  take: () => Effect.Effect<A>,
+  take: Effect.Effect<A>,
   handler: Handler<A>,
-): Effect.Effect<void, never, Scope.Scope> =>
-  Effect.forkScoped(
-    failingTheScript(
-      Effect.forever(Effect.flatMap(take(), (value) => Effect.suspend(() => run(handler(value))))),
-    ),
-  ).pipe(Effect.asVoid);
+  close: Effect.Effect<void> = Effect.void,
+): Effect.Effect<Listener, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const listener: Listener = {
+      stop: () =>
+        Effect.withFiber((current) =>
+          Effect.ensuring(current === fiber ? Effect.interrupt : Fiber.interrupt(fiber), close),
+        ),
+    };
+    const loop = Effect.forever(
+      Effect.flatMap(take, (value) => Effect.suspend(() => run(handler(value, listener)))),
+    );
+    const fiber = yield* Effect.forkScoped(failingTheScript(loop));
+    return listener;
+  });
 
 export type ForOptions = {
   /** Starts after `trigger` finishes. No timeout by default. */
@@ -1507,18 +1522,22 @@ export const Packets = {
    * import { Packets, Script } from "mira";
    *
    * export default function* () {
-   *   yield* Packets.on({ from: "server", cmd: ["dropItem", "getDrop"] }, function* (packet) {
+   *   const filter = { from: "server", cmd: ["dropItem", "getDrop"] } as const;
+   *   const drops = yield* Packets.on(filter, function* (packet) {
    *     if (packet.format === "json") console.log(packet.cmd, packet.data);
    *   });
    *   yield* Script.sleep("1 minute");
+   *   yield* drops.stop();
    * }
    * ```
    */
   on: <const F extends PacketFilter>(
     filter: F,
     handler: Handler<PacketFor<F>>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).take, handler)),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.flatMap(Packets.subscribe(filter), ({ take, close }) =>
+      listen(take(), handler, close()),
+    ),
   /** Requires a full `%xt%zm%cmd%room%...%` packet. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** The game treats `data` as a JSON packet from the server. */
@@ -1652,16 +1671,17 @@ export const Events = {
    *
    * export default function* () {
    *   const death = { type: "playerState", self: true, state: "dead" } as const;
-   *   yield* Events.on(death, () => Script.beep(2));
+   *   const alert = yield* Events.on(death, () => Script.beep(2));
    *   yield* Script.sleep("10 minutes");
+   *   yield* alert.stop();
    * }
    * ```
    */
   on: <const T extends EventType>(
     filter: EventFilter<T>,
     handler: Handler<EventOf<T>>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openEvents(filter), (feed) => listen(skipLost(feed).take, handler)),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.flatMap(Events.subscribe(filter), ({ take, close }) => listen(take(), handler, close())),
 };
 
 export type UntilOptions = {
@@ -1813,15 +1833,15 @@ export const Session = {
    */
   subscribe: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
     Effect.sync(() => subscribeSession(username)),
-  /** Receives the current status, then the latest change since the last call. */
+  /**
+   * Receives the current status, then the latest change since the last call.
+   * Call `yield* listener.stop()` to stop watching before the script ends.
+   */
   on: (
     username: string,
     handler: Handler<SessionStatus | null>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.suspend(() => {
-      const changed = watchSession(username);
-      return listen(() => changed, handler);
-    }),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.suspend(() => listen(watchSession(username), handler)),
 };
 
 /**

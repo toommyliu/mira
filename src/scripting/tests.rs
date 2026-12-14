@@ -1860,6 +1860,159 @@ export default function* () {
 }
 
 #[test]
+fn stopping_immediately_after_on_closes_feeds_before_the_first_read() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Events, Packets, Session } from "mira";
+
+export default function* () {
+  const messages = yield* Events.on({ type: "message" }, function* () {});
+  yield* messages.stop();
+  const packets = yield* Packets.on({}, function* () {});
+  yield* packets.stop();
+  const leader = yield* Session.on("Leader", function* () {});
+  yield* leader.stop();
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Events(_)),
+                Seen::Call(_, Request::Feeds(F::Close { id: FeedId(1) })),
+                Seen::Call(_, Request::Packets(PK::Subscribe { .. })),
+                Seen::Call(_, Request::Feeds(F::Close { id: FeedId(2) })),
+                Seen::Call(_, Request::Session(super::session::Request::All)),
+                Seen::Ended,
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_handler_can_stop_its_own_listener_before_the_next_buffered_event() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  const ended = yield* Deferred.make();
+  const messages = yield* Events.on({ type: "message" }, function* ({ text }, self) {
+    console.log(text);
+    try {
+      yield* self.stop();
+      console.log("still running");
+    } finally {
+      yield* Deferred.succeed(ended, self);
+    }
+  });
+  console.log(messages === (yield* Deferred.await(ended)));
+  yield* messages.stop();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["first", "true"]);
+}
+
+#[test]
+fn stopping_listeners_releases_their_feeds_and_watch_while_the_script_continues() {
+    use super::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Events, Packets, Session } from "mira";
+
+export default function* () {
+  const session = yield* Session.on("Leader", function* () {});
+  const packets = yield* Packets.on({}, function* () {});
+  const started = yield* Deferred.make();
+  const messages = yield* Events.on({ type: "message" }, function* ({ text }, self) {
+    console.log(text);
+    try {
+      yield* Deferred.succeed(started, undefined);
+      yield* Effect.never;
+    } finally {
+      console.log("cleaned up");
+      yield* self.stop();
+    }
+  });
+  yield* Deferred.await(started);
+  yield* messages.stop();
+  yield* messages.stop();
+  console.log("messages stopped");
+  yield* packets.stop();
+  yield* session.stop();
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Session(SE::Watch { .. }) | Request::Feeds(F::Next { id: FeedId(1) }) => None,
+            Request::Feeds(F::Next { id: FeedId(2) }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["first", "cleaned up", "messages stopped"]);
+    let calls: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|message| match message {
+            Seen::Call(_, Request::Feeds(F::Close { id: FeedId(2) })) => Some("close messages"),
+            Seen::Call(_, Request::Feeds(F::Close { id: FeedId(1) })) => Some("close packets"),
+            Seen::Cancel(_) => Some("cancel"),
+            Seen::Call(_, Request::Session(SE::All)) => Some("continued"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "close messages",
+            "cancel",
+            "close packets",
+            "cancel",
+            "continued"
+        ]
+    );
+}
+
+#[test]
 fn event_handlers_run_until_the_script_returns() {
     let player = FakePlayer::default();
     let finished = start(
