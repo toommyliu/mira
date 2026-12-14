@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
-import { drive } from "./drive.ts";
+import { drive, type Yielded } from "./drive.ts";
 import { inputs } from "./inputs.ts";
 import { publishStatus } from "./native.ts";
 import { exited, exiting, failed, stopping } from "./run.ts";
@@ -1280,9 +1280,9 @@ export type Subscription<A> = {
   readonly close: () => Effect.Effect<void>;
 };
 
-export type Work<A> =
-  | Effect.Effect<A, unknown>
-  | Generator<Effect.Effect<unknown, unknown>, A, never>;
+export type Work<A, RunScope extends Scope.Scope = Scope.Scope> =
+  | Effect.Effect<A, unknown, RunScope>
+  | Generator<Effect.Effect<unknown, unknown, RunScope>, A, never>;
 
 export type Listener = {
   /** Interrupts the current handler and waits for cleanup. */
@@ -1403,15 +1403,16 @@ const skipLost = <A>({ take, close }: Subscription<A | Lost>): Subscription<A> =
   close,
 });
 
-const run = <A>(work: Work<A>): Effect.Effect<A, unknown> =>
+const run = <A, RunScope extends Scope.Scope>(work: Work<A, RunScope>): Yielded<A, RunScope> =>
   Effect.isEffect(work) ? work : drive(work);
 
-export type Body<A> = () => Work<A>;
+export type Body<A, RunScope extends Scope.Scope = Scope.Scope> = () => Work<A, RunScope>;
 
-const perform = <A>(body: Body<A>): Effect.Effect<A> =>
-  Effect.orDie(Effect.suspend(() => run(body())));
+const perform = <A, RunScope extends Scope.Scope>(
+  body: Body<A, RunScope>,
+): Effect.Effect<A, never, RunScope> => Effect.orDie(Effect.suspend(() => run(body())));
 
-const failingTheScript = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+const failingTheScript = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.onExit(effect, (exit) =>
     Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
       ? Deferred.failCause(failed, exit.cause)
@@ -1693,7 +1694,10 @@ export type UntilOptions = {
   readonly timeout?: Duration;
 };
 
-const poll = (condition: Body<boolean>, interval: Duration) =>
+const poll = <RunScope extends Scope.Scope>(
+  condition: Body<boolean, RunScope>,
+  interval: Duration,
+) =>
   Effect.gen(function* () {
     while (!(yield* perform(condition))) yield* Effect.sleep(interval);
     return true;
@@ -1713,10 +1717,10 @@ export const Wait = {
    * }
    * ```
    */
-  until: (
-    condition: Body<boolean>,
+  until: <RunScope extends Scope.Scope = never>(
+    condition: Body<boolean, RunScope>,
     { interval = "100 millis", timeout }: UntilOptions = {},
-  ): Effect.Effect<boolean> =>
+  ): Effect.Effect<boolean, never, RunScope> =>
     timeout === undefined
       ? poll(condition, interval)
       : poll(condition, interval).pipe(Effect.timeoutOption(timeout), Effect.map(Option.isSome)),
@@ -1902,19 +1906,19 @@ export type ArmyUntilOptions = ArmyStepOptions & {
 
 export type ArmyMapOptions = CellOptions & ArmyStepOptions;
 
-export type ArmyUntil = {
-  readonly done: Body<boolean>;
-  readonly work: Body<unknown>;
+export type ArmyUntil<RunScope extends Scope.Scope = Scope.Scope> = {
+  readonly done: Body<boolean, RunScope>;
+  readonly work: Body<unknown, RunScope>;
 };
 
-export type ArmyTurns = {
+export type ArmyTurns<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly players: readonly number[];
-  readonly turn: Body<boolean>;
+  readonly turn: Body<boolean, RunScope>;
 };
 
 export type Rotation = { readonly stop: () => Effect.Effect<void> };
 
-export type LoopTauntTarget = {
+export type LoopTauntTarget<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly target: MonsterQuery;
   /** Player numbers in turn order. */
   readonly players: readonly number[];
@@ -1924,14 +1928,15 @@ export type LoopTauntTarget = {
    */
   readonly on: "focus" | { readonly includes: string };
   /** Passes your turn if you return `true` or take longer than 1 second. */
-  readonly skipWhen?: Body<boolean>;
+  readonly skipWhen?: Body<boolean, RunScope>;
 };
 
 /**
  * Only the first group with living targets gets taunted.
  * Use each monster once per plan and each player once per group.
  */
-export type LoopTauntPlan = readonly (readonly LoopTauntTarget[])[];
+export type LoopTauntPlan<RunScope extends Scope.Scope = Scope.Scope> =
+  readonly (readonly LoopTauntTarget<RunScope>[])[];
 
 // Repeating safePot works around a consumable slot bug when changing classes.
 const GEAR = [
@@ -1979,11 +1984,11 @@ const gather = <A extends Json>(
 ): Effect.Effect<readonly A[]> =>
   army<readonly A[]>("gather", { label, value, timeoutMs: millis(timeout) });
 
-const until = (
+const until = <RunScope extends Scope.Scope = never>(
   label: string,
-  { done, work }: ArmyUntil,
+  { done, work }: ArmyUntil<RunScope>,
   { interval = "500 millis", timeout }: ArmyUntilOptions = {},
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, RunScope> =>
   Effect.gen(function* () {
     let last = yield* perform(done);
     if (yield* army<boolean>("until", { label, done: last })) return;
@@ -2040,7 +2045,10 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     return (yield* gather(`equipSet ${name}`, equipped, { timeout })).every(Boolean);
   });
 
-const takeTurns = (label: string, { players, turn }: ArmyTurns): Effect.Effect<Rotation> =>
+const takeTurns = <RunScope extends Scope.Scope = never>(
+  label: string,
+  { players, turn }: ArmyTurns<RunScope>,
+): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
     if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
     const taking = Effect.gen(function* () {
@@ -2106,10 +2114,10 @@ const followPlayer = (username: string): Effect.Effect<Following> =>
     };
   });
 
-const loopTaunt = (
-  plan: LoopTauntPlan,
+const loopTaunt = <RunScope extends Scope.Scope = never>(
+  plan: LoopTauntPlan<RunScope>,
   { timeout }: ArmyStepOptions = {},
-): Effect.Effect<Rotation> =>
+): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
     const targets = plan.flat();
     yield* army<null>("loopTaunt", {
@@ -2128,7 +2136,7 @@ const loopTaunt = (
       while (true) {
         const turn: TauntTurn | null = yield* army<TauntTurn | null>("tauntTurn", { answered });
         if (turn === null) return;
-        const skipWhen: Body<boolean> | undefined = targets[turn.assignment]?.skipWhen;
+        const skipWhen: Body<boolean, RunScope> | undefined = targets[turn.assignment]?.skipWhen;
         const skip: boolean =
           skipWhen !== undefined &&
           Option.getOrElse(

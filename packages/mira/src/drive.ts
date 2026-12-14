@@ -1,11 +1,12 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import type * as Scope from "effect/Scope";
 import { SingleShotGen } from "effect/Utils";
 
-export type Yielded = Effect.Effect<unknown, unknown>;
+export type Yielded<A = unknown, R = Scope.Scope> = Effect.Effect<A, unknown, R>;
 
-type Driven<A> = Generator<Yielded, A, unknown>;
+type Driven<A, R> = Generator<Yielded<unknown, R>, A, unknown>;
 
 // `yield* effect` hands off to SingleShotGen, which has no `throw`. Throwing into a generator paused
 // there would raise "The iterator does not provide a 'throw' method" in place of the error.
@@ -15,21 +16,21 @@ Object.defineProperty(SingleShotGen.prototype, "throw", {
   },
 });
 
-const run = <A>(
-  generator: Driven<A>,
-  start: (generator: Driven<A>) => IteratorResult<Yielded, A>,
-): Effect.Effect<A, unknown> => {
-  const settle = (step: IteratorResult<Yielded, A>): Effect.Effect<A, unknown> =>
+const run = <A, R>(
+  generator: Driven<A, R>,
+  start: (generator: Driven<A, R>) => IteratorResult<Yielded<unknown, R>, A>,
+): Yielded<A, R> => {
+  const settle = (step: IteratorResult<Yielded<unknown, R>, A>): Yielded<A, R> =>
     step.done ? Effect.succeed(step.value) : Effect.matchCauseEffect(step.value, handlers);
   const handlers = {
-    onSuccess: (value: unknown): Effect.Effect<A, unknown> => {
+    onSuccess: (value: unknown): Yielded<A, R> => {
       try {
         return settle(generator.next(value));
       } catch (error) {
         return Effect.fail(error);
       }
     },
-    onFailure: (cause: Cause.Cause<unknown>): Effect.Effect<A, unknown> => {
+    onFailure: (cause: Cause.Cause<unknown>): Yielded<A, R> => {
       if (Cause.hasInterrupts(cause)) return Effect.failCause(cause);
       try {
         return settle(generator.throw(Cause.squash(cause)));
@@ -48,9 +49,9 @@ const run = <A>(
   return Effect.onExit(started, (exit) =>
     Exit.isSuccess(exit)
       ? Effect.void
-      : Effect.asVoid(run<unknown>(generator, (driven) => driven.return(undefined))),
+      : Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
   );
 };
 
-export const drive = <A>(generator: Driven<A>): Effect.Effect<A, unknown> =>
+export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> =>
   run(generator, (driven) => driven.next());
