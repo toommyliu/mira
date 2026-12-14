@@ -7,7 +7,7 @@ license = "MIT"
 repository = "https://github.com/toommyliu/mira"
 
 [workspace]
-members = ["crates/platform", "crates/ui", "crates/gpui-apple"]
+members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
@@ -60,7 +60,7 @@ objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "C
 raw-window-handle = "0.6"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls", "stream"] }
-rquickjs = { version = "0.15", features = ["loader"] }
+rquickjs = { git = "https://github.com/DelSkayn/rquickjs", rev = "65683b3eb73a1818287357ddf2c3fddd23d281d4", features = ["loader"] }
 ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
 ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e", default-features = false, features = ["cpal", "fs"] }
 ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e" }
@@ -93,6 +93,9 @@ tokio = { version = "1", features = ["test-util"] }
 
 [patch."https://github.com/zed-industries/gpui"]
 gpui_platform_apple = { path = "crates/gpui-apple" }
+
+[patch."https://github.com/DelSkayn/rquickjs"]
+rquickjs-sys = { path = "crates/quickjs" }
 
 [patch.crates-io]
 naga = { git = "https://github.com/toommyliu/ruffle", rev = "7e88d50d6e35e552a5b0a0432d14de9a9876763e" }

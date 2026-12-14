@@ -1154,43 +1154,43 @@ export default function* () {{
 
 #[test]
 fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
-    let folder = Folder::new(&[(
-        "main.js",
-        r#"
-        import { Effect } from "effect";
+    for script in [
+        r#"import { Effect } from "effect";
         export default function* () {
             console.log("ready");
             yield* Effect.never;
-        }
-    "#,
-    )]);
-    let (entered, ready) = mpsc::channel();
-    let (resume, stalled) = mpsc::channel();
-    let (finished, outcome) = mpsc::channel();
-    let (run, _, worker) = Run::start(
-        Launch {
-            entry: folder.0.join("main.js"),
-            inputs: Supplied::Values(Values::new()),
-        },
-        folder.0.join("packages"),
-        Limits::default(),
-        Box::new(move |_, _| {
-            entered.send(()).unwrap();
-            stalled.recv_timeout(Duration::from_secs(5)).unwrap();
-        }),
-        Box::new(drop),
-        Box::new(drop),
-        move |result| finished.send(result).unwrap(),
-    )
-    .unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-    drop(run);
-    resume.send(()).unwrap();
-    assert_eq!(
-        outcome.recv_timeout(Duration::from_secs(5)),
-        Ok(Outcome::Stopped)
-    );
-    futures::executor::block_on(worker.join());
+        }"#,
+        r#"for (;;) new Promise(() => { console.log("ready"); for (;;) {} });"#,
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let (entered, ready) = mpsc::channel();
+        let (resume, stalled) = mpsc::channel();
+        let (finished, outcome) = mpsc::channel();
+        let (run, _, worker) = Run::start(
+            Launch {
+                entry: folder.0.join("main.js"),
+                inputs: Supplied::Values(Values::new()),
+            },
+            folder.0.join("packages"),
+            Limits::default(),
+            Box::new(move |_, _| {
+                entered.send(()).unwrap();
+                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            }),
+            Box::new(drop),
+            Box::new(drop),
+            move |result| finished.send(result).unwrap(),
+        )
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(run);
+        resume.send(()).unwrap();
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(5)),
+            Ok(Outcome::Stopped)
+        );
+        futures::executor::block_on(worker.join());
+    }
 }
 
 #[test]
@@ -1198,6 +1198,7 @@ fn stopping_interrupts_a_loop_that_never_yields() {
     for script in [
         "export default function* () { console.log(\"looping\"); while (true) {} }\n",
         "console.log(\"looping\");\nwhile (true) {}\nexport default function* () {}\n",
+        "console.log(\"looping\"); for (;;) new Promise(() => { for (;;) {} });",
     ] {
         let folder = Folder::new(&[("main.js", script)]);
         let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
@@ -1219,17 +1220,32 @@ fn stopping_interrupts_a_loop_that_never_yields() {
 
 #[test]
 fn a_turn_that_never_yields_is_killed_at_the_limit() {
-    let folder = Folder::new(&[(
-        "main.js",
-        "export default function* () { while (true) {} }\n",
-    )]);
     let limits = Limits {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits);
-    assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
-    assert!(finished.elapsed >= Duration::from_millis(300));
+    for script in [
+        "export default function* () { while (true) {} }",
+        "export default function* () { for (;;) new Promise(() => { for (;;) {} }); }",
+        "export default function* () { for (;;) Promise.resolve({ get then() { for (;;) {} } }); }",
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let finished = run_in(&folder, "main.js", limits);
+        assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn), "{script}");
+        assert!(finished.elapsed >= limits.turn);
+    }
+}
+
+#[test]
+fn an_ordinary_executor_error_still_rejects_the_promise() {
+    let finished = run(&[(
+        "main.js",
+        r#"const result = await new Promise(() => { throw new Error("interrupted"); })
+            .catch(error => error.message);
+        export default function* () { console.log(result); }"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["interrupted"]);
 }
 
 #[test]

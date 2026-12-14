@@ -1,0 +1,11 @@
+--- quickjs.c
++++ quickjs.c
+@@ -8893,5 +8893,8 @@
+ static void JS_ThrowInterrupted(JSContext *ctx)
+ {
++    /* Promise builtins can turn even uncatchable exceptions into rejections.
++       Check again before calling the rejection handler or resuming a loop. */
++    ctx->interrupt_counter = 1;
+     JS_ThrowInternalError(ctx, "interrupted");
+     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
+ }
