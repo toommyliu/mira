@@ -936,6 +936,304 @@ export default function* () {
 }
 
 #[test]
+fn capturing_the_effect_result_cannot_resume_a_script_after_exit() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Effect.exit(Script.exit());
+    console.log("after exit");
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+    )]);
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(finished.logs, ["cleanup"]);
+}
+
+#[test]
+fn exiting_respects_an_explicit_return_from_a_cleanup_generator() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* cleanup() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield* Script.sleep(1);
+    return "recovered";
+  }
+}
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(yield* cleanup());
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recovered"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_while_stopping_finishes_outer_cleanup_and_keeps_the_tab_open() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    try {
+      console.log("waiting");
+      yield* Effect.never;
+    } finally {
+      yield* Script.exit({ closeTab: true });
+      console.log("after exit");
+    }
+  } finally {
+    console.log("outer cleanup");
+  }
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["waiting", "outer cleanup"]);
+}
+
+#[test]
+fn exiting_fails_when_cleanup_throws() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    yield* Script.sleep(1);
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_in_finally_preserves_the_error_and_skips_logout() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  const __pending0 = "script failed";
+  try {
+    throw new Error(__pending0);
+  } finally {
+    try {
+      yield* Script.exit({ logout: true, closeTab: true });
+    } finally {
+      yield* Script.sleep(1);
+      console.log("cleanup finished");
+    }
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.logs, ["cleanup finished"]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "script failed");
+    assert!(stack.contains("main.ts:6:"), "{stack}");
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn exiting_again_preserves_an_error_raised_during_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      throw new Error("cleanup failed");
+    } finally {
+      try {
+        yield* Script.exit();
+      } finally {
+        yield* Script.sleep(1);
+        try {
+          yield* Effect.fail(new Error("recoverable"));
+        } catch (error) {
+          console.log(error.message);
+        }
+      }
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recoverable"]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_does_not_override_a_catch_after_a_delegate_finishes_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* finish() {
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Script.sleep(1);
+  }
+}
+
+export default function* () {
+  try {
+    try {
+      throw new Error("handled");
+    } finally {
+      yield* finish();
+    }
+  } catch (error) {
+    console.log(error.message);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_ignores_errors_suppressed_by_independent_iterators() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* other() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield 1;
+    return 42;
+  }
+}
+
+export default function* () {
+  const iterator = other();
+  const closed = other();
+  console.log(iterator.next().value, closed.next().value);
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(iterator.next().value, closed.return(7).value);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["1 1", "42 7"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_from_a_fork_cannot_hide_a_root_cleanup_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(Script.exit({ closeTab: true }));
+  try {
+    yield* Effect.never;
+  } finally {
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_still_closes_the_tab_when_cleanup_handles_an_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      try {
+        throw new Error("handled");
+      } finally {
+        yield* Script.sleep(1);
+      }
+    } catch (error) {
+      console.log(error.message);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: true
+        }
+    );
+}
+
+#[test]
 fn exiting_from_a_fork_logs_out_after_cleanup() {
     let folder = Folder::new(&[(
         "main.ts",

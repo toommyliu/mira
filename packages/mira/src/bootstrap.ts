@@ -11,6 +11,8 @@ import { call } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
 import { exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
+export { preserveThrow } from "./drive.ts";
+
 type Settle = {
   (outcome: "completed" | "stopped"): void;
   (outcome: "exited", request: ExitRequest): void;
@@ -60,8 +62,13 @@ export function start(exported: unknown, settle: Settle): () => void {
     settle("failed", "The default export must be a generator function or an Effect.");
     return () => {};
   }
+  const watched = Effect.onError(root, (cause) =>
+    Cause.hasInterrupts(cause) && !Cause.hasInterruptsOnly(cause)
+      ? Deferred.failCause(failed, cause)
+      : Effect.void,
+  );
   const ended = Effect.scoped(
-    Effect.raceFirst(root, Effect.raceFirst(Deferred.await(failed), Deferred.await(exited))),
+    Effect.raceAllFirst([watched, Deferred.await(failed), Deferred.await(exited)]),
   ).pipe(
     Effect.provideService(References.CurrentLoggers, new Set([logger])),
     Effect.provideService(References.MinimumLogLevel, "Trace"),
@@ -69,8 +76,14 @@ export function start(exported: unknown, settle: Settle): () => void {
   const fiber = Effect.runFork(
     Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(Effect.exit(restore(ended)), (result) => {
+        if (Deferred.isDoneUnsafe(failed)) return Deferred.await(failed);
         const request = exiting.request;
-        if (request === undefined) return result;
+        if (
+          request === undefined ||
+          (Exit.isFailure(result) && !Cause.hasInterruptsOnly(result.cause))
+        ) {
+          return result;
+        }
         if (!request.logout) return Effect.void;
         const logout = call<void>({ domain: "auth", op: "logout" });
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
