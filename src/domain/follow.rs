@@ -220,7 +220,7 @@ impl Follow {
                 return Ok(None);
             }
             if std::mem::take(&mut self.due) {
-                let lost = match self.act(loader, subscribe, roster, logins).await {
+                let lost = match self.act(loader, subscribe, roster, logins, stop).await {
                     Err(CallError::Threw { .. })
                         if self.switching.is_none() && !bridge::auth::is_logged_in(loader)? =>
                     {
@@ -267,8 +267,11 @@ impl Follow {
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         roster: &Viewer,
         logins: &Logins,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<Option<Lost>, CallError> {
-        let attempt = self.attempt(loader, subscribe, roster, logins).await?;
+        let attempt = self
+            .attempt(loader, subscribe, roster, logins, stop)
+            .await?;
         self.settle(loader, attempt).await
     }
 
@@ -278,6 +281,7 @@ impl Follow {
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         roster: &Viewer,
         logins: &Logins,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<Attempt, CallError> {
         self.leader_seen = roster.version(&self.leader);
         self.own_seen = roster.version(&self.me);
@@ -288,7 +292,7 @@ impl Follow {
                     return Ok(Attempt::Idle);
                 };
                 let server = tab(roster, &self.leader).map_or(server, |there| there.server);
-                return self.switch(loader, logins, &server).await;
+                return self.switch(loader, logins, &server, stop).await;
             }
         };
         self.switching = None;
@@ -301,7 +305,7 @@ impl Follow {
         };
         match step(&sighting, &here) {
             Step::Stay => Ok(Attempt::Stayed),
-            Step::Switch { server } => self.switch(loader, logins, &server).await,
+            Step::Switch { server } => self.switch(loader, logins, &server, stop).await,
             step => Ok(match reach(loader, subscribe, &self.leader, step).await? {
                 None => Attempt::Moved,
                 Some(_) if !auth::in_game(loader)? => Attempt::Idle,
@@ -315,6 +319,7 @@ impl Follow {
         loader: &impl Loader,
         logins: &Logins,
         server: &str,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<Attempt, CallError> {
         if matches!(
             &self.failed,
@@ -325,7 +330,7 @@ impl Follow {
         }
         let _moving = loader.moves().begin();
         self.switching = Some(server.to_owned());
-        match logins.switch(loader, server).await {
+        match logins.switch(loader, server, stop).await {
             Ok(switched) => {
                 self.switching = None;
                 Ok(if switched {
@@ -1168,6 +1173,60 @@ mod tests {
                 assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
                 assert!(calm.broken());
                 assert!(!scene.loader.moves().moving());
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_before_a_login_slot_keeps_the_tab_on_its_server() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        LocalSet::new()
+            .run_until(async {
+                let mut scene = scene(
+                    at("battleon", 1, "Enter"),
+                    Spot {
+                        server: "Yorumi",
+                        ..at("yulgar", 5, "Enter")
+                    },
+                );
+                scene.logins = Rc::new(Logins::gated(&GATE));
+                scene.logins.reserve_slot();
+                scene.logins.connected(&*scene.loader);
+                scene.open_leader_tab();
+                let following = scene.follow();
+                settle().await;
+                assert!(scene.loader.moves().moving());
+                following.stop.send_replace(true);
+                following.done.await.unwrap();
+                assert!(scene.moves().is_empty());
+                assert!(scene.world.borrow().online);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_mid_switch_connects_without_following_into_the_next_map() {
+        LocalSet::new()
+            .run_until(async {
+                let scene = scene(
+                    at("battleon", 1, "Enter"),
+                    Spot {
+                        server: "Yorumi",
+                        ..at("yulgar", 5, "Enter")
+                    },
+                );
+                scene.logins.connected(&*scene.loader);
+                scene.open_leader_tab();
+                scene.world.borrow_mut().login_takes = Duration::from_secs(8);
+                let following = scene.follow();
+                settle().await;
+                assert_eq!(scene.moves(), ["logout", "login"]);
+                assert!(!scene.world.borrow().online);
+
+                following.stop.send_replace(true);
+                following.done.await.unwrap();
+                assert_eq!(scene.moves(), ["connect Yorumi"]);
+                assert!(scene.world.borrow().online);
             })
             .await;
     }
