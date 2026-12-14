@@ -180,15 +180,9 @@ public class World
     public static function isActionAvailable(gameAction:String):Boolean
     {
       var game:Object = Main.Game;
-      var _loc_2:* = undefined;
-      var _loc_3:* = undefined;
-      var _loc_4:* = undefined;
-      var _loc_5:* = undefined;
-      _loc_2 = game.world.lock[gameAction];
-      _loc_3 = new Date();
-      _loc_4 = _loc_3.getTime();
-      _loc_5 = _loc_4 - _loc_2.ts;
-      return _loc_5 < _loc_2.cd ? false : true;
+      var world:Object = game ? game.world : null;
+      var lock:Object = world && world.lock ? world.lock[gameAction] : null;
+      return lock != null && new Date().getTime() - lock.ts >= lock.cd;
     }
 
     [BridgeExport]
