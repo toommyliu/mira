@@ -18,6 +18,12 @@ export function* watch(): Work<void> {
   }
   yield* Wait.until(received);
   yield* Army.until("ready", { done: Player.isReady, work: received });
+  yield* Army.takeTurns("rest", {
+    players: [1, 2],
+    turn: function* () {
+      yield* Player.rest();
+    },
+  });
 }
 
 export const ready: Effect<boolean> = Wait.until(Player.isReady);

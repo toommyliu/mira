@@ -1914,7 +1914,7 @@ export type ArmyUntil<RunScope extends Scope.Scope = Scope.Scope> = {
 
 export type ArmyTurns<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly players: readonly number[];
-  readonly turn: Body<boolean, RunScope>;
+  readonly turn: Body<boolean | void, RunScope>;
 };
 
 export type Rotation = { readonly stop: () => Effect.Effect<void> };
@@ -2056,7 +2056,7 @@ const takeTurns = <RunScope extends Scope.Scope = never>(
       let acted: boolean | null = null;
       while (true) {
         yield* army<null>("turn", { label, acted });
-        acted = yield* perform(turn);
+        acted = (yield* perform(turn)) ?? false;
       }
     });
     const fiber = yield* Effect.forkDetach(
@@ -2187,6 +2187,7 @@ export const Army = {
   equipSet,
   /**
    * Runs in the background in player order. Return `true` if you acted.
+   * Returning `false` or omitting the return value counts as a pass.
    * Call `stop()` to leave the rotation early.
    */
   takeTurns,
