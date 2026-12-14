@@ -678,6 +678,23 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn action_cooldown_survives_a_disconnect() {
+        use serde_json::json;
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/cooldown.swf");
+        let available = || world::is_action_available(&bridge, GameAction::EquipItem);
+        let set_world = |world| bridge.call("setWorld", vec![from_json(world)]).unwrap();
+
+        set_world(json!({"lock": {"equipItem": {"ts": 0, "cd": f64::MAX}}}));
+        assert_eq!(available(), Ok(false));
+        set_world(json!(null));
+        assert_eq!(available(), Ok(false));
+        set_world(json!({"lock": {"equipItem": {"ts": 0, "cd": 1500}}}));
+        assert_eq!(available(), Ok(true));
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
         let world = serde_json::json!({"monsters": [

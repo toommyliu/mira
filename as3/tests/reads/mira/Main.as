@@ -19,6 +19,7 @@ package mira {
 				Game.world.monsters[0].dataLeaf.strFrame = String.fromCharCode(code);
 			});
 			ExternalInterface.addCallback("world.getMonsters", World.getMonsters);
+			ExternalInterface.addCallback("world.isActionAvailable", World.isActionAvailable);
 			ExternalInterface.addCallback("inventory.getBoostCandidates", Inventory.getBoostCandidates);
 			ExternalInterface.addCallback("bank.getBoostCandidates", Bank.getBoostCandidates);
 		}
