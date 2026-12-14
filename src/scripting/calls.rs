@@ -268,6 +268,7 @@ async fn serve(
         Request::Events(request) => events::serve(
             bridge,
             |wants| bridge.subscribe_unbounded(wants),
+            counter_attacks,
             feeds,
             request,
         ),

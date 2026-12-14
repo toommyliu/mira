@@ -1582,6 +1582,8 @@ export type GameEvent =
       readonly state: State;
     }
   | { readonly type: "monsterRespawn"; readonly monMapId: number }
+  | { readonly type: "counterAttackStart"; readonly monMapId: number }
+  | { readonly type: "counterAttackStop"; readonly monMapId: number }
   | {
       readonly type: "auraAdded";
       readonly name: string;

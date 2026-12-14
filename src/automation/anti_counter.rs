@@ -2,39 +2,45 @@ use tokio::sync::watch;
 
 use super::game_settings;
 use crate::{
-    bridge::{self, CallError, Loader, Subscription},
+    bridge::{self, CallError, Loader},
     domain::{
         combat::{self, Target},
         counter_attack::{self, CounterAttacks},
-        events::Myself,
+        events::{KnownPlayer, Myself},
     },
 };
 
 pub(crate) async fn run(
     loader: impl Loader,
-    events: Subscription,
     mut settings: watch::Receiver<game_settings::Settings>,
     attacks: CounterAttacks,
 ) {
     loop {
-        attacks.set_enabled(settings.borrow_and_update().anti_counter);
-        tokio::select! {
-            changed = settings.changed() => if changed.is_err() {
-                return;
-            },
-            event = events.next() => if let Ok(event) = event {
-                let enabled = settings.borrow().anti_counter;
-                attacks.set_enabled(enabled);
-                if !enabled {
-                    continue;
+        let enabled = settings.borrow_and_update().anti_counter;
+        attacks.set_enabled(enabled);
+        let event = tokio::select! {
+            biased;
+            changed = settings.changed() => {
+                if changed.is_err() {
+                    return;
                 }
-                for signal in counter_attack::signals(&event, &Myself(&loader)) {
-                    if let Some(id) = attacks.apply(signal)
-                        && let Err(error) = stop_attacking(&loader, id)
-                    {
-                        tracing::debug!(%error, "couldn't stop attacking a countering monster");
-                    }
-                }
+                continue;
+            }
+            event = attacks.next() => event,
+        };
+        if !attacks.tracking() {
+            continue;
+        }
+        let signals = if enabled {
+            counter_attack::signals(&event, &Myself(&loader))
+        } else {
+            counter_attack::signals(&event, &KnownPlayer::default())
+        };
+        for signal in signals {
+            if let Some(id) = attacks.apply(signal)
+                && let Err(error) = stop_attacking(&loader, id)
+            {
+                tracing::debug!(%error, "couldn't stop attacking a countering monster");
             }
         }
     }
@@ -96,14 +102,9 @@ mod tests {
             })
         }));
         let events = Rc::new(Events::default());
-        let attacks = CounterAttacks::default();
+        let attacks = CounterAttacks::new(events.subscribe_unbounded(counter_attack::wants));
         let (settings, receiver) = watch::channel(game_settings::Settings::default());
-        tokio::task::spawn_local(run(
-            loader.clone(),
-            events.subscribe(counter_attack::wants),
-            receiver,
-            attacks.clone(),
-        ));
+        tokio::task::spawn_local(run(loader.clone(), receiver, attacks.clone()));
         Running {
             target,
             loader,
@@ -166,7 +167,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn turning_it_off_forgets_counters_and_ignores_warnings() {
+    async fn turning_it_off_stops_intervention_and_ignores_new_warnings() {
         LocalSet::new()
             .run_until(async {
                 let running = start(Some(2.0));

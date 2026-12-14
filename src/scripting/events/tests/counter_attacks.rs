@@ -1,0 +1,207 @@
+use std::time::Duration;
+
+use tokio::{sync::watch, time::advance};
+
+use super::*;
+use crate::automation::{anti_counter, game_settings};
+
+struct Fight {
+    events: Events,
+    tab: Tab,
+    feeds: Feeds,
+    attacks: CounterAttacks,
+    settings: watch::Sender<game_settings::Settings>,
+    _task: async_task::Task<()>,
+}
+
+impl Fight {
+    fn new() -> Self {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        let attacks = CounterAttacks::new(events.subscribe_unbounded(counter_attack::wants));
+        let (settings, receiver) = watch::channel(game_settings::Settings {
+            anti_counter: false,
+            ..Default::default()
+        });
+        let task = feeds.spawn(anti_counter::run(
+            Offline::default(),
+            receiver,
+            attacks.clone(),
+        ));
+        tab.turn();
+        Self {
+            events,
+            tab,
+            feeds,
+            attacks,
+            settings,
+            _task: task,
+        }
+    }
+
+    fn listen(&self, id: u64, kind: &str) {
+        let request = serde_json::from_value(json!({
+            "op": "subscribe", "id": id, "filter": {
+                "type": kind, "fields": [["monMapId", { "number": "2" }]]
+            }
+        }))
+        .unwrap();
+        serve(
+            &Offline::default(),
+            |wants| self.events.subscribe_unbounded(wants),
+            &self.attacks,
+            &self.feeds,
+            request,
+        )
+        .unwrap();
+    }
+
+    async fn close(&self, id: u64) {
+        feeds::serve(&self.feeds, feeds::Request::Close { id: FeedId(id) })
+            .await
+            .unwrap();
+    }
+
+    fn publish(&self, data: Value) {
+        self.events.publish(&Event::ExtensionResponse {
+            packet: json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
+        });
+    }
+
+    fn warn(&self) {
+        self.publish(json!({ "cmd": "ct", "anims": [
+            { "msg": "<mon> prepares a counter attack!", "cInf": "m:2" }
+        ] }));
+    }
+
+    fn disconnect(&self) {
+        self.events.publish(&Event::Connection {
+            status: "OnConnectionLost".into(),
+        });
+    }
+}
+
+fn start() -> Value {
+    json!({ "type": "counterAttackStart", "monMapId": 2 })
+}
+
+fn stop() -> Value {
+    json!({ "type": "counterAttackStop", "monMapId": 2 })
+}
+
+#[tokio::test(start_paused = true)]
+async fn counter_attack_feeds_report_transitions_even_with_anti_counter_off() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.listen(2, "counterAttackStop");
+    fight.warn();
+    fight.publish(json!({ "cmd": "ct", "a": [
+        { "cmd": "aura+", "tInf": "m:2,m:3", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
+    ] }));
+    fight.tab.turn();
+    assert!(!fight.attacks.any());
+    assert_eq!(
+        next(&fight.feeds, 1).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
+    advance(Duration::from_secs(8)).await;
+    fight.tab.turn();
+    assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
+    advance(Duration::from_secs(5)).await;
+    fight.tab.turn();
+    let stopped = json!({ "lagged": false, "items": [stop()] });
+    assert_eq!(next(&fight.feeds, 2).await, stopped);
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    fight.warn();
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } }, "a": [
+        { "cmd": "aura-", "tInf": "m:2", "aura": { "nam": "Counter Attack" } }
+    ] }));
+    fight.tab.turn();
+    assert_eq!(next(&fight.feeds, 2).await, stopped);
+    fight.close(1).await;
+    fight.close(2).await;
+    assert!(!fight.attacks.tracking());
+}
+
+#[tokio::test(start_paused = true)]
+async fn listeners_skip_queued_warnings_and_disconnects() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.disconnect();
+    fight.listen(2, "counterAttackStart");
+    fight.listen(3, "counterAttackStop");
+    fight.warn();
+    fight.disconnect();
+    fight.tab.turn();
+    let lost = json!({ "lost": true });
+    assert_eq!(
+        next(&fight.feeds, 1).await,
+        json!({ "lagged": false, "items": [start(), lost, start(), lost] })
+    );
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [start(), lost] })
+    );
+    assert_eq!(
+        next(&fight.feeds, 3).await,
+        json!({ "lagged": false, "items": [lost, stop()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_disconnect_precedes_expiry_and_neither_reaches_a_late_listener() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStop");
+    fight.warn();
+    fight.tab.turn();
+    fight.publish(json!({ "cmd": "ct", "anims": [
+        { "msg": "<mon> prepares a counter attack!", "cInf": "m:3" }
+    ] }));
+    fight.disconnect();
+    fight.listen(2, "counterAttackStop");
+    advance(Duration::from_secs(8)).await;
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 1).await,
+        json!({ "lagged": false, "items": [{ "lost": true }, stop()] })
+    );
+    assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_counter_survives_the_gap_between_start_and_stop_waits() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 1).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "m": { "3": { "intState": 0 } } }));
+    fight.tab.turn();
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = true);
+    fight.tab.turn();
+    assert!(fight.attacks.countering(2.0));
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = false);
+    fight.tab.turn();
+    assert!(!fight.attacks.countering(2.0));
+    fight.listen(2, "counterAttackStop");
+    fight.publish(json!({ "cmd": "ct", "a": [
+        { "cmd": "aura-", "tInf": "m:2", "aura": { "nam": "Counter Attack" } }
+    ] }));
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [stop()] })
+    );
+}

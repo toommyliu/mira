@@ -31,6 +31,12 @@ export default function* () {
   yield* Events.on({ type: "auraAdded", self: true }, function* ({ name, duration }) {
     console.log(`aura ${name} for ${duration ?? "?"}s`);
   });
+  yield* Events.on({ type: "counterAttackStart" }, ({ monMapId }) =>
+    Script.status(`Monster ${monMapId} started countering`),
+  );
+  yield* Events.on({ type: "counterAttackStop" }, ({ monMapId }) =>
+    Script.status(`Monster ${monMapId} stopped countering`),
+  );
 
   let remaining = 3;
   const messages = yield* Events.on({ type: "message" }, function* ({ text }, listener) {

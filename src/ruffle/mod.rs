@@ -464,7 +464,7 @@ fn run(
     bridge.attach(&player);
     let phases = outputs.clone();
     let logins = Rc::new(Logins::gated(&LOGIN_GATE));
-    let counter_attacks = CounterAttacks::default();
+    let counter_attacks = CounterAttacks::new(bridge.subscribe_unbounded(counter_attack::wants));
     let cooldown = CombatCooldown::default();
     spawn_local(
         &inbox,
@@ -478,7 +478,6 @@ fn run(
         &tasks,
         anti_counter::run(
             bridge.clone(),
-            bridge.subscribe(counter_attack::wants),
             automation.watch_game_settings(),
             counter_attacks.clone(),
         ),

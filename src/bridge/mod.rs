@@ -275,6 +275,14 @@ impl Subscription {
 pub(crate) struct UnboundedSubscription(Rc<Mailbox>);
 
 impl UnboundedSubscription {
+    pub(crate) async fn next(&self) -> Event {
+        self.0
+            .queue
+            .next()
+            .await
+            .expect("an unbounded subscription cannot lag")
+    }
+
     pub(crate) fn pending(&self) -> usize {
         self.0.queue.len()
     }
