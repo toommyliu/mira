@@ -9,7 +9,7 @@ import {
   isDeprecated,
 } from "../src/reference/comment.ts";
 import { failure, reference } from "../src/reference/model.ts";
-import { convert } from "../src/reference/project.ts";
+import { convert, load } from "../src/reference/project.ts";
 import { signatureTokens, typeTokens } from "../src/reference/tokens.ts";
 
 const fixture = (file: string) => fileURLToPath(new URL(`fixture/${file}`, import.meta.url));
@@ -210,4 +210,23 @@ test("a vendored package's generator shows what yield* gives back", () => {
     "yield* Dailies.wheelOfDoom(): Spin",
   );
   assert.ok([...links.values()].includes("/reference/packages/dailies/#Spin"));
+});
+
+test("script signatures show the yielded result and omit the scope supplied by Mira", async () => {
+  const runtime = await load();
+  const signature = (slug: string, path: string) => {
+    const page = runtime.pages.find((candidate) => candidate.slug === slug);
+    const member = page?.members.find((candidate) => candidate.path === path);
+    assert.ok(member?.body.kind === "call");
+    const [first] = member.body.signatures;
+    assert.ok(first);
+    return signatureTokens(path, first, runtime.links)
+      .map((token) => token.text)
+      .join("");
+  };
+  assert.equal(
+    signature("packages/dailies", "eldersBlood"),
+    "yield* eldersBlood(): EldersBloodResult",
+  );
+  assert.match(signature("wait", "until"), /^yield\* until\(\s*condition: Body<boolean>,/);
 });

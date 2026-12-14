@@ -45,8 +45,8 @@ const logger = Logger.make<unknown, void>(({ logLevel, message, cause, fiber }) 
   console[consoleLevel(logLevel)](...parts);
 });
 
-const program = (exported: unknown): Effect.Effect<unknown, unknown> | undefined => {
-  if (Effect.isEffect(exported)) return exported as Effect.Effect<unknown, unknown>;
+const program = (exported: unknown): Yielded | undefined => {
+  if (Effect.isEffect(exported)) return exported as Yielded;
   if (exported instanceof GeneratorFunction) {
     const body = exported as () => Generator<Yielded, unknown, unknown>;
     return Effect.suspend(() => drive(body()));
