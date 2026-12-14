@@ -94,8 +94,10 @@ package mira.generated
       external.externalize("inventory.getBoostCandidates", Inventory.getBoostCandidates);
       external.externalize("inventory.getItem", Inventory.getItem);
       external.externalize("inventory.getItems", Inventory.getItems);
+      external.externalize("inventory.getQuantity", Inventory.getQuantity);
       external.externalize("inventory.getSlots", Inventory.getSlots);
       external.externalize("inventory.getUsedSlots", Inventory.getUsedSlots);
+      external.externalize("inventory.isEquipped", Inventory.isEquipped);
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
       external.externalize("inventory.wear", Inventory.wear);
@@ -148,7 +150,7 @@ package mira.generated
       external.externalize("quests.fakeComplete", Quests.fakeComplete);
       external.externalize("quests.get", Quests.get);
       external.externalize("quests.getAccepted", Quests.getAccepted);
-      external.externalize("quests.getDropNames", Quests.getDropNames);
+      external.externalize("quests.getDropItems", Quests.getDropItems);
       external.externalize("quests.getEligibility", Quests.getEligibility);
       external.externalize("quests.getHistory", Quests.getHistory);
       external.externalize("quests.getLoaded", Quests.getLoaded);
@@ -244,6 +246,7 @@ package mira.generated
       external.externalize("skua.walkTo", Skua.walkTo);
       external.externalize("tempInventory.getItem", TempInventory.getItem);
       external.externalize("tempInventory.getItems", TempInventory.getItems);
+      external.externalize("world.findMonsters", World.findMonsters);
       external.externalize("world.getAvailableMonsterMapIds", World.getAvailableMonsterMapIds);
       external.externalize("world.getAvailableMonstersHere", World.getAvailableMonstersHere);
       external.externalize("world.getCellPads", World.getCellPads);

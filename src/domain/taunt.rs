@@ -36,7 +36,7 @@ pub(crate) fn sight(
     Ok(world::monster_here(loader, query)?.and_then(|monster| {
         Some(Sighted {
             mon_map_id: wire::whole(monster.mon_map_id)?,
-            alive: monster.state != Some(State::Dead),
+            alive: matches!(monster.state, Some(State::Idle | State::Combat)),
             focus: monster
                 .auras
                 .iter()
@@ -80,7 +80,7 @@ pub(crate) async fn cast(
     let Some(calm) = loader.moves().calm_now() else {
         return Ok(false);
     };
-    let me = bridge::player::get_user_id(loader)?;
+    let me = player::user_id(loader)?;
     let before = combat::target(loader)?;
     let target = f64::from(mon_map_id);
     let dispatched = bridge::combat::cast_consumable_on_monster(

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use super::{
-    inventory::{Item, ItemQuery, item_from, reply, rows},
+    inventory::{Item, ItemQuery, added_items, item_from, reply, rows},
     wait_until_ready,
 };
 use crate::bridge::{
@@ -27,6 +27,8 @@ pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, Ca
 pub(crate) struct GetDropPacket {
     #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
     pub(crate) item_id: Option<i32>,
+    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
+    pub(crate) name: String,
     #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
     pub(crate) success: bool,
 }
@@ -38,7 +40,7 @@ impl Packet for GetDropPacket {
 
 #[derive(Deserialize)]
 pub(crate) struct DropItemPacket {
-    #[serde(default, deserialize_with = "wire::values")]
+    #[serde(default, deserialize_with = "added_items")]
     pub(crate) items: Vec<DroppedItem>,
 }
 
@@ -47,15 +49,7 @@ impl Packet for DropItemPacket {
     const CMD: &'static str = "dropItem";
 }
 
-#[derive(Deserialize)]
-pub(crate) struct DroppedItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    pub(crate) item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    pub(crate) name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
-    pub(crate) quantity: Option<i32>,
-}
+pub(crate) use super::inventory::AddedItem as DroppedItem;
 
 pub(crate) async fn accept(
     loader: &impl Loader,

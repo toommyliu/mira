@@ -242,7 +242,7 @@ public class World
         hp: Number(leaf.intHP),
         maxHp: Number(leaf.intHPMax),
         level: Number(leaf.iLvl || data.iLvl),
-        state: int(leaf.intState),
+        state: leaf.intState == null ? null : Number(leaf.intState),
         available: Boolean(mon.pMC) && leaf.intState > 0,
         aggressive: data.bRed == 1,
         auras: Auras.rows(leaf)
@@ -272,6 +272,92 @@ public class World
       }
 
       return monsters;
+    }
+
+    private static var nonAscii:RegExp = /[^\x00-\x7f]/;
+    private static var trimName:RegExp = /^[\x09-\x0d ]+|[\x09-\x0d ]+$/g;
+
+    [BridgeExport]
+    public static function findMonsters(cell:String = null, id:Number = 0, name:String = null, first:Boolean = false, index:int = -1):Array
+    {
+      var world:Object = Main.Game ? Main.Game.world : null;
+      if (!world || !world.monsters)
+      {
+        return [];
+      }
+
+      var rows:Array = [];
+      var wanted:String = cell == null ? null : cell.toLowerCase();
+      var mon:Object;
+      if (index >= 0 && name == null && index < world.monsters.length
+          && world.monmap && world.monmap.length == world.monsters.length
+          && world.monmap[index] && Number(world.monmap[index].MonMapID) == id)
+      {
+        mon = world.monsters[index];
+        if (mon && mon.objData && mon.dataLeaf && Number(mon.dataLeaf.MonMapID) == id
+            && (wanted == null || String(mon.dataLeaf.strFrame || "").toLowerCase() == wanted))
+        {
+          return [monsterRow(mon)];
+        }
+      }
+
+      var here:String = String(world.strFrame || "");
+      if (first && nonAscii.test(here))
+      {
+        first = false;
+      }
+      here = here.toLowerCase();
+      var elsewhere:Object;
+      for each (mon in world.monsters)
+      {
+        if (!mon || !mon.objData || !mon.dataLeaf)
+        {
+          continue;
+        }
+        var slot:Number = Number(mon.dataLeaf.MonMapID);
+        if (!(slot > 0) || !isFinite(slot) || (name == null && slot != id))
+        {
+          continue;
+        }
+        var frame:String = String(mon.dataLeaf.strFrame || "");
+        if (wanted != null && frame.toLowerCase() != wanted)
+        {
+          continue;
+        }
+        if (name != null && name != "*")
+        {
+          var actual:String = String(mon.objData.strMonName || "");
+          // Rust handles Unicode casing. Include every possible match in map order.
+          if (nonAscii.test(actual))
+          {
+            if (first)
+            {
+              return findMonsters(cell, id, name, false);
+            }
+          }
+          else if (actual.replace(trimName, "").toLowerCase() != name)
+          {
+            continue;
+          }
+        }
+        if (!first)
+        {
+          rows.push(monsterRow(mon));
+        }
+        else if (!nonAscii.test(frame) && frame.toLowerCase() == here)
+        {
+          return [monsterRow(mon)];
+        }
+        else if (!elsewhere)
+        {
+          elsewhere = mon;
+        }
+      }
+      if (elsewhere)
+      {
+        rows.push(monsterRow(elsewhere));
+      }
+      return rows;
     }
 
     [BridgeExport]
