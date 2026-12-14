@@ -105,6 +105,7 @@ function yielded(type: TypeNode): readonly (TypeNode | undefined)[] {
   if (type.type !== "reference") return [];
   if (isReference(type, "effect", "Effect")) return type.typeArguments ?? [];
   if (isReference(type, "typescript", "Generator")) return [type.typeArguments?.[1]];
+  if (type.package === "@mira/runtime" && type.name === "Work") return [type.typeArguments?.[0]];
   return [];
 }
 

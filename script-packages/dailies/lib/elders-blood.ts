@@ -1,5 +1,4 @@
-import type { Effect } from "effect";
-import { Bank, Combat, Drops, Inventory, Player, Quests, Script, Wait } from "mira";
+import { Bank, Combat, Drops, Inventory, Player, Quests, Script, Wait, type Work } from "mira";
 
 export type EldersBloodResult =
   | { readonly status: "completed"; readonly quantity: number; readonly maxStack: number | null }
@@ -13,11 +12,7 @@ const MAP = "arcangrove";
 const CELL = { cell: "LeftBack", pad: "Left" };
 const MONSTER = "Gorillaphant";
 
-export function* eldersBlood(): Generator<
-  Effect.Effect<unknown, unknown>,
-  EldersBloodResult,
-  unknown
-> {
+export function* eldersBlood(): Work<EldersBloodResult> {
   const [loaded] = yield* Quests.loadBatch([QUEST], { silent: true });
   if (!loaded) {
     throw new Error(`Quest ${QUEST} didn't load.`);
