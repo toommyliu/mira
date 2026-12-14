@@ -2,6 +2,15 @@
 
 # Changelog
 
+## 0.5.2
+
+December 14, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.2)
+
+### New
+
+- Scripts can react to monster counterattacks with counterAttackStart and counterAttackStop events.
+- Scripts can stop event, packet and session listeners from the returned handle or inside the callback.
+
 ## 0.5.1
 
 December 13, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.1)
