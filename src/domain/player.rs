@@ -71,9 +71,6 @@ pub(crate) fn alive(loader: &impl Loader) -> Result<bool, CallError> {
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, CallError> {
-    if bridge::flash::is_null(loader, "world.myAvatar.pMC")? {
-        return Ok(None);
-    }
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
             [Value::Number(x), Value::Number(y)] => Some((*x, *y)),

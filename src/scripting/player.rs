@@ -490,7 +490,6 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "player.hasAvatar" => Value::Bool(true),
-                "flash.isNull" => Value::Bool(false),
                 "player.getState" => Value::Number(2.0),
                 "player.getAcs" => Value::Number(1250.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
@@ -553,7 +552,6 @@ mod tests {
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "flash.isNull" => Value::Bool(false),
                 "player.getHp" => Value::Number(500.0),
                 "player.walkTo" => {
                     assert_eq!(&args[..2], [Value::Number(900.0), Value::Number(400.0)]);
@@ -582,12 +580,12 @@ mod tests {
         let loader = walker(|t| (812.0 + 176.0 * t.as_secs_f64()).min(900.0));
         assert_eq!(ask(&loader, walk()).await, Ok(json!(true)));
         assert_eq!(loader.count("player.getPosition"), 6);
-        assert_eq!(loader.total_calls(), 3 + 2 * 6);
+        assert_eq!(loader.total_calls(), 3 + 6);
 
         let long = walker(|t| (20.0 + 176.0 * t.as_secs_f64()).min(900.0));
         assert_eq!(ask(&long, walk()).await, Ok(json!(true)));
         assert_eq!(long.count("player.walkTo"), 1);
-        assert_eq!(long.total_calls(), 3 + 2 * 51);
+        assert_eq!(long.total_calls(), 3 + 51);
     }
 
     #[tokio::test(start_paused = true)]

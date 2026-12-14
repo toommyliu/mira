@@ -4,6 +4,7 @@ package mira {
 
 	import mira.game.Bank;
 	import mira.game.Inventory;
+	import mira.game.Player;
 	import mira.game.World;
 
 	public class Main extends MovieClip {
@@ -20,6 +21,7 @@ package mira {
 			});
 			ExternalInterface.addCallback("world.getMonsters", World.getMonsters);
 			ExternalInterface.addCallback("world.isActionAvailable", World.isActionAvailable);
+			ExternalInterface.addCallback("player.getPosition", Player.getPosition);
 			ExternalInterface.addCallback("inventory.getBoostCandidates", Inventory.getBoostCandidates);
 			ExternalInterface.addCallback("bank.getBoostCandidates", Bank.getBoostCandidates);
 		}

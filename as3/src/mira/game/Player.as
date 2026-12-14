@@ -146,7 +146,9 @@ package mira.game {
     [BridgeExport]
     public static function getPosition():Array {
       var game:Object = Main.Game;
-      return [game.world.myAvatar.pMC.x, game.world.myAvatar.pMC.y];
+      var avatar:Object = game && game.world ? game.world.myAvatar : null;
+      var mc:Object = avatar ? avatar.pMC : null;
+      return mc ? [mc.x, mc.y] : null;
     }
 
     [BridgeExport]
