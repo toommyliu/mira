@@ -4820,7 +4820,8 @@ export default function* () {
     players: [2, 1],
     turn: function* () {
       turns += 1;
-      return turns % 2 === 0;
+      if (turns === 1) return false;
+      if (turns === 2) return true;
     },
   });
   yield* Script.sleep("50 millis");
