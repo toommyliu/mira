@@ -1,6 +1,5 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import type * as Scope from "effect/Scope";
 import { SingleShotGen } from "effect/Utils";
 
@@ -46,12 +45,23 @@ const run = <A, R>(
       return Effect.fail(error);
     }
   });
-  return Effect.onExit(started, (exit) =>
-    Exit.isSuccess(exit)
-      ? Effect.void
-      : Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
+  return Effect.onInterrupt(started, () =>
+    Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
   );
 };
 
-export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> =>
-  run(generator, (driven) => driven.next());
+export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> => {
+  if (
+    typeof generator?.next !== "function" ||
+    typeof generator.throw !== "function" ||
+    typeof generator.return !== "function" ||
+    typeof generator[Symbol.iterator] !== "function"
+  ) {
+    return Effect.die(
+      new TypeError(
+        "A script callback must return a generator or an Effect. Use function* to yield.",
+      ),
+    );
+  }
+  return run(generator, (driven) => driven.next());
+};
