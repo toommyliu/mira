@@ -696,6 +696,20 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn rest_only_reaches_the_game_while_idle() {
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/rest.swf");
+        for (state, idle) in [(2.0, false), (0.0, false), (1.0, true)] {
+            bridge
+                .call("setRestState", vec![Value::Number(state)])
+                .unwrap();
+            assert_eq!(player::rest(&bridge).unwrap(), idle);
+            let rests = bridge.call("restCount", vec![]).unwrap();
+            assert_eq!(rests, Value::Number(if idle { 1.0 } else { 0.0 }));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn action_cooldown_survives_a_disconnect() {
         use serde_json::json;
 

@@ -688,10 +688,9 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
     if until_full && full()? {
         return Ok(true);
     }
-    if !wait_for_action(loader, GameAction::Rest).await? {
+    if !wait_for_action(loader, GameAction::Rest).await? || !bridge::player::rest(loader)? {
         return Ok(false);
     }
-    bridge::player::rest(loader)?;
     if !until_full {
         return Ok(true);
     }
