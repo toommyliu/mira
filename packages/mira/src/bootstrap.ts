@@ -11,6 +11,8 @@ import { call } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
 import { exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
+export { preserveThrow } from "./drive.ts";
+
 type Settle = {
   (outcome: "completed" | "stopped"): void;
   (outcome: "exited", request: ExitRequest): void;

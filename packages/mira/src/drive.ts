@@ -1,7 +1,10 @@
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import { SingleShotGen } from "effect/Utils";
+
+import { exiting, failed } from "./run.ts";
 
 export type Yielded<A = unknown, R = Scope.Scope> = Effect.Effect<A, unknown, R>;
 
@@ -14,6 +17,26 @@ Object.defineProperty(SingleShotGen.prototype, "throw", {
     throw error;
   },
 });
+
+let closing: symbol | undefined;
+
+export function preserveThrow(error: unknown): () => void {
+  const atThrow = closing;
+  return () => {
+    if (closing !== undefined && closing !== atThrow)
+      Deferred.doneUnsafe(failed, Effect.fail(error));
+  };
+}
+
+const close = <R>(generator: Driven<unknown, R>) => {
+  const previous = closing;
+  closing = exiting.request === undefined ? undefined : Symbol();
+  try {
+    return generator.return(undefined);
+  } finally {
+    closing = previous;
+  }
+};
 
 const run = <A, R>(
   generator: Driven<A, R>,
@@ -45,9 +68,7 @@ const run = <A, R>(
       return Effect.fail(error);
     }
   });
-  return Effect.onInterrupt(started, () =>
-    Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
-  );
+  return Effect.onInterrupt(started, () => Effect.asVoid(run<unknown, R>(generator, close)));
 };
 
 export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> => {

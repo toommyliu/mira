@@ -567,6 +567,10 @@ fn setup<'js>(
         .finish()
         .catch(ctx)?;
     let start: Function = bootstrap.get("start").catch(ctx)?;
+    let preserve: Function = bootstrap.get("preserveThrow").catch(ctx)?;
+    ctx.store_userdata(preserve)
+        .map_err(rquickjs::Error::from)
+        .catch(ctx)?;
     let import = clock.turn(|| Module::import(ctx, entry)).catch(ctx)?;
     Ok((
         Hooks {

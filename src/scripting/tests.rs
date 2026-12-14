@@ -957,6 +957,38 @@ export default function* () {
 }
 
 #[test]
+fn exiting_respects_an_explicit_return_from_a_cleanup_generator() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* cleanup() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield* Script.sleep(1);
+    return "recovered";
+  }
+}
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(yield* cleanup());
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recovered"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
 fn exiting_while_stopping_finishes_outer_cleanup_and_keeps_the_tab_open() {
     let folder = Folder::new(&[(
         "main.ts",
@@ -1010,6 +1042,36 @@ export default function* () {
 }
 
 #[test]
+fn exiting_in_finally_preserves_the_error_and_skips_logout() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  const __pending = "script failed";
+  try {
+    throw new Error(__pending);
+  } finally {
+    yield* Script.exit({ logout: true, closeTab: true });
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "script failed");
+    assert!(stack.contains("main.ts:6:"), "{stack}");
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
 fn exiting_from_a_fork_cannot_hide_a_root_cleanup_failure() {
     let finished = run(&[(
         "main.js",
@@ -1027,6 +1089,39 @@ export default function* () {
 "#,
     )]);
     assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_still_closes_the_tab_when_cleanup_handles_an_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      try {
+        throw new Error("handled");
+      } finally {
+        yield* Script.sleep(1);
+      }
+    } catch (error) {
+      console.log(error.message);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: true
+        }
+    );
 }
 
 #[test]
