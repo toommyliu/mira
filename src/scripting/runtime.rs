@@ -282,7 +282,7 @@ fn run(
         Err(outcome) => return clock_outcome(clock).unwrap_or(outcome),
     };
     let mut phase = Phase::Importing(import);
-    let mut stopping: Option<Instant> = None;
+    let mut stopping = false;
     loop {
         let drained = context.with(|ctx| clock.turn(|| ctx.drain_jobs()));
         if let Err(error) = drained {
@@ -295,7 +295,7 @@ fn run(
                     .map_or_else(|error| error, |value| ctx.throw(value));
                 describe(CaughtError::from_error(&ctx, error), modules)
             });
-            return finalize(outcome, stopping.is_some(), &**log);
+            return finalize(outcome, stopping, &**log);
         }
         if let Some(outcome) = clock_outcome(clock) {
             return outcome;
@@ -345,7 +345,7 @@ fn run(
             }
         }
         if let Some(outcome) = settled.borrow_mut().take() {
-            return finalize(outcome, stopping.is_some(), &**log);
+            return finalize(outcome, stopping, &**log);
         }
         let next_timer = context.with(|ctx| {
             hooks
@@ -356,8 +356,8 @@ fn run(
                 .and_then(|next: Function| clock.turn(|| next.call::<_, f64>(())).ok())
         });
         let mut wait = next_timer.and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
-        if let Some(since) = stopping {
-            let left = limits.stop_grace.saturating_sub(since.elapsed());
+        if stopping {
+            let left = clock.remaining(limits.stop_grace);
             if left.is_zero() {
                 return Outcome::Stopped;
             }
@@ -370,8 +370,8 @@ fn run(
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         let delivered = match command {
-            Ok(Command::Stop) if stopping.is_none() => {
-                stopping = Some(Instant::now());
+            Ok(Command::Stop) if !stopping => {
+                stopping = true;
                 match &phase {
                     Phase::Running(interrupt) => context.with(|ctx| {
                         if let Ok(interrupt) = interrupt.clone().restore(&ctx) {
@@ -382,21 +382,23 @@ fn run(
                 }
                 Ok(())
             }
-            Ok(Command::Reply { id, reply }) => hooks.call(
-                context,
-                clock,
-                modules,
-                |hooks| &hooks.deliver,
-                (id.0, calls::encode(reply)),
-            ),
+            Ok(Command::Reply { id, reply }) => {
+                clock.replied(id);
+                hooks.call(
+                    context,
+                    clock,
+                    modules,
+                    |hooks| &hooks.deliver,
+                    (id.0, calls::encode(reply)),
+                )
+            }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
         };
         let fired = delivered
             .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
         if let Err(outcome) = fired {
-            return clock_outcome(clock)
-                .unwrap_or_else(|| finalize(outcome, stopping.is_some(), &**log));
+            return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
     }
 }
@@ -448,7 +450,7 @@ fn setup<'js>(
     started: Instant,
     log: Rc<Log>,
     link: Link,
-    clock: &Clock,
+    clock: &Arc<Clock>,
 ) -> Result<
     (
         Hooks,
@@ -500,6 +502,7 @@ fn setup<'js>(
     )
     .catch(ctx)?;
     let calling = link.clone();
+    let call_clock = clock.clone();
     let asking = link.clone();
     let dismissing = link.clone();
     host.set(
@@ -511,6 +514,9 @@ fn setup<'js>(
                     Exception::throw_type(&ctx, &format!("Mira can't send {request}: {error}"))
                 })?;
                 let id = CallId(id);
+                if matches!(request, Request::Follow(super::follow::Request::Stop)) {
+                    call_clock.stopping_follow(id);
+                }
                 (calling.player)(ToPlayer::Call(Call {
                     run: calling.run,
                     id,

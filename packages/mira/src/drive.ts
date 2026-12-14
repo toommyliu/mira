@@ -54,6 +54,7 @@ export function preserveThrow(
 const run = <A, R>(
   generator: Driven<A, R>,
   start: (generator: Driven<A, R>) => IteratorResult<Yielded<unknown, R>, A>,
+  beforeReturn: Effect.Effect<void> = Effect.void,
 ): Yielded<A, R> => {
   let suspended: IteratorYieldResult<Yielded<unknown, R>> | undefined;
   const settle = (step: IteratorResult<Yielded<unknown, R>, A>): Yielded<A, R> => {
@@ -87,11 +88,17 @@ const run = <A, R>(
   });
   return Effect.onInterrupt(started, () => {
     if (exiting.request !== undefined && suspended) interruptedYields.add(suspended);
-    return Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined)));
+    return Effect.andThen(
+      beforeReturn,
+      Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
+    );
   });
 };
 
-export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> => {
+export const drive = <A, R>(
+  generator: Driven<A, R>,
+  beforeReturn?: Effect.Effect<void>,
+): Yielded<A, R> => {
   if (
     typeof generator?.next !== "function" ||
     typeof generator.throw !== "function" ||
@@ -104,5 +111,5 @@ export const drive = <A, R>(generator: Driven<A, R>): Yielded<A, R> => {
       ),
     );
   }
-  return run(generator, (driven) => driven.next());
+  return run(generator, (driven) => driven.next(), beforeReturn);
 };

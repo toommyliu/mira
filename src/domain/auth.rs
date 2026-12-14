@@ -19,6 +19,10 @@ const KICK_RECHECK: Duration = Duration::from_secs(5);
 const LOGIN_OUTCOME: Duration = Duration::from_secs(15);
 const SELECTION_RETRY: Duration = Duration::from_secs(5);
 const PLAYER_READY: Duration = Duration::from_secs(10);
+pub(crate) const SWITCH_TIMEOUT: Duration = KICK_LIMIT
+    .saturating_add(LOGIN_OUTCOME)
+    .saturating_add(SELECTION_RETRY)
+    .saturating_add(PLAYER_READY);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Credentials {

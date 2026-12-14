@@ -6,10 +6,11 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import type * as LogLevel from "effect/LogLevel";
 import * as References from "effect/References";
+import * as Scope from "effect/Scope";
 
 import { call } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
-import { exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
+import { background, exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
 export { preserveThrow } from "./drive.ts";
 
@@ -47,11 +48,23 @@ const logger = Logger.make<unknown, void>(({ logLevel, message, cause, fiber }) 
   console[consoleLevel(logLevel)](...parts);
 });
 
+const closeBackground = Scope.close(background, Exit.void);
+let closing: Fiber.Fiber<void> | undefined;
+
+// Start shutdown before Effect finalizers run. The main generator waits for it before returning.
+const interruptBackground = () => {
+  if (background.state._tag === "Open") closing = Effect.runFork(closeBackground);
+};
+
+const stopBackground = Effect.suspend(() =>
+  closing === undefined ? closeBackground : Fiber.join(closing),
+);
+
 const program = (exported: unknown): Yielded | undefined => {
   if (Effect.isEffect(exported)) return exported as Yielded;
   if (exported instanceof GeneratorFunction) {
     const body = exported as () => Generator<Yielded, unknown, unknown>;
-    return Effect.suspend(() => drive(body()));
+    return Effect.suspend(() => drive(body(), stopBackground));
   }
   return undefined;
 };
@@ -67,9 +80,13 @@ export function start(exported: unknown, settle: Settle): () => void {
       ? Deferred.failCause(failed, cause)
       : Effect.void,
   );
-  const ended = Effect.scoped(
-    Effect.raceAllFirst([watched, Deferred.await(failed), Deferred.await(exited)]),
-  ).pipe(
+  stopping.signal.addEventListener("abort", interruptBackground, { once: true });
+  const failure = Deferred.await(failed).pipe(
+    Effect.onError(() => Effect.sync(interruptBackground)),
+  );
+  const ended = Effect.raceAllFirst([watched, failure, Deferred.await(exited)]).pipe(
+    Effect.ensuring(stopBackground),
+    Effect.scoped,
     Effect.provideService(References.CurrentLoggers, new Set([logger])),
     Effect.provideService(References.MinimumLogLevel, "Trace"),
   );
