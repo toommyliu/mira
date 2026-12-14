@@ -1159,7 +1159,7 @@ pub(crate) mod player {
         Ok(decode("player.jump", reply)?)
     }
 
-    pub(crate) fn rest(loader: &impl Loader) -> Result<(), CallError> {
+    pub(crate) fn rest(loader: &impl Loader) -> Result<bool, CallError> {
         let call_args = vec![];
         let reply = loader.call("player.rest", call_args)?;
         Ok(decode("player.rest", reply)?)

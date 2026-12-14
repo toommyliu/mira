@@ -606,6 +606,7 @@ mod tests {
 
     struct Resting {
         allowed_after: u32,
+        idle: bool,
         hp: i32,
         rests: u32,
     }
@@ -613,6 +614,7 @@ mod tests {
     fn rester(allowed_after: u32, hp: i32) -> (FakeLoader, Rc<RefCell<Resting>>) {
         let state = Rc::new(RefCell::new(Resting {
             allowed_after,
+            idle: true,
             hp,
             rests: 0,
         }));
@@ -626,9 +628,10 @@ mod tests {
                     rest.allowed_after = rest.allowed_after.saturating_sub(1);
                     Value::Bool(rest.allowed_after == 0)
                 }
+                "player.rest" if !rest.idle => Value::Bool(false),
                 "player.rest" => {
                     rest.rests += 1;
-                    Value::Undefined
+                    Value::Bool(true)
                 }
                 "player.getHp" => {
                     if rest.rests > 0 {
@@ -653,6 +656,17 @@ mod tests {
         let (loader, state) = rester(u32::MAX, 500);
         assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
         assert_eq!(state.borrow().rests, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_rest_returns_false_without_waiting_for_recovery() {
+        for (until_full, hp_reads) in [(None, 0), (Some(true), 1)] {
+            let (loader, state) = rester(1, 500);
+            state.borrow_mut().idle = false;
+            let rest = Request::Rest { until_full };
+            assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
+            assert_eq!(loader.count("player.getHp"), hp_reads);
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -163,9 +163,14 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function rest():void {
-      var game:Object = Main.Game;
-      game.world.rest();
+    public static function rest():Boolean {
+      var world:Object = Main.Game.world;
+      var avatar:Object = world ? world.myAvatar : null;
+      if (!avatar || !avatar.dataLeaf || avatar.dataLeaf.intState != 1) {
+        return false;
+      }
+      world.rest();
+      return true;
     }
 
     [BridgeExport]
