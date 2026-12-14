@@ -14,6 +14,7 @@ use crate::{
     bridge::{Event, Loader, Queue, UnboundedSubscription, packets::disconnected},
     domain::{
         State,
+        counter_attack::{Change, CounterAttacks, Observer},
         events::{GameEvent, Kind, Myself, TargetType},
     },
 };
@@ -107,9 +108,13 @@ impl Field {
             }
             ("temp", ItemAdded { temp, .. }) => flag(*temp),
             ("questId", QuestCompleted { quest_id, .. }) => number((*quest_id).into()),
-            ("monMapId", MonsterDeath { mon_map_id } | MonsterRespawn { mon_map_id }) => {
-                number((*mon_map_id).into())
-            }
+            (
+                "monMapId",
+                MonsterDeath { mon_map_id }
+                | MonsterRespawn { mon_map_id }
+                | CounterAttackStart { mon_map_id }
+                | CounterAttackStop { mon_map_id },
+            ) => number((*mon_map_id).into()),
             ("monMapId", Message { mon_map_id, .. }) => {
                 mon_map_id.map_or(null, |id| number(id.into()))
             }
@@ -158,9 +163,59 @@ fn deliver<'a>(listeners: impl Iterator<Item = &'a Listener>, item: impl FnOnce(
 }
 
 pub(super) struct Group {
-    events: Rc<UnboundedSubscription>,
+    source: Source,
     listeners: Rc<RefCell<Vec<Listener>>>,
-    _task: async_task::Task<()>,
+}
+
+enum Source {
+    Packets {
+        events: Rc<UnboundedSubscription>,
+        _task: async_task::Task<()>,
+    },
+    Counters {
+        attacks: CounterAttacks,
+        _observer: Rc<Observer>,
+    },
+}
+
+impl Source {
+    fn next_packet(&self) -> usize {
+        match self {
+            Self::Packets { events, .. } => events.pending(),
+            Self::Counters { attacks, .. } => attacks.next_packet(),
+        }
+    }
+}
+
+fn deliver_row(listeners: &[Listener], row: &GameEvent) {
+    deliver(
+        listeners.iter().filter(|listener| listener.matches(row)),
+        || {
+            #[cfg(test)]
+            tests::CONVERSIONS.set(tests::CONVERSIONS.get() + 1);
+            json!(row)
+        },
+    );
+}
+
+fn deliver_counter(listeners: &mut Vec<Listener>, kind: Kind, packet: usize, change: Change) {
+    listeners.retain(|listener| listener.queue.strong_count() > 0);
+    let count = listeners.partition_point(|listener| listener.first_packet <= packet);
+    let listeners = &listeners[..count];
+    let (event_kind, row) = match change {
+        Change::Start(mon_map_id) => (
+            Kind::CounterAttackStart,
+            GameEvent::CounterAttackStart { mon_map_id },
+        ),
+        Change::Stop(mon_map_id) => (
+            Kind::CounterAttackStop,
+            GameEvent::CounterAttackStop { mon_map_id },
+        ),
+        Change::Disconnected => return deliver(listeners.iter(), || json!({ "lost": true })),
+    };
+    if event_kind == kind {
+        deliver_row(listeners, &row);
+    }
 }
 
 async fn drain(
@@ -188,14 +243,7 @@ async fn drain(
             #[cfg(test)]
             tests::ROWS.set(tests::ROWS.get() + rows.len());
             for row in rows.drain(..) {
-                deliver(
-                    active.iter().filter(|listener| listener.matches(&row)),
-                    || {
-                        #[cfg(test)]
-                        tests::CONVERSIONS.set(tests::CONVERSIONS.get() + 1);
-                        json!(row)
-                    },
-                );
+                deliver_row(active, &row);
             }
         }
         for listener in &mut *listeners {
@@ -207,6 +255,7 @@ async fn drain(
 pub(super) fn serve(
     loader: &(impl Loader + Clone + 'static),
     subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> UnboundedSubscription,
+    attacks: &CounterAttacks,
     feeds: &Feeds,
     request: Request,
 ) -> Reply {
@@ -223,19 +272,33 @@ pub(super) fn serve(
         _ => true,
     });
     let group = feeds.group(kind, || {
-        let events = Rc::new(subscribe(Box::new(move |event| kind.wants(event))));
-        let listeners = Rc::new(RefCell::new(Vec::new()));
-        let task = feeds.spawn(drain(
-            kind,
-            loader.clone(),
-            events.clone(),
-            listeners.clone(),
-        ));
-        Group {
-            events,
-            listeners,
-            _task: task,
-        }
+        let listeners = Rc::new(RefCell::new(Vec::<Listener>::new()));
+        let source = match kind {
+            Kind::CounterAttackStart | Kind::CounterAttackStop => {
+                let listeners = listeners.clone();
+                let observer = attacks.observe(move |packet, change| {
+                    deliver_counter(&mut listeners.borrow_mut(), kind, packet, change);
+                });
+                Source::Counters {
+                    attacks: attacks.clone(),
+                    _observer: observer,
+                }
+            }
+            _ => {
+                let events = Rc::new(subscribe(Box::new(move |event| kind.wants(event))));
+                let task = feeds.spawn(drain(
+                    kind,
+                    loader.clone(),
+                    events.clone(),
+                    listeners.clone(),
+                ));
+                Source::Packets {
+                    events,
+                    _task: task,
+                }
+            }
+        };
+        Group { source, listeners }
     });
     let matches = group.listen(fields);
     feeds.open_events(id, group, matches);
@@ -252,7 +315,7 @@ impl Group {
         listeners.push(Listener {
             fields,
             queue: Rc::downgrade(&matches),
-            first_packet: self.events.pending(),
+            first_packet: self.source.next_packet(),
         });
         matches
     }
@@ -303,6 +366,7 @@ mod tests {
             serve(
                 loader,
                 |wants| events.subscribe_unbounded(wants),
+                &CounterAttacks::default(),
                 feeds,
                 request,
             ),
@@ -369,6 +433,8 @@ mod tests {
             Kind::Logout,
             Kind::PlayerState,
             Kind::MonsterRespawn,
+            Kind::CounterAttackStart,
+            Kind::CounterAttackStop,
             Kind::AuraAdded,
             Kind::AuraRemoved,
             Kind::Message,
@@ -412,6 +478,8 @@ mod tests {
                     state: State::Idle,
                 },
                 Kind::MonsterRespawn => MonsterRespawn { mon_map_id: 7 },
+                Kind::CounterAttackStart => CounterAttackStart { mon_map_id: 2 },
+                Kind::CounterAttackStop => CounterAttackStop { mon_map_id: 2 },
                 Kind::AuraAdded => AuraAdded {
                     name: "Focus".into(),
                     target_type: TargetType::Monster,
@@ -453,6 +521,8 @@ mod tests {
             check_fields(kind, &row);
         }
     }
+
+    mod counter_attacks;
 
     #[tokio::test]
     async fn player_state_listeners_share_rows_and_only_convert_matches() {

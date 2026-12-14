@@ -1765,6 +1765,7 @@ export default function* () {
     subscribe.reply.send(super::events::serve(
         &loader,
         |wants| events.subscribe_unbounded(wants),
+        &Default::default(),
         &feeds,
         request,
     ));

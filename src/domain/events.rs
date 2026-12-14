@@ -28,6 +28,8 @@ pub(crate) enum Kind {
     Logout,
     PlayerState,
     MonsterRespawn,
+    CounterAttackStart,
+    CounterAttackStop,
     AuraAdded,
     AuraRemoved,
     Message,
@@ -94,6 +96,12 @@ pub(crate) enum GameEvent {
         state: State,
     },
     MonsterRespawn {
+        mon_map_id: i32,
+    },
+    CounterAttackStart {
+        mon_map_id: i32,
+    },
+    CounterAttackStop {
         mon_map_id: i32,
     },
     AuraAdded {
@@ -194,7 +202,7 @@ impl Kind {
             Kind::Zone => packet.is::<EventPacket>(),
             Kind::MapJoined => packet.is::<MoveToAreaPacket>(),
             Kind::PlayerLeft => packet.is::<ExitAreaLine>(),
-            Kind::Logout => false,
+            Kind::Logout | Kind::CounterAttackStart | Kind::CounterAttackStop => false,
             Kind::PlayerState => {
                 packet.is::<CtPacket>()
                     || packet.is::<PlayerUpdatePacket>()
@@ -331,7 +339,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::Logout => {}
+            Kind::Logout | Kind::CounterAttackStart | Kind::CounterAttackStop => {}
             Kind::PlayerState => {
                 if let Some(fight) = packet.read::<CtPacket>() {
                     let mut players: Vec<_> = player_states(&fight).collect();

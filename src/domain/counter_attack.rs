@@ -1,6 +1,6 @@
 use std::{
-    cell::{RefCell, RefMut},
-    rc::Rc,
+    cell::RefCell,
+    rc::{Rc, Weak},
     sync::LazyLock,
     time::Duration,
 };
@@ -13,7 +13,7 @@ use super::{
     combat::CtPacket,
     events::{GameEvent, Kind, Me, TargetType, targets},
 };
-use crate::bridge::{CallError, Event, Loader};
+use crate::bridge::{CallError, Event, Loader, UnboundedSubscription, packets::disconnected};
 
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
@@ -146,12 +146,26 @@ fn cast_time(fight: &CtPacket, mon_map_id: i32) -> Duration {
     seconds(Some(longest / 1000.0))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    Start(i32),
+    Stop(i32),
+    Disconnected,
+}
+
+pub(crate) type Observer = dyn Fn(usize, Change);
+
 #[derive(Clone)]
-pub(crate) struct CounterAttacks(Rc<RefCell<State>>);
+pub(crate) struct CounterAttacks {
+    events: Rc<UnboundedSubscription>,
+    state: Rc<RefCell<State>>,
+}
 
 struct State {
+    processed: usize,
     enabled: bool,
     countering: Vec<Hold>,
+    observers: Vec<Weak<Observer>>,
     skills_held_since: Option<Instant>,
 }
 
@@ -161,54 +175,133 @@ struct Hold {
     until: Instant,
 }
 
+#[cfg(test)]
 impl Default for CounterAttacks {
     fn default() -> Self {
-        Self(Rc::new(RefCell::new(State {
-            enabled: true,
-            countering: Vec::new(),
-            skills_held_since: None,
-        })))
+        Self::new(crate::bridge::Events::default().subscribe_unbounded(wants))
+    }
+}
+
+impl State {
+    fn recording(&self) -> bool {
+        self.enabled || self.observers.iter().any(|entry| entry.strong_count() > 0)
+    }
+
+    fn end_where(&mut self, packet: usize, ended: impl Fn(&Hold) -> bool) {
+        for hold in self.countering.extract_if(.., |hold| ended(hold)) {
+            notify(&self.observers, packet, Change::Stop(hold.mon_map_id));
+        }
+    }
+}
+
+fn notify(observers: &[Weak<Observer>], packet: usize, change: Change) {
+    for observer in observers.iter().filter_map(Weak::upgrade) {
+        observer(packet, change);
     }
 }
 
 impl CounterAttacks {
+    pub(crate) fn new(events: UnboundedSubscription) -> Self {
+        Self {
+            events: Rc::new(events),
+            state: Rc::new(RefCell::new(State {
+                processed: 0,
+                enabled: true,
+                countering: Vec::new(),
+                observers: Vec::new(),
+                skills_held_since: None,
+            })),
+        }
+    }
+
+    pub(crate) fn next_packet(&self) -> usize {
+        self.state.borrow().processed + self.events.pending() + 1
+    }
+
+    pub(crate) async fn next(&self) -> Event {
+        let event = loop {
+            tokio::select! {
+                biased;
+                event = self.events.next() => break event,
+                () = self.expire() => {}
+            }
+        };
+        let mut state = self.state.borrow_mut();
+        state.processed += 1;
+        if disconnected(&event) {
+            notify(&state.observers, state.processed, Change::Disconnected);
+        }
+        event
+    }
+
+    pub(crate) fn observe(&self, observer: impl Fn(usize, Change) + 'static) -> Rc<Observer> {
+        let observer: Rc<Observer> = Rc::new(observer);
+        let mut state = self.state.borrow_mut();
+        state.observers.retain(|entry| entry.strong_count() > 0);
+        state.observers.push(Rc::downgrade(&observer));
+        observer
+    }
+
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state.borrow_mut();
         state.enabled = enabled;
         if !enabled {
-            state.countering.clear();
             state.skills_held_since = None;
         }
     }
 
+    pub(crate) fn tracking(&self) -> bool {
+        let state = self.state.borrow();
+        !state.countering.is_empty() || state.recording()
+    }
+
+    async fn expire(&self) {
+        let deadline = self
+            .state
+            .borrow()
+            .countering
+            .iter()
+            .map(|hold| hold.until)
+            .min();
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        tokio::time::sleep_until(deadline).await;
+        let now = Instant::now();
+        let packet = self.next_packet();
+        self.state
+            .borrow_mut()
+            .end_where(packet, |hold| hold.until <= now);
+    }
+
     pub(crate) fn apply(&self, signal: Signal) -> Option<i32> {
-        let mut state = self.0.borrow_mut();
-        if !state.enabled {
-            return None;
-        }
+        let mut state = self.state.borrow_mut();
+        let packet = state.processed;
         match signal {
             Signal::Begin { mon_map_id, lasts } => {
                 let now = Instant::now();
-                state.countering.retain(|hold| hold.until > now);
+                state.end_where(packet, |hold| {
+                    hold.mon_map_id == mon_map_id && hold.until <= now
+                });
                 let until = now + lasts.min(LONGEST);
-                match state
+                if let Some(hold) = state
                     .countering
                     .iter_mut()
                     .find(|hold| hold.mon_map_id == mon_map_id)
                 {
-                    Some(hold) => hold.until = hold.until.max(until).min(hold.since + LONGEST),
-                    None => state.countering.push(Hold {
+                    hold.until = hold.until.max(until).min(hold.since + LONGEST);
+                } else if state.recording() {
+                    state.countering.push(Hold {
                         mon_map_id,
                         since: now,
                         until,
-                    }),
+                    });
+                    notify(&state.observers, packet, Change::Start(mon_map_id));
                 }
-                Some(mon_map_id)
+                state.enabled.then_some(mon_map_id)
             }
             Signal::End { mon_map_id } => {
-                state
-                    .countering
-                    .retain(|hold| hold.mon_map_id != mon_map_id);
+                state.end_where(packet, |hold| hold.mon_map_id == mon_map_id);
                 None
             }
             Signal::SelfAuraFaded => {
@@ -216,7 +309,7 @@ impl CounterAttacks {
                 None
             }
             Signal::Reset => {
-                state.countering.clear();
+                state.end_where(packet, |_| true);
                 state.skills_held_since = None;
                 None
             }
@@ -224,24 +317,25 @@ impl CounterAttacks {
     }
 
     pub(crate) fn countering(&self, mon_map_id: f64) -> bool {
-        self.live()
-            .iter()
-            .any(|hold| f64::from(hold.mon_map_id) == mon_map_id)
+        self.live(|hold| f64::from(hold.mon_map_id) == mon_map_id)
     }
 
     pub(crate) fn any(&self) -> bool {
-        !self.live().is_empty()
+        self.live(|_| true)
     }
 
-    fn live(&self) -> RefMut<'_, Vec<Hold>> {
+    fn live(&self, matches: impl Fn(&Hold) -> bool) -> bool {
+        let state = self.state.borrow();
         let now = Instant::now();
-        let mut countering = RefMut::map(self.0.borrow_mut(), |state| &mut state.countering);
-        countering.retain(|hold| hold.until > now);
-        countering
+        state.enabled
+            && state
+                .countering
+                .iter()
+                .any(|hold| hold.until > now && matches(hold))
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.0.borrow().enabled
+        self.state.borrow().enabled
     }
 
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, CallError> {
@@ -256,7 +350,7 @@ impl CounterAttacks {
             .iter()
             .any(|aura| matches(&TRIGGERS.self_auras, aura.name()));
         let now = Instant::now();
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state.borrow_mut();
         if !on {
             state.skills_held_since = None;
             return false;
@@ -463,13 +557,16 @@ mod tests {
     }
 
     #[test]
-    fn turning_it_off_forgets_counters_and_ignores_new_ones() {
+    fn turning_it_off_releases_combat_and_ignores_new_counters_without_listeners() {
         let attacks = CounterAttacks::default();
         attacks.apply(begin(1, 7));
         attacks.set_enabled(false);
         assert!(!attacks.any());
-        assert_eq!(attacks.apply(begin(1, 7)), None);
+        assert_eq!(attacks.apply(begin(2, 7)), None);
         assert!(!attacks.any());
+        attacks.set_enabled(true);
+        assert!(attacks.countering(1.0));
+        assert!(!attacks.countering(2.0));
     }
 
     #[tokio::test(start_paused = true)]
