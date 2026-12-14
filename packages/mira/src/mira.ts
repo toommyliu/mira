@@ -1047,7 +1047,7 @@ export const Shops = {
     shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
   getMaxBuyQuantity: (query: ShopItemQuery) =>
     shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
-  /** `quantity` counts purchases and defaults to 1. */
+  /** `quantity` counts items and defaults to 1. */
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
     shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
   /** Sells the whole stack unless `quantity` is given. */
