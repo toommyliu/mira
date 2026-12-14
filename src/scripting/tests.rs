@@ -936,6 +936,100 @@ export default function* () {
 }
 
 #[test]
+fn capturing_the_effect_result_cannot_resume_a_script_after_exit() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Effect.exit(Script.exit());
+    console.log("after exit");
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+    )]);
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(finished.logs, ["cleanup"]);
+}
+
+#[test]
+fn exiting_while_stopping_finishes_outer_cleanup_and_keeps_the_tab_open() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    try {
+      console.log("waiting");
+      yield* Effect.never;
+    } finally {
+      yield* Script.exit({ closeTab: true });
+      console.log("after exit");
+    }
+  } finally {
+    console.log("outer cleanup");
+  }
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["waiting", "outer cleanup"]);
+}
+
+#[test]
+fn exiting_fails_when_cleanup_throws() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    yield* Script.sleep(1);
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_from_a_fork_cannot_hide_a_root_cleanup_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(Script.exit({ closeTab: true }));
+  try {
+    yield* Effect.never;
+  } finally {
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
 fn exiting_from_a_fork_logs_out_after_cleanup() {
     let folder = Folder::new(&[(
         "main.ts",

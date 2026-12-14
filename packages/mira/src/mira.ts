@@ -1267,10 +1267,15 @@ export const Script = {
   signal: stopping.signal,
   /** Ends the entire run, even from a handler. Cleanup precedes logout and tab closure. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
-    Effect.sync(() => {
-      exiting.request ??= { logout, closeTab };
-      stopping.abort();
-    }).pipe(Effect.andThen(Deferred.succeed(exited, undefined)), Effect.andThen(Effect.never)),
+    Effect.withFiber((fiber) => {
+      if (!stopping.signal.aborted) {
+        exiting.request = { logout, closeTab };
+        Deferred.doneUnsafe(exited, Effect.void);
+        stopping.abort();
+      }
+      fiber.interruptUnsafe(fiber.id);
+      return Effect.interrupt;
+    }),
 };
 
 export type Subscription<A> = {
