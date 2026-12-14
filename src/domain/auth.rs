@@ -5,7 +5,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, watch},
     time::{Instant, sleep},
 };
 
@@ -19,6 +19,10 @@ const KICK_RECHECK: Duration = Duration::from_secs(5);
 const LOGIN_OUTCOME: Duration = Duration::from_secs(15);
 const SELECTION_RETRY: Duration = Duration::from_secs(5);
 const PLAYER_READY: Duration = Duration::from_secs(10);
+pub(crate) const SWITCH_TIMEOUT: Duration = KICK_LIMIT
+    .saturating_add(LOGIN_OUTCOME)
+    .saturating_add(SELECTION_RETRY)
+    .saturating_add(PLAYER_READY);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Credentials {
@@ -364,8 +368,13 @@ impl Logins {
         &self,
         loader: &impl Loader,
         server: &str,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<bool, SwitchError> {
-        let _turn = self.turn().await;
+        let _turn = tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(false),
+            turn = self.turn() => turn,
+        };
         let connected = bridge::auth::is_logged_in(loader)?;
         if connected
             && current_server(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))
@@ -374,7 +383,11 @@ impl Logins {
         }
         if connected || !server_selection_shown(loader)? {
             let last = self.last().ok_or(SwitchError::NoLogin)?;
-            self.space_out().await;
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return Ok(false),
+                () = self.space_out() => {}
+            }
             if connected {
                 self.log_out_now(loader)?;
             }

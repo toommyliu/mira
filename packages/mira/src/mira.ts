@@ -11,7 +11,7 @@ import * as Scope from "effect/Scope";
 import { drive, type Yielded } from "./drive.ts";
 import { inputs } from "./inputs.ts";
 import { publishStatus } from "./native.ts";
-import { exited, exiting, failed, stopping } from "./run.ts";
+import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, call } from "./call.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
@@ -2051,23 +2051,33 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     return (yield* gather(`equipSet ${name}`, equipped, { timeout })).every(Boolean);
   });
 
+const requireBackground = Effect.suspend(() =>
+  stopping.signal.aborted || background.state._tag === "Closed"
+    ? Effect.die(new Error("Cannot start background work during script cleanup."))
+    : Effect.void,
+);
+
+const inBackground = <E, R>(work: Effect.Effect<void, E, R>) =>
+  Effect.map(
+    Effect.forkIn(failingTheScript(work), background, { startImmediately: true }),
+    (fiber) => ({ stop: () => Fiber.interrupt(fiber) }),
+  );
+
 const takeTurns = <RunScope extends Scope.Scope = never>(
   label: string,
   { players, turn }: ArmyTurns<RunScope>,
 ): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
     const taking = Effect.gen(function* () {
       let acted: boolean | null = null;
       while (true) {
         yield* army<null>("turn", { label, acted });
-        acted = (yield* perform(turn)) ?? false;
+        acted = (yield* run(turn())) ?? false;
       }
     });
-    const fiber = yield* Effect.forkDetach(
-      failingTheScript(Effect.ensuring(taking, army<null>("leave", { label }))),
-    );
-    return { stop: () => Fiber.interrupt(fiber) };
+    return yield* inBackground(Effect.ensuring(taking, army<null>("leave", { label })));
   });
 
 type TauntTurn = { readonly lease: number; readonly assignment: number };
@@ -2099,25 +2109,27 @@ const unreachable = (leader: string, why: Unreachable): string => {
 
 const followPlayer = (username: string): Effect.Effect<Following> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     yield* follow<null>("start", { username });
     const leader = username.trim();
+    let stopped = false;
     const following = Effect.gen(function* () {
       while (true) {
         const why = yield* follow<Unreachable | null>("next");
-        if (why === null) return;
+        if (stopped || why === null) return;
         console.warn(unreachable(leader, why));
       }
     });
-    const fiber = yield* Effect.forkDetach(failingTheScript(following));
-    let stopping: Fiber.Fiber<null> | undefined;
-    return {
-      stop: () =>
-        Effect.gen(function* () {
-          stopping ??= yield* Effect.forkDetach(follow<null>("stop"));
-          yield* Fiber.join(stopping);
-          yield* Fiber.await(fiber);
-        }),
-    };
+    return yield* inBackground(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(following, { startImmediately: true });
+        // Cancelling next mid-switch can strand the tab between logout and login.
+        yield* Effect.onInterrupt(Fiber.join(fiber), () => {
+          stopped = true;
+          return Effect.andThen(follow<null>("stop"), Fiber.join(fiber));
+        });
+      }),
+    );
   });
 
 const loopTaunt = <RunScope extends Scope.Scope = never>(
@@ -2125,6 +2137,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     const targets = plan.flat();
     yield* army<null>("loopTaunt", {
       plan: plan.map((group) =>
@@ -2146,16 +2159,13 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
         const skip: boolean =
           skipWhen !== undefined &&
           Option.getOrElse(
-            yield* perform(skipWhen).pipe(Effect.timeoutOption("1 second")),
+            yield* failingTheScript(run(skipWhen())).pipe(Effect.timeoutOption("1 second")),
             () => true,
           );
         answered = { lease: turn.lease, cast: !skip };
       }
     });
-    const fiber = yield* Effect.forkDetach(
-      failingTheScript(Effect.ensuring(taunting, army<null>("tauntLeave"))),
-    );
-    return { stop: () => Fiber.interrupt(fiber) };
+    return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
   });
 
 /** All players must reach shared steps in the same order. */

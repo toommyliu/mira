@@ -5199,6 +5199,161 @@ export default function* () {
 }
 
 #[test]
+fn cleanup_refuses_background_work_before_registering_with_the_player() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Army, Player, Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    for (const start of [
+      () => Player.follow("Leader"),
+      () => Army.takeTurns("turns", { players: [1], turn: function* () {} }),
+      () => Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+    ]) {
+      try {
+        yield* start();
+      } catch (error) {
+        console.log(error instanceof Error);
+      }
+    }
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(true)))),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(player.seen(), [Seen::Ended]);
+    assert_eq!(finished.logs, ["true"; 3]);
+}
+
+#[test]
+fn exiting_stops_both_rotations_before_script_cleanup() {
+    use super::army::Request as AY;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect } from "effect";
+import { Army, Player, Script } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  let cleaning = false;
+  function* act() {
+    if (cleaning) console.log("acted during cleanup");
+    yield* Script.sleep("40 millis");
+    return true;
+  }
+  try {
+    yield* Army.takeTurns("turns", { players: [1], turn: act });
+    yield* Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]]);
+    yield* Script.exit().pipe(Effect.ensuring(Player.getHp()));
+  } finally {
+    cleaning = true;
+    yield* Player.joinMap("battleon");
+    yield* Script.sleep("200 millis");
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Player(P::Hp) => json!(100),
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) | Request::Player(P::JoinMap { .. }) => {
+                    json!(true)
+                }
+                Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                Request::Army(
+                    AY::Turn { .. } | AY::Leave { .. } | AY::LoopTaunt { .. } | AY::TauntLeave,
+                ) => json!(null),
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert!(finished.logs.is_empty(), "{:?}", finished.logs);
+    let seen = player.seen();
+    let cleanup = seen
+        .iter()
+        .position(|event| matches!(event, Seen::Call(_, Request::Player(P::JoinMap { .. }))))
+        .unwrap();
+    let finalizer = seen
+        .iter()
+        .position(|event| matches!(event, Seen::Call(_, Request::Player(P::Hp))))
+        .unwrap();
+    assert!(finalizer < cleanup);
+    let before = army_requests(seen.into_iter().take(finalizer).collect());
+    assert!(before.contains(&AY::Leave {
+        label: "turns".into()
+    }));
+    assert!(before.contains(&AY::TauntLeave));
+}
+
+#[test]
+fn exiting_from_a_rotation_preserves_callback_cleanup_failures() {
+    use super::army::Request as AY;
+    for rotation in [
+        r#"Army.takeTurns("turns", { players: [1], turn: act })"#,
+        r#"Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]])"#,
+    ] {
+        let finished = start(
+            &Folder::new(&[(
+                "main.ts",
+                &format!(
+                    r#"import {{ Army, Script }} from "mira";
+
+export default function* () {{
+  yield* Army.start("ultras");
+  function* act() {{
+    try {{
+      yield* Script.exit();
+    }} finally {{
+      throw new Error("rotation cleanup failed");
+    }}
+  }}
+  yield* {rotation};
+  yield* Script.sleep(Infinity);
+}}
+"#
+                ),
+            )]),
+            "main.ts",
+            Limits::default(),
+            FakePlayer::default().answering(|request, _| {
+                Some(Ok(match request {
+                    Request::Army(AY::Start { .. }) => army_info(),
+                    Request::Army(AY::Rotate { .. }) => json!(true),
+                    Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                    Request::Army(
+                        AY::Turn { .. } | AY::Leave { .. } | AY::LoopTaunt { .. } | AY::TauntLeave,
+                    ) => json!(null),
+                    other => panic!("unexpected {other:?}"),
+                }))
+            }),
+        )
+        .finish();
+        assert_eq!(
+            failure(&finished.outcome).0,
+            "rotation cleanup failed",
+            "{rotation}"
+        );
+    }
+}
+
+#[test]
 fn a_turn_that_fails_fails_the_script_and_leaves_the_rotation() {
     use super::army::Request as AY;
     let player = FakePlayer::default();
@@ -5560,11 +5715,8 @@ fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
 
 #[test]
 fn stopping_a_follow_again_leaves_a_later_follow_running() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::follow::Request as FO;
     let player = FakePlayer::default();
-    let stopped = AtomicBool::new(false);
     let finished = start(
         &Folder::new(&[(
             "main.ts",
@@ -5575,51 +5727,84 @@ export default function* () {
   yield* first.stop();
   yield* Player.follow("Other");
   yield* first.stop();
-  console.log("done");
+  yield* Player.getHp();
 }
 "#,
         )]),
         "main.ts",
         Limits::default(),
-        player.answering(move |request, held| {
-            let next = |request: &Request| matches!(request, Request::Follow(FO::Next));
-            Some(Ok(match request {
-                Request::Follow(FO::Start { .. }) => {
-                    stopped.store(false, Ordering::SeqCst);
-                    json!(null)
-                }
-                Request::Follow(FO::Next) if stopped.load(Ordering::SeqCst) => json!(null),
-                Request::Follow(FO::Next) => return None,
-                Request::Follow(FO::Stop) => {
-                    stopped.store(true, Ordering::SeqCst);
-                    if let Some(position) = held.iter().position(|call| next(&call.request)) {
-                        held.remove(position).reply.send(Ok(json!(null)));
-                    }
-                    json!(null)
-                }
-                other => panic!("unexpected {other:?}"),
-            }))
+        player.answering(|request, held| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                held.pop().unwrap().reply.send(Ok(json!(null)));
+                Some(Ok(json!(null)))
+            }
+            Request::Player(P::Hp) => Some(Ok(json!(100))),
+            other => panic!("unexpected {other:?}"),
         }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["done"]);
-    let stops = player
-        .seen()
-        .into_iter()
-        .filter(|seen| matches!(seen, Seen::Call(_, Request::Follow(FO::Stop))))
-        .count();
-    assert_eq!(stops, 1);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Player(P::Hp)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Ended,
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_move_that_fails_while_stopping_a_follow_fails_the_script() {
+    use super::follow::Request as FO;
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Player } from "mira";
+
+export default function* () {
+  const following = yield* Player.follow("Leader");
+  yield* following.stop();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, held| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                held.pop()
+                    .unwrap()
+                    .reply
+                    .send(Err(CallError::Refused("move failed")));
+                Some(Ok(json!(null)))
+            }
+            other => panic!("unexpected {other:?}"),
+        }),
+    )
+    .finish();
+    assert!(failure(&finished.outcome).0.contains("move failed"));
 }
 
 #[test]
 fn a_stop_whose_caller_gives_up_is_not_cancelled() {
     use super::follow::Request as FO;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Player, Wait } from "mira";
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player, Wait } from "mira";
 
 export default function* () {
   const following = yield* Player.follow("Leader");
@@ -5633,7 +5818,9 @@ export default function* () {
   console.log(`stopped ${stopped}`);
 }
 "#,
-        )]),
+    )]);
+    let started = start(
+        &folder,
         "main.ts",
         Limits::default(),
         player.answering(|request, _| match request {
@@ -5641,22 +5828,35 @@ export default function* () {
             Request::Follow(FO::Next | FO::Stop) => None,
             other => panic!("unexpected {other:?}"),
         }),
-    )
-    .finish();
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the caller timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        started
+            .outcome
+            .recv_timeout(Duration::from_millis(50))
+            .is_err()
+    );
+    for call in player.held.lock().unwrap().drain(..) {
+        call.reply.send(Ok(json!(null)));
+    }
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["stopped false"]);
     let seen = player.seen();
-    let stop = seen
-        .iter()
-        .find_map(|seen| match seen {
-            Seen::Call(id, Request::Follow(FO::Stop)) => Some(*id),
-            _ => None,
-        })
-        .unwrap();
     assert!(
-        !seen
-            .iter()
-            .any(|seen| matches!(seen, Seen::Cancel(id) if *id == stop)),
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Ended,
+            ]
+        ),
         "{seen:?}"
     );
 }
@@ -5760,27 +5960,41 @@ export default function* () {
 }
 
 #[test]
-fn a_script_that_follows_and_sleeps_forever_runs_until_stopped() {
+fn stopping_a_script_waits_for_follow_before_joining_a_map_in_cleanup() {
     use super::follow::Request as FO;
     let player = FakePlayer::default();
+    let (stopping, stopped) = mpsc::channel();
+    let grace = Duration::from_millis(150);
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Player, Script } from "mira";
 
 export default function* () {
   yield* Player.follow("Leader");
-  console.log("following");
-  yield* Script.sleep(Infinity);
+  try {
+    console.log("following");
+    yield* Script.sleep(Infinity);
+  } finally {
+    yield* Player.joinMap("battleon");
+  }
 }
 "#,
     )]);
     let started = start(
         &folder,
         "main.ts",
-        Limits::default(),
-        player.answering(|request, _| match request {
+        Limits {
+            stop_grace: grace,
+            ..Limits::default()
+        },
+        player.answering(move |request, _| match request {
             Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
             Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                stopping.send(()).unwrap();
+                None
+            }
+            Request::Player(P::JoinMap { .. }) => Some(Ok(json!(true))),
             other => panic!("unexpected {other:?}"),
         }),
     );
@@ -5797,9 +6011,38 @@ export default function* () {
         "the script ended while sleeping forever"
     );
     started.run.stop();
+    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(started.outcome.recv_timeout(grace * 2).is_err());
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+            ]
+        ),
+        "{seen:?}"
+    );
+    for call in player.held.lock().unwrap().drain(..) {
+        let value = match call.request {
+            Request::Follow(FO::Next) => json!({ "reason": "room" }),
+            Request::Follow(FO::Stop) => json!(null),
+            other => panic!("unexpected {other:?}"),
+        };
+        call.reply.send(Ok(value));
+    }
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
     assert_eq!(finished.logs, ["following"]);
+    assert!(matches!(
+        player.seen().as_slice(),
+        [
+            Seen::Call(_, Request::Player(P::JoinMap { .. })),
+            Seen::Ended
+        ]
+    ));
 }
 
 #[test]
