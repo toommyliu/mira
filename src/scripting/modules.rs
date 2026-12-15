@@ -338,12 +338,16 @@ impl Modules {
     }
 
     fn own_frame(&self, line: &str, maps: &HashMap<String, LineMap>) -> Option<String> {
-        let (prefix, location, suffix) = match (line.rfind('('), line.ends_with(')')) {
-            (Some(open), true) => (&line[..=open], &line[open + 1..line.len() - 1], ")"),
-            _ => {
-                let at = line.find("at ")?;
-                (&line[..at + 3], &line[at + 3..], "")
-            }
+        let (prefix, location, suffix) = if let Some(frame) = line.strip_suffix(')') {
+            let start = frame
+                .match_indices(" (")
+                .map(|(index, _)| index + 2)
+                .find(|&i| frame[i..].starts_with('/') || frame[i..].starts_with(INTERNAL))
+                .or_else(|| frame.find('(').map(|i| i + 1))?;
+            (&frame[..start], &frame[start..], ")")
+        } else {
+            let start = line.find("at ")? + 3;
+            (&line[..start], &line[start..], "")
         };
         let mut parts = location.rsplitn(3, ':');
         let (Some(column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
@@ -531,4 +535,18 @@ impl Loader for ModuleLoader {
         }
         Ok(module)
     }
+}
+
+#[test]
+fn stack_mapping_uses_the_full_script_path() {
+    let file = "/main (copy).ts";
+    let modules = Modules::for_entry(Path::new(file), Path::new("/")).unwrap();
+    modules.retain_entry(file.into(), "type Count = number;\n\nthrow 1;".into());
+    modules.source(file).unwrap();
+
+    let stack = "    at run (local) (/main (copy).ts:1:1)\n    at /main (copy).ts:1:1\n    at run (/other/main (copy).ts:1:1)\n    at run (internal:/mira/bootstrap.js:1:1)";
+    assert_eq!(
+        modules.rewrite_stack(stack),
+        "    at run (local) (/main (copy).ts:3:1)\n    at /main (copy).ts:3:1\n    at run (/other/main (copy).ts:1:1)"
+    );
 }

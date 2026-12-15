@@ -351,12 +351,15 @@ fn an_import_used_only_for_its_side_effect_still_runs() {
 #[test]
 fn a_failure_reports_the_typescript_line_that_threw() {
     let finished = run(&[(
-        "main.ts",
+        "scripts (local)/main (copy).ts",
         "type Quantity = number;\nconst needed: Quantity = 10;\n\nexport default function* () {\n  throw new Error(`need ${needed}`);\n}\n",
     )]);
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "need 10");
-    assert!(stack.contains("main.ts:5:"), "stack was {stack}");
+    assert!(
+        stack.contains("scripts (local)/main (copy).ts:5:"),
+        "stack was {stack}"
+    );
 }
 
 #[test]
