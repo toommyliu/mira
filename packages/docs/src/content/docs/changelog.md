@@ -4,6 +4,31 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.5.3
+
+December 15, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.3)
+
+### Bugfixes and improvements
+
+- Ruffle is updated for better performance.
+- Scripts keep running when the game disconnects during an action cooldown.
+- Stop ends a script within the grace period, even while it waits on a subscription or calls Script.exit.
+- Player.joinMap returns false when the map is event-locked or unavailable.
+- Public map joins leave private rooms, and trips to the forge and museum follow room preferences.
+- Player.walkTo no longer times out on long walks.
+- Quests.accept succeeds when the quest was accepted during its cooldown wait.
+- Loading quests with an ID of 0 or below no longer delays the other quests by ten seconds.
+- Army.takeTurns passes the turn when a callback returns nothing, and Army.loopTaunt takes skipWhen per player.
+- Player.rest returns false in combat.
+- Fs.readJson and Http.json read JSON that starts with a byte order mark.
+- Text holding half of an emoji no longer stops a script.
+- Overdue timers run in deadline order.
+- Script callbacks can open nested subscriptions, and ones that return a plain value report a clear error.
+- TypeScript flags HP and MP percentages outside 0% to 100% in combat profiles.
+- Error stack traces point to the right line when a script path contains parentheses.
+- Errors after a failed memory allocation keep their message and stack.
+- Session subscriptions get one update when a tab closes.
+
 ## 0.5.2
 
 December 14, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.2)
