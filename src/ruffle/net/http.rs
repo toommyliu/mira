@@ -34,25 +34,29 @@ impl Net {
         let http = self.http.clone();
         let cookies = self.cookies.clone();
         let device = self.device.clone();
+        let cache = self.cache.clone();
         let deadline = tokio::time::Instant::now() + self.deadline;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.spawn(async move {
-            let mut response =
-                match tokio::time::timeout_at(deadline, send(&http, &cookies, &device, request))
-                    .await
-                {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(error)) => {
-                        let _ = tx.send(Err(error));
-                        return;
-                    }
-                    Err(_) => {
-                        let _ = tx.send(Err(NetError::TimedOut));
-                        return;
-                    }
-                };
+            let load = load(&http, &cookies, &device, cache, request);
+            let (mut response, mut download) = match tokio::time::timeout_at(deadline, load).await {
+                Ok(Ok(Source::Network(response, download))) => (response, download),
+                Ok(Ok(Source::Cached(head))) => {
+                    let _ = tx.send(Ok(head));
+                    return;
+                }
+                Ok(Err(error)) => {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+                Err(_) => {
+                    let _ = tx.send(Err(NetError::TimedOut));
+                    return;
+                }
+            };
             let (chunks_tx, chunks_rx) = async_channel::bounded(16);
             let failure = Arc::new(OnceLock::new());
+            let length = response.content_length();
             let head = HttpResponse {
                 url: response.url().clone(),
                 status: response.status().as_u16(),
@@ -61,7 +65,7 @@ impl Net {
                     .get(header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned),
-                length: response.content_length(),
+                length,
                 body: HttpBody {
                     chunks: chunks_rx,
                     failure: failure.clone(),
@@ -74,7 +78,15 @@ impl Net {
                 let chunk = tokio::time::timeout_at(deadline, response.chunk()).await;
                 let chunk = match chunk {
                     Ok(Ok(Some(chunk))) => chunk.to_vec(),
-                    Ok(Ok(None)) => break,
+                    Ok(Ok(None)) => {
+                        drop(chunks_tx);
+                        if let Some((slot, entry)) = download
+                            && length == Some(entry.bytes.len() as u64)
+                        {
+                            slot.save(entry).await;
+                        }
+                        break;
+                    }
                     Ok(Err(error)) => {
                         let _ = failure.set(error.into());
                         break;
@@ -84,6 +96,9 @@ impl Net {
                         break;
                     }
                 };
+                if let Some((_, entry)) = &mut download {
+                    Arc::make_mut(&mut entry.bytes).extend_from_slice(&chunk);
+                }
                 match tokio::time::timeout_at(deadline, chunks_tx.send(chunk)).await {
                     Ok(Ok(())) => {}
                     Ok(_) => break,
@@ -98,11 +113,62 @@ impl Net {
     }
 }
 
+enum Source {
+    Cached(HttpResponse),
+    Network(reqwest::Response, Option<(cache::Slot, cache::Entry)>),
+}
+
+async fn load(
+    http: &reqwest::Client,
+    cookies: &reqwest::cookie::Jar,
+    device: &HeaderValue,
+    cache: Option<Arc<cache::Cache>>,
+    request: HttpRequest,
+) -> Result<Source, NetError> {
+    let slot = match cache {
+        Some(cache) => cache.lookup(&request).await,
+        None => None,
+    };
+    let Some((slot, previous)) = slot else {
+        return Ok(Source::Network(
+            send(http, cookies, device, request, None).await?,
+            None,
+        ));
+    };
+    let previous = match previous {
+        Some(entry) if slot.fresh(&entry) => {
+            return Ok(Source::Cached(entry.into_response(request.url)));
+        }
+        other => other,
+    };
+    let url = request.url.clone();
+    let etag = previous.as_ref().map(cache::Entry::etag);
+    let response = send(http, cookies, device, request, etag).await?;
+    if response.url() == &url {
+        if response.status() == 304
+            && let Some(entry) = previous
+        {
+            if !slot.refresh(&entry, response.headers()) {
+                slot.remove().await;
+            }
+            return Ok(Source::Cached(entry.into_response(url)));
+        }
+        if let Some(entry) = cache::Entry::start(&slot, &response) {
+            return Ok(Source::Network(response, Some((slot, entry))));
+        }
+    }
+    if previous.is_some() && response.status().is_success() {
+        slot.remove().await;
+    }
+    Ok(Source::Network(response, None))
+}
+
 async fn send(
     http: &reqwest::Client,
     cookies: &reqwest::cookie::Jar,
     device: &HeaderValue,
     request: HttpRequest,
+    etag: Option<&str>,
 ) -> Result<reqwest::Response, NetError> {
     let HttpRequest {
         mut method,
@@ -131,6 +197,11 @@ async fn send(
                 url.clone(),
             )
             .headers(hop_headers);
+        if hop == 0
+            && let Some(tag) = etag
+        {
+            builder = builder.header(header::IF_NONE_MATCH, tag);
+        }
         if method == Method::Get {
             builder = builder.header(header::CONTENT_TYPE, "");
         }
@@ -270,6 +341,7 @@ mod tests {
                         )
                     }),
                 },
+                None,
             )
             .await
             .unwrap();
