@@ -62,7 +62,6 @@ pub(crate) struct Faction {
     name: String,
     rank: i32,
     rep: i32,
-    id: i32,
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
@@ -135,13 +134,11 @@ fn faction_from(value: Value) -> Option<Faction> {
         Some(Value::String(s)) => s.trim().parse().ok(),
         _ => None,
     };
-    let faction_id = integer("FactionID").unwrap_or_default();
     Some(Faction {
-        faction_id,
+        faction_id: integer("FactionID").unwrap_or_default(),
         name,
         rank: integer("iRank").unwrap_or_default(),
         rep: integer("iRep").unwrap_or_default(),
-        id: faction_id,
     })
 }
 
