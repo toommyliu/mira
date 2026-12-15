@@ -1057,8 +1057,8 @@ export const Shops = {
 };
 
 /**
- * `"interface-only"` hides the world. `"minimal"` hides the whole game and caps it at 2 FPS.
- * Scripts continue in both modes.
+ * `"interface-only"` hides the world. `"minimal"` hides the whole game, caps it at 2 FPS,
+ * and skips cutscenes without changing `skipCutscenes`. Scripts continue in both modes.
  */
 export type RenderingMode = "full" | "interface-only" | "minimal";
 

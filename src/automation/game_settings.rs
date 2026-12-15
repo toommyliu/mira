@@ -185,6 +185,13 @@ impl Settings {
         }
     }
 
+    fn for_loader(&self) -> Self {
+        Self {
+            skip_cutscenes: self.skip_cutscenes || self.rendering.minimal(),
+            ..self.clone()
+        }
+    }
+
     fn needs_tick(&self, applied: &Self, online: bool) -> bool {
         if !online {
             return self.custom_name != applied.custom_name
@@ -242,7 +249,7 @@ pub(crate) async fn run(
     mut presentation: watch::Receiver<Presentation>,
     settle: impl Fn(u32),
 ) {
-    let mut desired = settings.borrow_and_update().clone();
+    let mut desired = settings.borrow_and_update().for_loader();
     let mut applied = Settings::default();
     let mut stage = Stage {
         run_frame_rate: desired.run_frame_rate.take(),
@@ -292,7 +299,7 @@ pub(crate) async fn run(
                 if changed.is_err() {
                     return;
                 }
-                desired = settings.borrow_and_update().clone();
+                desired = settings.borrow_and_update().for_loader();
                 stage.run_frame_rate = desired.run_frame_rate.take();
                 if desired != applied || world.mode.get().is_none() {
                     step(&world, &desired, &mut applied, false);
@@ -1031,6 +1038,7 @@ mod tests {
                 settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
                 ticks(1).await;
                 let hidden = [
+                    ("settings.setSkipCutscenes", vec![Value::Bool(true)]),
                     ("settings.setWorldVisible", vec![Value::Bool(false)]),
                     ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
                 ];
@@ -1059,11 +1067,15 @@ mod tests {
                     start(Rc::new(RefCell::new(true)), Settings::default());
                 let world = |visible| ("settings.setWorldVisible", vec![Value::Bool(visible)]);
                 let auras = |active| ("settings.setAuraHudsActive", vec![Value::Bool(active)]);
+                let skip = |on| ("settings.setSkipCutscenes", vec![Value::Bool(on)]);
                 rates.stage.send_replace(Some(24));
                 tokio::task::yield_now().await;
                 settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(false), auras(false), stage(2.0)]);
+                assert_eq!(
+                    drain(&sent),
+                    [skip(true), world(false), auras(false), stage(2.0)]
+                );
                 rates.stage.send_replace(Some(2));
                 rates.stage.send_replace(Some(30));
                 tokio::task::yield_now().await;
@@ -1072,7 +1084,10 @@ mod tests {
                 assert_eq!(drain(&sent), [stage(2.0)]);
                 settings.send_modify(|settings| settings.rendering.resume());
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(true), auras(true), set(48.0)]);
+                assert_eq!(
+                    drain(&sent),
+                    [skip(false), world(true), auras(true), set(48.0)]
+                );
             })
             .await;
     }
