@@ -2241,6 +2241,88 @@ export default function* () {
 }
 
 #[test]
+fn stopping_during_subscribe_cancels_the_call_and_runs_cleanup() {
+    for listen in [
+        r#"Events.on({ type: "message" }, function* () {})"#,
+        "Packets.on({}, function* () {})",
+    ] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Events, Packets }} from "mira";
+
+export default function* () {{
+  try {{
+    yield* {listen};
+  }} finally {{
+    console.log("cleanup");
+  }}
+}}
+"#,
+            ),
+        )]);
+        let (send, messages) = mpsc::channel();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            Box::new(move |message| send.send(message).unwrap()),
+        );
+        let receive = || messages.recv_timeout(Duration::from_secs(5)).unwrap();
+        let ToPlayer::Call(call) = receive() else {
+            panic!("expected a subscription from {listen}");
+        };
+        started.run.stop();
+        assert!(matches!(receive(), ToPlayer::Cancel { id, .. } if id == call.id));
+        let finished = started.finish();
+        assert_eq!(finished.outcome, Outcome::Stopped);
+        assert_eq!(finished.logs, ["cleanup"], "{listen}");
+        assert!(matches!(receive(), ToPlayer::Ended(_)));
+    }
+}
+
+#[test]
+fn interrupting_subscribe_closes_the_feed_before_the_script_continues() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber } from "effect";
+import { Packets, Session } from "mira";
+
+export default function* () {
+  const pending = yield* Effect.forkChild(Packets.subscribe(), { startImmediately: true });
+  yield* Fiber.interrupt(pending);
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Packets(PK::Subscribe { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(call, Request::Packets(PK::Subscribe { id, .. })),
+                Seen::Cancel(cancelled),
+                Seen::Call(_, Request::Feeds(F::Close { id: closed })),
+                Seen::Call(_, Request::Session(super::session::Request::All)),
+                Seen::Ended,
+            ] if call == cancelled && id == closed
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
 fn stopping_immediately_after_on_closes_feeds_before_the_first_read() {
     let player = FakePlayer::default();
     let finished = start(
