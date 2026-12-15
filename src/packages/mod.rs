@@ -19,8 +19,8 @@ pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
 pub(crate) use service::{Failure, Installed, Updated};
 pub(crate) use skua::{
-    BRANCH as SKUA_BRANCH, DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER,
-    NAME as SKUA_NAME, is as is_skua, listed as skua_listed,
+    DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua,
+    listed as skua_listed,
 };
 pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
 #[cfg(test)]
@@ -91,6 +91,14 @@ impl PackagePath {
 
     pub(crate) fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('/').filter(|segment| !segment.is_empty())
+    }
+
+    pub(crate) fn split_first(&self) -> Option<(&str, Self)> {
+        match self.0.split_once('/') {
+            Some((first, rest)) => Some((first, Self(rest.to_owned()))),
+            None if self.is_root() => None,
+            None => Some((&self.0, Self::default())),
+        }
     }
 
     pub(crate) fn split_last(&self) -> Option<(Self, &str)> {
