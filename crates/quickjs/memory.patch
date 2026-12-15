@@ -121,21 +121,33 @@
 +        } else if (!__JS_AtomIsTaggedInt(atom)) {
              emit_op(s, OP_push_atom_value);
              emit_u32(s, atom);
-@@ -41046,5 +41068,5 @@
+@@ -33380,2 +33402,7 @@
++    fd->filename = JS_NewAtom(ctx, filename);
++    if (unlikely(fd->filename == JS_ATOM_NULL)) {
++        js_free(ctx, fd);
++        return NULL;
++    }
+     fd->ctx = ctx;
+     init_list_head(&fd->child_list);
+@@ -33422,3 +33449,2 @@
+-    fd->filename = JS_NewAtom(ctx, filename);
+     fd->line_num = line_num;
+     fd->col_num = col_num;
+@@ -41046,5 +41072,5 @@
              if (!p)
                  return -1;
 -            atom = __JS_NewAtom(s->ctx->rt, p, type);
 +            atom = JS_NewAtomInternal(s->ctx, p, type);
          }
          if (atom == JS_ATOM_NULL)
-@@ -50503,5 +50525,5 @@
+@@ -50503,5 +50529,5 @@
                      break;
                  case LRE_RET_MEMORY_ERROR:
 -                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
 +                    JS_ThrowOutOfMemory(ctx);
                      break;
                  case LRE_RET_BYTECODE_ERROR:
-@@ -57344,4 +57366,6 @@
+@@ -57344,4 +57370,6 @@
                  err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
                                      "throw is not a method");
 +                if (JS_IsException(err))
