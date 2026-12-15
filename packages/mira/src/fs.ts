@@ -10,6 +10,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
 import { call } from "./call.ts";
+import { parseJson } from "./json.ts";
 import type { ParseError } from "./schema.ts";
 
 export type Entry = {
@@ -93,7 +94,7 @@ export function readJson(
     Effect.flatMap((text) => {
       if (text === undefined) return Effect.void;
       const parsed = Effect.try({
-        try: (): unknown => JSON.parse(text),
+        try: () => parseJson(text),
         catch: (cause) =>
           new FileError({ reason: "invalidJson", path, message: `${path} isn't JSON`, cause }),
       });

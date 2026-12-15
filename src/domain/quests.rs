@@ -131,9 +131,6 @@ pub(crate) async fn get(
     quest_id: i32,
     silent: bool,
 ) -> Result<Option<Quest>, CallError> {
-    if quest_id <= 0 {
-        return Ok(None);
-    }
     read_or_load(loader, quest_id, silent, || {
         Ok(quest_from(bridge::quests::get(loader, quest_id)?))
     })
@@ -198,6 +195,9 @@ async fn read_or_load<T>(
     silent: bool,
     read: impl Fn() -> Result<Option<T>, CallError>,
 ) -> Result<Option<T>, CallError> {
+    if quest_id <= 0 {
+        return Ok(None);
+    }
     if has_avatar(loader)?
         && let Some(value) = read()?
     {
@@ -264,11 +264,24 @@ pub(crate) async fn load_batch(
     quest_ids: &[i32],
     silent: bool,
 ) -> Result<Vec<bool>, CallError> {
-    if !wait_until_ready(loader).await? {
-        return Ok(vec![false; quest_ids.len()]);
+    if quest_ids.iter().all(|&id| id > 0) {
+        return load_valid_batch(loader, quest_ids, silent).await;
     }
-    if quest_ids.is_empty() {
-        return Ok(Vec::new());
+    let valid: Vec<_> = quest_ids.iter().copied().filter(|&id| id > 0).collect();
+    let mut loaded = load_valid_batch(loader, &valid, silent).await?.into_iter();
+    Ok(quest_ids
+        .iter()
+        .map(|&id| id > 0 && loaded.next().unwrap_or(false))
+        .collect())
+}
+
+async fn load_valid_batch(
+    loader: &impl Loader,
+    quest_ids: &[i32],
+    silent: bool,
+) -> Result<Vec<bool>, CallError> {
+    if quest_ids.is_empty() || !wait_until_ready(loader).await? {
+        return Ok(vec![false; quest_ids.len()]);
     }
     let present = presence(loader, quest_ids)?;
     let mut missing = Vec::new();
@@ -367,7 +380,7 @@ pub(crate) async fn accept(
     }
     let replies = Packets::<AcceptQuestPacket>::subscribe(subscribe);
     if !bridge::quests::accept(loader, quest_id)? {
-        return Ok(false);
+        return bridge::quests::is_in_progress(loader, quest_id);
     }
     Ok(reply(&replies, |packet| {
         (packet.quest_id == Some(quest_id)).then_some(packet.success)
@@ -389,18 +402,17 @@ pub(crate) async fn accept_batch(
     Ok(accepted)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged, expecting = "a turn-in count or \"max\"")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "i32")]
 pub(crate) enum TurnIns {
     Exact(i32),
-    #[serde(deserialize_with = "maximum_turn_ins")]
+    #[default]
     Maximum,
 }
 
-fn maximum_turn_ins<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-    match String::deserialize(deserializer)?.as_str() {
-        "max" => Ok(()),
-        other => Err(serde::de::Error::unknown_variant(other, &["max"])),
+impl From<i32> for TurnIns {
+    fn from(count: i32) -> Self {
+        Self::Exact(count)
     }
 }
 
@@ -560,7 +572,10 @@ mod tests {
                 "quests.load" | "quests.accept" | "quests.complete" => {
                     log.sent.push((callback, args.to_vec()));
                     if let Some(Value::String(list)) = args.first() {
-                        let ids = list.split(',').map(|id| id.parse::<i32>().unwrap());
+                        let ids = list
+                            .split(',')
+                            .map(|id| id.parse::<i32>().unwrap())
+                            .filter(|&id| id > 0);
                         log.loaded.extend(ids);
                         log.loads_sent_at.push(tokio::time::Instant::now());
                         return Ok(Value::String("sent".into()));
@@ -715,6 +730,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn nonpositive_quest_ids_fail_without_calling_the_game() {
+        let (loader, _, _) = quest_log(Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(history(&loader, 0, true).await, Ok(None));
+        assert_eq!(fake_complete(&loader, -1, true).await, Ok(false));
+        assert_eq!(
+            load_batch(&loader, &[0, -1], false).await,
+            Ok(vec![false, false])
+        );
+        assert_eq!(loader.total_calls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nonpositive_quest_ids_do_not_delay_a_mixed_batch() {
+        let (loader, _, log) = quest_log(vec![7], Vec::new(), Vec::new());
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            load_batch(&loader, &[0, 5, -1, 7, 5], true).await,
+            Ok(vec![false, true, false, true, true])
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(loader.total_calls() <= 8);
+        assert_eq!(
+            log.borrow().sent,
+            [("quests.load", vec![text("5"), Value::Bool(true)])]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_batch_loads_only_missing_quests_thirty_to_a_request() {
         let wanted: Vec<i32> = (1..=35).chain([3, 40]).collect();
         let (loader, _, log) = quest_log(vec![40], Vec::new(), Vec::new());
@@ -778,6 +821,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_refused_accept_succeeds_only_if_the_quest_started_during_cooldown() {
+        for accepted_during_cooldown in [true, false] {
+            let started = tokio::time::Instant::now();
+            let loader = FakeLoader::new(move |callback, args| {
+                let cooled_down = !started.elapsed().is_zero();
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "quests.getPresence" => Value::List(vec![Value::Bool(true)]),
+                    "quests.isInProgress" => {
+                        assert_eq!(args, [Value::Number(6552.0)]);
+                        Value::Bool(cooled_down && accepted_during_cooldown)
+                    }
+                    "world.isActionAvailable" => Value::Bool(cooled_down),
+                    "quests.accept" => Value::Bool(false),
+                    other => panic!("unexpected call {other} {args:?}"),
+                })
+            });
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            assert_eq!(
+                accept(&loader, subscribe, 6552, false).await,
+                Ok(accepted_during_cooldown)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn accepting_finishes_on_the_servers_answer_for_that_quest() {
         let other = json!({ "cmd": "acceptQuest", "QuestID": 9, "bSuccess": 1, "msg": "success" });
         for (answer, expected) in [(1, true), (0, false)] {
@@ -790,11 +860,13 @@ mod tests {
                 Ok(expected),
                 "bSuccess {answer}"
             );
+            assert_eq!(loader.count("quests.isInProgress"), 1);
         }
 
         let (loader, events, log) = quest_log(vec![6552], vec![6552], Vec::new());
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(accept(&loader, subscribe, 6552, false).await, Ok(true));
+        assert_eq!(loader.count("world.isActionAvailable"), 0);
         assert!(log.borrow().sent.is_empty());
     }
 

@@ -8,9 +8,10 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
-import { drive } from "./drive.ts";
+import { drive, type Yielded } from "./drive.ts";
 import { inputs } from "./inputs.ts";
-import { exited, exiting, failed, stopping } from "./run.ts";
+import { publishStatus } from "./native.ts";
+import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, call } from "./call.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
@@ -166,7 +167,7 @@ export type AutoReloginSettings = {
 
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Returns the saved values after rounding and clamping. */
+  /** Changes stay in this tab after the script ends. Returns normalized settings. */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
@@ -388,8 +389,9 @@ export type SkillOptions = {
   /** Waits for both the skill and global cooldowns. */
   readonly waitUntilReady?: boolean;
 };
-/** Points or a percentage of the maximum. */
-export type Amount = number | `${number}%`;
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+/** Whole points or a whole percentage of the maximum. */
+export type Amount = number | `${Digit}%` | `${Exclude<Digit, 0>}${Digit}%` | "100%";
 export type TimeUnit =
   | "milli"
   | "millis"
@@ -860,7 +862,7 @@ export type Quest = {
  * Only `get`, `hasCompleted`, and `isOnCooldown` default to silent.
  */
 export type QuestLoadOptions = { readonly silent?: boolean };
-export type CompleteOptions = { readonly turnIns?: number | "max"; readonly rewardItemId?: number };
+export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
@@ -899,7 +901,8 @@ export const Quests = {
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
   /**
-   * Defaults to one turn-in. Item rewards may need pickup through {@link Drops.accept}.
+   * Defaults to the maximum. Set `turnIns` for an exact count.
+   * Item rewards may need pickup through {@link Drops.accept}.
    *
    * @example
    * ```ts
@@ -908,7 +911,7 @@ export const Quests = {
    * export function* turnIn(quest: Quest, name: string) {
    *   const pick = quest.rewards.find((r) => r.kind === "choice" && r.name === name);
    *   if (!pick) return false;
-   *   return yield* Quests.complete(quest.id, { rewardItemId: pick.itemId, turnIns: "max" });
+   *   return yield* Quests.complete(quest.id, { rewardItemId: pick.itemId });
    * }
    * ```
    */
@@ -1045,7 +1048,7 @@ export const Shops = {
     shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
   getMaxBuyQuantity: (query: ShopItemQuery) =>
     shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
-  /** `quantity` counts purchases and defaults to 1. */
+  /** `quantity` counts items and defaults to 1. */
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
     shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
   /** Sells the whole stack unless `quantity` is given. */
@@ -1238,6 +1241,8 @@ export const Script = {
   /** Cancel returns `null`. Submitting an empty field returns `""`. */
   prompt: (message: string, { title, default: initial, placeholder }: PromptOptions = {}) =>
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
+  /** Shown in Mira and on paired dashboards. `null` clears it. */
+  status: (message: string | null) => Effect.sync(() => publishStatus(message)),
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
   /**
    * Call without `yield*`. Pass the exported `inputs` to infer the return type.
@@ -1263,10 +1268,15 @@ export const Script = {
   signal: stopping.signal,
   /** Ends the entire run, even from a handler. Cleanup precedes logout and tab closure. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
-    Effect.sync(() => {
-      exiting.request ??= { logout, closeTab };
-      stopping.abort();
-    }).pipe(Effect.andThen(Deferred.succeed(exited, undefined)), Effect.andThen(Effect.never)),
+    Effect.withFiber((fiber) => {
+      if (!stopping.signal.aborted) {
+        exiting.request = { logout, closeTab };
+        Deferred.doneUnsafe(exited, Effect.void);
+        stopping.abort();
+      }
+      fiber.interruptUnsafe(fiber.id);
+      return Effect.interrupt;
+    }),
 };
 
 export type Subscription<A> = {
@@ -1276,10 +1286,16 @@ export type Subscription<A> = {
   readonly close: () => Effect.Effect<void>;
 };
 
-export type Work<A> =
-  | Effect.Effect<A, unknown>
-  | Generator<Effect.Effect<unknown, unknown>, A, never>;
-export type Handler<A> = (value: A) => Work<unknown>;
+export type Work<A, RunScope extends Scope.Scope = Scope.Scope> =
+  | Effect.Effect<A, unknown, RunScope>
+  | Generator<Effect.Effect<unknown, unknown, RunScope>, A, never>;
+
+export type Listener = {
+  /** Interrupts the current handler and waits for cleanup. */
+  readonly stop: () => Effect.Effect<void>;
+};
+
+export type Handler<A> = (value: A, listener: Listener) => Work<unknown>;
 
 export type ClientPacket = {
   readonly from: "client";
@@ -1331,17 +1347,23 @@ const openFeed = <I extends object, A>(
   read: Read<I, A>,
 ): Effect.Effect<Subscription<A | Lost>, never, Scope.Scope> =>
   Effect.gen(function* () {
+    const parent = yield* Effect.scope;
     const id = ++lastFeed;
-    const scope = yield* Scope.fork(yield* Effect.scope);
     let pulling: Deferred.Deferred<void> | undefined;
-    yield* Scope.provide(
-      Effect.acquireRelease(subscribe(id), () =>
-        Effect.suspend(() => {
-          if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
-          return feeds<null>("close", { id });
-        }),
-      ),
-      scope,
+    const release = Effect.suspend(() => {
+      if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
+      return feeds<void>("close", { id });
+    });
+    const scope = yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // The feed may already be open when we cancel. Ending the run drops all its feeds.
+        yield* Effect.onInterrupt(restore(subscribe(id)), () =>
+          stopping.signal.aborted ? Effect.void : release,
+        );
+        const scope = yield* Scope.fork(parent);
+        yield* Scope.addFinalizer(scope, release);
+        return scope;
+      }),
     );
     const closed = () => scope.state._tag === "Closed";
     const buffer: (A | Lost)[] = [];
@@ -1363,16 +1385,20 @@ const openFeed = <I extends object, A>(
       Effect.catchCause(Deferred.await(done), (cause) =>
         closed() ? Effect.void : Effect.failCause(cause),
       );
+    const waitForPull = Effect.uninterruptibleMask((restore) => {
+      if (closed() || buffer.length > 0) return Effect.void;
+      if (pulling !== undefined) return restore(pulled(pulling));
+      const done = Deferred.makeUnsafe<void>();
+      pulling = done;
+      return Effect.andThen(
+        Effect.forkIn(pull.pipe(Deferred.into(done)), scope),
+        restore(pulled(done)),
+      );
+    });
     const take: Effect.Effect<A | Lost> = Effect.suspend(() => {
       if (closed()) return Effect.die(new Error(CLOSED));
       if (buffer.length > 0) return Effect.succeed(buffer.shift() as A | Lost);
-      if (pulling !== undefined) return Effect.andThen(pulled(pulling), take);
-      const done = Deferred.makeUnsafe<void>();
-      pulling = done;
-      return Effect.forkIn(pull.pipe(Deferred.into(done)), scope).pipe(
-        Effect.andThen(pulled(done)),
-        Effect.andThen(take),
-      );
+      return Effect.andThen(waitForPull, take);
     });
     const close = Scope.close(scope, Exit.void);
     return { take: () => take, close: () => close };
@@ -1389,15 +1415,16 @@ const skipLost = <A>({ take, close }: Subscription<A | Lost>): Subscription<A> =
   close,
 });
 
-const run = <A>(work: Work<A>): Effect.Effect<A, unknown> =>
+const run = <A, RunScope extends Scope.Scope>(work: Work<A, RunScope>): Yielded<A, RunScope> =>
   Effect.isEffect(work) ? work : drive(work);
 
-export type Body<A> = () => Work<A>;
+export type Body<A, RunScope extends Scope.Scope = Scope.Scope> = () => Work<A, RunScope>;
 
-const perform = <A>(body: Body<A>): Effect.Effect<A> =>
-  Effect.orDie(Effect.suspend(() => run(body())));
+const perform = <A, RunScope extends Scope.Scope>(
+  body: Body<A, RunScope>,
+): Effect.Effect<A, never, RunScope> => Effect.orDie(Effect.suspend(() => run(body())));
 
-const failingTheScript = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+const failingTheScript = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.onExit(effect, (exit) =>
     Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
       ? Deferred.failCause(failed, exit.cause)
@@ -1405,14 +1432,23 @@ const failingTheScript = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E
   );
 
 const listen = <A>(
-  take: () => Effect.Effect<A>,
+  take: Effect.Effect<A>,
   handler: Handler<A>,
-): Effect.Effect<void, never, Scope.Scope> =>
-  Effect.forkScoped(
-    failingTheScript(
-      Effect.forever(Effect.flatMap(take(), (value) => Effect.suspend(() => run(handler(value))))),
-    ),
-  ).pipe(Effect.asVoid);
+  close: Effect.Effect<void> = Effect.void,
+): Effect.Effect<Listener, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const listener: Listener = {
+      stop: () =>
+        Effect.withFiber((current) =>
+          Effect.ensuring(current === fiber ? Effect.interrupt : Fiber.interrupt(fiber), close),
+        ),
+    };
+    const loop = Effect.forever(
+      Effect.flatMap(take, (value) => Effect.suspend(() => run(handler(value, listener)))),
+    );
+    const fiber = yield* Effect.forkScoped(failingTheScript(loop));
+    return listener;
+  });
 
 export type ForOptions = {
   /** Starts after `trigger` finishes. No timeout by default. */
@@ -1499,18 +1535,22 @@ export const Packets = {
    * import { Packets, Script } from "mira";
    *
    * export default function* () {
-   *   yield* Packets.on({ from: "server", cmd: ["dropItem", "getDrop"] }, function* (packet) {
+   *   const filter = { from: "server", cmd: ["dropItem", "getDrop"] } as const;
+   *   const drops = yield* Packets.on(filter, function* (packet) {
    *     if (packet.format === "json") console.log(packet.cmd, packet.data);
    *   });
    *   yield* Script.sleep("1 minute");
+   *   yield* drops.stop();
    * }
    * ```
    */
   on: <const F extends PacketFilter>(
     filter: F,
     handler: Handler<PacketFor<F>>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openPackets(filter), (feed) => listen(skipLost(feed).take, handler)),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.flatMap(Packets.subscribe(filter), ({ take, close }) =>
+      listen(take(), handler, close()),
+    ),
   /** Requires a full `%xt%zm%cmd%room%...%` packet. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** The game treats `data` as a JSON packet from the server. */
@@ -1555,6 +1595,8 @@ export type GameEvent =
       readonly state: State;
     }
   | { readonly type: "monsterRespawn"; readonly monMapId: number }
+  | { readonly type: "counterAttackStart"; readonly monMapId: number }
+  | { readonly type: "counterAttackStop"; readonly monMapId: number }
   | {
       readonly type: "auraAdded";
       readonly name: string;
@@ -1644,16 +1686,17 @@ export const Events = {
    *
    * export default function* () {
    *   const death = { type: "playerState", self: true, state: "dead" } as const;
-   *   yield* Events.on(death, () => Script.beep(2));
+   *   const alert = yield* Events.on(death, () => Script.beep(2));
    *   yield* Script.sleep("10 minutes");
+   *   yield* alert.stop();
    * }
    * ```
    */
   on: <const T extends EventType>(
     filter: EventFilter<T>,
     handler: Handler<EventOf<T>>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.flatMap(openEvents(filter), (feed) => listen(skipLost(feed).take, handler)),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.flatMap(Events.subscribe(filter), ({ take, close }) => listen(take(), handler, close())),
 };
 
 export type UntilOptions = {
@@ -1663,7 +1706,10 @@ export type UntilOptions = {
   readonly timeout?: Duration;
 };
 
-const poll = (condition: Body<boolean>, interval: Duration) =>
+const poll = <RunScope extends Scope.Scope>(
+  condition: Body<boolean, RunScope>,
+  interval: Duration,
+) =>
   Effect.gen(function* () {
     while (!(yield* perform(condition))) yield* Effect.sleep(interval);
     return true;
@@ -1683,10 +1729,10 @@ export const Wait = {
    * }
    * ```
    */
-  until: (
-    condition: Body<boolean>,
+  until: <RunScope extends Scope.Scope = never>(
+    condition: Body<boolean, RunScope>,
     { interval = "100 millis", timeout }: UntilOptions = {},
-  ): Effect.Effect<boolean> =>
+  ): Effect.Effect<boolean, never, RunScope> =>
     timeout === undefined
       ? poll(condition, interval)
       : poll(condition, interval).pipe(Effect.timeoutOption(timeout), Effect.map(Option.isSome)),
@@ -1805,15 +1851,15 @@ export const Session = {
    */
   subscribe: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
     Effect.sync(() => subscribeSession(username)),
-  /** Receives the current status, then the latest change since the last call. */
+  /**
+   * Receives the current status, then the latest change since the last call.
+   * Call `yield* listener.stop()` to stop watching before the script ends.
+   */
   on: (
     username: string,
     handler: Handler<SessionStatus | null>,
-  ): Effect.Effect<void, never, Scope.Scope> =>
-    Effect.suspend(() => {
-      const changed = watchSession(username);
-      return listen(() => changed, handler);
-    }),
+  ): Effect.Effect<Listener, never, Scope.Scope> =>
+    Effect.suspend(() => listen(watchSession(username), handler)),
 };
 
 /**
@@ -1872,19 +1918,19 @@ export type ArmyUntilOptions = ArmyStepOptions & {
 
 export type ArmyMapOptions = CellOptions & ArmyStepOptions;
 
-export type ArmyUntil = {
-  readonly done: Body<boolean>;
-  readonly work: Body<unknown>;
+export type ArmyUntil<RunScope extends Scope.Scope = Scope.Scope> = {
+  readonly done: Body<boolean, RunScope>;
+  readonly work: Body<unknown, RunScope>;
 };
 
-export type ArmyTurns = {
+export type ArmyTurns<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly players: readonly number[];
-  readonly turn: Body<boolean>;
+  readonly turn: Body<boolean | void, RunScope>;
 };
 
 export type Rotation = { readonly stop: () => Effect.Effect<void> };
 
-export type LoopTauntTarget = {
+export type LoopTauntTarget<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly target: MonsterQuery;
   /** Player numbers in turn order. */
   readonly players: readonly number[];
@@ -1894,14 +1940,15 @@ export type LoopTauntTarget = {
    */
   readonly on: "focus" | { readonly includes: string };
   /** Passes your turn if you return `true` or take longer than 1 second. */
-  readonly skipWhen?: Body<boolean>;
+  readonly skipWhen?: Body<boolean, RunScope>;
 };
 
 /**
  * Only the first group with living targets gets taunted.
  * Use each monster once per plan and each player once per group.
  */
-export type LoopTauntPlan = readonly (readonly LoopTauntTarget[])[];
+export type LoopTauntPlan<RunScope extends Scope.Scope = Scope.Scope> =
+  readonly (readonly LoopTauntTarget<RunScope>[])[];
 
 // Repeating safePot works around a consumable slot bug when changing classes.
 const GEAR = [
@@ -1949,11 +1996,11 @@ const gather = <A extends Json>(
 ): Effect.Effect<readonly A[]> =>
   army<readonly A[]>("gather", { label, value, timeoutMs: millis(timeout) });
 
-const until = (
+const until = <RunScope extends Scope.Scope = never>(
   label: string,
-  { done, work }: ArmyUntil,
+  { done, work }: ArmyUntil<RunScope>,
   { interval = "500 millis", timeout }: ArmyUntilOptions = {},
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, RunScope> =>
   Effect.gen(function* () {
     let last = yield* perform(done);
     if (yield* army<boolean>("until", { label, done: last })) return;
@@ -2010,20 +2057,33 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     return (yield* gather(`equipSet ${name}`, equipped, { timeout })).every(Boolean);
   });
 
-const takeTurns = (label: string, { players, turn }: ArmyTurns): Effect.Effect<Rotation> =>
+const requireBackground = Effect.suspend(() =>
+  stopping.signal.aborted || background.state._tag === "Closed"
+    ? Effect.die(new Error("Cannot start background work during script cleanup."))
+    : Effect.void,
+);
+
+const inBackground = <E, R>(work: Effect.Effect<void, E, R>) =>
+  Effect.map(
+    Effect.forkIn(failingTheScript(work), background, { startImmediately: true }),
+    (fiber) => ({ stop: () => Fiber.interrupt(fiber) }),
+  );
+
+const takeTurns = <RunScope extends Scope.Scope = never>(
+  label: string,
+  { players, turn }: ArmyTurns<RunScope>,
+): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
     const taking = Effect.gen(function* () {
       let acted: boolean | null = null;
       while (true) {
         yield* army<null>("turn", { label, acted });
-        acted = yield* perform(turn);
+        acted = (yield* run(turn())) ?? false;
       }
     });
-    const fiber = yield* Effect.forkDetach(
-      failingTheScript(Effect.ensuring(taking, army<null>("leave", { label }))),
-    );
-    return { stop: () => Fiber.interrupt(fiber) };
+    return yield* inBackground(Effect.ensuring(taking, army<null>("leave", { label })));
   });
 
 type TauntTurn = { readonly lease: number; readonly assignment: number };
@@ -2055,32 +2115,35 @@ const unreachable = (leader: string, why: Unreachable): string => {
 
 const followPlayer = (username: string): Effect.Effect<Following> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     yield* follow<null>("start", { username });
     const leader = username.trim();
+    let stopped = false;
     const following = Effect.gen(function* () {
       while (true) {
         const why = yield* follow<Unreachable | null>("next");
-        if (why === null) return;
+        if (stopped || why === null) return;
         console.warn(unreachable(leader, why));
       }
     });
-    const fiber = yield* Effect.forkDetach(failingTheScript(following));
-    let stopping: Fiber.Fiber<null> | undefined;
-    return {
-      stop: () =>
-        Effect.gen(function* () {
-          stopping ??= yield* Effect.forkDetach(follow<null>("stop"));
-          yield* Fiber.join(stopping);
-          yield* Fiber.await(fiber);
-        }),
-    };
+    return yield* inBackground(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(following, { startImmediately: true });
+        // Cancelling next mid-switch can strand the tab between logout and login.
+        yield* Effect.onInterrupt(Fiber.join(fiber), () => {
+          stopped = true;
+          return Effect.andThen(follow<null>("stop"), Fiber.join(fiber));
+        });
+      }),
+    );
   });
 
-const loopTaunt = (
-  plan: LoopTauntPlan,
+const loopTaunt = <RunScope extends Scope.Scope = never>(
+  plan: LoopTauntPlan<RunScope>,
   { timeout }: ArmyStepOptions = {},
-): Effect.Effect<Rotation> =>
+): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
+    yield* requireBackground;
     const targets = plan.flat();
     yield* army<null>("loopTaunt", {
       plan: plan.map((group) =>
@@ -2098,20 +2161,17 @@ const loopTaunt = (
       while (true) {
         const turn: TauntTurn | null = yield* army<TauntTurn | null>("tauntTurn", { answered });
         if (turn === null) return;
-        const skipWhen: Body<boolean> | undefined = targets[turn.assignment]?.skipWhen;
+        const skipWhen: Body<boolean, RunScope> | undefined = targets[turn.assignment]?.skipWhen;
         const skip: boolean =
           skipWhen !== undefined &&
           Option.getOrElse(
-            yield* perform(skipWhen).pipe(Effect.timeoutOption("1 second")),
+            yield* failingTheScript(run(skipWhen())).pipe(Effect.timeoutOption("1 second")),
             () => true,
           );
         answered = { lease: turn.lease, cast: !skip };
       }
     });
-    const fiber = yield* Effect.forkDetach(
-      failingTheScript(Effect.ensuring(taunting, army<null>("tauntLeave"))),
-    );
-    return { stop: () => Fiber.interrupt(fiber) };
+    return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
   });
 
 /** All players must reach shared steps in the same order. */
@@ -2148,6 +2208,7 @@ export const Army = {
   equipSet,
   /**
    * Runs in the background in player order. Return `true` if you acted.
+   * Returning `false` or omitting the return value counts as a pass.
    * Call `stop()` to leave the rotation early.
    */
   takeTurns,

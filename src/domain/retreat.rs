@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use super::{POLL, auth, house, packets, player, poll, ready, rooms, rooms::Rooms};
+use super::{POLL, auth, house, packets, player, poll, ready, rooms::Rooms};
 use crate::bridge::{self, CallError, Event, Loader, Subscription};
 
 const ATTEMPTS: u32 = 3;
@@ -45,8 +45,7 @@ pub(crate) async fn retreat(
             Spot::House { .. } if home(loader)? => true,
             Spot::House { username } => visit_house(loader, username).await?,
             Spot::Buyhouse => {
-                let map = rooms::destination(loader, "buyhouse", rooms)?;
-                player::join(loader, subscribe, &map, None, None).await?
+                player::join(loader, subscribe, "buyhouse", rooms, None, None).await?
             }
         };
         if moved {

@@ -13,7 +13,8 @@ export type Repository = { readonly owner: string; readonly name: string };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
-const changelogPath = join(root, "packages/docs/src/content/docs/changelog.md");
+export const changelogFile = "packages/docs/src/content/docs/changelog.md";
+export const changelogPath = join(root, changelogFile);
 const usage = `Usage:
   pnpm release changes
   pnpm release publish <version> --notes <file> [--dry-run]
@@ -421,6 +422,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     const release = { slug, version: formatVersion(version), date: new Date(), notes };
     await writeFile(changelogPath, withRelease(await readFile(changelogPath, "utf8"), release));
     run("pnpm", ["exec", "oxfmt", changelogPath]);
+    run("pnpm", ["gen:changelog"]);
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
     run("git", [
       "commit",
@@ -431,6 +433,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
       "Cargo.toml",
       "Cargo.lock",
       changelogPath,
+      "CHANGELOG.md",
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();

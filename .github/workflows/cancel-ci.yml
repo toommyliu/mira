@@ -1,0 +1,19 @@
+name: Cancel CI
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: Cancel CI for the closed pull request
+    if: false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"

@@ -1066,10 +1066,12 @@ impl ScriptsWindow {
     fn switched(&mut self, cx: &mut Context<Self>) {
         self._view_changes = self.view().map(|view| {
             vec![
-                cx.subscribe(&view, |this, _, _: &Changed, cx| {
-                    this.follow_saved_room(cx);
-                    this.follow_saved_minutes(cx);
-                    this.refresh_core_bots(cx);
+                cx.subscribe(&view, |this, _, change: &Changed, cx| {
+                    if matches!(change, Changed::State) {
+                        this.follow_saved_room(cx);
+                        this.follow_saved_minutes(cx);
+                        this.refresh_core_bots(cx);
+                    }
                     cx.notify();
                 }),
                 cx.subscribe(&view, |this, _, _: &Updated, cx| this.refresh_core_bots(cx)),
@@ -3645,6 +3647,7 @@ impl Render for ScriptsWindow {
 
 pub(super) struct RunStatus {
     pub(super) text: SharedString,
+    message: Option<SharedString>,
     activity: Activity,
     pub(super) stop: Option<SharedString>,
     failure: Option<Failure>,
@@ -3687,6 +3690,7 @@ pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
     });
     Some(RunStatus {
         text: text.into(),
+        message: view.script_activity(),
         activity,
         failure,
         stop: status.can_stop.then_some(name),
@@ -3727,14 +3731,25 @@ fn run_status(
     show_log: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> Div {
+    let text = match &status.message {
+        Some(message) => format!("{} · {message}", status.text).into(),
+        None => status.text.clone(),
+    };
     h_flex()
         .min_w_0()
         .max_w(px(360.0))
         .gap(theme.space(2.0))
         .pr(theme.space(3.0))
         .child(
-            StatusLabel::new("script-status", status.activity, status.text)
+            StatusLabel::new("script-status", status.activity, text)
                 .single_line()
+                .when_some(status.message, |label, message| {
+                    label.details(
+                        HoverCard::new("script-activity", status.text)
+                            .placement(Placement::new(Side::Bottom, Align::End))
+                            .body(message),
+                    )
+                })
                 .when_some(status.failure, |label, failure| {
                     label.details(
                         HoverCard::new("script-failure", failure.title)
@@ -6157,6 +6172,8 @@ Cells visited: Enter, r1, r2, r3, r4.";
                         RunStatus {
                             text: text.clone().into(),
                             activity: *activity,
+                            message: matches!(activity, Activity::Running)
+                                .then(|| "18/50 Bone Dust".into()),
                             stop: stoppable.then_some("hunt".into()),
                             failure,
                         },

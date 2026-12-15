@@ -7,6 +7,7 @@ use crate::{
     domain::{
         self,
         inventory::ItemQuery,
+        rooms::Rooms,
         shops::{self, ShopItemQuery},
     },
 };
@@ -72,6 +73,7 @@ impl Request {
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    rooms: Rooms,
     request: Request,
 ) -> Reply {
     Ok(match request {
@@ -88,8 +90,15 @@ pub(super) async fn serve(
             enhancement,
             special,
         } => json!(
-            shops::enhance_item(loader, subscribe, &query, &enhancement, special.as_deref())
-                .await?
+            shops::enhance_item(
+                loader,
+                subscribe,
+                &query,
+                rooms,
+                &enhancement,
+                special.as_deref()
+            )
+            .await?
         ),
         request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Current => json!(shops::current(loader)?),
@@ -177,7 +186,13 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                serve(&loader, |wants| events.subscribe(wants), request.clone()).await,
+                serve(
+                    &loader,
+                    |wants| events.subscribe(wants),
+                    Rooms::default(),
+                    request.clone()
+                )
+                .await,
                 Ok(expected),
                 "{request:?}"
             );

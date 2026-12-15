@@ -527,7 +527,10 @@ mod tests {
                 }
                 let switching = tokio::task::spawn_local({
                     let (loader, logins) = (loader.clone(), logins.clone());
-                    async move { logins.switch(&*loader, "Yorumi").await }
+                    async move {
+                        let (_stop, mut stopped) = tokio::sync::watch::channel(false);
+                        logins.switch(&*loader, "Yorumi", &mut stopped).await
+                    }
                 });
                 settle().await;
                 world.lose_connection();

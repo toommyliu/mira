@@ -31,6 +31,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function getBoostCandidates():Array {
+      return Inventory.boostCandidates(Main.Game.world.bankinfo.BankArray);
+    }
+
+    [BridgeExport]
     public static function getItem(selector:Object):Object {
       var item:Object = find(selector);
       return item ? Inventory.row(item) : null;

@@ -39,7 +39,7 @@ use crate::{
         config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
         watchdog::Action,
     },
-    bridge::{CallError, Event, Events, packets::Sender},
+    bridge::{CallError, Event, Events, Value, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
 };
 
@@ -333,6 +333,74 @@ export default function* () {
 }
 
 #[test]
+fn console_replaces_lone_surrogates_and_keeps_pairs() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const face = "😀";
+  console.log(face.slice(0, 1));
+  console.warn(face.slice(1), face);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["�", "warn: � 😀"]);
+}
+
+#[test]
+fn calls_and_dialogs_replace_lone_surrogates_and_keep_literal_escapes() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Flash, Script } from "mira";
+
+export default function* () {
+  const face = "😀";
+  yield* Flash.set("world.questTree", {
+    [face.slice(1)]: [face.slice(0, 1), face, "\\ud800", "\\" + face.slice(1)],
+    raw: JSON.rawJSON('"\\ud83d\\ude00\\uD800"'),
+  });
+  yield* Script.alert(face.slice(0, 1));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let (dialogs, shown) = asking(|dialog, _| dialog.accept(""));
+    let finished = start_with(
+        &folder,
+        "main.ts",
+        Supplied::Values(Values::new()),
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+        dialogs,
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        player.seen(),
+        [
+            Seen::Call(
+                1,
+                Request::Flash(FL::Set {
+                    path: "world.questTree".into(),
+                    value: json!({
+                        "�": ["�", "😀", "\\ud800", "\\�"],
+                        "raw": "😀�",
+                    }),
+                })
+            ),
+            Seen::Ended,
+        ]
+    );
+    assert_eq!(
+        *shown.lock().unwrap(),
+        [Shown::Open(DG::Alert {
+            message: "�".into(),
+            title: None,
+        })]
+    );
+}
+
+#[test]
 fn an_import_used_only_for_its_side_effect_still_runs() {
     let finished = run(&[
         (
@@ -351,12 +419,49 @@ fn an_import_used_only_for_its_side_effect_still_runs() {
 #[test]
 fn a_failure_reports_the_typescript_line_that_threw() {
     let finished = run(&[(
-        "main.ts",
+        "scripts (local)/main (copy).ts",
         "type Quantity = number;\nconst needed: Quantity = 10;\n\nexport default function* () {\n  throw new Error(`need ${needed}`);\n}\n",
     )]);
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "need 10");
-    assert!(stack.contains("main.ts:5:"), "stack was {stack}");
+    assert!(
+        stack.contains("scripts (local)/main (copy).ts:5:"),
+        "stack was {stack}"
+    );
+}
+
+#[test]
+fn stack_mapping_preserves_method_names_that_look_like_locations() {
+    let finished = run(&[(
+        "main.ts",
+        r#"type Count = number;
+
+const tasks = {
+  "farm (/join)"() {
+    throw new Error("failed");
+  },
+  "farm (internal:/label)"() {
+    this["farm (/join)"]();
+  },
+};
+
+export default function* () {
+  tasks["farm (internal:/label)"]();
+}
+"#,
+    )]);
+    let (_, stack) = failure(&finished.outcome);
+    for (name, location) in [
+        ("farm (/join)", "main.ts:5:"),
+        ("farm (internal:/label)", "main.ts:8:"),
+    ] {
+        assert!(
+            stack
+                .lines()
+                .any(|line| line.contains(name) && line.contains(location)),
+            "stack was {stack}"
+        );
+    }
 }
 
 #[test]
@@ -936,6 +1041,304 @@ export default function* () {
 }
 
 #[test]
+fn capturing_the_effect_result_cannot_resume_a_script_after_exit() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Effect.exit(Script.exit());
+    console.log("after exit");
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+    )]);
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(finished.logs, ["cleanup"]);
+}
+
+#[test]
+fn exiting_respects_an_explicit_return_from_a_cleanup_generator() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* cleanup() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield* Script.sleep(1);
+    return "recovered";
+  }
+}
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(yield* cleanup());
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recovered"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_while_stopping_finishes_outer_cleanup_and_keeps_the_tab_open() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    try {
+      console.log("waiting");
+      yield* Effect.never;
+    } finally {
+      yield* Script.exit({ closeTab: true });
+      console.log("after exit");
+    }
+  } finally {
+    console.log("outer cleanup");
+  }
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["waiting", "outer cleanup"]);
+}
+
+#[test]
+fn exiting_fails_when_cleanup_throws() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    yield* Script.sleep(1);
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_in_finally_preserves_the_error_and_skips_logout() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  const __pending0 = "script failed";
+  try {
+    throw new Error(__pending0);
+  } finally {
+    try {
+      yield* Script.exit({ logout: true, closeTab: true });
+    } finally {
+      yield* Script.sleep(1);
+      console.log("cleanup finished");
+    }
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.logs, ["cleanup finished"]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "script failed");
+    assert!(stack.contains("main.ts:6:"), "{stack}");
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn exiting_again_preserves_an_error_raised_during_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      throw new Error("cleanup failed");
+    } finally {
+      try {
+        yield* Script.exit();
+      } finally {
+        yield* Script.sleep(1);
+        try {
+          yield* Effect.fail(new Error("recoverable"));
+        } catch (error) {
+          console.log(error.message);
+        }
+      }
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recoverable"]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_does_not_override_a_catch_after_a_delegate_finishes_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* finish() {
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Script.sleep(1);
+  }
+}
+
+export default function* () {
+  try {
+    try {
+      throw new Error("handled");
+    } finally {
+      yield* finish();
+    }
+  } catch (error) {
+    console.log(error.message);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_ignores_errors_suppressed_by_independent_iterators() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* other() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield 1;
+    return 42;
+  }
+}
+
+export default function* () {
+  const iterator = other();
+  const closed = other();
+  console.log(iterator.next().value, closed.next().value);
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(iterator.next().value, closed.return(7).value);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["1 1", "42 7"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_from_a_fork_cannot_hide_a_root_cleanup_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(Script.exit({ closeTab: true }));
+  try {
+    yield* Effect.never;
+  } finally {
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_still_closes_the_tab_when_cleanup_handles_an_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      try {
+        throw new Error("handled");
+      } finally {
+        yield* Script.sleep(1);
+      }
+    } catch (error) {
+      console.log(error.message);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: true
+        }
+    );
+}
+
+#[test]
 fn exiting_from_a_fork_logs_out_after_cleanup() {
     let folder = Folder::new(&[(
         "main.ts",
@@ -1154,43 +1557,43 @@ export default function* () {{
 
 #[test]
 fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
-    let folder = Folder::new(&[(
-        "main.js",
-        r#"
-        import { Effect } from "effect";
+    for script in [
+        r#"import { Effect } from "effect";
         export default function* () {
             console.log("ready");
             yield* Effect.never;
-        }
-    "#,
-    )]);
-    let (entered, ready) = mpsc::channel();
-    let (resume, stalled) = mpsc::channel();
-    let (finished, outcome) = mpsc::channel();
-    let (run, _, worker) = Run::start(
-        Launch {
-            entry: folder.0.join("main.js"),
-            inputs: Supplied::Values(Values::new()),
-        },
-        folder.0.join("packages"),
-        Limits::default(),
-        Box::new(move |_, _| {
-            entered.send(()).unwrap();
-            stalled.recv_timeout(Duration::from_secs(5)).unwrap();
-        }),
-        Box::new(drop),
-        Box::new(drop),
-        move |result| finished.send(result).unwrap(),
-    )
-    .unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-    drop(run);
-    resume.send(()).unwrap();
-    assert_eq!(
-        outcome.recv_timeout(Duration::from_secs(5)),
-        Ok(Outcome::Stopped)
-    );
-    futures::executor::block_on(worker.join());
+        }"#,
+        r#"for (;;) new Promise(() => { console.log("ready"); for (;;) {} });"#,
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let (entered, ready) = mpsc::channel();
+        let (resume, stalled) = mpsc::channel();
+        let (finished, outcome) = mpsc::channel();
+        let (run, _, worker) = Run::start(
+            Launch {
+                entry: folder.0.join("main.js"),
+                inputs: Supplied::Values(Values::new()),
+            },
+            folder.0.join("packages"),
+            Limits::default(),
+            Box::new(move |_, _| {
+                entered.send(()).unwrap();
+                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            }),
+            Box::new(drop),
+            Box::new(drop),
+            move |result| finished.send(result).unwrap(),
+        )
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(run);
+        resume.send(()).unwrap();
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(5)),
+            Ok(Outcome::Stopped)
+        );
+        futures::executor::block_on(worker.join());
+    }
 }
 
 #[test]
@@ -1198,6 +1601,7 @@ fn stopping_interrupts_a_loop_that_never_yields() {
     for script in [
         "export default function* () { console.log(\"looping\"); while (true) {} }\n",
         "console.log(\"looping\");\nwhile (true) {}\nexport default function* () {}\n",
+        "console.log(\"looping\"); for (;;) new Promise(() => { for (;;) {} });",
     ] {
         let folder = Folder::new(&[("main.js", script)]);
         let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
@@ -1219,17 +1623,32 @@ fn stopping_interrupts_a_loop_that_never_yields() {
 
 #[test]
 fn a_turn_that_never_yields_is_killed_at_the_limit() {
-    let folder = Folder::new(&[(
-        "main.js",
-        "export default function* () { while (true) {} }\n",
-    )]);
     let limits = Limits {
         turn: Duration::from_millis(300),
         ..Limits::default()
     };
-    let finished = run_in(&folder, "main.js", limits);
-    assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
-    assert!(finished.elapsed >= Duration::from_millis(300));
+    for script in [
+        "export default function* () { while (true) {} }",
+        "export default function* () { for (;;) new Promise(() => { for (;;) {} }); }",
+        "export default function* () { for (;;) Promise.resolve({ get then() { for (;;) {} } }); }",
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let finished = run_in(&folder, "main.js", limits);
+        assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn), "{script}");
+        assert!(finished.elapsed >= limits.turn);
+    }
+}
+
+#[test]
+fn an_ordinary_executor_error_still_rejects_the_promise() {
+    let finished = run(&[(
+        "main.js",
+        r#"const result = await new Promise(() => { throw new Error("interrupted"); })
+            .catch(error => error.message);
+        export default function* () { console.log(result); }"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["interrupted"]);
 }
 
 #[test]
@@ -1268,19 +1687,140 @@ fn a_script_that_waits_is_not_a_hang() {
 }
 
 #[test]
-fn running_out_of_memory_ends_the_run() {
-    let folder = Folder::new(&[(
+fn catching_an_allocation_failure_preserves_the_next_error_in_the_same_turn() {
+    let finished = run(&[(
         "main.js",
-        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }\n",
+        r#"await Promise.resolve();
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            throw new Error("failed after " + error.message);
+        });"#,
     )]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "failed after out of memory");
+    assert!(stack.contains("main.js"), "{stack}");
+}
+
+#[test]
+fn throwing_null_after_a_rejected_allocation_is_a_script_failure() {
+    let finished = run(&[(
+        "main.js",
+        "await new Promise(() => new ArrayBuffer(128 << 20)).catch(() => { throw null; });",
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "the script threw null");
+}
+
+#[test]
+fn mutating_a_caught_error_cannot_hide_the_next_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"function fill() {
+            let head;
+            while (true) head = { head };
+        }
+        await new Promise(fill).catch(error => {
+            Reflect.set(error, "message", "changed");
+            fill();
+        });"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
+fn a_stack_formatter_can_only_annotate_the_error_after_a_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"let previous;
+        Error.prepareStackTrace = error => {
+            error.message = "annotated after " + previous;
+            return "";
+        };
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            previous = error.message;
+            null.missing;
+        });"#,
+    )]);
+    assert_eq!(
+        failure(&finished.outcome).0,
+        "annotated after out of memory"
+    );
+}
+
+#[test]
+fn running_out_of_memory_ends_the_run() {
     let limits = Limits {
         memory: 32 << 20,
         ..Limits::default()
     };
-    assert_eq!(
-        run_in(&folder, "main.js", limits).outcome,
-        Outcome::Killed(Limit::Memory)
-    );
+    for script in [
+        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }",
+        "export default function* () { let head; while (true) head = { head }; }",
+        r#"export default function* () {
+            Error.stackTraceLimit = 0;
+            const messages = new Array(300_000).fill(null);
+            for (let i = 0; i < messages.length; i++) {
+                try {
+                    null.inventoryItemsByCharacterId;
+                } catch (error) {
+                    if (i && error.message !== messages[0]) throw error;
+                    messages[i] = error.message;
+                }
+            }
+        }"#,
+        r#"export default function* () { "a".repeat(2_000_000).replace(/(a)+/g, ""); }"#,
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        assert_eq!(
+            run_in(&folder, "main.js", limits).outcome,
+            Outcome::Killed(Limit::Memory),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn copying_a_sliced_property_key_can_hit_the_memory_limit() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
+            const key = "x".repeat(33 << 20).slice(1);
+            globalThis[key] = 1;
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
+fn regexp_compilation_preserves_memory_and_syntax_errors() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
+            new RegExp("a".repeat(20 << 20));
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated " + error.name);
+                return "";
+            };
+            new RegExp("(");
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "annotated SyntaxError");
 }
 
 #[test]
@@ -1346,6 +1886,72 @@ fn an_endless_promise_chain_is_killed_at_the_turn_limit() {
     let finished = run_in(&folder, "main.js", limits);
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed < Duration::from_secs(5));
+}
+
+#[test]
+fn invalid_wait_callbacks_throw_a_catchable_type_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Wait } from "mira";
+
+export default function* () {
+  for (const condition of [() => true, async () => true, async function* () {}]) {
+    try {
+      yield* Wait.until(condition);
+    } catch (error) {
+      console.log(error instanceof TypeError);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true", "true", "true"]);
+}
+
+#[test]
+fn interrupting_an_inner_finally_still_runs_the_outer_finally() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  try {
+    try {
+      yield* Effect.interrupt;
+    } finally {
+      console.log("inner");
+      yield* Effect.interrupt;
+    }
+  } finally {
+    console.log("outer");
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["inner", "outer"]);
+}
+
+#[test]
+fn a_generator_that_throws_during_interruption_is_closed_only_once() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Wait } from "mira";
+
+export default function* () {
+  const condition = (function* () { yield* Effect.interrupt; })();
+  condition.return = () => {
+    console.log("closing");
+    throw new Error("cleanup failed");
+  };
+  yield* Wait.until(() => condition);
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+    assert_eq!(finished.logs, ["closing"]);
 }
 
 #[test]
@@ -1623,6 +2229,47 @@ export default function* () {
 }
 
 #[test]
+fn interrupting_a_take_as_it_starts_does_not_strand_the_next_take() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let count = pulls.clone();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber, Scheduler } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  const messages = yield* Events.subscribe({ type: "message" });
+  for (let budget = 4; budget <= 32; budget++) {
+    const take = messages.take().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget));
+    const first = yield* Effect.forkChild(take, { startImmediately: true });
+    yield* Fiber.interrupt(first);
+    console.log((yield* Effect.timeout(messages.take(), "5 seconds")).text);
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": count.fetch_add(1, Ordering::Relaxed).to_string(), "monMapId": null }
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(pulls.load(Ordering::Relaxed), 29);
+    assert_eq!(
+        finished.logs,
+        (0..29).map(|i| i.to_string()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn closing_a_subscription_fails_its_takes_and_ends_the_feed_before_the_script_does() {
     use super::session::Request as SE;
     let player = FakePlayer::default();
@@ -1724,6 +2371,7 @@ export default function* () {
     subscribe.reply.send(super::events::serve(
         &loader,
         |wants| events.subscribe_unbounded(wants),
+        &Default::default(),
         &feeds,
         request,
     ));
@@ -1815,6 +2463,278 @@ export default function* () {
             |seen| matches!(seen, Seen::Call(_, Request::Events(request)) if *request == subscribe)
         ),
         "{seen:?}"
+    );
+}
+
+#[test]
+fn stopping_during_subscribe_cancels_the_call_and_runs_cleanup() {
+    for listen in [
+        r#"Events.on({ type: "message" }, function* () {})"#,
+        "Packets.on({}, function* () {})",
+    ] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Events, Packets }} from "mira";
+
+export default function* () {{
+  try {{
+    yield* {listen};
+  }} finally {{
+    console.log("cleanup");
+  }}
+}}
+"#,
+            ),
+        )]);
+        let (send, messages) = mpsc::channel();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            Box::new(move |message| send.send(message).unwrap()),
+        );
+        let receive = || messages.recv_timeout(Duration::from_secs(5)).unwrap();
+        let ToPlayer::Call(call) = receive() else {
+            panic!("expected a subscription from {listen}");
+        };
+        started.run.stop();
+        assert!(matches!(receive(), ToPlayer::Cancel { id, .. } if id == call.id));
+        let finished = started.finish();
+        assert_eq!(finished.outcome, Outcome::Stopped);
+        assert_eq!(finished.logs, ["cleanup"], "{listen}");
+        assert!(matches!(receive(), ToPlayer::Ended(_)));
+    }
+}
+
+#[test]
+fn interrupting_subscribe_closes_the_feed_before_the_script_continues() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber } from "effect";
+import { Packets, Session } from "mira";
+
+export default function* () {
+  const pending = yield* Effect.forkChild(Packets.subscribe(), { startImmediately: true });
+  yield* Fiber.interrupt(pending);
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Packets(PK::Subscribe { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(call, Request::Packets(PK::Subscribe { id, .. })),
+                Seen::Cancel(cancelled),
+                Seen::Call(_, Request::Feeds(F::Close { id: closed })),
+                Seen::Call(_, Request::Session(super::session::Request::All)),
+                Seen::Ended,
+            ] if call == cancelled && id == closed
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn stopping_immediately_after_on_closes_feeds_before_the_first_read() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Events, Packets, Session } from "mira";
+
+export default function* () {
+  const messages = yield* Events.on({ type: "message" }, function* () {});
+  yield* messages.stop();
+  const packets = yield* Packets.on({}, function* () {});
+  yield* packets.stop();
+  const leader = yield* Session.on("Leader", function* () {});
+  yield* leader.stop();
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Events(_)),
+                Seen::Call(_, Request::Feeds(F::Close { id: FeedId(1) })),
+                Seen::Call(_, Request::Packets(PK::Subscribe { .. })),
+                Seen::Call(_, Request::Feeds(F::Close { id: FeedId(2) })),
+                Seen::Call(_, Request::Session(super::session::Request::All)),
+                Seen::Ended,
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_plain_event_handler_fails_the_script_and_runs_cleanup() {
+    let finished = start(
+        &Folder::new(&[(
+            "main.js",
+            r#"import { Effect } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  try {
+    yield* Events.on({ type: "message" }, ({ text }) => console.log(text));
+    yield* Effect.never;
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+        )]),
+        "main.js",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert!(
+        failure(&finished.outcome)
+            .0
+            .contains("generator or an Effect")
+    );
+    assert_eq!(finished.logs, ["first", "cleanup"]);
+}
+
+#[test]
+fn a_handler_can_stop_its_own_listener_before_the_next_buffered_event() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred } from "effect";
+import { Events } from "mira";
+
+export default function* () {
+  const ended = yield* Deferred.make();
+  const messages = yield* Events.on({ type: "message" }, function* ({ text }, self) {
+    console.log(text);
+    try {
+      yield* self.stop();
+      console.log("still running");
+    } finally {
+      yield* Deferred.succeed(ended, self);
+    }
+  });
+  console.log(messages === (yield* Deferred.await(ended)));
+  yield* messages.stop();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["first", "true"]);
+}
+
+#[test]
+fn stopping_listeners_releases_their_feeds_and_watch_while_the_script_continues() {
+    use super::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Events, Packets, Session } from "mira";
+
+export default function* () {
+  const session = yield* Session.on("Leader", function* () {});
+  const packets = yield* Packets.on({}, function* () {});
+  const started = yield* Deferred.make();
+  const messages = yield* Events.on({ type: "message" }, function* ({ text }, self) {
+    console.log(text);
+    try {
+      yield* Deferred.succeed(started, undefined);
+      yield* Effect.never;
+    } finally {
+      console.log("cleaned up");
+      yield* self.stop();
+    }
+  });
+  yield* Deferred.await(started);
+  yield* messages.stop();
+  yield* messages.stop();
+  console.log("messages stopped");
+  yield* packets.stop();
+  yield* session.stop();
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Session(SE::Watch { .. }) | Request::Feeds(F::Next { id: FeedId(1) }) => None,
+            Request::Feeds(F::Next { id: FeedId(2) }) => batch(json!([
+                { "type": "message", "text": "first", "monMapId": null },
+                { "type": "message", "text": "queued", "monMapId": null },
+            ])),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["first", "cleaned up", "messages stopped"]);
+    let calls: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|message| match message {
+            Seen::Call(_, Request::Feeds(F::Close { id: FeedId(2) })) => Some("close messages"),
+            Seen::Call(_, Request::Feeds(F::Close { id: FeedId(1) })) => Some("close packets"),
+            Seen::Cancel(_) => Some("cancel"),
+            Seen::Call(_, Request::Session(SE::All)) => Some("continued"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "close messages",
+            "cancel",
+            "close packets",
+            "cancel",
+            "continued"
+        ]
     );
 }
 
@@ -1932,6 +2852,226 @@ export default function* () {
             Seen::Ended,
         ]
     );
+}
+
+fn room_call(map: &str, room: u32, callback: &str, args: &[Value]) -> Value {
+    use crate::domain::testing::{readiness, value};
+
+    match callback {
+        "player.getReadiness" => readiness(true, true, true),
+        "player.getMap" => Value::String(map.into()),
+        "flash.getGameObject" if args == ["world.strAreaName".into()] => {
+            Value::String(format!(r#""{map}-{room}""#))
+        }
+        "player.getCell" => Value::String("Enter".into()),
+        "world.isCellReady" | "world.isActionAvailable" => Value::Bool(true),
+        "player.getHp" | "player.getLevel" => Value::Number(100.0),
+        "player.getState" => Value::Number(1.0),
+        "inventory.getItem" => value(json!({ "itemId": 5, "slot": "Weapon" })),
+        "player.isMember" => Value::Bool(false),
+        other => panic!("unexpected call {other} {args:?}"),
+    }
+}
+
+fn in_private_room(map: &'static str, destination: &'static str) -> FakeLoader {
+    FakeLoader::new(move |callback, args| {
+        Ok(match callback {
+            "player.joinMap" => {
+                assert_eq!(args, [destination.into(), "Enter".into(), "Spawn".into()]);
+                Value::Undefined
+            }
+            "shops.isOpen" => Value::Bool(true),
+            "shops.getShop" => Value::Null,
+            _ => room_call(map, 20000, callback, args),
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn joining_a_public_room_leaves_a_private_room_on_the_same_map() {
+    let events = Events::default();
+    let viewer = crate::roster::Roster::default().seat().viewer();
+    for (settings, chosen, map, transfer) in [
+        (Rooms::Public, None, "yulgar", true),
+        (Rooms::default(), Some(Rooms::Public), "yulgar", true),
+        (Rooms::Public, Some(Rooms::default()), "yulgar", false),
+        (Rooms::Public, None, "yulgar-20000", false),
+    ] {
+        let loader = in_private_room("Yulgar", "yulgar");
+        let result = super::player::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            settings,
+            &viewer,
+            P::JoinMap {
+                map: map.into(),
+                cell: None,
+                pad: None,
+                rooms: chosen,
+            },
+        )
+        .await;
+        assert_eq!(loader.count("player.joinMap"), usize::from(transfer));
+        assert_eq!(
+            result,
+            Ok(json!(!transfer)),
+            "an unanswered transfer must fail"
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn enhancements_follow_the_script_room_setting_on_the_same_map() {
+    let events = Events::default();
+    let pinned = Rooms::Private {
+        room: Some(4242.try_into().unwrap()),
+    };
+    for (map, rooms, destination, enhancement, special) in [
+        ("forge", pinned, Some("forge-4242"), "forge", None),
+        ("forge", Rooms::default(), None, "forge", None),
+        (
+            "museum",
+            Rooms::Public,
+            Some("museum"),
+            "lucky",
+            Some("spiral carve"),
+        ),
+    ] {
+        let loader = in_private_room(map, destination.unwrap_or_default());
+        let result = super::shops::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            rooms,
+            S::EnhanceItem {
+                query: crate::domain::inventory::ItemQuery::Name("Sword".into()),
+                enhancement: enhancement.into(),
+                special: special.map(str::to_owned),
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(json!(false)), "{rooms:?}");
+        assert_eq!(
+            loader.count("player.joinMap"),
+            usize::from(destination.is_some())
+        );
+        assert_eq!(
+            loader.count("shops.isOpen"),
+            usize::from(destination.is_none())
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_script_enhances_after_changing_rooms_on_the_same_map() {
+    use std::{cell::Cell, rc::Rc};
+
+    use crate::{automation::settings::Automation, domain::testing::value};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script, Shops, World } from "mira";
+
+export default function* () {
+  yield* Script.options.update({ rooms: { kind: "private", room: 4242 } });
+  const enhanced = yield* Shops.enhanceItem("Sword", { enhancement: "forge" });
+  console.log(enhanced, yield* World.getRoomNumber());
+}
+"#,
+    )]);
+    let (send, messages) = mpsc::channel();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        Box::new(move |message| send.send(message).unwrap()),
+    );
+    let room = Rc::new(Cell::new(20000));
+    let current = room.clone();
+    let mut open = false;
+    let loader = FakeLoader::new(move |callback, args| {
+        Ok(match callback {
+            "player.joinMap" => {
+                assert_eq!(args, ["forge-4242".into(), "Enter".into(), "Spawn".into()]);
+                Value::Undefined
+            }
+            "player.hasAvatar" => Value::Bool(true),
+            "world.getCells" => value(json!(["Enter"])),
+            "shops.isOpen" => Value::Bool(open),
+            "shops.close" => Value::Bool(false),
+            "shops.load" => {
+                assert_eq!(args, [Value::Number(2142.0)]);
+                open = true;
+                Value::Undefined
+            }
+            "shops.getShop" if open => value(json!({
+                "id": 2142,
+                "items": [{
+                    "shopItemId": 7, "itemId": 1007, "category": "Enhancement",
+                    "slot": "Weapon", "patternId": 10, "level": 100
+                }]
+            })),
+            "shops.canEnhance" => Value::Bool(true),
+            "shops.enhance" => {
+                assert_eq!(
+                    args,
+                    [value(json!({ "shopItemId": 7 })), Value::Number(5.0)]
+                );
+                Value::Bool(true)
+            }
+            _ => room_call("forge", current.get(), callback, args),
+        })
+    });
+    let automation = Automation::default();
+    let events = Events::default();
+    let publish = |data: serde_json::Value| {
+        events.publish(&Event::ExtensionResponse {
+            packet: json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
+        });
+    };
+    while let ToPlayer::Call(call) = messages.recv_timeout(Duration::from_secs(5)).unwrap() {
+        let subscribe = |wants| events.subscribe(wants);
+        let reply = match call.request {
+            Request::ScriptOptions(request) => {
+                super::automation::serve_script_options(&automation, request)
+            }
+            Request::Shops(request) => {
+                let mut enhance = std::pin::pin!(super::shops::serve(
+                    &loader,
+                    subscribe,
+                    automation.scripts().rooms,
+                    request
+                ));
+                assert!(futures::poll!(&mut enhance).is_pending());
+                assert_eq!(loader.count("player.joinMap"), 1);
+                assert!(!loader.calls().iter().any(|call| call.starts_with("shops.")));
+
+                room.set(4242);
+                publish(json!({
+                    "cmd": "moveToArea", "strMapName": "forge", "areaName": "forge-4242"
+                }));
+                assert!(futures::poll!(&mut enhance).is_pending());
+                assert_eq!(loader.count("shops.load"), 1);
+                assert_eq!(loader.count("shops.enhance"), 1);
+
+                publish(json!({
+                    "cmd": "enhanceItemShop", "ItemIDs": [5], "EnhPID": 10, "ProcID": 0
+                }));
+                enhance.await
+            }
+            Request::World(request) => super::world::serve(&loader, subscribe, request).await,
+            other => panic!("unexpected {other:?}"),
+        };
+        call.reply.send(reply);
+    }
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true 4242"]);
 }
 
 #[tokio::test]
@@ -2798,6 +3938,44 @@ export default function* () {
         } else {
             check_edits();
         }
+    }
+}
+
+#[test]
+fn script_status_replaces_one_line_without_game_calls_or_log_entries() {
+    for (last, expected) in [
+        (
+            r#""  18/50\n Bone\tDust  ""#,
+            Some("18/50 Bone Dust".to_owned()),
+        ),
+        (r#""🌙".repeat(100)"#, Some("🌙".repeat(96))),
+        (r#""🌙".slice(1)"#, Some("�".to_owned())),
+        ("18", Some("18".to_owned())),
+        (r#"" \t ""#, None),
+        ("null", None),
+    ] {
+        let script = format!(
+            r#"import {{ Script }} from "mira";
+export default function* () {{
+  yield* Script.status("Starting");
+  yield* Script.status({last});
+  Script.status("Not yielded");
+}}"#
+        );
+        let folder = Folder::new(&[("main.ts", &script)]);
+        let player = FakePlayer::default();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            player.answering(|_, _| Some(Ok(json!(null)))),
+        );
+        let activity = started.run.activity.clone();
+        let finished = started.finish();
+        assert_eq!(finished.outcome, Outcome::Completed);
+        assert_eq!(*activity.borrow(), expected);
+        assert!(finished.logs.is_empty());
+        assert_eq!(player.seen(), [Seen::Ended]);
     }
 }
 
@@ -3789,7 +4967,7 @@ export default function* () {
   yield* Quests.acceptBatch([8152, 8153]);
   yield* Quests.complete(6552);
   yield* Quests.complete(6552, { turnIns: 3, rewardItemId: 45230 });
-  yield* Quests.complete(6552, { turnIns: "max", rewardItemId: 45230 });
+  yield* Quests.complete(6552, { rewardItemId: 45230 });
   yield* Quests.abandon(6552);
   const done = yield* Quests.hasCompleted(6552);
   const onCooldown = yield* Quests.isOnCooldown(6552, { silent: true });
@@ -3860,17 +5038,17 @@ export default function* () {
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: None,
+                turn_ins: TurnIns::Maximum,
                 reward_item_id: None,
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(TurnIns::Exact(3)),
+                turn_ins: TurnIns::Exact(3),
                 reward_item_id: Some(45230),
             },
             Q::Complete {
                 quest_id: 6552,
-                turn_ins: Some(TurnIns::Maximum),
+                turn_ins: TurnIns::Maximum,
                 reward_item_id: Some(45230),
             },
             Q::Abandon { quest_id: 6552 },
@@ -4216,21 +5394,21 @@ export default function* () {
     assert_eq!(finished.logs, ["done"]);
     assert_eq!(checks.load(Ordering::SeqCst), 2);
     let requests = army_requests(player.seen());
-    let Some(AY::LoopTaunt { plan, timeout_ms }) = requests.get(1) else {
-        panic!("{requests:?}");
-    };
-    assert_eq!(*timeout_ms, Some(5000));
+    let plan = json!([
+        [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
+        [{
+            "target": { "monMapId": 3.0 },
+            "players": [2, 1],
+            "on": { "type": "message", "includes": "prepares" },
+            "skips": true,
+        }],
+    ]);
     assert_eq!(
-        serde_json::to_value(plan).unwrap(),
-        json!([
-            [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
-            [{
-                "target": { "monMapId": 3.0 },
-                "players": [2, 1],
-                "on": { "type": "message", "includes": "prepares" },
-                "skips": true,
-            }],
-        ])
+        requests[1],
+        AY::LoopTaunt {
+            plan: serde_json::from_value(plan).unwrap(),
+            timeout_ms: Some(5000),
+        }
     );
     let answers: Vec<_> = requests
         .iter()
@@ -4485,7 +5663,8 @@ export default function* () {
     players: [2, 1],
     turn: function* () {
       turns += 1;
-      return turns % 2 === 0;
+      if (turns === 1) return false;
+      if (turns === 2) return true;
     },
   });
   yield* Script.sleep("50 millis");
@@ -4546,6 +5725,161 @@ export default function* () {
             },
         ]
     );
+}
+
+#[test]
+fn cleanup_refuses_background_work_before_registering_with_the_player() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Army, Player, Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    for (const start of [
+      () => Player.follow("Leader"),
+      () => Army.takeTurns("turns", { players: [1], turn: function* () {} }),
+      () => Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+    ]) {
+      try {
+        yield* start();
+      } catch (error) {
+        console.log(error instanceof Error);
+      }
+    }
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(true)))),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(player.seen(), [Seen::Ended]);
+    assert_eq!(finished.logs, ["true"; 3]);
+}
+
+#[test]
+fn exiting_stops_both_rotations_before_script_cleanup() {
+    use super::army::Request as AY;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect } from "effect";
+import { Army, Player, Script } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  let cleaning = false;
+  function* act() {
+    if (cleaning) console.log("acted during cleanup");
+    yield* Script.sleep("40 millis");
+    return true;
+  }
+  try {
+    yield* Army.takeTurns("turns", { players: [1], turn: act });
+    yield* Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]]);
+    yield* Script.exit().pipe(Effect.ensuring(Player.getHp()));
+  } finally {
+    cleaning = true;
+    yield* Player.joinMap("battleon");
+    yield* Script.sleep("200 millis");
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Player(P::Hp) => json!(100),
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) | Request::Player(P::JoinMap { .. }) => {
+                    json!(true)
+                }
+                Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                Request::Army(
+                    AY::Turn { .. } | AY::Leave { .. } | AY::LoopTaunt { .. } | AY::TauntLeave,
+                ) => json!(null),
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert!(finished.logs.is_empty(), "{:?}", finished.logs);
+    let seen = player.seen();
+    let cleanup = seen
+        .iter()
+        .position(|event| matches!(event, Seen::Call(_, Request::Player(P::JoinMap { .. }))))
+        .unwrap();
+    let finalizer = seen
+        .iter()
+        .position(|event| matches!(event, Seen::Call(_, Request::Player(P::Hp))))
+        .unwrap();
+    assert!(finalizer < cleanup);
+    let before = army_requests(seen.into_iter().take(finalizer).collect());
+    assert!(before.contains(&AY::Leave {
+        label: "turns".into()
+    }));
+    assert!(before.contains(&AY::TauntLeave));
+}
+
+#[test]
+fn exiting_from_a_rotation_preserves_callback_cleanup_failures() {
+    use super::army::Request as AY;
+    for rotation in [
+        r#"Army.takeTurns("turns", { players: [1], turn: act })"#,
+        r#"Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]])"#,
+    ] {
+        let finished = start(
+            &Folder::new(&[(
+                "main.ts",
+                &format!(
+                    r#"import {{ Army, Script }} from "mira";
+
+export default function* () {{
+  yield* Army.start("ultras");
+  function* act() {{
+    try {{
+      yield* Script.exit();
+    }} finally {{
+      throw new Error("rotation cleanup failed");
+    }}
+  }}
+  yield* {rotation};
+  yield* Script.sleep(Infinity);
+}}
+"#
+                ),
+            )]),
+            "main.ts",
+            Limits::default(),
+            FakePlayer::default().answering(|request, _| {
+                Some(Ok(match request {
+                    Request::Army(AY::Start { .. }) => army_info(),
+                    Request::Army(AY::Rotate { .. }) => json!(true),
+                    Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                    Request::Army(
+                        AY::Turn { .. } | AY::Leave { .. } | AY::LoopTaunt { .. } | AY::TauntLeave,
+                    ) => json!(null),
+                    other => panic!("unexpected {other:?}"),
+                }))
+            }),
+        )
+        .finish();
+        assert_eq!(
+            failure(&finished.outcome).0,
+            "rotation cleanup failed",
+            "{rotation}"
+        );
+    }
 }
 
 #[test]
@@ -4910,11 +6244,8 @@ fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
 
 #[test]
 fn stopping_a_follow_again_leaves_a_later_follow_running() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::follow::Request as FO;
     let player = FakePlayer::default();
-    let stopped = AtomicBool::new(false);
     let finished = start(
         &Folder::new(&[(
             "main.ts",
@@ -4925,51 +6256,84 @@ export default function* () {
   yield* first.stop();
   yield* Player.follow("Other");
   yield* first.stop();
-  console.log("done");
+  yield* Player.getHp();
 }
 "#,
         )]),
         "main.ts",
         Limits::default(),
-        player.answering(move |request, held| {
-            let next = |request: &Request| matches!(request, Request::Follow(FO::Next));
-            Some(Ok(match request {
-                Request::Follow(FO::Start { .. }) => {
-                    stopped.store(false, Ordering::SeqCst);
-                    json!(null)
-                }
-                Request::Follow(FO::Next) if stopped.load(Ordering::SeqCst) => json!(null),
-                Request::Follow(FO::Next) => return None,
-                Request::Follow(FO::Stop) => {
-                    stopped.store(true, Ordering::SeqCst);
-                    if let Some(position) = held.iter().position(|call| next(&call.request)) {
-                        held.remove(position).reply.send(Ok(json!(null)));
-                    }
-                    json!(null)
-                }
-                other => panic!("unexpected {other:?}"),
-            }))
+        player.answering(|request, held| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                held.pop().unwrap().reply.send(Ok(json!(null)));
+                Some(Ok(json!(null)))
+            }
+            Request::Player(P::Hp) => Some(Ok(json!(100))),
+            other => panic!("unexpected {other:?}"),
         }),
     )
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["done"]);
-    let stops = player
-        .seen()
-        .into_iter()
-        .filter(|seen| matches!(seen, Seen::Call(_, Request::Follow(FO::Stop))))
-        .count();
-    assert_eq!(stops, 1);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Player(P::Hp)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Ended,
+            ]
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_move_that_fails_while_stopping_a_follow_fails_the_script() {
+    use super::follow::Request as FO;
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Player } from "mira";
+
+export default function* () {
+  const following = yield* Player.follow("Leader");
+  yield* following.stop();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, held| match request {
+            Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
+            Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                held.pop()
+                    .unwrap()
+                    .reply
+                    .send(Err(CallError::Refused("move failed")));
+                Some(Ok(json!(null)))
+            }
+            other => panic!("unexpected {other:?}"),
+        }),
+    )
+    .finish();
+    assert!(failure(&finished.outcome).0.contains("move failed"));
 }
 
 #[test]
 fn a_stop_whose_caller_gives_up_is_not_cancelled() {
     use super::follow::Request as FO;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Player, Wait } from "mira";
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player, Wait } from "mira";
 
 export default function* () {
   const following = yield* Player.follow("Leader");
@@ -4983,7 +6347,9 @@ export default function* () {
   console.log(`stopped ${stopped}`);
 }
 "#,
-        )]),
+    )]);
+    let started = start(
+        &folder,
         "main.ts",
         Limits::default(),
         player.answering(|request, _| match request {
@@ -4991,22 +6357,35 @@ export default function* () {
             Request::Follow(FO::Next | FO::Stop) => None,
             other => panic!("unexpected {other:?}"),
         }),
-    )
-    .finish();
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the caller timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        started
+            .outcome
+            .recv_timeout(Duration::from_millis(50))
+            .is_err()
+    );
+    for call in player.held.lock().unwrap().drain(..) {
+        call.reply.send(Ok(json!(null)));
+    }
+    let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["stopped false"]);
     let seen = player.seen();
-    let stop = seen
-        .iter()
-        .find_map(|seen| match seen {
-            Seen::Call(id, Request::Follow(FO::Stop)) => Some(*id),
-            _ => None,
-        })
-        .unwrap();
     assert!(
-        !seen
-            .iter()
-            .any(|seen| matches!(seen, Seen::Cancel(id) if *id == stop)),
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+                Seen::Ended,
+            ]
+        ),
         "{seen:?}"
     );
 }
@@ -5110,27 +6489,41 @@ export default function* () {
 }
 
 #[test]
-fn a_script_that_follows_and_sleeps_forever_runs_until_stopped() {
+fn stopping_a_script_waits_for_follow_before_joining_a_map_in_cleanup() {
     use super::follow::Request as FO;
     let player = FakePlayer::default();
+    let (stopping, stopped) = mpsc::channel();
+    let grace = Duration::from_millis(150);
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Player, Script } from "mira";
 
 export default function* () {
   yield* Player.follow("Leader");
-  console.log("following");
-  yield* Script.sleep(Infinity);
+  try {
+    console.log("following");
+    yield* Script.sleep(Infinity);
+  } finally {
+    yield* Player.joinMap("battleon");
+  }
 }
 "#,
     )]);
     let started = start(
         &folder,
         "main.ts",
-        Limits::default(),
-        player.answering(|request, _| match request {
+        Limits {
+            stop_grace: grace,
+            ..Limits::default()
+        },
+        player.answering(move |request, _| match request {
             Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
             Request::Follow(FO::Next) => None,
+            Request::Follow(FO::Stop) => {
+                stopping.send(()).unwrap();
+                None
+            }
+            Request::Player(P::JoinMap { .. }) => Some(Ok(json!(true))),
             other => panic!("unexpected {other:?}"),
         }),
     );
@@ -5147,9 +6540,38 @@ export default function* () {
         "the script ended while sleeping forever"
     );
     started.run.stop();
+    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(started.outcome.recv_timeout(grace * 2).is_err());
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(_, Request::Follow(FO::Start { .. })),
+                Seen::Call(_, Request::Follow(FO::Next)),
+                Seen::Call(_, Request::Follow(FO::Stop)),
+            ]
+        ),
+        "{seen:?}"
+    );
+    for call in player.held.lock().unwrap().drain(..) {
+        let value = match call.request {
+            Request::Follow(FO::Next) => json!({ "reason": "room" }),
+            Request::Follow(FO::Stop) => json!(null),
+            other => panic!("unexpected {other:?}"),
+        };
+        call.reply.send(Ok(value));
+    }
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
     assert_eq!(finished.logs, ["following"]);
+    assert!(matches!(
+        player.seen().as_slice(),
+        [
+            Seen::Call(_, Request::Player(P::JoinMap { .. })),
+            Seen::Ended
+        ]
+    ));
 }
 
 #[test]

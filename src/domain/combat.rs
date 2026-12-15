@@ -923,6 +923,7 @@ mod tests {
         domain::{
             counter_attack::Signal,
             profiles::Profile,
+            rooms::Rooms,
             testing::{FakeLoader, readiness},
         },
     };
@@ -1147,6 +1148,11 @@ mod tests {
                     fight
                         .monsters
                         .iter()
+                        .filter(|_| match args {
+                            [Value::Null] => true,
+                            [Value::String(cell)] => fight.lair().eq_ignore_ascii_case(cell),
+                            _ => panic!("unexpected monster scope {args:?}"),
+                        })
                         .map(|monster| {
                             row(&[
                                 ("monMapId", number(monster.id)),
@@ -1420,10 +1426,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn kill_fails_immediately_when_no_match_exists_in_the_cell() {
-        let (loader, fight, events) = fighting(Fight {
+        let (game, fight, events) = fighting(Fight {
             cell: "Enter",
             monsters: frogzards(),
             ..Fight::default()
+        });
+        let loader = FakeLoader::new(move |callback, args| {
+            if callback == "world.getMonsters" {
+                assert_eq!(args, [Value::String("Enter".into())]);
+            }
+            game.call(callback, args.to_vec())
         });
         assert_eq!(
             kill(
@@ -1438,6 +1450,7 @@ mod tests {
             .await,
             Ok(false)
         );
+        assert_eq!(loader.count("world.getMonsters"), 1);
         assert!(fight.borrow().cast.is_empty());
     }
 
@@ -2620,7 +2633,8 @@ mod tests {
                         sleep(TICK * 2 + TICK / 2).await;
                         let begun = loader.total_calls();
                         let left = if joining {
-                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                            player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
+                                .await
                         } else {
                             exit(&loader).await
                         };
@@ -2725,7 +2739,8 @@ mod tests {
                     async {
                         sleep(Duration::from_secs(1)).await;
                         if joining {
-                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                            player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
+                                .await
                         } else {
                             player::go_to(&loader, &subscribe, "Ally")
                                 .await

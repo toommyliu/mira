@@ -1,5 +1,5 @@
 use crate::ruffle::view::{
-    Key, KeyCode, Modifiers, MouseButton, NamedKey, Point, StageFit, ViewEvent, Viewport,
+    Key, KeyCode, Modifiers, MouseButton, NamedKey, StageFit, StagePoint, ViewEvent, Viewport,
 };
 use gpui::{Bounds, Keystroke, Pixels, ScrollDelta, px, size};
 use ruffle_core::{StageAlign, events::MouseWheelDelta};
@@ -9,34 +9,44 @@ pub(super) struct Mouse {
     pressed: Vec<gpui::MouseButton>,
     swallowed: Vec<gpui::MouseButton>,
     click_count: usize,
+    tile_selected: bool,
+}
+
+pub(super) enum Press {
+    Game(ViewEvent),
+    ShowSingle,
 }
 
 impl Mouse {
-    pub(super) fn reset_click_count(&mut self) {
+    pub(super) fn select_tile(&mut self) {
         self.click_count = 0;
+        self.tile_selected = true;
     }
 
-    pub(super) fn down(
-        &mut self,
-        event: &gpui::MouseDownEvent,
-        origin: gpui::Point<Pixels>,
-    ) -> ViewEvent {
+    pub(super) fn down(&mut self, event: &gpui::MouseDownEvent, bounds: Bounds<Pixels>) -> Press {
         self.swallowed.retain(|button| *button != event.button);
+        if std::mem::take(&mut self.tile_selected)
+            && event.button == gpui::MouseButton::Left
+            && event.click_count == 2
+        {
+            self.swallow(event.button);
+            return Press::ShowSingle;
+        }
         if !self.pressed.contains(&event.button) {
             self.pressed.push(event.button);
         }
         self.click_count = event.click_count.min(self.click_count + 1);
-        ViewEvent::MouseDown {
-            at: point(event.position, origin),
+        Press::Game(ViewEvent::MouseDown {
+            at: stage_point(event.position, bounds),
             button: button(event.button),
             clicks: self.click_count,
-        }
+        })
     }
 
     pub(super) fn up(
         &mut self,
         event: &gpui::MouseUpEvent,
-        origin: gpui::Point<Pixels>,
+        bounds: Bounds<Pixels>,
         over_game: bool,
     ) -> Option<ViewEvent> {
         let owned = self.pressed.contains(&event.button);
@@ -50,7 +60,7 @@ impl Mouse {
             return None;
         }
         (owned || over_game).then(|| ViewEvent::MouseUp {
-            at: point(event.position, origin),
+            at: stage_point(event.position, bounds),
             button: button(event.button),
         })
     }
@@ -174,11 +184,11 @@ pub(super) fn button(button: gpui::MouseButton) -> MouseButton {
     }
 }
 
-pub(super) fn point(position: gpui::Point<Pixels>, origin: gpui::Point<Pixels>) -> Point {
-    let relative = position - origin;
-    Point {
-        x: relative.x.into(),
-        y: relative.y.into(),
+pub(super) fn stage_point(position: gpui::Point<Pixels>, bounds: Bounds<Pixels>) -> StagePoint {
+    let relative = position - bounds.origin;
+    StagePoint {
+        x: f64::from(relative.x) / f64::from(bounds.size.width),
+        y: f64::from(relative.y) / f64::from(bounds.size.height),
     }
 }
 
@@ -366,11 +376,15 @@ mod tests {
         assert_eq!(*delta, MouseWheelDelta::Pixels(12.0));
     }
 
+    fn game_bounds() -> Bounds<Pixels> {
+        Bounds::new(Default::default(), size(px(400.), px(320.)))
+    }
+
     #[test]
     fn game_press_keeps_its_release_when_a_repainted_hud_covers_the_pointer() {
         for button in [gpui::MouseButton::Left, gpui::MouseButton::Middle] {
             let mut mouse = Mouse::default();
-            let origin = gpui::point(gpui::px(0.0), gpui::px(0.0));
+            let bounds = game_bounds();
             let down = gpui::MouseDownEvent {
                 button,
                 position: gpui::point(gpui::px(100.0), gpui::px(100.0)),
@@ -378,8 +392,8 @@ mod tests {
                 ..Default::default()
             };
             assert!(matches!(
-                mouse.down(&down, origin),
-                ViewEvent::MouseDown { .. }
+                mouse.down(&down, bounds),
+                Press::Game(ViewEvent::MouseDown { .. })
             ));
             assert!(mouse.dragging(Some(button)));
             let up = gpui::MouseUpEvent {
@@ -388,34 +402,34 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                mouse.up(&up, origin, false),
+                mouse.up(&up, bounds, false),
                 Some(ViewEvent::MouseUp {
-                    at: Point { x: 800.0, y: 80.0 },
+                    at: StagePoint { x: 2.0, y: 0.25 },
                     button: super::button(button),
                 })
             );
             assert!(!mouse.dragging(Some(button)));
-            assert!(mouse.up(&up, origin, false).is_none());
+            assert!(mouse.up(&up, bounds, false).is_none());
         }
     }
 
     #[test]
     fn hud_releases_do_not_claim_or_clear_a_different_game_press() {
         let mut mouse = Mouse::default();
-        let origin = gpui::point(gpui::px(0.0), gpui::px(0.0));
+        let bounds = game_bounds();
         let hud_release = gpui::MouseUpEvent {
             button: gpui::MouseButton::Left,
             ..Default::default()
         };
-        assert!(mouse.up(&hud_release, origin, false).is_none());
+        assert!(mouse.up(&hud_release, bounds, false).is_none());
         mouse.down(
             &gpui::MouseDownEvent {
                 button: gpui::MouseButton::Middle,
                 ..Default::default()
             },
-            origin,
+            bounds,
         );
-        assert!(mouse.up(&hud_release, origin, false).is_none());
+        assert!(mouse.up(&hud_release, bounds, false).is_none());
         assert!(mouse.dragging(Some(gpui::MouseButton::Middle)));
         assert!(
             mouse
@@ -424,45 +438,76 @@ mod tests {
                         button: gpui::MouseButton::Middle,
                         ..Default::default()
                     },
-                    origin,
+                    bounds,
                     false
                 )
                 .is_some()
         );
     }
 
-    #[test]
-    fn a_focus_click_starts_a_new_game_click_sequence() {
-        let mut mouse = Mouse::default();
-        let origin = Default::default();
-        for (native_count, focused, expected) in
-            [(1, false, 1), (2, true, 1), (3, false, 2), (1, false, 1)]
-        {
-            if focused {
-                mouse.reset_click_count();
-            }
-            let event = gpui::MouseDownEvent {
-                click_count: native_count,
-                ..Default::default()
-            };
-            assert!(
-                matches!(mouse.down(&event, origin), ViewEvent::MouseDown { clicks, .. } if clicks == expected)
-            );
-            mouse.up(&Default::default(), origin, true);
+    fn left_press(click_count: usize) -> gpui::MouseDownEvent {
+        gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            click_count,
+            ..Default::default()
         }
+    }
+
+    fn game_clicks(press: Press) -> Option<usize> {
+        match press {
+            Press::Game(ViewEvent::MouseDown { clicks, .. }) => Some(clicks),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn double_clicking_a_tile_shows_it_single_and_keeps_both_presses_from_the_game() {
+        let mut mouse = Mouse::default();
+        let bounds = game_bounds();
+        let release = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            ..Default::default()
+        };
+        assert_eq!(game_clicks(mouse.down(&left_press(1), bounds)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), bounds)), Some(2));
+        mouse.up(&release, bounds, true);
+        mouse.select_tile();
+        assert!(matches!(
+            mouse.down(&left_press(2), bounds),
+            Press::ShowSingle
+        ));
+        assert!(mouse.up(&release, bounds, true).is_none());
+        assert_eq!(game_clicks(mouse.down(&left_press(3), bounds)), Some(1));
+    }
+
+    #[test]
+    fn a_press_after_selecting_a_tile_reaches_the_game_unless_it_completes_a_double_click() {
+        let mut mouse = Mouse::default();
+        let bounds = game_bounds();
+        mouse.select_tile();
+        assert_eq!(game_clicks(mouse.down(&left_press(1), bounds)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), bounds)), Some(2));
+        mouse.select_tile();
+        let right = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            click_count: 2,
+            ..Default::default()
+        };
+        assert_eq!(game_clicks(mouse.down(&right, bounds)), Some(1));
+        assert_eq!(game_clicks(mouse.down(&left_press(2), bounds)), Some(2));
     }
 
     #[test]
     fn a_press_that_closes_a_panel_keeps_its_release_from_the_game() {
         let mut mouse = Mouse::default();
-        let origin = gpui::point(gpui::px(0.0), gpui::px(0.0));
+        let bounds = game_bounds();
         let up = gpui::MouseUpEvent {
             button: gpui::MouseButton::Left,
             ..Default::default()
         };
         mouse.swallow(gpui::MouseButton::Left);
-        assert!(mouse.up(&up, origin, true).is_none());
-        assert!(mouse.up(&up, origin, true).is_some());
+        assert!(mouse.up(&up, bounds, true).is_none());
+        assert!(mouse.up(&up, bounds, true).is_some());
     }
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: gpui::Modifiers) -> Keystroke {

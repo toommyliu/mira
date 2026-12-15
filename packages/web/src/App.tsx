@@ -29,6 +29,7 @@ import {
   savedSession,
 } from "./api.ts";
 import { character, clock, login, place, progress, queue, script, tone } from "./format.ts";
+import { createLogScroll } from "./log-scroll.ts";
 import { follow } from "./stream.ts";
 
 const Controls = lazy(() => import("./controls.tsx"), { export: "Controls" });
@@ -297,6 +298,9 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
                                 .filter((part) => part !== undefined && part !== null)
                                 .join(" · ")}
                             </span>
+                            <Show when={tab().script?.activity}>
+                              {(activity) => <span class="tab-activity">{activity()}</span>}
+                            </Show>
                           </span>
                         </ListboxItem>
                       )}
@@ -362,11 +366,11 @@ function Detail(props: {
   controls: JSX.Element;
 }) {
   let log: HTMLOListElement | undefined;
-  let stick = true;
+  const scroll = createLogScroll();
   createEffect(
     () => props.items,
     () => {
-      if (stick && log !== undefined) log.scrollTop = log.scrollHeight;
+      if (log !== undefined) scroll.follow(props.row.id, log);
     },
   );
   const facts = () =>
@@ -396,16 +400,21 @@ function Detail(props: {
             </div>
           )}
         </For>
+        <Show when={props.row.script?.activity}>
+          {(activity) => (
+            <div class="fact activity">
+              <dt>Activity</dt>
+              <dd>{activity()}</dd>
+            </div>
+          )}
+        </Show>
       </dl>
       {props.controls}
       <h2 class="log-title">Script log</h2>
       <ol
         class="log"
         ref={(element) => (log = element)}
-        onScroll={(event) => {
-          const target = event.currentTarget;
-          stick = target.scrollHeight - target.scrollTop - target.clientHeight < 24;
-        }}
+        onScroll={(event) => scroll.onScroll(props.row.id, event.currentTarget)}
       >
         <For
           each={props.items}

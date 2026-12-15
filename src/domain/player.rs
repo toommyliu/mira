@@ -7,7 +7,9 @@ use super::{
     POLL, Readiness, State, WarningLine, arrive, bank, combat,
     events::{Kind, Myself, own_state},
     inventory::{self, ItemQuery, Row},
-    players, poll, wait_for_action, wait_until_ready, world,
+    players, poll,
+    rooms::{self, Rooms},
+    wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
@@ -17,7 +19,7 @@ use crate::bridge::{
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
 const JUMP_TIMEOUT: Duration = Duration::from_secs(5);
-const WALK_TIMEOUT: Duration = Duration::from_secs(3);
+const WALK_STALL_TIMEOUT: Duration = Duration::from_secs(3);
 const REST_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const OUTFIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -102,9 +104,6 @@ pub(crate) fn alive(loader: &impl Loader) -> Result<bool, CallError> {
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, CallError> {
-    if bridge::flash::is_null(loader, "world.myAvatar.pMC")? {
-        return Ok(None);
-    }
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
             [Value::Number(x), Value::Number(y)] => Some((*x, *y)),
@@ -245,30 +244,37 @@ pub(crate) async fn join(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     map: &str,
+    rooms: Rooms,
     cell: Option<&str>,
     pad: Option<&str>,
 ) -> Result<bool, CallError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    let map = map.trim();
-    let (name, room) = split_room(map);
-    let pad = pad.unwrap_or(DEFAULT_PAD);
-    let here = bridge::player::get_map(loader)?;
-    if here.is_some_and(|here| here.eq_ignore_ascii_case(name)) && in_room(loader, room)? {
-        return match cell {
-            Some(cell) => jump(loader, cell, Some(pad), true).await,
-            None => {
-                let Some(here) = bridge::player::get_cell(loader)? else {
-                    return Ok(false);
-                };
-                arrive(loader, JUMP_TIMEOUT, |_| {
-                    Ok(bridge::world::is_cell_ready(loader, &here, None)?.then_some(true))
-                })
-                .await
-            }
-        };
+    if let Some(area) = rooms::destination(loader, map, rooms)? {
+        return transfer(loader, subscribe, &area, cell, pad).await;
     }
+    if let Some(cell) = cell {
+        return jump(loader, cell, pad, true).await;
+    }
+    let Some(here) = bridge::player::get_cell(loader)? else {
+        return Ok(false);
+    };
+    arrive(loader, JUMP_TIMEOUT, |_| {
+        Ok(bridge::world::is_cell_ready(loader, &here, None)?.then_some(true))
+    })
+    .await
+}
+
+pub(super) async fn transfer(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    map: &str,
+    cell: Option<&str>,
+    pad: Option<&str>,
+) -> Result<bool, CallError> {
+    let (name, _) = split_room(map);
+    let pad = pad.unwrap_or(DEFAULT_PAD);
     let cell = cell.unwrap_or(DEFAULT_CELL);
     let _moving = loader.moves().begin();
     if !ready_to_transfer(loader).await? {
@@ -284,7 +290,7 @@ pub(crate) async fn join(
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
         Some(()) = warnings.answer(JOIN_TIMEOUT, |warning| {
-            (refused(&warning.message) == Some(Refusal::RoomFull)).then_some(())
+            join_refused(name, &warning.message).then_some(())
         }) => false,
     };
     if !moved {
@@ -331,6 +337,20 @@ pub(crate) enum Refusal {
     LockedZone,
     RoomFull,
     IgnoringGoto,
+}
+
+fn join_refused(name: &str, message: &str) -> bool {
+    let Some((zone, reason)) = message
+        .strip_prefix('"')
+        .and_then(|line| line.split_once('"'))
+    else {
+        return refused(message) == Some(Refusal::RoomFull);
+    };
+    zone.eq_ignore_ascii_case(name)
+        && (reason.eq_ignore_ascii_case(" is not available.")
+            || reason
+                .strip_prefix(" map is locked until event begins.")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
 }
 
 fn refused(message: &str) -> Option<Refusal> {
@@ -471,10 +491,10 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
         flying = match next {
             Next::Departed(departure) => {
                 behind = match (&departure, flying.take()) {
-                    (world::Departure::Map, Some(cell @ (_, world::Departure::Cell { .. }))) => {
+                    (world::Departure::Map(_), Some(cell @ (_, world::Departure::Cell { .. }))) => {
                         Some(cell)
                     }
-                    (world::Departure::Map, _) => behind,
+                    (world::Departure::Map(_), _) => behind,
                     (world::Departure::Cell { .. }, _) => None,
                 };
                 seen += 1;
@@ -503,7 +523,7 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
 fn departs(moves: &bridge::Moves, event: &Event) -> bool {
     match event {
         Event::SmartFoxDebug { .. } => {
-            let departs = world::departure(event).is_some();
+            let departs = world::departure::<&str>(event).is_some();
             if departs {
                 moves.depart();
             }
@@ -534,12 +554,20 @@ async fn next_move(events: &Subscription, flying: Option<&world::Departure>) -> 
         let Event::ExtensionResponse { packet } = event else {
             return Next::Ended;
         };
-        let message = match (packet.read::<WarningLine>(), packet.read::<ServerLine>()) {
-            (Some(warning), _) => warning.message.clone(),
-            (_, Some(notice)) => notice.message.clone(),
-            (None, None) => continue,
+        let Some(world::Departure::Map(destination)) = flying else {
+            continue;
         };
-        if matches!(flying, Some(world::Departure::Map)) && answered(&message).is_some() {
+        let refused = if let Some(warning) = packet.read::<WarningLine>() {
+            match destination {
+                Some(name) => join_refused(name, &warning.message),
+                None => answered(&warning.message).is_some(),
+            }
+        } else {
+            packet
+                .read::<ServerLine>()
+                .is_some_and(|notice| answered(&notice.message).is_some())
+        };
+        if refused {
             return Next::Refused;
         }
     }
@@ -563,7 +591,7 @@ async fn landed(loader: &impl Loader, flying: &world::Departure, departure: u64)
                 tracing::debug!(%error, cell, "couldn't read whether the cell is ready");
             }
         }
-        world::Departure::Map => {
+        world::Departure::Map(_) => {
             if moves.pending(departure) {
                 sleep(JOIN_TIMEOUT).await;
             }
@@ -660,14 +688,6 @@ pub(super) fn split_room(map: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn in_room(loader: &impl Loader, room: Option<&str>) -> Result<bool, CallError> {
-    let Some(room) = room else {
-        return Ok(true);
-    };
-    let here = world::room_number(loader)?;
-    Ok(room.parse().is_ok_and(|room: u32| here == Some(room)))
-}
-
 pub(crate) fn walk_to(loader: &impl Loader, x: i32, y: i32) -> Result<bool, CallError> {
     if bridge::player::get_hp(loader)? <= 0 {
         return Ok(false);
@@ -687,15 +707,26 @@ pub(crate) async fn walk_and_arrive(
     {
         return Ok(false);
     }
-    let arrived = poll(POLL, WALK_TIMEOUT, || {
-        Ok(position(loader)?
-            .is_some_and(|(at_x, at_y)| {
-                (at_x - f64::from(x)).abs() < 1.0 && (at_y - f64::from(y)).abs() < 1.0
-            })
-            .then_some(()))
-    })
-    .await?;
-    Ok(arrived.is_some())
+    let mut closest = f64::INFINITY;
+    let mut last_progress = Instant::now();
+    loop {
+        if let Some((at_x, at_y)) = position(loader)? {
+            let dx = at_x - f64::from(x);
+            let dy = at_y - f64::from(y);
+            if dx.abs() < 1.0 && dy.abs() < 1.0 {
+                return Ok(true);
+            }
+            let distance = dx.hypot(dy);
+            if distance < closest {
+                closest = distance;
+                last_progress = Instant::now();
+            }
+        }
+        if last_progress.elapsed() >= WALK_STALL_TIMEOUT {
+            return Ok(false);
+        }
+        sleep(POLL).await;
+    }
 }
 
 pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool, CallError> {
@@ -711,10 +742,9 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
     if until_full && full()? {
         return Ok(true);
     }
-    if !wait_for_action(loader, GameAction::Rest).await? {
+    if !wait_for_action(loader, GameAction::Rest).await? || !bridge::player::rest(loader)? {
         return Ok(false);
     }
-    bridge::player::rest(loader)?;
     if !until_full {
         return Ok(true);
     }
@@ -812,6 +842,7 @@ pub(crate) async fn wear_outfit(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use super::Rooms::Public;
     use super::*;
     use crate::bridge::{Event, Events, Value};
     use crate::domain::testing::{FakeLoader, debug_logs, readiness};
@@ -1036,7 +1067,14 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-1234", Some("Room"), None),
+            join(
+                &loader,
+                &subscribe,
+                "yulgar-1234",
+                Public,
+                Some("Room"),
+                None
+            ),
             transfer_later(&place, &events, "yulgar", "Room", 0),
         );
         assert_eq!(joined, Ok(true));
@@ -1054,7 +1092,7 @@ mod tests {
             ..in_map("battleon", "Enter")
         });
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-1234", None, None),
+            join(&loader, &subscribe, "yulgar-1234", Public, None, None),
             transfer_later(&place, &events, "yulgar", "Enter", 0),
         );
         assert_eq!(joined, Ok(true));
@@ -1066,7 +1104,7 @@ mod tests {
                 ..in_map("battleon", "Enter")
             });
             let (joined, (), ()) = tokio::join!(
-                join(&loader, &subscribe, "yulgar-1234", None, None),
+                join(&loader, &subscribe, "yulgar-1234", Public, None, None),
                 async {
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     if place.borrow().state == State::Dead {
@@ -1237,6 +1275,7 @@ mod tests {
                 &loader,
                 &subscribe,
                 "yulgar-1234",
+                Public,
                 Some("Room"),
                 Some("Left")
             ),
@@ -1260,7 +1299,14 @@ mod tests {
             let events = Events::default();
             let subscribe = |wants| events.subscribe(wants);
             let (joined, ()) = tokio::join!(
-                join(&loader, &subscribe, "yulgar-1234", Some("room"), None),
+                join(
+                    &loader,
+                    &subscribe,
+                    "yulgar-1234",
+                    Public,
+                    Some("room"),
+                    None
+                ),
                 transfer_later(&place, &events, "yulgar", landing, 0),
             );
             assert_eq!(joined, Ok(true), "{landing}");
@@ -1276,7 +1322,7 @@ mod tests {
         let started = Instant::now();
         let ((joined, took), ()) = tokio::join!(
             async {
-                let joined = join(&loader, &subscribe, "battleon-5", None, None).await;
+                let joined = join(&loader, &subscribe, "battleon-5", Public, None, None).await;
                 (joined, started.elapsed())
             },
             transfer_later(&place, &events, "battleon", "Enter", 0),
@@ -1292,7 +1338,7 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar", None, None),
+            join(&loader, &subscribe, "yulgar", Public, None, None),
             transfer_later(&place, &events, "yulgar", "Enter", 5),
         );
         assert_eq!(joined, Ok(true));
@@ -1306,7 +1352,7 @@ mod tests {
             let events = Events::default();
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                join(&loader, &subscribe, target, Some("r2"), None).await,
+                join(&loader, &subscribe, target, Public, Some("r2"), None).await,
                 Ok(true),
                 "{target}"
             );
@@ -1319,7 +1365,7 @@ mod tests {
 
             let (loader, place) = traveller(in_map("battleon", "r5"));
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(true),
                 "{target}"
             );
@@ -1328,12 +1374,29 @@ mod tests {
 
             place.borrow_mut().cell_busy = true;
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(false),
                 "{target}"
             );
             assert!(place.borrow().jumps.is_empty(), "{target}");
         }
+    }
+
+    const EVENT_LOCKED: &str = r#"%xt%warning%-1%"futurewardage" map is locked until event begins. Get 'Portal to Dark Birthday Event' house item from /BaseCamp to unlock.%"#;
+
+    fn str_response(packet: &str) -> Event {
+        let fields: Vec<_> = packet.trim_matches('%').split('%').skip(1).collect();
+        let params = serde_json::json!({ "type": "str", "dataObj": fields });
+        Event::parse(
+            "onExtensionResponse",
+            &[Value::List(vec![
+                "str".into(),
+                fields[0].to_owned().into(),
+                params.to_string().into(),
+            ])],
+        )
+        .unwrap()
+        .unwrap()
     }
 
     #[tokio::test(start_paused = true)]
@@ -1347,25 +1410,63 @@ mod tests {
                     .into(),
             });
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(false),
                 "{target}"
             );
         }
 
-        let (loader, _) = traveller(in_map("battleon", "Enter"));
-        let started = Instant::now();
+        for (target, packet) in [
+            (
+                "yulgar-9999",
+                "%xt%warning%-1%Room join failed, destination room is full.%",
+            ),
+            (
+                "Mogloween-9999",
+                r#"%xt%warning%-1%"mogloween" is not available.%"#,
+            ),
+            ("FutureWardAge-9999", EVENT_LOCKED),
+            (
+                "yulgar",
+                r#"%xt%warning%-1%"yulgar" map is locked until event begins.%"#,
+            ),
+        ] {
+            let (loader, _) = traveller(in_map("battleon", "Enter"));
+            let started = Instant::now();
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, target, Public, None, None),
+                async {
+                    sleep(Duration::from_secs(1)).await;
+                    events.publish(&str_response(packet));
+                }
+            );
+            assert_eq!(joined, Ok(false), "{target}");
+            assert_eq!(started.elapsed(), Duration::from_secs(1), "{target}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_ignores_refusals_for_a_goto_or_another_map() {
+        let (loader, place) = traveller(in_map("battleon", "Enter"));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-9999", None, None),
+            join(&loader, &subscribe, "yulgar", Public, None, None),
             async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                events.publish(&Event::ExtensionResponse {
-                packet: serde_json::json!({ "type": "str", "dataObj": ["warning", "-1", "Room join failed, destination room is full."] }).to_string().into(),
-            });
+                sleep(Duration::from_millis(100)).await;
+                for packet in [
+                    "%xt%warning%-1%Cannot goto to player in a Locked zone.%",
+                    r#"%xt%warning%-1%"mogloween" is not available.%"#,
+                    EVENT_LOCKED,
+                    r#"%xt%warning%-1%"yulgar" map is locked for maintenance.%"#,
+                    r#"%xt%warning%-1%The "yulgar" map is locked until event begins.%"#,
+                ] {
+                    events.publish(&str_response(packet));
+                }
+                transfer_later(&place, &events, "yulgar", "Enter", 0).await;
             }
         );
-        assert_eq!(joined, Ok(false));
-        assert_eq!(started.elapsed(), Duration::from_secs(1));
+        assert_eq!(joined, Ok(true));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1380,7 +1481,8 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         let ((joined, took), ()) = tokio::join!(
             async {
-                let joined = join(&loader, &subscribe, "yulgar", Some("Nowhere"), None).await;
+                let joined =
+                    join(&loader, &subscribe, "yulgar", Public, Some("Nowhere"), None).await;
                 (joined, started.elapsed())
             },
             transfer_later(&place, &events, "yulgar", "Enter", 0),
@@ -1437,7 +1539,7 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
-            join(&loader, &subscribe, "yulgar", None, None).await,
+            join(&loader, &subscribe, "yulgar", Public, None, None).await,
             Ok(false)
         );
         assert_eq!(jump(&loader, "r2", None, true).await, Ok(false));
@@ -1630,6 +1732,29 @@ mod tests {
                 assert_eq!(loader.moves().begun(), begun + 1);
                 assert_eq!(loader.count("world.isCellReady"), 1);
                 landing.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_lock_only_releases_a_transfer_to_the_named_map() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let Watched { loader, events, .. } = watched().await;
+                for (packet, moving) in [
+                    ("%xt%zm%cmd%1%goto%player2%", true),
+                    ("%xt%zm%cmd%1%tfer%player1%yulgar%Enter%Spawn%", true),
+                    (
+                        "%xt%zm%cmd%1%tfer%player1%FutureWardAge-9999%Enter%Spawn%",
+                        false,
+                    ),
+                ] {
+                    events.publish(&sent(packet));
+                    events.publish(&str_response(EVENT_LOCKED));
+                    tokio::task::yield_now().await;
+                    assert_eq!(loader.moves().moving(), moving, "{packet}");
+                }
+                assert_eq!(loader.total_calls(), 0);
             })
             .await;
     }

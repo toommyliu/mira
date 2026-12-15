@@ -3806,6 +3806,7 @@ impl Render for Profiles {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use mira_ui::primitives::{HoverCard, MenuItem, Tab, Tabs};
         let chosen = self.chosen.clone();
+        let opened = self.chosen.clone();
         let this = cx.weak_entity();
         div()
             .key_context(FOCUS_SCOPE)
@@ -3837,9 +3838,53 @@ impl Render for Profiles {
                         cx.notify();
                     })
                     .ok();
-                }),
+                })
+                .on_activate(move |index, _, _| opened.borrow_mut().push(format!("open {index}"))),
             )
     }
+}
+
+#[gpui::test]
+fn double_clicking_a_tab_or_pressing_enter_on_it_opens_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    cx.update(mira_ui::init);
+    let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (profiles, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Profiles {
+            focus,
+            selected: 0,
+            chosen: chosen.clone(),
+        }
+    });
+    cx.run_until_parked();
+
+    let second = cx.debug_bounds("profile-1").unwrap().center();
+    cx.simulate_click(second, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(profiles.read_with(cx, |view, _| view.selected), 1);
+    assert!(chosen.borrow().is_empty());
+    cx.simulate_event(MouseDownEvent {
+        position: second,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: second,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(*chosen.borrow(), ["open 1"]);
+
+    press(cx, "down");
+    press(cx, "enter");
+    assert_eq!(profiles.read_with(cx, |view, _| view.selected), 2);
+    assert_eq!(*chosen.borrow(), ["open 1", "open 2"]);
 }
 
 #[gpui::test]

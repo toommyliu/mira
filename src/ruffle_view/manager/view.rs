@@ -1505,7 +1505,10 @@ impl Manager {
                 .min_w_0()
                 .truncate()
                 .text_color(mood_color(theme, line.mood))
-                .child(line.text.clone())
+                .child(match &line.activity {
+                    Some(message) => format!("{} · {message}", line.text).into(),
+                    None => line.text.clone(),
+                })
         };
         let aside = |text: SharedString| {
             div()
@@ -1535,6 +1538,9 @@ impl Manager {
                     (None, Some(path)) => HoverCard::new(id, account.name.clone())
                         .placement(Placement::new(Side::Bottom, Align::Start))
                         .path_row("Script", path.clone())
+                        .when_some(line.activity.clone(), |card, message| {
+                            card.row("Activity", message, Tone::Neutral)
+                        })
                         .child(text(line).id("script-name").aria_description(path.clone()))
                         .into_any_element(),
                     (None, None) => text(line).into_any_element(),

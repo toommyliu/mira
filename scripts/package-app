@@ -13,8 +13,8 @@ def package(work):
     app = work / "Mira.app"
     resources = app / "Contents/Resources"
     if licenses := os.environ.get("MIRA_LICENSE_DIR"):
-        for name in ["THIRD_PARTY_LICENSES.md", "RUST_STANDARD_LIBRARY_LICENSES.html"]:
-            shutil.copyfile(Path(licenses) / name, resources / name)
+        name = "THIRD_PARTY_LICENSES.md"
+        shutil.copyfile(Path(licenses) / name, resources / name)
     else:
         run(["node", "scripts/licenses.ts", resources / "THIRD_PARTY_LICENSES.md"])
     staged = work / "assets"

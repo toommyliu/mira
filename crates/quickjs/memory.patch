@@ -1,0 +1,163 @@
+--- quickjs.c
++++ quickjs.c
+@@ -602,4 +602,5 @@
+     JSValue promise_ctor;
+     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
++    JSValue out_of_memory_error;
+     JSValue error_ctor;
+     JSValue error_back_trace;
+@@ -2949,4 +2950,5 @@
+     ctx->regexp_ctor = JS_NULL;
+     ctx->promise_ctor = JS_NULL;
++    ctx->out_of_memory_error = JS_NULL;
+     ctx->error_ctor = JS_NULL;
+     ctx->error_back_trace = JS_UNDEFINED;
+@@ -2964,3 +2966,9 @@
+     if (JS_AddIntrinsicBasicObjects(ctx)) {
++        JS_FreeContext(ctx);
++        return NULL;
++    }
++    ctx->out_of_memory_error = JS_NewInternalError(ctx, "out of memory");
++    if (JS_IsException(ctx->out_of_memory_error) ||
++        JS_FreezeObject(ctx, ctx->out_of_memory_error) < 0) {
+         JS_FreeContext(ctx);
+         return NULL;
+@@ -3084,4 +3092,5 @@
+         JS_MarkValue(rt, ctx->native_error_proto[i], mark_func);
+     }
++    JS_MarkValue(rt, ctx->out_of_memory_error, mark_func);
+     JS_MarkValue(rt, ctx->error_ctor, mark_func);
+     JS_MarkValue(rt, ctx->error_back_trace, mark_func);
+@@ -3166,4 +3175,5 @@
+         JS_FreeValue(ctx, ctx->native_error_proto[i]);
+     }
++    JS_FreeValue(ctx, ctx->out_of_memory_error);
+     JS_FreeValue(ctx, ctx->error_ctor);
+     JS_FreeValue(ctx, ctx->error_back_trace);
+@@ -3907,2 +3917,10 @@
++static JSAtom JS_NewAtomInternal(JSContext *ctx, JSString *p, int atom_type)
++{
++    JSAtom atom = __JS_NewAtom(ctx->rt, p, atom_type);
++    if (unlikely(atom == JS_ATOM_NULL))
++        JS_ThrowOutOfMemory(ctx);
++    return atom;
++}
++
+ /* Warning: 'p' is freed */
+ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
+@@ -3916,5 +3934,4 @@
+         }
+     }
+-    /* XXX: should generate an exception */
+-    return __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
++    return JS_NewAtomInternal(ctx, p, JS_ATOM_TYPE_STRING);
+ }
+@@ -3954,6 +3971,6 @@
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return JS_NewAtomInternal(ctx, JS_VALUE_GET_STRING(val),
++                                  JS_ATOM_TYPE_STRING);
+     }
+ }
+@@ -3969,6 +3986,6 @@
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return JS_NewAtomInternal(ctx, JS_VALUE_GET_STRING(val),
++                                  JS_ATOM_TYPE_STRING);
+     }
+ }
+@@ -3979,7 +3996,7 @@
+     JSRuntime *rt = ctx->rt;
+     JSAtom atom;
+-    atom = __JS_NewAtom(rt, p, atom_type);
++    atom = JS_NewAtomInternal(ctx, p, atom_type);
+     if (atom == JS_ATOM_NULL)
+-        return JS_ThrowOutOfMemory(ctx);
++        return JS_EXCEPTION;
+     return JS_MKPTR(JS_TAG_SYMBOL, rt->atom_array[atom]);
+ }
+@@ -8661,9 +8678,10 @@
+         return JS_EXCEPTION;
+     msg = JS_NewString(ctx, message);
+-    if (JS_IsException(msg))
+-        msg = JS_NewString(ctx, "Invalid error message");
+-    if (!JS_IsException(msg)) {
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    if (JS_IsException(msg) ||
++        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
++                               ctx->rt->in_out_of_memory ? 0 :
++                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
+     }
+     if (add_backtrace)
+@@ -8691,6 +8709,6 @@
+     obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
+     if (unlikely(JS_IsException(obj))) {
+-        /* out of memory: throw JS_NULL to avoid recursing */
+-        obj = JS_NULL;
++        /* The heap is full. Keep this distinct from a script throwing null. */
++        obj = js_dup(ctx->out_of_memory_error);
+     }
+     return JS_Throw(ctx, obj);
+@@ -10645,4 +10663,6 @@
+                 while (cur_len > len) {
+                     atom = JS_NewAtomUInt32(ctx, cur_len - 1);
++                    if (unlikely(atom == JS_ATOM_NULL))
++                        return -1;
+                     ret = delete_property(ctx, p, atom);
+                     JS_FreeAtom(ctx, atom);
+@@ -24461,5 +24481,7 @@
+         js_dup(val);
+         atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(val));
+-        if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
++        if (unlikely(atom == JS_ATOM_NULL)) {
++            JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++        } else if (!__JS_AtomIsTaggedInt(atom)) {
+             emit_op(s, OP_push_atom_value);
+             emit_u32(s, atom);
+@@ -33380,2 +33402,7 @@
++    fd->filename = JS_NewAtom(ctx, filename);
++    if (unlikely(fd->filename == JS_ATOM_NULL)) {
++        js_free(ctx, fd);
++        return NULL;
++    }
+     fd->ctx = ctx;
+     init_list_head(&fd->child_list);
+@@ -33422,3 +33449,2 @@
+-    fd->filename = JS_NewAtom(ctx, filename);
+     fd->line_num = line_num;
+     fd->col_num = col_num;
+@@ -41046,5 +41072,5 @@
+             if (!p)
+                 return -1;
+-            atom = __JS_NewAtom(s->ctx->rt, p, type);
++            atom = JS_NewAtomInternal(s->ctx, p, type);
+         }
+         if (atom == JS_ATOM_NULL)
+@@ -49754,4 +49780,6 @@
+     JS_FreeCString(ctx, str);
+     if (!re_bytecode_buf) {
++        if (strcmp(error_msg, "out of memory") == 0)
++            return JS_ThrowOutOfMemory(ctx);
+         JS_ThrowSyntaxError(ctx, "%s", error_msg);
+         return JS_EXCEPTION;
+@@ -50503,5 +50531,5 @@
+                     break;
+                 case LRE_RET_MEMORY_ERROR:
+-                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
++                    JS_ThrowOutOfMemory(ctx);
+                     break;
+                 case LRE_RET_BYTECODE_ERROR:
+@@ -57344,4 +57372,6 @@
+                 err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
+                                     "throw is not a method");
++                if (JS_IsException(err))
++                    goto reject;
+                 is_reject = 1;
+             }

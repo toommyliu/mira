@@ -6,10 +6,13 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import type * as LogLevel from "effect/LogLevel";
 import * as References from "effect/References";
+import * as Scope from "effect/Scope";
 
 import { call } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
-import { exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
+import { background, exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
+
+export { preserveThrow } from "./drive.ts";
 
 type Settle = {
   (outcome: "completed" | "stopped"): void;
@@ -45,11 +48,23 @@ const logger = Logger.make<unknown, void>(({ logLevel, message, cause, fiber }) 
   console[consoleLevel(logLevel)](...parts);
 });
 
-const program = (exported: unknown): Effect.Effect<unknown, unknown> | undefined => {
-  if (Effect.isEffect(exported)) return exported as Effect.Effect<unknown, unknown>;
+const closeBackground = Scope.close(background, Exit.void);
+let closing: Fiber.Fiber<void> | undefined;
+
+// Start shutdown before Effect finalizers run. The main generator waits for it before returning.
+const interruptBackground = () => {
+  if (background.state._tag === "Open") closing = Effect.runFork(closeBackground);
+};
+
+const stopBackground = Effect.suspend(() =>
+  closing === undefined ? closeBackground : Fiber.join(closing),
+);
+
+const program = (exported: unknown): Yielded | undefined => {
+  if (Effect.isEffect(exported)) return exported as Yielded;
   if (exported instanceof GeneratorFunction) {
     const body = exported as () => Generator<Yielded, unknown, unknown>;
-    return Effect.suspend(() => drive(body()));
+    return Effect.suspend(() => drive(body(), stopBackground));
   }
   return undefined;
 };
@@ -60,17 +75,32 @@ export function start(exported: unknown, settle: Settle): () => void {
     settle("failed", "The default export must be a generator function or an Effect.");
     return () => {};
   }
-  const ended = Effect.scoped(
-    Effect.raceFirst(root, Effect.raceFirst(Deferred.await(failed), Deferred.await(exited))),
-  ).pipe(
+  const watched = Effect.onError(root, (cause) =>
+    Cause.hasInterrupts(cause) && !Cause.hasInterruptsOnly(cause)
+      ? Deferred.failCause(failed, cause)
+      : Effect.void,
+  );
+  stopping.signal.addEventListener("abort", interruptBackground, { once: true });
+  const failure = Deferred.await(failed).pipe(
+    Effect.onError(() => Effect.sync(interruptBackground)),
+  );
+  const ended = Effect.raceAllFirst([watched, failure, Deferred.await(exited)]).pipe(
+    Effect.ensuring(stopBackground),
+    Effect.scoped,
     Effect.provideService(References.CurrentLoggers, new Set([logger])),
     Effect.provideService(References.MinimumLogLevel, "Trace"),
   );
   const fiber = Effect.runFork(
     Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(Effect.exit(restore(ended)), (result) => {
+        if (Deferred.isDoneUnsafe(failed)) return Deferred.await(failed);
         const request = exiting.request;
-        if (request === undefined) return result;
+        if (
+          request === undefined ||
+          (Exit.isFailure(result) && !Cause.hasInterruptsOnly(result.cause))
+        ) {
+          return result;
+        }
         if (!request.logout) return Effect.void;
         const logout = call<void>({ domain: "auth", op: "logout" });
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;

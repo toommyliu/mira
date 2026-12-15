@@ -243,12 +243,12 @@ impl Settle {
     }
 }
 
-pub(crate) enum Departure {
-    Cell { cell: String, pad: String },
-    Map,
+pub(crate) enum Departure<S = String> {
+    Cell { cell: S, pad: S },
+    Map(Option<S>),
 }
 
-pub(crate) fn departure(event: &Event) -> Option<Departure> {
+pub(crate) fn departure<'a, S: From<&'a str>>(event: &'a Event) -> Option<Departure<S>> {
     let Event::SmartFoxDebug { line } = event else {
         return None;
     };
@@ -261,18 +261,24 @@ pub(crate) fn departure(event: &Event) -> Option<Departure> {
     let mut fields = rest.trim_end().split('%');
     match (command, fields.next()?, fields.next()?, fields.next()?) {
         ("moveToCell", _room, cell, pad) => Some(Departure::Cell {
-            cell: cell.to_owned(),
-            pad: pad.to_owned(),
+            cell: cell.into(),
+            pad: pad.into(),
         }),
-        ("cmd", _, "tfer" | "goto", _) | ("house", ..) => Some(Departure::Map),
+        ("cmd", _, "tfer", _) => Some(Departure::Map(
+            fields.next().map(|map| player::split_room(map).0.into()),
+        )),
+        ("cmd", _, "goto", _) | ("house", ..) => Some(Departure::Map(None)),
         _ => None,
     }
 }
 
 fn sent_move(event: &Event) -> Option<Settle> {
-    match departure(event)? {
-        Departure::Cell { cell, pad } => Some(Settle::At { cell, pad }),
-        Departure::Map => None,
+    match departure::<&str>(event)? {
+        Departure::Cell { cell, pad } => Some(Settle::At {
+            cell: cell.into(),
+            pad: pad.into(),
+        }),
+        Departure::Map(_) => None,
     }
 }
 
@@ -435,7 +441,9 @@ pub(crate) fn monsters(
     loader: &impl Loader,
     cell: Option<&str>,
 ) -> Result<Vec<Monster>, CallError> {
-    let Value::List(rows) = bridge::world::get_monsters(loader)? else {
+    // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
+    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
         return Ok(Vec::new());
     };
     Ok(rows
@@ -907,6 +915,11 @@ mod tests {
                 "player.getCell" => Value::String(scene.cell.into()),
                 "world.getMonsters" => Value::List(
                     LAIR.into_iter()
+                        .filter(|(_, _, cell, ..)| match args {
+                            [Value::Null] => true,
+                            [Value::String(wanted)] => cell.eq_ignore_ascii_case(wanted),
+                            _ => panic!("unexpected monster scope {args:?}"),
+                        })
                         .map(|(id, name, cell, state, available)| {
                             monster_row(id, name, cell, state, available)
                         })
@@ -993,10 +1006,17 @@ mod tests {
 
     #[test]
     fn monsters_cover_the_whole_map_and_filter_by_cell() {
-        let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
+        let (game, _) = scene(quiet("r2"), Rc::default(), Vec::new());
+        let mut scopes = [Value::Null, Value::String("R2".into())].into_iter();
+        let loader = FakeLoader::new(move |callback, args| {
+            assert_eq!(args, [scopes.next().unwrap()]);
+            game.call(callback, args.to_vec())
+        });
         let all = monsters(&loader, None).unwrap();
         assert_eq!(all.len(), 3);
-        assert_eq!(monsters(&loader, Some("R2")).unwrap().len(), 2);
+        assert_eq!(loader.calls(), ["world.getMonsters"]);
+        assert_eq!(monsters(&loader, Some("R2")).unwrap(), all[..2]);
+        assert_eq!(loader.calls(), ["world.getMonsters", "world.getMonsters"]);
         assert_eq!(
             serde_json::to_value(&all[0]).unwrap(),
             json!({ "monMapId": 1.0, "monsterId": 101.0, "name": "Frogzard", "race": "Beast",
@@ -1074,10 +1094,11 @@ mod tests {
     #[test]
     fn a_departure_is_a_cell_move_or_a_map_transfer_the_client_sends() {
         let line = |line: &str| Event::SmartFoxDebug { line: line.into() };
-        let leaves = |packet: &str| match departure(&line(&format!("[Sending - STR]: {packet}\n")))
-        {
+        let leaves = |packet: &str| match departure::<&str>(&line(&format!(
+            "[Sending - STR]: {packet}\n"
+        ))) {
             Some(Departure::Cell { cell, pad }) => format!("{cell} {pad}"),
-            Some(Departure::Map) => "map".into(),
+            Some(Departure::Map(_)) => "map".into(),
             None => "stays".into(),
         };
         assert_eq!(leaves("%xt%zm%moveToCell%1%r2%Left%"), "r2 Left");
@@ -1091,7 +1112,7 @@ mod tests {
         assert_eq!(leaves("%xt%zm%cmd%1%uopref%bGoto%true%"), "stays");
         assert_eq!(leaves("%xt%zm%mv%1%223%446%10%"), "stays");
         let received = line("[ RECEIVED ]: %xt%moveToCell%-1%r2%Left%, (len: 28)");
-        assert!(departure(&received).is_none());
+        assert!(departure::<&str>(&received).is_none());
     }
 
     #[tokio::test(start_paused = true)]

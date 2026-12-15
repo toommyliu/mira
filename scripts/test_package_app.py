@@ -23,7 +23,7 @@ class PackageAppTest(unittest.TestCase):
             MIRA_LICENSE_DIR=work.name, CARGO_PKG_VERSION="0.6.0", TMPDIR=work.name,
         )
         Path("bin").mkdir()
-        for notice in ["THIRD_PARTY_LICENSES.md", "RUST_STANDARD_LIBRARY_LICENSES.html", "LICENSE"]:
+        for notice in ["THIRD_PARTY_LICENSES.md", "LICENSE"]:
             Path(notice).touch()
         Path("skua/vendor/Skua").mkdir(parents=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")

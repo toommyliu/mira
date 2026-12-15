@@ -305,6 +305,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inline_profiles_report_invalid_amounts() {
+        for (amount, reason) in [
+            (json!("33.3%"), "whole percent"),
+            (json!(-1), "whole number of points"),
+        ] {
+            let request = json!({
+                "op": "kill", "query": "*",
+                "profile": {
+                    "onCooldown": "skip",
+                    "steps": [{ "skill": 1, "when": [{ "type": "mp", "atMost": amount }] }]
+                }
+            });
+            let error = serde_json::from_value::<Request>(request).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn a_kill_names_a_saved_profile_or_passes_one_but_not_both() {
         let loader = FakeLoader::new(|callback, _| panic!("{callback} was called"));

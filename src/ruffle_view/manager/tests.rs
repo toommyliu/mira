@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     accounts::{Account, AccountId, Accounts},
+    data_file::block_replacement,
     ruffle_view::{
         Login, ScriptPhase, ScriptState, Summary,
         account::{Character, Place},
@@ -746,6 +747,10 @@ fn snapshot_every_card_state() {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let playing = |script: Option<ScriptState>| {
         Presence::Open(Summary {
+            activity: script
+                .as_ref()
+                .filter(|script| script.shown.phase == ScriptPhase::Running)
+                .map(|_| "18/50 Bone Dust".into()),
             place: Some(Place {
                 server: Some("Twig".into()),
                 area: Some("battleon".into()),
@@ -2112,8 +2117,7 @@ fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
     let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
     let chosen = dir.join("chosen.ts");
     std::fs::write(&chosen, "export default function* () {}").unwrap();
-    let blocker = dir.join("accounts.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    let blocked = block_replacement(dir.join("accounts.json"));
 
     manager.update(cx, |manager, cx| manager.start_with(farm, chosen, cx));
     cx.run_until_parked();
@@ -2121,6 +2125,7 @@ fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
     assert!(said.starts_with("couldn't save the setups"), "{said}");
     assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
+    drop(blocked);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -4412,8 +4417,7 @@ fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContex
         daily
     });
     let original = schedules_file(&dir).unwrap();
-    let blocker = dir.join("schedules.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    let blocked = block_replacement(dir.join("schedules.json"));
     schedule_form(&manager, cx, |form, cx| {
         form.kind = Kind::Time;
         set_text(&form.time, "18:30", cx);
@@ -4439,7 +4443,7 @@ fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContex
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     assert!(schedule_warning(cx));
-    std::fs::remove_dir(&blocker).unwrap();
+    drop(blocked);
     cx.executor().advance_clock(Duration::from_secs(1));
     let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
     assert_eq!(
@@ -4457,11 +4461,10 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
     let (manager, cx, dir) = open_manager("schedule-remove-retry", Some("Daily"), cx);
     cx.simulate_accessibility_activation();
     let daily = manager.read_with(cx, |manager, _| manager.id_of("Daily"));
-    let blocker = dir.join("schedules.json.tmp");
     for delete_setup in [false, true] {
-        cx.update(|window, cx| {
+        let blocked = cx.update(|window, cx| {
             crate::schedules::save(daily, every_reset(), cx).unwrap();
-            std::fs::create_dir(&blocker).unwrap();
+            let blocked = block_replacement(dir.join("schedules.json"));
             manager.update(cx, |manager, cx| {
                 if delete_setup {
                     let accounts = manager.accounts.as_mut().ok().unwrap();
@@ -4474,6 +4477,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
                     manager.remove_schedule(cx);
                 }
             });
+            blocked
         });
         cx.run_until_parked();
         assert!(schedule_warning(cx), "delete setup: {delete_setup}");
@@ -4484,7 +4488,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
         });
         cx.run_until_parked();
         assert!(schedule_warning(cx));
-        std::fs::remove_dir(&blocker).unwrap();
+        drop(blocked);
         cx.executor().advance_clock(Duration::from_secs(1));
         assert!(!schedule_warning(cx));
         assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
@@ -4869,12 +4873,11 @@ fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_acti
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-save", None, cx);
-    let blocker = dir.join("accounts.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
         manager.move_member(manager.id_of("Daily"), 0, 1, cx)
     });
-    let failed = notice(&manager, cx).expect("the save fails while the temporary path is taken");
+    let failed = notice(&manager, cx).expect("the locked accounts file cannot be replaced");
     assert!(failed.starts_with("couldn't save the setups"), "{failed}");
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
@@ -4882,7 +4885,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), Some(failed));
-    std::fs::remove_dir(&blocker).unwrap();
+    drop(blocked);
     manager.update(cx, |manager, cx| {
         manager.move_member(manager.id_of("Daily"), 0, 1, cx)
     });
@@ -4893,13 +4896,12 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
 #[gpui::test]
 fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
-    let blocker = dir.join("accounts.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
         manager.move_member(manager.id_of("Daily"), 0, 1, cx)
     });
     assert!(notice(&manager, cx).is_some());
-    std::fs::remove_dir(&blocker).unwrap();
+    drop(blocked);
     manager.update(cx, |manager, cx| {
         let alt8 = accounts(manager, &["alt8"]).remove(0);
         manager.edit(Some(&alt8), cx);
@@ -5157,6 +5159,57 @@ fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
 }
 
 #[gpui::test]
+fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::TestAppContext) {
+    use crate::{automation::sign_in::Status, domain::player::Identity};
+
+    overlapping_setups("tab-login", cx, |[setup, _], saved, _, cx| {
+        cx.update(|_, cx| start_one(setup, saved, cx));
+        cx.run_until_parked();
+        let game = cx.update(|_, cx| {
+            let tab = open_main(cx);
+            let game = client::holding(&id("main"), cx).unwrap();
+            super::stop_saved_setup(setup, cx);
+            tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+            assert!(client::log_in(&tab, cx));
+            tab.update(cx, |tab, cx| {
+                tab.edit_queue(cx, |queue| {
+                    queue.add("own.ts".into(), crate::scripting::Values::new());
+                });
+            });
+            start_one(setup, saved, cx);
+            assert_eq!(super::setup_at_work(setup, cx), (0, 1));
+            super::stop_saved_setup(setup, cx);
+            assert!(game.read(cx).unwrap().waiting(&id("main")).is_some());
+
+            let player = Identity {
+                name: "alt1".into(),
+                guild: None,
+                level: Some(100),
+                class: None,
+            };
+            tab.update(cx, |tab, cx| {
+                tab.signed_in(
+                    Status::Online {
+                        server: None,
+                        player,
+                    },
+                    cx,
+                );
+            });
+            game
+        });
+        game.update(cx, |client, window, cx| client.take_turn(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(client::holding(&id("alt1"), cx), Some(game));
+            assert_eq!(client::open_tabs(cx), 1);
+            assert!(client::holding(&id("main"), cx).is_none());
+        });
+    });
+}
+
+#[gpui::test]
 fn setup_stop_releases_only_its_share_of_a_script_and_preserves_an_explicit_login(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -5233,13 +5286,12 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
                 let main = id("main");
                 start_one(first, saved, cx);
                 start_one(second, saved, cx);
-                let blocker = saved.path().with_extension("json.tmp");
-                std::fs::create_dir(&blocker).unwrap();
+                let blocked = block_replacement(saved.path());
                 manager.update(cx, |manager, cx| {
                     manager.toggle_member(first.id(), saved.get(&main).unwrap(), cx);
                 });
                 assert_eq!(super::setup_at_work(first, cx), (0, 1));
-                std::fs::remove_dir(&blocker).unwrap();
+                drop(blocked);
                 manager.update(cx, |manager, cx| {
                     manager.delete_setup(first.id(), window, cx)
                 });

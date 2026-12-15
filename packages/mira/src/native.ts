@@ -1,4 +1,5 @@
 export type Native = {
+  readonly status: (message: string | null) => void;
   readonly call: (id: number, request: string) => void;
   readonly cancel: (id: number) => void;
   readonly ask: (id: number, request: string) => void;
@@ -20,6 +21,14 @@ export const connect = (host: Native): void => {
   native = host;
 };
 
+const connected = (): Native => {
+  if (native === undefined) throw new Error("Mira's runtime isn't connected");
+  return native;
+};
+
+export const publishStatus = (message: unknown): void =>
+  connected().status(message == null ? null : String(message).toWellFormed());
+
 export const deliver = (id: number, reply: string): void => {
   const settle = pending.get(id);
   if (settle === undefined) return;
@@ -29,17 +38,24 @@ export const deliver = (id: number, reply: string): void => {
   settle(settled);
 };
 
+const encodeRequest = (request: object): string => {
+  const json = JSON.stringify(request);
+  if (!json.includes("\\u")) return json;
+  // Preserve escaped backslashes and pairs written verbatim by JSON.rawJSON.
+  const escapes = /(\\\\|\\ud[89ab]..\\ud[c-f]..)|\\ud[89a-f]../gi;
+  return json.replace(escapes, (_, keep: string | undefined) => keep ?? "\ufffd");
+};
+
 export const send = (
   channel: Channel,
   request: object,
   settle: (settled: Settled) => void,
 ): (() => void) => {
-  const host = native;
-  if (host === undefined) throw new Error("Mira's runtime isn't connected");
+  const host = connected();
   if (channel === "ask" && dialogs.size >= MAX_OPEN_DIALOGS)
     throw new Error(`A script can have at most ${MAX_OPEN_DIALOGS} dialogs open at once`);
   const id = ++lastId;
-  host[channel](id, JSON.stringify(request));
+  host[channel](id, encodeRequest(request));
   pending.set(id, settle);
   if (channel === "ask") dialogs.add(id);
   return () => {

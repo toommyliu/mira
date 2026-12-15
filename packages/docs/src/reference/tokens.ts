@@ -65,7 +65,17 @@ function wrapped(type: TypeNode, links: Links): Token[] {
   return needsParens(type) ? [punctuation("("), ...tokens, punctuation(")")] : tokens;
 }
 
+function isRunScope(type: TypeNode | J.TypeParameterReflection): boolean {
+  if ("variant" in type) {
+    return (
+      type.name === "RunScope" && type.type?.type === "reference" && type.type.package === "effect"
+    );
+  }
+  return type.type === "reference" && type.package === "@mira/runtime" && type.name === "RunScope";
+}
+
 function typeArguments(args: readonly TypeNode[] | undefined, links: Links): Token[] {
+  args = args?.filter((arg) => !isRunScope(arg));
   if (args === undefined || args.length === 0) return [];
   return [
     punctuation("<"),
@@ -81,6 +91,7 @@ export function typeParameters(
   parameters: readonly J.TypeParameterReflection[],
   links: Links,
 ): Token[] {
+  parameters = parameters.filter((parameter) => !isRunScope(parameter));
   if (parameters.length === 0) return [];
   return [
     punctuation("<"),

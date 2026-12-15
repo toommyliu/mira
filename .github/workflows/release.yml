@@ -99,8 +99,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/ci-notices"
           if gh run download "$CI_RUN" --name license-notices --dir "$dir" &&
-             test -s "$dir/THIRD_PARTY_LICENSES.md" &&
-             test -s "$dir/RUST_STANDARD_LIBRARY_LICENSES.html"; then
+             test -s "$dir/THIRD_PARTY_LICENSES.md"; then
             echo "MIRA_LICENSE_DIR=$dir" >> "$GITHUB_ENV"
           fi
       - if: env.MIRA_LICENSE_DIR == ''

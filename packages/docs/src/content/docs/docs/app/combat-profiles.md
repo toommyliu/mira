@@ -46,10 +46,12 @@ A step can override the profile's `onCooldown`. In the example, skill 4 waits fo
 
 Every condition in `when` must pass. Choose `atMost` or `atLeast` for each bound.
 
-| Type   | Target                           | Bound                               |
-| ------ | -------------------------------- | ----------------------------------- |
-| `hp`   | `me` or `anyAlly`                | Points or a percentage like `"30%"` |
-| `mp`   | Your character                   | Points or a percentage              |
-| `aura` | A named aura on `me` or `target` | `stacks` (default) or `value`       |
+| Type   | Target                           | Bound                         |
+| ------ | -------------------------------- | ----------------------------- |
+| `hp`   | `me` or `anyAlly`                | Points or a percentage        |
+| `mp`   | Your character                   | Points or a percentage        |
+| `aura` | A named aura on `me` or `target` | `stacks` (default) or `value` |
+
+For HP and MP, use whole points from 0 to 4,294,967,295 or a whole percentage from `"0%"` to `"100%"`. For example, `atMost: 500` checks for 500 points or less, and `atMost: "30%"` checks for 30% of the maximum or less.
 
 A missing aura counts as zero.

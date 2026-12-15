@@ -1,4 +1,5 @@
 import * as Deferred from "effect/Deferred";
+import * as Scope from "effect/Scope";
 
 import { AbortController } from "./abort.ts";
 
@@ -11,3 +12,5 @@ export const exiting: { request?: ExitRequest } = {};
 export const exited = Deferred.makeUnsafe<void>();
 
 export const stopping = new AbortController();
+
+export const background = Scope.makeUnsafe("parallel");

@@ -21,6 +21,7 @@ import {
   withRelease,
   withVersion,
 } from "./release.ts";
+import { rootChangelog } from "./gen-changelog.ts";
 
 const manifest = `[package]
 name = "mira"
@@ -162,6 +163,33 @@ test("a release adds its notes above the previous one in the docs changelog", ()
       "## 0.1.2",
       "",
       "Initial release.",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("the root changelog is the docs changelog under a heading instead of frontmatter", () => {
+  const docs = [
+    "---",
+    "title: Changelog",
+    "contentsDepth: 2",
+    "---",
+    "",
+    "## 0.1.2",
+    "",
+    "- Fixes a crash.",
+    "",
+  ].join("\n");
+  assert.equal(
+    rootChangelog(docs),
+    [
+      "<!-- Generated from packages/docs/src/content/docs/changelog.md by pnpm gen:changelog -->",
+      "",
+      "# Changelog",
+      "",
+      "## 0.1.2",
+      "",
+      "- Fixes a crash.",
       "",
     ].join("\n"),
   );

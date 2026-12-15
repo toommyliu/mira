@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::{
     arrive, house,
-    inventory::{self, Item, ItemQuery, by_id, item_from, reply, rows},
+    inventory::{self, BoostItem, Item, ItemQuery, boost_item_from, by_id, item_from, reply, rows},
     wait_until_ready,
 };
 use crate::bridge::{
@@ -33,6 +33,16 @@ pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, CallError> 
         return Ok(Vec::new());
     }
     Ok(rows(bridge::bank::get_items(loader)?, item_from))
+}
+
+pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, CallError> {
+    if !load(loader).await? {
+        return Ok(Vec::new());
+    }
+    Ok(rows(
+        bridge::bank::get_boost_candidates(loader)?,
+        boost_item_from,
+    ))
 }
 
 pub(crate) async fn item(

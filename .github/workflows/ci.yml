@@ -45,6 +45,16 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm check:bridge
+      - run: pnpm check:changelog
+      - name: Identify the release docs
+        id: docs
+        run: |
+          key=$(node packages/docs/build-versions.ts cache-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/docs/node_modules/.cache/mira-docs
+          key: docs-${{ steps.docs.outputs.key }}
       - run: pnpm --filter @mira/docs build
 
   skua:
@@ -112,9 +122,7 @@ jobs:
         continue-on-error: true
         with:
           name: license-notices
-          path: |
-            ${{ runner.temp }}/THIRD_PARTY_LICENSES.md
-            ${{ runner.temp }}/RUST_STANDARD_LIBRARY_LICENSES.html
+          path: ${{ runner.temp }}/THIRD_PARTY_LICENSES.md
           overwrite: true
           retention-days: 7
 
@@ -124,13 +132,45 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+      - name: Identify the embedded runtime and dashboard
+        shell: bash
+        run: |
+          hash=$(xargs git ls-files --stage -- build.rs scripts/asset-inputs < scripts/asset-inputs | shasum -a 256)
+          echo "MIRA_ASSET_CACHE=$RUNNER_TEMP/mira-assets-${hash%% *}" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: assets
+        with:
+          path: ${{ env.MIRA_ASSET_CACHE }}
+          key: assets-${{ runner.arch }}-${{ env.MIRA_ASSET_CACHE }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.assets.outputs.cache-hit != 'true'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.assets.outputs.cache-hit != 'true'
         with:
           node-version-file: .node-version
-      - run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
+      - if: steps.assets.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test everything but the app's snapshot_ tests, which only write images
-        run: cargo test --locked --workspace -- --skip ::snapshot_
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: incremental
+        with:
+          path: target/debug/incremental
+          key: test-incremental-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-1
+      - name: Test Mira and any affected libraries
+        env:
+          CARGO_INCREMENTAL: ${{ (steps.incremental.outputs.cache-hit == 'true' || github.ref == 'refs/heads/main') && '1' || '0' }}
+        run: |
+          scope=(--workspace)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- . ':(exclude)src'; then
+            scope=(-p mira)
+          fi
+          cargo test --locked "${scope[@]}" -- --skip ::snapshot_
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.incremental.outputs.cache-hit != 'true'
+        with:
+          path: target/debug/incremental
+          key: ${{ steps.incremental.outputs.cache-primary-key }}

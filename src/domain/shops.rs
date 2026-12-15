@@ -7,7 +7,9 @@ use super::{
     combat::selector,
     enhancements::{self, Kind, Slot},
     inventory::{ItemCount, ItemQuery, Row, by_id, item_count, list, ready_item, reply, row},
-    player, wait_for_action, wait_until_ready,
+    player,
+    rooms::{self, Rooms},
+    wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
@@ -313,6 +315,7 @@ pub(crate) async fn enhance_item(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
+    rooms: Rooms,
     enhancement: &str,
     special: Option<&str>,
 ) -> Result<bool, CallError> {
@@ -331,8 +334,8 @@ pub(crate) async fn enhance_item(
         return Ok(true);
     }
     if let Some(map) = strategy.map()
-        && !bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(map))
-        && !player::join(loader, &subscribe, map, None, None).await?
+        && let Some(area) = rooms::destination(loader, map, rooms)?
+        && !player::transfer(loader, &subscribe, &area, None, None).await?
     {
         return Ok(false);
     }
@@ -692,7 +695,7 @@ mod tests {
             let (loader, events, applied) = enhancer(40.0, listings(), replies.clone());
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                enhance_item(&loader, subscribe, &sword, "Lucky", None).await,
+                enhance_item(&loader, subscribe, &sword, Rooms::default(), "Lucky", None).await,
                 Ok(expected),
                 "{replies:?}"
             );
@@ -703,7 +706,7 @@ mod tests {
             let (loader, events, applied) = enhancer(level, listings(), Vec::new());
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                enhance_item(&loader, subscribe, &sword, "lucky", None).await,
+                enhance_item(&loader, subscribe, &sword, Rooms::default(), "lucky", None).await,
                 Ok(true)
             );
             assert!(applied.borrow().is_empty());
@@ -712,7 +715,15 @@ mod tests {
         let (loader, events, applied) = enhancer(40.0, listings(), Vec::new());
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
-            enhance_item(&loader, subscribe, &sword, "lucky", Some("dauntless")).await,
+            enhance_item(
+                &loader,
+                subscribe,
+                &sword,
+                Rooms::default(),
+                "lucky",
+                Some("dauntless")
+            )
+            .await,
             Ok(false)
         );
         assert!(applied.borrow().is_empty());

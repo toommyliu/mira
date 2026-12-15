@@ -86,6 +86,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
     let seen = calls.clone();
     let (logged, logs) = mpsc::channel();
     let link = Link {
+        activity: tokio::sync::watch::Sender::new(None),
         run,
         player: Rc::new(move |message| {
             if let ToPlayer::Call(call) = message {
@@ -998,6 +999,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
     };
     let (inbox, commands) = mpsc::channel();
     let link = Link {
+        activity: tokio::sync::watch::Sender::new(None),
         run: RunId(99),
         player: Rc::new(move |message| {
             let ToPlayer::Call(call) = message else {
@@ -1151,6 +1153,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         &commands,
         Box::new(|_, _| {}),
         Link {
+            activity: tokio::sync::watch::Sender::new(None),
             run: RunId(1),
             player: Rc::new(|_| {}),
             dialogs: Rc::new(|_| {}),

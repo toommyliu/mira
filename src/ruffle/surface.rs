@@ -1,553 +1,443 @@
 use std::{
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Instant,
+    cell::{Cell, RefCell},
+    ptr::{self, NonNull},
+    rc::Rc,
+    sync::{Arc, Mutex},
 };
 
+use anyhow::{Context, Result, ensure};
+use block2::RcBlock;
 use objc2::{
-    AnyThread, DefinedClass, define_class, msg_send,
-    rc::Retained,
-    runtime::{AnyObject, NSObject, ProtocolObject},
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
 };
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType};
+use objc2_core_video::{
+    CVPixelBuffer, CVPixelBufferPool, kCVPixelBufferHeightKey,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
+    kCVReturnSuccess,
+};
+use objc2_metal::{
+    MTLDevice, MTLSharedEvent, MTLSharedEventListener, MTLTextureType, MTLTextureUsage,
+};
+use ruffle_core::Player;
 use ruffle_render::backend::RenderBackend;
-use ruffle_render_wgpu::{backend::WgpuRenderBackend, wgpu};
+use ruffle_render_wgpu::{
+    backend::{WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device},
+    descriptors::Descriptors,
+    target::{RenderTarget, RenderTargetFrame},
+    wgpu::{self, hal::api::Metal},
+};
 
 use super::view::Viewport;
 
-fn pack_size(width: u32, height: u32) -> u64 {
-    (u64::from(width) << 32) | u64::from(height)
+#[derive(Clone, Debug)]
+pub(crate) struct Surface(pub(crate) CFRetained<CVPixelBuffer>);
+
+// Only completed, immutable buffers cross threads. The pool cannot recycle a
+// buffer while the scene or its Metal command buffer still retains it.
+unsafe impl Send for Surface {}
+
+fn pool(width: u32, height: u32) -> Result<CFRetained<CVPixelBufferPool>> {
+    let keys = unsafe {
+        [
+            kCVPixelBufferWidthKey,
+            kCVPixelBufferHeightKey,
+            kCVPixelBufferPixelFormatTypeKey,
+            kCVPixelBufferIOSurfacePropertiesKey,
+            kCVPixelBufferMetalCompatibilityKey,
+        ]
+    };
+    let attrs = CFDictionary::<_, CFType>::from_slices(
+        &keys,
+        &[
+            &CFNumber::new_i64(width.into()),
+            &CFNumber::new_i64(height.into()),
+            &CFNumber::new_i64(kCVPixelFormatType_32BGRA.into()),
+            &CFDictionary::<CFType, CFType>::empty(),
+            CFBoolean::new(true),
+        ],
+    );
+    let mut pool = ptr::null_mut();
+    // SAFETY: The dictionary lives through creation and the out pointer is writable.
+    let status = unsafe {
+        CVPixelBufferPool::create(
+            None,
+            None,
+            Some(attrs.as_opaque()),
+            NonNull::from(&mut pool),
+        )
+    };
+    ensure!(
+        status == kCVReturnSuccess,
+        "creating game buffer pool failed ({status})"
+    );
+    // SAFETY: Core Video transferred ownership of the created pool.
+    Ok(unsafe { CFRetained::from_raw(NonNull::new(pool).context("missing game buffer pool")?) })
 }
 
-fn unpack_size(packed: u64) -> Option<(u32, u32)> {
-    (packed != 0).then_some(((packed >> 32) as u32, packed as u32))
+fn buffer(pool: &CVPixelBufferPool) -> Result<Surface> {
+    let mut image = ptr::null_mut();
+    // SAFETY: The writable out pointer receives a retained pixel buffer on success.
+    let status =
+        unsafe { CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut image)) };
+    ensure!(
+        status == kCVReturnSuccess,
+        "acquiring game buffer failed ({status})"
+    );
+    Ok(Surface(unsafe {
+        CFRetained::from_raw(NonNull::new(image).context("missing game buffer")?)
+    }))
 }
 
-struct CapturedDrawable {
-    drawable: Retained<ProtocolObject<dyn CAMetalDrawable>>,
+#[cfg(test)]
+impl Surface {
+    pub(crate) fn new(viewport: Viewport) -> Self {
+        buffer(&pool(viewport.width(), viewport.height()).unwrap()).unwrap()
+    }
+}
+
+pub(super) type Frames = async_channel::Sender<Surface>;
+
+#[derive(Debug, Default)]
+pub(super) struct Output {
+    frames: RefCell<Option<Frames>>,
+    failed: Cell<bool>,
+    submitted: Cell<u64>,
+    delivered: Arc<Mutex<u64>>,
+}
+
+impl Output {
+    // Bound writes as well as the completed-frame channel. A busy GPU
+    // should skip a draw, never block the player or grow its pool.
+    pub(super) fn has_capacity(&self) -> bool {
+        self.delivered
+            .try_lock()
+            .is_ok_and(|last| self.submitted.get() - *last < 2)
+    }
+
+    pub(super) fn render(&self, player: &mut Player, frames: &Frames, fresh: bool) -> bool {
+        self.failed.set(false);
+        self.frames.replace(Some(frames.clone()));
+        autoreleasepool(|_| {
+            if fresh {
+                player.render()
+            } else {
+                player.render_if_changed()
+            }
+        });
+        self.frames.take();
+        !self.failed.get()
+    }
+
+    pub(super) fn renderer(self: &Rc<Self>, viewport: Viewport) -> Result<Box<dyn RenderBackend>> {
+        let backend = wgpu::Backends::METAL;
+        let instance = create_wgpu_instance(backend, wgpu::BackendOptions::default(), None);
+        let (adapter, device, queue) = futures::executor::block_on(request_adapter_and_device(
+            backend,
+            &instance,
+            None,
+            wgpu::PowerPreference::LowPower,
+        ))
+        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+        // SAFETY: This backend only requests Metal, and the retained device
+        // is used solely to allocate shared textures and an event on it.
+        let metal = unsafe { device.as_hal::<Metal>() }
+            .context("missing Metal device")?
+            .raw_device()
+            .to_owned();
+        let event = metal
+            .newSharedEvent()
+            .context("missing Metal frame event")?;
+        let target = Target {
+            device: device.clone(),
+            output: self.clone(),
+            metal,
+            event,
+            listener: MTLSharedEventListener::new(),
+            width: viewport.width(),
+            height: viewport.height(),
+            pool: None,
+        };
+        let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
+        let renderer = WgpuRenderBackend::new(descriptors, target)
+            .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+        Ok(Box::new(renderer))
+    }
+}
+
+#[derive(Debug)]
+struct Target {
+    device: wgpu::Device,
+    output: Rc<Output>,
     width: u32,
     height: u32,
+    pool: Option<CFRetained<CVPixelBufferPool>>,
+    metal: Retained<ProtocolObject<dyn MTLDevice>>,
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+    listener: Retained<MTLSharedEventListener>,
 }
 
-// SAFETY: `CapturedDrawable` is created in `DeferredDrawable::present` after wgpu's
-// `waitUntilScheduled()` and immediately transferred into `PreparedDrawable`.
-unsafe impl Send for CapturedDrawable {}
-
-type CaptureSlot = Arc<Mutex<Option<CapturedDrawable>>>;
-
-struct DeferredDrawableState {
-    drawable: Mutex<Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>>,
-    width: u32,
-    height: u32,
-    slot: CaptureSlot,
+#[derive(Debug)]
+struct Frame {
+    image: Surface,
+    view: wgpu::TextureView,
 }
 
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[name = "MiraDeferredDrawable"]
-    #[ivars = DeferredDrawableState]
-    struct DeferredDrawable;
-
-    impl DeferredDrawable {
-        #[unsafe(method_id(texture))]
-        fn texture(&self) -> Retained<AnyObject> {
-            let guard = self.ivars().drawable.lock().unwrap();
-            let drawable = guard.as_ref().expect("texture read before present");
-            unsafe { msg_send![&**drawable, texture] }
-        }
-
-        #[unsafe(method_id(layer))]
-        fn layer(&self) -> Retained<CAMetalLayer> {
-            let guard = self.ivars().drawable.lock().unwrap();
-            let drawable = guard.as_ref().expect("layer read before present");
-            unsafe { msg_send![&**drawable, layer] }
-        }
-
-        #[unsafe(method(present))]
-        fn present(&self) {
-            if let Some(drawable) = self.ivars().drawable.lock().unwrap().take() {
-                *self.ivars().slot.lock().unwrap() = Some(CapturedDrawable {
-                    drawable,
-                    width: self.ivars().width,
-                    height: self.ivars().height,
-                });
-            }
-        }
+impl RenderTargetFrame for Frame {
+    fn into_view(self) -> wgpu::TextureView {
+        self.view
     }
-);
 
-impl DeferredDrawable {
-    fn new(
-        drawable: Retained<ProtocolObject<dyn CAMetalDrawable>>,
-        width: u32,
-        height: u32,
-        slot: CaptureSlot,
-    ) -> Retained<Self> {
-        let state = DeferredDrawableState {
-            drawable: Mutex::new(Some(drawable)),
-            width,
-            height,
-            slot,
+    fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+}
+
+impl Target {
+    fn acquire(&mut self) -> Result<Frame> {
+        let pool = match self.pool.as_ref() {
+            Some(existing) => existing,
+            None => self.pool.insert(pool(self.width, self.height)?),
         };
-        unsafe { msg_send![super(Self::alloc().set_ivars(state)), init] }
-    }
-}
-
-#[derive(Default)]
-struct PresentationState {
-    presented: Option<Viewport>,
-    committed: Option<Viewport>,
-    sync_hold: bool,
-    sync_token: u64,
-}
-
-#[derive(Default)]
-pub(crate) struct LayerState {
-    capture: Mutex<Option<CaptureSlot>>,
-    acquired_size: AtomicU64,
-    presentation: Mutex<PresentationState>,
-}
-
-define_class!(
-    #[unsafe(super(CAMetalLayer))]
-    #[name = "MiraPlayerLayer"]
-    #[ivars = LayerState]
-    pub(crate) struct PlayerLayer;
-
-    impl PlayerLayer {
-        #[unsafe(method_id(nextDrawable))]
-        fn next_drawable(&self) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
-            // wgpu's Metal backend disables nextDrawable timeouts on every configure; restore
-            // bounded acquisition so a stalled pool returns None and the loop can retry or cancel.
-            if !self.allowsNextDrawableTimeout() {
-                self.setAllowsNextDrawableTimeout(true);
-            }
-            let drawable: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> =
-                unsafe { msg_send![super(self), nextDrawable] };
-            self.wrap_drawable(drawable)
-        }
-    }
-);
-
-impl PlayerLayer {
-    fn wrap_drawable(
-        &self,
-        drawable: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
-    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
-        let Some(drawable) = drawable else {
-            self.ivars().acquired_size.store(0, Ordering::Relaxed);
-            return None;
+        let image = buffer(pool)?;
+        let metal = gpui_platform_apple::bgra_texture(
+            &self.metal,
+            &image.0,
+            MTLTextureUsage::RenderTarget,
+        )?;
+        let size = wgpu::Extent3d {
+            width: self.width,
+            height: self.height,
+            depth_or_array_layers: 1,
         };
-        let texture: Retained<AnyObject> = unsafe { msg_send![&*drawable, texture] };
-        let width: usize = unsafe { msg_send![&*texture, width] };
-        let height: usize = unsafe { msg_send![&*texture, height] };
-        let (width, height) = (width as u32, height as u32);
-        self.ivars()
-            .acquired_size
-            .store(pack_size(width, height), Ordering::Relaxed);
-        if let Some(slot) = self.ivars().capture.lock().unwrap().clone() {
-            let proxy = DeferredDrawable::new(drawable, width, height, slot);
-            // SAFETY: `DeferredDrawable` implements the `CAMetalDrawable` / `MTLDrawable`
-            // selectors (`texture`, `layer`, `present`) that wgpu invokes when
-            // `presentsWithTransaction` is enabled.
-            let proxy: Retained<ProtocolObject<dyn CAMetalDrawable>> =
-                unsafe { Retained::cast_unchecked(proxy) };
-            return Some(proxy);
-        }
-        Some(drawable)
-    }
-
-    pub(crate) fn new() -> Retained<Self> {
-        unsafe { msg_send![super(Self::alloc().set_ivars(LayerState::default())), init] }
-    }
-
-    pub(crate) fn presented(&self) -> Option<Viewport> {
-        self.ivars().presentation.lock().unwrap().presented
-    }
-
-    pub(crate) fn begin_sync(&self) -> u64 {
-        let mut state = self.ivars().presentation.lock().unwrap();
-        state.sync_token = state.sync_token.wrapping_add(1);
-        state.sync_hold = true;
-        state.sync_token
-    }
-
-    pub(crate) fn sync_token(&self) -> u64 {
-        self.ivars().presentation.lock().unwrap().sync_token
-    }
-
-    pub(crate) fn finish_commit(&self, token: u64, viewport: Option<Viewport>) {
-        let mut state = self.ivars().presentation.lock().unwrap();
-        if state.sync_token != token {
-            return;
-        }
-        if let Some(viewport) = viewport {
-            state.committed = Some(viewport);
-        }
-        state.sync_hold = false;
-    }
-
-    pub(crate) fn invalidate_presented(&self) {
-        let mut state = self.ivars().presentation.lock().unwrap();
-        state.sync_token = state.sync_token.wrapping_add(1);
-        state.presented = None;
-        state.committed = None;
-        state.sync_hold = false;
-    }
-
-    pub(crate) fn can_present_async(&self, viewport: Viewport) -> bool {
-        let state = self.ivars().presentation.lock().unwrap();
-        !state.sync_hold && state.committed == Some(viewport)
-    }
-
-    pub(crate) fn needs_commit(&self, viewport: Option<Viewport>) -> bool {
-        let state = self.ivars().presentation.lock().unwrap();
-        state.sync_hold || viewport.is_some_and(|viewport| state.committed != Some(viewport))
-    }
-
-    pub(crate) fn present_prepared(&self, mut prepared: PreparedDrawable) {
-        if let Some(drawable) = prepared.drawable.take() {
-            self.setPresentsWithTransaction(true);
-            unsafe {
-                let _: () = msg_send![&*drawable, present];
-            }
-            self.setPresentsWithTransaction(false);
-            self.ivars().presentation.lock().unwrap().presented = Some(prepared.viewport);
-        }
+        // SAFETY: The texture belongs to this wgpu device and maps the entire
+        // nonplanar BGRA buffer. Each acquisition starts with a full clear.
+        let target = unsafe {
+            let raw = wgpu::hal::metal::Device::texture_from_raw(
+                metal,
+                self.format(),
+                MTLTextureType::Type2D,
+                1,
+                1,
+                size.into(),
+                None,
+            );
+            self.device.create_texture_from_hal::<Metal>(
+                raw,
+                &wgpu::TextureDescriptor {
+                    label: Some("Game frame"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format(),
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                },
+                wgpu::TextureUses::UNINITIALIZED,
+            )
+        };
+        Ok(Frame {
+            image,
+            view: target.create_view(&Default::default()),
+        })
     }
 }
 
-pub(crate) struct PreparedDrawable {
-    drawable: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
-    viewport: Viewport,
-}
+impl RenderTarget for Target {
+    type Frame = Frame;
 
-// SAFETY: wgpu waited for the Metal command buffer to be scheduled before
-// `DeferredDrawable::present` stashed this drawable, so presenting or dropping it
-// on the main thread inside a Core Animation transaction is sound.
-unsafe impl Send for PreparedDrawable {}
-
-impl PreparedDrawable {
-    pub(crate) fn matches(&self, viewport: Viewport) -> bool {
-        self.viewport == viewport
-    }
-}
-
-enum SlotState {
-    Pending,
-    Ready(PreparedDrawable),
-    Closed,
-}
-
-struct FrameSignal {
-    state: Mutex<SlotState>,
-    ready: Condvar,
-    wake: async_channel::Sender<()>,
-}
-
-pub(crate) struct FrameRequest {
-    signal: Arc<FrameSignal>,
-    completed: bool,
-}
-
-impl FrameRequest {
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.signal.wake.is_closed()
+    fn resize(&mut self, _: &wgpu::Device, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.pool = None;
     }
 
-    pub(crate) fn complete(mut self, prepared: PreparedDrawable) {
-        self.completed = true;
-        let mut state = self.signal.state.lock().unwrap();
-        if self.signal.wake.is_closed() || matches!(*state, SlotState::Closed) {
-            return;
-        }
-        *state = SlotState::Ready(prepared);
-        drop(state);
-        self.signal.ready.notify_all();
-        let _ = self.signal.wake.try_send(());
+    fn format(&self) -> wgpu::TextureFormat {
+        wgpu::TextureFormat::Bgra8Unorm
     }
-}
 
-impl Drop for FrameRequest {
-    fn drop(&mut self) {
-        if !self.completed {
-            let mut state = self.signal.state.lock().unwrap();
-            if matches!(*state, SlotState::Pending) {
-                *state = SlotState::Closed;
-            }
-            drop(state);
-            self.signal.ready.notify_all();
-            self.signal.wake.close();
-        }
+    fn width(&self) -> u32 {
+        self.width
     }
-}
 
-pub(crate) struct FrameWaiter {
-    signal: Arc<FrameSignal>,
-    wake: async_channel::Receiver<()>,
-}
+    fn height(&self) -> u32 {
+        self.height
+    }
 
-impl FrameWaiter {
-    pub(crate) fn try_take(&self) -> Option<PreparedDrawable> {
-        let mut state = self.signal.state.lock().unwrap();
-        match std::mem::replace(&mut *state, SlotState::Closed) {
-            SlotState::Ready(prepared) => Some(prepared),
-            other => {
-                *state = other;
+    fn get_next_texture(&mut self) -> Option<Frame> {
+        match self.acquire() {
+            Ok(frame) => Some(frame),
+            Err(error) => {
+                tracing::warn!(%error, "game display unavailable");
+                self.output.failed.set(true);
                 None
             }
         }
     }
 
-    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<PreparedDrawable> {
-        let mut state = self.signal.state.lock().unwrap();
-        if matches!(*state, SlotState::Pending) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !remaining.is_zero() {
-                (state, _) = self
-                    .signal
-                    .ready
-                    .wait_timeout_while(state, remaining, |s| matches!(s, SlotState::Pending))
-                    .unwrap();
-            }
-        }
-        match &*state {
-            SlotState::Ready(_) => {
-                let SlotState::Ready(prepared) = std::mem::replace(&mut *state, SlotState::Closed)
-                else {
-                    unreachable!();
-                };
-                Some(prepared)
-            }
-            SlotState::Pending | SlotState::Closed => None,
-        }
-    }
-
-    pub(crate) fn wake_receiver(&self) -> async_channel::Receiver<()> {
-        self.wake.clone()
-    }
-}
-
-impl Drop for FrameWaiter {
-    fn drop(&mut self) {
-        self.wake.close();
-        *self.signal.state.lock().unwrap() = SlotState::Closed;
-    }
-}
-
-pub(crate) fn frame_channel() -> (FrameRequest, FrameWaiter) {
-    let (wake_tx, wake_rx) = async_channel::bounded(1);
-    let signal = Arc::new(FrameSignal {
-        state: Mutex::new(SlotState::Pending),
-        ready: Condvar::new(),
-        wake: wake_tx,
-    });
-    (
-        FrameRequest {
-            signal: Arc::clone(&signal),
-            completed: false,
-        },
-        FrameWaiter {
-            signal,
-            wake: wake_rx,
-        },
-    )
-}
-
-pub(crate) struct Surface {
-    pub(crate) layer: Retained<PlayerLayer>,
-}
-
-// wgpu accepts a retained CAMetalLayer on the player thread.
-unsafe impl Send for Surface {}
-
-impl Surface {
-    pub(crate) fn renderer(&self, viewport: Viewport) -> anyhow::Result<Box<dyn RenderBackend>> {
-        let target = wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(
-            Retained::as_ptr(&self.layer).cast_mut().cast(),
-        );
-        let renderer = unsafe {
-            WgpuRenderBackend::for_window_unsafe(
-                target,
-                (viewport.width(), viewport.height()),
-                wgpu::Backends::METAL,
-                wgpu::PowerPreference::LowPower,
-                None,
-            )
-        }
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        Ok(Box::new(renderer))
-    }
-
-    pub(super) fn can_present_async(&self, viewport: Viewport) -> bool {
-        self.layer.can_present_async(viewport)
-    }
-
-    pub(super) fn render_frame(&self, viewport: Viewport, render: impl FnOnce()) -> bool {
-        self.layer.ivars().acquired_size.store(0, Ordering::Relaxed);
-        render();
-        let Some((width, height)) =
-            unpack_size(self.layer.ivars().acquired_size.load(Ordering::Relaxed))
-        else {
-            return false;
-        };
-        if width != viewport.width() || height != viewport.height() {
-            return false;
-        }
-        self.layer.ivars().presentation.lock().unwrap().presented = Some(viewport);
-        true
-    }
-
-    pub(super) fn capture_frame(
+    fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
         &self,
-        viewport: Viewport,
-        render: impl FnOnce(),
-    ) -> Option<PreparedDrawable> {
-        struct CaptureGuard<'a> {
-            layer: &'a PlayerLayer,
+        _: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: I,
+        frame: Frame,
+    ) -> wgpu::SubmissionIndex {
+        let serial = self.output.submitted.get() + 1;
+        self.output.submitted.set(serial);
+        let delivered = self.output.delivered.clone();
+        let frames = self.output.frames.take().expect("rendering a visible game");
+        // Metal may retain the block past completion. Give up the buffer
+        // and the sender in the callback so both can be recycled immediately.
+        let pending = Cell::new(Some((frames, frame.image)));
+        let done = RcBlock::new(
+            move |_: NonNull<ProtocolObject<dyn MTLSharedEvent>>, _: u64| {
+                if let Some((frames, image)) = pending.take() {
+                    let mut last = delivered.lock().unwrap();
+                    if serial > *last {
+                        *last = serial;
+                        let _ = frames.force_send(image);
+                    }
+                }
+            },
+        );
+        // SAFETY: The player is the sole submitter. Metal copies this block
+        // and signals it after all writes to the shared image finish.
+        unsafe {
+            self.event
+                .notifyListener_atValue_block(&self.listener, serial, RcBlock::as_ptr(&done));
+            queue
+                .as_hal::<Metal>()
+                .unwrap()
+                .add_signal_event(self.event.clone(), serial);
         }
-        impl Drop for CaptureGuard<'_> {
-            fn drop(&mut self) {
-                self.layer.setPresentsWithTransaction(false);
-                *self.layer.ivars().capture.lock().unwrap() = None;
-            }
-        }
-
-        let slot: CaptureSlot = Arc::new(Mutex::new(None));
-        *self.layer.ivars().capture.lock().unwrap() = Some(Arc::clone(&slot));
-        self.layer.ivars().acquired_size.store(0, Ordering::Relaxed);
-        // wgpu schedules GPU work and calls `DeferredDrawable::present()` on this thread
-        // after `command_buffer.waitUntilScheduled()` when this is set.
-        self.layer.setPresentsWithTransaction(true);
-        let guard = CaptureGuard { layer: &self.layer };
-        render();
-        drop(guard);
-
-        let captured = slot.lock().unwrap().take()?;
-        if captured.width != viewport.width() || captured.height != viewport.height() {
-            return None;
-        }
-        Some(PreparedDrawable {
-            drawable: Some(captured.drawable),
-            viewport,
-        })
+        queue.submit(commands)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use objc2_foundation::NSSize;
-    use objc2_quartz_core::CATransaction;
-    use ruffle_core::PlayerBuilder;
-    use std::time::Duration;
-
-    #[test]
-    fn capture_defers_presentation_and_blocks_async_renders_until_commit() {
-        let surface = Surface {
-            layer: PlayerLayer::new(),
-        };
-        let tile = Viewport::new(64.0, 36.0, 1.0).unwrap();
-        let full = Viewport::new(256.0, 144.0, 2.0).unwrap();
-        let player = PlayerBuilder::new()
-            .with_boxed_renderer(surface.renderer(tile).unwrap())
-            .with_viewport_dimensions(tile.width(), tile.height(), tile.scale())
-            .build();
-        let mut player = player.lock().unwrap();
-
-        assert!(!surface.can_present_async(tile));
-        let token = surface.layer.sync_token();
-        surface.layer.finish_commit(token, Some(tile));
-        assert!(surface.can_present_async(tile));
-        assert!(surface.render_frame(tile, || player.render()));
-        assert!(surface.layer.allowsNextDrawableTimeout());
-        assert_eq!(surface.layer.presented(), Some(tile));
-        assert!(!surface.render_frame(full, || {}));
-        assert_eq!(surface.layer.presented(), Some(tile));
-
-        let grow_token = surface.layer.begin_sync();
-        player.set_viewport_dimensions(full.dimensions());
-        assert!(surface.capture_frame(full, || {}).is_none());
-        assert!(
-            !surface.can_present_async(full),
-            "a failed capture cannot permit an async render at the uncommitted size"
-        );
-
-        let abandoned = surface
-            .capture_frame(full, || player.render())
-            .expect("full-size drawable captured");
-        drop(abandoned);
-        assert!(
-            !surface.can_present_async(full),
-            "dropping an abandoned prepared drawable cannot unblock an async render at that size"
-        );
-
-        let prepared = surface
-            .capture_frame(full, || player.render())
-            .expect("full-size drawable captured");
-        assert!(prepared.matches(full));
-        assert_eq!(surface.layer.presented(), Some(tile));
-
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        surface.layer.present_prepared(prepared);
-        assert!(
-            !surface.can_present_async(full),
-            "hold stays active until after CATransaction::commit"
-        );
-        CATransaction::commit();
-        CATransaction::flush();
-        surface.layer.finish_commit(grow_token, Some(full));
-
-        assert!(surface.can_present_async(full));
-        assert_eq!(surface.layer.presented(), Some(full));
-        assert_eq!(surface.layer.drawableSize(), NSSize::new(512.0, 288.0));
-
-        // Shrinking captures the smaller drawable without lifting the hold before commit.
-        let shrink_token = surface.layer.begin_sync();
-        player.set_viewport_dimensions(tile.dimensions());
-        let shrunk = surface
-            .capture_frame(tile, || player.render())
-            .expect("shrunk drawable captured");
-        assert!(shrunk.matches(tile));
-        assert!(!surface.can_present_async(tile));
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        surface.layer.present_prepared(shrunk);
-        CATransaction::commit();
-        CATransaction::flush();
-        // A stale token cannot lift the active hold.
-        surface.layer.finish_commit(grow_token, Some(full));
-        assert!(!surface.can_present_async(tile));
-        surface.layer.finish_commit(shrink_token, Some(tile));
-        assert!(surface.can_present_async(tile));
-        assert_eq!(surface.layer.presented(), Some(tile));
-    }
-
-    #[test]
-    fn frame_waiter_returns_none_on_timeout_and_keeps_slot_pending_for_late_delivery() {
-        let surface = Surface {
-            layer: PlayerLayer::new(),
-        };
-        let viewport = Viewport::new(64.0, 36.0, 1.0).unwrap();
-        let player = PlayerBuilder::new()
-            .with_boxed_renderer(surface.renderer(viewport).unwrap())
+impl Surface {
+    pub(crate) fn rendered(viewport: Viewport, color: ruffle_core::Color) -> Self {
+        let output = Rc::new(Output::default());
+        let player = ruffle_core::PlayerBuilder::new()
+            .with_boxed_renderer(output.renderer(viewport).unwrap())
             .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
             .build();
-        let (request, waiter) = frame_channel();
-        assert!(
-            waiter
-                .wait_until(Instant::now() + Duration::from_millis(2))
-                .is_none()
-        );
-        let prepared = surface
-            .capture_frame(viewport, || player.lock().unwrap().render())
-            .unwrap();
-        request.complete(prepared);
-        assert!(waiter.wake_receiver().try_recv().is_ok());
-        let delivered = waiter.try_take().expect("late drawable still available");
-        assert!(delivered.matches(viewport));
+        let (send, receive) = async_channel::bounded(1);
+        let mut player = player.lock().unwrap();
+        player.set_background_color(Some(color));
+        assert!(output.render(&mut player, &send, true));
+        receive_frame(&receive)
     }
+
+    pub(crate) fn stripes(viewport: Viewport, period: usize) -> Self {
+        use ruffle_render::{
+            commands::{CommandHandler, CommandList},
+            matrix::Matrix,
+        };
+        use swf::{Color, Twips};
+        let output = Rc::new(Output::default());
+        let mut renderer = output.renderer(viewport).unwrap();
+        let (send, receive) = async_channel::bounded(1);
+        output.frames.replace(Some(send));
+        let mut commands = CommandList::new();
+        for x in (0..viewport.width()).step_by(period) {
+            commands.draw_rect(
+                Color::WHITE,
+                Matrix::create_box(
+                    1.,
+                    viewport.height() as f32,
+                    Twips::from_pixels(x.into()),
+                    Twips::ZERO,
+                ),
+            );
+        }
+        renderer.submit_frame(Color::BLACK, commands, vec![]);
+        receive_frame(&receive)
+    }
+}
+
+#[cfg(test)]
+fn receive_frame(receive: &async_channel::Receiver<Surface>) -> Surface {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), receive.recv())
+                .await
+                .expect("Metal frame timed out")
+                .unwrap()
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
+    use objc2_core_video::{
+        CVPixelBufferGetBaseAddress, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
+        CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    };
+    use ruffle_core::Color;
+
+    fn pixel(image: &Surface) -> [u8; 4] {
+        let flags = CVPixelBufferLockFlags::ReadOnly;
+        // SAFETY: The completed frame owns a nonempty BGRA image. Only
+        // read its first pixel while its base address is locked.
+        unsafe {
+            assert_eq!(
+                CVPixelBufferLockBaseAddress(&image.0, flags),
+                kCVReturnSuccess
+            );
+            let base = NonNull::new(CVPixelBufferGetBaseAddress(&image.0)).unwrap();
+            let pixel = base.cast::<[u8; 4]>().read();
+            assert_eq!(
+                CVPixelBufferUnlockBaseAddress(&image.0, flags),
+                kCVReturnSuccess
+            );
+            pixel
+        }
+    }
+
+    let output = Rc::new(Output::default());
+    let full = Viewport::new(960., 550., 2.).unwrap();
+    let tile = Viewport::new(320., 184., 2.).unwrap();
+    let player = ruffle_core::PlayerBuilder::new()
+        .with_boxed_renderer(output.renderer(full).unwrap())
+        .with_viewport_dimensions(full.width(), full.height(), full.scale())
+        .build();
+    let mut player = player.lock().unwrap();
+    let (send, receive) = async_channel::bounded(1);
+    let mut draw = |size: Viewport, color, resize| {
+        if resize {
+            player.set_viewport_dimensions(size.dimensions());
+        }
+        player.set_background_color(Some(color));
+        assert!(output.render(&mut player, &send, true));
+        let image = receive_frame(&receive);
+        assert_eq!(CVPixelBufferGetWidth(&image.0), size.width() as usize);
+        assert_eq!(CVPixelBufferGetHeight(&image.0), size.height() as usize);
+        image
+    };
+    let front = draw(full, Color::RED, false);
+    // Core Video can return different wrapper objects for one IOSurface.
+    let mut surfaces = std::collections::HashSet::new();
+    for _ in 0..32 {
+        let image = draw(full, Color::BLUE, false);
+        assert_eq!(pixel(&image), [255, 0, 0, 255]);
+        let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&image.0)).unwrap();
+        surfaces.insert(ptr::from_ref(&*storage));
+    }
+    assert!(
+        surfaces.len() <= 3,
+        "used {} IOSurfaces in 32 sequential frames",
+        surfaces.len()
+    );
+    for _ in 0..16 {
+        assert_eq!(pixel(&draw(tile, Color::GREEN, true)), [0, 255, 0, 255]);
+        assert_eq!(pixel(&draw(full, Color::BLUE, true)), [255, 0, 0, 255]);
+    }
+    assert_eq!(pixel(&front), [0, 0, 255, 255]);
 }

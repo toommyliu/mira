@@ -146,7 +146,9 @@ package mira.game {
     [BridgeExport]
     public static function getPosition():Array {
       var game:Object = Main.Game;
-      return [game.world.myAvatar.pMC.x, game.world.myAvatar.pMC.y];
+      var avatar:Object = game && game.world ? game.world.myAvatar : null;
+      var mc:Object = avatar ? avatar.pMC : null;
+      return mc ? [mc.x, mc.y] : null;
     }
 
     [BridgeExport]
@@ -167,9 +169,14 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function rest():void {
-      var game:Object = Main.Game;
-      game.world.rest();
+    public static function rest():Boolean {
+      var world:Object = Main.Game.world;
+      var avatar:Object = world ? world.myAvatar : null;
+      if (!avatar || !avatar.dataLeaf || avatar.dataLeaf.intState != 1) {
+        return false;
+      }
+      world.rest();
+      return true;
     }
 
     [BridgeExport]

@@ -91,7 +91,7 @@ Set `interval` to change the minimum time between rounds. The default is 500 ms.
 
 ## Take turns
 
-[`Army.takeTurns`](/reference/army/#takeTurns) starts when all listed players join the same rotation. Return `true` after acting. If everyone passes, the next round waits 1 second.
+[`Army.takeTurns`](/reference/army/#takeTurns) starts when all listed players join the same rotation. Return `true` after acting. Returning `false` or omitting the return value counts as a pass. If everyone passes, the next round waits 1 second.
 
 Reserve skill 3 for the rotation by leaving it out of `Combat.kill`.
 

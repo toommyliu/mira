@@ -97,6 +97,10 @@ impl Job {
         self.origin == Origin::Setup && self.claims.is_empty()
     }
 
+    fn follows_account(&self) -> bool {
+        self.origin != Origin::Tab || !self.claims.is_empty()
+    }
+
     fn listed(&self) -> bool {
         matches!(self.inputs, Inputs::Listed(_))
     }
@@ -156,6 +160,10 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn has_account_request(&self) -> bool {
+        self.playing && self.waiting.iter().any(Job::follows_account)
+    }
+
     pub(super) fn next(&self) -> Option<&Path> {
         self.waiting.first().map(|job| job.script.as_path())
     }
@@ -198,10 +206,11 @@ impl Queue {
     fn release(&mut self) -> Queue {
         let (asked, own) = mem::take(&mut self.waiting)
             .into_iter()
-            .partition(|job| job.origin != Origin::Tab || !job.claims.is_empty());
+            .partition(Job::follows_account);
         self.waiting = own;
         Queue {
             waiting: asked,
+            playing: self.playing,
             ..Queue::default()
         }
     }
@@ -379,7 +388,7 @@ pub(super) struct RetreatId(u64);
 #[derive(Debug, Clone, PartialEq)]
 struct Leaving {
     walk: RetreatId,
-    script: PathBuf,
+    script: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -443,6 +452,7 @@ pub(super) enum Event<R> {
     },
     Launched(Result<R, String>),
     RunEnded(Outcome),
+    Close,
     Stop,
     Skip,
     Watchdog {
@@ -629,6 +639,7 @@ pub(super) struct Jobs<R> {
     queue: Queue,
     owner: Option<AccountId>,
     leaving: Option<Leaving>,
+    closing: bool,
     retreats: u64,
     asked: bool,
     status: Arc<ScriptStatus>,
@@ -641,6 +652,7 @@ impl<R> Default for Jobs<R> {
             queue: Queue::default(),
             owner: None,
             leaving: None,
+            closing: false,
             retreats: 0,
             asked: false,
             status: Arc::default(),
@@ -682,13 +694,21 @@ impl<R> Jobs<R> {
         stopped
     }
 
+    pub(super) fn ready_to_close(&self, tab: &Tab) -> bool {
+        self.closing && (!tab.online || (self.run().is_none() && self.leaving.is_none()))
+    }
+
     pub(super) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {
+        if self.closing && !matches!(event, Event::RunEnded(_) | Event::Retreated { .. }) {
+            return Vec::new();
+        }
         if let Some(Current::Disabled { stopping, .. }) = &mut self.current {
             if matches!(event, Event::RunEnded(_)) {
                 *stopping = None;
             }
             return Vec::new();
         }
+        let close = matches!(event, Event::Close);
         let named = matches!(event, Event::Identified(_)).then_some(self.queue.playing);
         let mut walking = self.retreat();
         let mut effects = Vec::new();
@@ -707,7 +727,8 @@ impl<R> Jobs<R> {
             }
             Event::Launched(run) => unwalked = self.launched(run, tab, &mut effects),
             Event::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
-            Event::Stop => {
+            Event::Stop | Event::Close => {
+                self.closing = close;
                 self.queue.pause();
                 self.stop(Why::User, tab, &mut effects);
             }
@@ -723,14 +744,19 @@ impl<R> Jobs<R> {
             Event::Online => {}
         }
         self.advance(ended.as_ref(), tab, &mut effects);
-        if let Some(script) = ended.or(unwalked)
+        let script = ended.or(unwalked);
+        if (script.is_some() || close)
             && tab.safe
             && tab.online
             && !self.busy()
+            && self.leaving.is_none()
         {
-            let walk = self.next_retreat();
+            let walk = walking.unwrap_or_else(|| {
+                let walk = self.next_retreat();
+                effects.push(Effect::Retreat(walk));
+                walk
+            });
             self.leaving = Some(Leaving { walk, script });
-            effects.push(Effect::Retreat(walk));
         }
         self.recall(walking, &mut effects);
         // The game names the character on every move packet. Skip publication when the
@@ -742,7 +768,7 @@ impl<R> Jobs<R> {
     }
 
     pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Queue), tab: &Tab) -> Vec<Effect> {
-        if matches!(self.current, Some(Current::Disabled { .. })) {
+        if self.closing || matches!(self.current, Some(Current::Disabled { .. })) {
             return Vec::new();
         }
         let walking = self.retreat();
@@ -771,6 +797,19 @@ impl<R> Jobs<R> {
         let (job, character) = self.current.as_mut()?.active_job()?;
         (self.status.keeps && (character.is_none() || character == self.owner.as_ref()))
             .then_some(job)
+    }
+
+    pub(super) fn has_account_request(&self) -> bool {
+        if self.queue.has_account_request() {
+            return true;
+        }
+        match &self.current {
+            Some(Current::Held { job, character, .. }) => {
+                self.owner.as_ref() == Some(character) && job.follows_account()
+            }
+            Some(current) if self.status.keeps => current.job().is_some_and(Job::follows_account),
+            _ => false,
+        }
     }
 
     pub(super) fn needs_login(&mut self) -> bool {
@@ -972,8 +1011,8 @@ impl<R> Jobs<R> {
             keeps,
             live: self.run().is_some(),
             asks,
-            can_run: !busy,
-            can_retry: failed && next.is_none(),
+            can_run: !busy && !self.closing,
+            can_retry: !self.closing && failed && next.is_none(),
             can_stop,
             can_skip: self.queue.playing && listed,
             can_stop_queue: can_stop && (self.queue.playing || listed),
@@ -1219,7 +1258,7 @@ impl<R> Jobs<R> {
                 let Some(leaving) = self.leaving.take_if(|leaving| leaving.walk == walk) else {
                     return false;
                 };
-                effects.extend(failure(leaving.script));
+                effects.extend(leaving.script.and_then(failure));
                 true
             }
         }
@@ -2314,6 +2353,30 @@ mod tests {
             tab.shows(),
             Some(("hunt.ts", ScriptPhase::ended(&Outcome::Completed)))
         );
+    }
+
+    #[test]
+    fn closing_a_queue_waits_for_the_run_then_for_one_retreat() {
+        let mut tab = Scene::online("main");
+        tab.tab.safe = true;
+        tab.queue(&["hunt.ts", "next.ts"]);
+        let start = tab.walk();
+        tab.arrive();
+
+        tab.send(Event::Close);
+        assert!(tab.done.contains(&Effect::Stop));
+        assert_eq!(tab.walks(), 1);
+        assert!(!tab.jobs.ready_to_close(&tab.tab));
+
+        tab.end(Outcome::Stopped);
+        tab.send(Event::Close);
+        tab.answer(start);
+        assert_eq!(tab.runs, 1);
+        assert_eq!(tab.walks(), 2);
+        assert!(!tab.jobs.ready_to_close(&tab.tab));
+
+        tab.arrive();
+        assert!(tab.jobs.ready_to_close(&tab.tab));
     }
 
     #[test]

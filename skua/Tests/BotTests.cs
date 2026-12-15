@@ -106,6 +106,20 @@ public class BotTests
     }
 
     [Fact]
+    public void Complete_and_EnsureComplete_each_turn_in_once()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?> { ["quests.complete"] = true });
+        var bot = game.Bot();
+
+        Assert.True(bot.Quests.Complete(7));
+        Assert.True(bot.Quests.EnsureComplete(8, 42));
+
+        var requests = game.Calls.Where(call => (string?)call["op"] == "complete").ToList();
+        Assert.Equal([1, 1], requests.Select(call => (int?)call["turnIns"]));
+        Assert.Equal(42, (int?)requests[1]["rewardItemId"]);
+    }
+
+    [Fact]
     public void Ensuring_several_quests_waits_the_action_delay_between_them()
     {
         var clock = new System.Diagnostics.Stopwatch();

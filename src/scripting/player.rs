@@ -8,7 +8,7 @@ use crate::{
         self, auras, auth,
         follow::{self, Here, Step},
         player::{Boost, FactionQuery},
-        rooms::{self, Rooms},
+        rooms::Rooms,
         world,
     },
     roster::Viewer,
@@ -170,16 +170,17 @@ pub(super) async fn serve(
             cell,
             pad,
             rooms: chosen,
-        } => {
-            if !domain::wait_until_ready(loader).await? {
-                return Ok(json!(false));
-            }
-            let map = rooms::destination(loader, &map, chosen.unwrap_or(rooms))?;
-            json!(
-                domain::player::join(loader, &subscribe, &map, cell.as_deref(), pad.as_deref())
-                    .await?
+        } => json!(
+            domain::player::join(
+                loader,
+                &subscribe,
+                &map,
+                chosen.unwrap_or(rooms),
+                cell.as_deref(),
+                pad.as_deref()
             )
-        }
+            .await?
+        ),
         Request::JumpToCell { cell, pad } => {
             json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
         }
@@ -674,7 +675,6 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "player.hasAvatar" => Value::Bool(true),
-                "flash.isNull" => Value::Bool(false),
                 "player.getState" => Value::Number(2.0),
                 "player.getAcs" => Value::Number(1250.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
@@ -732,50 +732,66 @@ mod tests {
         );
     }
 
-    fn walker(steps_to_arrive: Option<u32>) -> FakeLoader {
-        let mut walked = false;
-        let mut steps = 0;
+    fn walker(x_at: impl Fn(Duration) -> f64 + 'static) -> FakeLoader {
+        let mut started = None;
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" => Value::Bool(true),
-                "flash.isNull" => Value::Bool(false),
                 "player.getHp" => Value::Number(500.0),
                 "player.walkTo" => {
-                    assert_eq!(&args[..2], [Value::Number(300.0), Value::Number(400.0)]);
-                    walked = true;
+                    assert_eq!(&args[..2], [Value::Number(900.0), Value::Number(400.0)]);
+                    started = Some(tokio::time::Instant::now());
                     Value::Bool(true)
                 }
                 "player.getPosition" => {
-                    steps += 1;
-                    let arrived = walked && steps_to_arrive.is_some_and(|needed| steps > needed);
-                    let (x, y) = if arrived {
-                        (300.0, 400.0)
-                    } else {
-                        (10.0, 20.0)
-                    };
-                    Value::List(vec![Value::Number(x), Value::Number(y)])
+                    let x = x_at(started.unwrap().elapsed());
+                    Value::List(vec![Value::Number(x), Value::Number(400.0)])
                 }
                 other => panic!("unexpected call {other}"),
             })
         })
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn walking_waits_until_the_player_arrives() {
-        let walk = || Request::WalkTo {
-            x: 300.9,
+    fn walk() -> Request {
+        Request::WalkTo {
+            x: 900.9,
             y: 400.0,
             speed: None,
-        };
-        let loader = walker(Some(5));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn walking_waits_until_the_player_arrives() {
+        let loader = walker(|t| (812.0 + 176.0 * t.as_secs_f64()).min(900.0));
         assert_eq!(ask(&loader, walk()).await, Ok(json!(true)));
         assert_eq!(loader.count("player.getPosition"), 6);
-        assert_eq!(ask(&walker(None), walk()).await, Ok(json!(false)));
+        assert_eq!(loader.total_calls(), 3 + 6);
+
+        let long = walker(|t| (20.0 + 176.0 * t.as_secs_f64()).min(900.0));
+        assert_eq!(ask(&long, walk()).await, Ok(json!(true)));
+        assert_eq!(long.count("player.walkTo"), 1);
+        assert_eq!(long.total_calls(), 3 + 51);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn walking_times_out_three_seconds_after_the_last_progress() {
+        let blocked = walker(|_| 20.0);
+        let started = tokio::time::Instant::now();
+        assert_eq!(ask(&blocked, walk()).await, Ok(json!(false)));
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+
+        let backtracking = walker(|t| match t.as_secs() {
+            1 | 3 => 196.0,
+            _ => 20.0,
+        });
+        let started = tokio::time::Instant::now();
+        assert_eq!(ask(&backtracking, walk()).await, Ok(json!(false)));
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
     }
 
     struct Resting {
         allowed_after: u32,
+        idle: bool,
         hp: i32,
         rests: u32,
     }
@@ -783,6 +799,7 @@ mod tests {
     fn rester(allowed_after: u32, hp: i32) -> (FakeLoader, Rc<RefCell<Resting>>) {
         let state = Rc::new(RefCell::new(Resting {
             allowed_after,
+            idle: true,
             hp,
             rests: 0,
         }));
@@ -796,9 +813,10 @@ mod tests {
                     rest.allowed_after = rest.allowed_after.saturating_sub(1);
                     Value::Bool(rest.allowed_after == 0)
                 }
+                "player.rest" if !rest.idle => Value::Bool(false),
                 "player.rest" => {
                     rest.rests += 1;
-                    Value::Undefined
+                    Value::Bool(true)
                 }
                 "player.getHp" => {
                     if rest.rests > 0 {
@@ -823,6 +841,17 @@ mod tests {
         let (loader, state) = rester(u32::MAX, 500);
         assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
         assert_eq!(state.borrow().rests, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_rest_returns_false_without_waiting_for_recovery() {
+        for (until_full, hp_reads) in [(None, 0), (Some(true), 1)] {
+            let (loader, state) = rester(1, 500);
+            state.borrow_mut().idle = false;
+            let rest = Request::Rest { until_full };
+            assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
+            assert_eq!(loader.count("player.getHp"), hp_reads);
+        }
     }
 
     #[tokio::test(start_paused = true)]

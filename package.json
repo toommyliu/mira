@@ -5,6 +5,8 @@
   "scripts": {
     "gen:bridge": "node scripts/gen-bridge.ts",
     "check:bridge": "node scripts/gen-bridge.ts --check",
+    "gen:changelog": "node scripts/gen-changelog.ts",
+    "check:changelog": "node scripts/gen-changelog.ts --check",
     "update:gpui": "node scripts/update-gpui.ts",
     "check:gpui": "node scripts/update-gpui.ts --check",
     "release": "node scripts/release.ts",

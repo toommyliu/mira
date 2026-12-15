@@ -11,6 +11,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "auth.login",
     "auth.logout",
     "bank.deposit",
+    "bank.getBoostCandidates",
     "bank.getItem",
     "bank.getItems",
     "bank.getSlots",
@@ -70,6 +71,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "house.getSlots",
     "house.getUsedSlots",
     "inventory.equip",
+    "inventory.getBoostCandidates",
     "inventory.getItem",
     "inventory.getItems",
     "inventory.getSlots",
@@ -309,6 +311,12 @@ pub(crate) mod bank {
         let call_args = vec![selector];
         let reply = loader.call("bank.deposit", call_args)?;
         Ok(decode("bank.deposit", reply)?)
+    }
+
+    pub(crate) fn get_boost_candidates(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("bank.getBoostCandidates", call_args)?;
+        Ok(decode("bank.getBoostCandidates", reply)?)
     }
 
     pub(crate) fn get_item(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
@@ -825,6 +833,12 @@ pub(crate) mod inventory {
         Ok(decode("inventory.equip", reply)?)
     }
 
+    pub(crate) fn get_boost_candidates(loader: &impl Loader) -> Result<Value, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("inventory.getBoostCandidates", call_args)?;
+        Ok(decode("inventory.getBoostCandidates", reply)?)
+    }
+
     pub(crate) fn get_item(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
         let call_args = vec![selector];
         let reply = loader.call("inventory.getItem", call_args)?;
@@ -1137,7 +1151,7 @@ pub(crate) mod player {
         Ok(decode("player.jump", reply)?)
     }
 
-    pub(crate) fn rest(loader: &impl Loader) -> Result<(), CallError> {
+    pub(crate) fn rest(loader: &impl Loader) -> Result<bool, CallError> {
         let call_args = vec![];
         let reply = loader.call("player.rest", call_args)?;
         Ok(decode("player.rest", reply)?)
@@ -1946,8 +1960,11 @@ pub(crate) mod world {
         Ok(decode("world.getMonster", reply)?)
     }
 
-    pub(crate) fn get_monsters(loader: &impl Loader) -> Result<Value, CallError> {
-        let call_args = vec![];
+    pub(crate) fn get_monsters(
+        loader: &impl Loader,
+        cell: Option<&str>,
+    ) -> Result<Value, CallError> {
+        let call_args = vec![cell.map_or(Value::Null, |value| Value::String(value.to_owned()))];
         let reply = loader.call("world.getMonsters", call_args)?;
         Ok(decode("world.getMonsters", reply)?)
     }

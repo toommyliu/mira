@@ -1,5 +1,4 @@
-import type { Effect } from "effect";
-import { Bank, Inventory, Player, Quests, Wait } from "mira";
+import { Bank, Inventory, Player, Quests, Wait, type Work } from "mira";
 import * as S from "mira/schema";
 
 export type Spin =
@@ -28,10 +27,7 @@ const rewardNames = (data: Readonly<Record<string, unknown>>): string[] => {
   return [...new Set(names)];
 };
 
-function* spin(
-  quest: number,
-  bankRewards: boolean,
-): Generator<Effect.Effect<unknown, unknown>, Spin, unknown> {
+function* spin(quest: number, bankRewards: boolean): Work<Spin> {
   const [loaded] = yield* Quests.loadBatch([quest], { silent: true });
   if (!loaded) {
     throw new Error(`Quest ${quest} didn't load.`);
@@ -60,11 +56,9 @@ function* spin(
   return { status: "spun", won, banked: true };
 }
 
-export function* wheelOfDoom({ bankRewards = false }: WheelOfDoomOptions = {}): Generator<
-  Effect.Effect<unknown, unknown>,
-  WheelOfDoomResult,
-  unknown
-> {
+export function* wheelOfDoom({
+  bankRewards = false,
+}: WheelOfDoomOptions = {}): Work<WheelOfDoomResult> {
   const daily: Spin = (yield* Player.isMember())
     ? yield* spin(DAILY, bankRewards)
     : { status: "members-only" };

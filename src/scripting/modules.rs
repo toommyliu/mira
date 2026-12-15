@@ -1,3 +1,5 @@
+mod finally;
+
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -8,6 +10,7 @@ use std::{
 
 use oxc::{
     allocator::Allocator,
+    ast_visit::VisitMut as _,
     codegen::{Codegen, CodegenOptions},
     parser::Parser,
     semantic::SemanticBuilder,
@@ -15,7 +18,7 @@ use oxc::{
     transformer::{TransformOptions, Transformer, TypeScriptOptions},
 };
 use rquickjs::{
-    Ctx, Exception, Module, Result,
+    Ctx, Exception, Function, Module, Result,
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
 };
@@ -294,10 +297,10 @@ impl Modules {
         format!("Can't import {name} from {}: {reason}", self.display(base))
     }
 
-    fn source(&self, name: &str) -> std::result::Result<String, String> {
+    fn source(&self, name: &str) -> std::result::Result<(String, bool), String> {
         if let Some(internal) = name.strip_prefix(INTERNAL) {
             return asset(internal)
-                .map(str::to_owned)
+                .map(|source| (source.to_owned(), false))
                 .ok_or_else(|| format!("{name} isn't part of Mira's runtime"));
         }
         let path = Path::new(name);
@@ -307,14 +310,18 @@ impl Modules {
             _ => fs::read_to_string(path)
                 .map_err(|error| format!("couldn't read {display}: {error}"))?,
         };
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some("ts" | "mts") => {
-                let (code, map) = strip_types(&display, &text)?;
-                self.0.maps.borrow_mut().insert(name.to_owned(), map);
-                Ok(code)
-            }
-            _ => Ok(text),
+        let typescript = matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("ts" | "mts")
+        );
+        let cleanup = text.contains("finally") && text.contains("yield");
+        if !typescript && !cleanup {
+            return Ok((text, false));
         }
+        let source_type = SourceType::mjs().with_typescript(typescript);
+        let (code, map) = compile(&display, &text, source_type, cleanup)?;
+        self.0.maps.borrow_mut().insert(name.to_owned(), map);
+        Ok((code, cleanup))
     }
 
     pub(super) fn rewrite_stack(&self, stack: &str) -> String {
@@ -331,20 +338,33 @@ impl Modules {
     }
 
     fn own_frame(&self, line: &str, maps: &HashMap<String, LineMap>) -> Option<String> {
-        let (prefix, location, suffix) = match (line.rfind('('), line.ends_with(')')) {
-            (Some(open), true) => (&line[..=open], &line[open + 1..line.len() - 1], ")"),
-            _ => {
-                let at = line.find("at ")?;
-                (&line[..at + 3], &line[at + 3..], "")
+        let (frame, suffix) = match line.strip_suffix(')') {
+            Some(frame) => (frame, ")"),
+            None => (line, ""),
+        };
+        let (frame, column) = frame.rsplit_once(':')?;
+        let (prefix, row) = frame.rsplit_once(':')?;
+        let row = row.parse::<u32>().ok()?;
+        let column = column.parse::<u32>().ok()?;
+
+        let file = if suffix.is_empty() {
+            prefix.split_once("at ")?.1
+        } else {
+            // QuickJS prints both method names and paths verbatim, so either can contain " (".
+            let (name, last) = prefix.rsplit_once(" (")?;
+            if name.contains(" (") {
+                maps.keys()
+                    .map(String::as_str)
+                    .filter(|file| {
+                        prefix
+                            .strip_suffix(*file)
+                            .is_some_and(|s| s.ends_with(" ("))
+                    })
+                    .max_by_key(|file| file.len())
+                    .unwrap_or(last)
+            } else {
+                last
             }
-        };
-        let mut parts = location.rsplitn(3, ':');
-        let (Some(column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return None;
-        };
-        let (Ok(row), Ok(column)) = (row.parse::<u32>(), column.parse::<u32>()) else {
-            return None;
         };
         if file.starts_with(INTERNAL) {
             return None;
@@ -353,7 +373,7 @@ impl Modules {
             .get(file)
             .and_then(|map| map.original(row, column))
             .unwrap_or((row, column));
-        Some(format!("{prefix}{file}:{row}:{column}{suffix}"))
+        Some(format!("{prefix}:{row}:{column}{suffix}"))
     }
 }
 
@@ -427,9 +447,13 @@ impl LineMap {
     }
 }
 
-fn strip_types(display: &str, text: &str) -> std::result::Result<(String, LineMap), String> {
+fn compile(
+    display: &str,
+    text: &str,
+    source_type: SourceType,
+    cleanup: bool,
+) -> std::result::Result<(String, LineMap), String> {
     let allocator = Allocator::default();
-    let source_type = SourceType::ts().with_module(true);
     let parsed = Parser::new(&allocator, text, source_type).parse();
     if let Some(diagnostic) = parsed.diagnostics.first() {
         let offset = diagnostic.labels.first().map_or(0, |label| label.offset());
@@ -452,6 +476,9 @@ fn strip_types(display: &str, text: &str) -> std::result::Result<(String, LineMa
         .build_with_scoping(scoping, &mut program);
     if let Some(diagnostic) = transformed.diagnostics.first() {
         return Err(format!("{display}: {}", diagnostic.message));
+    }
+    if cleanup {
+        finally::PreserveThrows::new(&allocator, &transformed.scoping).visit_program(&mut program);
     }
     let generated = Codegen::new()
         .with_options(CodegenOptions {
@@ -504,10 +531,39 @@ impl Loader for ModuleLoader {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
-        let source = self
+        let (source, cleanup) = self
             .0
             .source(name)
             .map_err(|message| Exception::throw_message(ctx, &message))?;
-        Module::declare(ctx.clone(), name, source)
+        let module = Module::declare(ctx.clone(), name, source)?;
+        if cleanup {
+            let preserve = ctx
+                .userdata::<Function>()
+                .expect("bootstrap precedes user modules");
+            module.meta()?.prop("preserveThrow", preserve.clone())?;
+        }
+        Ok(module)
     }
+}
+
+#[test]
+fn stack_mapping_uses_the_full_script_path() {
+    let file = "/main (copy).ts";
+    let modules = Modules::for_entry(Path::new(file), Path::new("/")).unwrap();
+    modules.retain_entry(file.into(), "type Count = number;\n\nthrow 1;".into());
+    modules.source(file).unwrap();
+
+    let stack = "    at run (local) (/main (copy).ts:1:1)
+    at /main (copy).ts:1:1
+    at run (/other/main (copy).ts:1:1)
+    at farm (internal:/label) (/other/plain.js:1:1)
+    at farm (/join) (internal:/mira/bootstrap.js:1:1)
+    at internal:/mira/bootstrap.js:1:1";
+    assert_eq!(
+        modules.rewrite_stack(stack),
+        "    at run (local) (/main (copy).ts:3:1)
+    at /main (copy).ts:3:1
+    at run (/other/main (copy).ts:1:1)
+    at farm (internal:/label) (/other/plain.js:1:1)"
+    );
 }

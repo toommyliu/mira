@@ -59,9 +59,9 @@ though support is still experimental.
 Thanks to the people behind:
 
 - [Ruffle](https://github.com/ruffle-rs/ruffle) for their Flash emulator.
-- [Skua](https://github.com/auqw/Skua) for their C# scripting API.
-- [auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) for the scripts
-  that make up the Skua package.
+- [Skua](https://github.com/auqw/Skua) and
+  [auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) for their C#
+  scripting API and scripts.
 
 ## Disclaimer
 

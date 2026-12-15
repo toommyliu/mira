@@ -50,7 +50,9 @@ Edits you make in the app or without `temporary: true` take effect immediately a
 
 Stopping a script or calling [`Script.exit`](/reference/script/#exit) aborts [`Script.signal`](/reference/script/#signal) before cleanup. Neither goes through `catch`.
 
-On stop, `finally` blocks and Effect finalizers have up to 5 seconds to finish. If JavaScript is still executing when you stop the script, Mira can skip cleanup.
+On stop or exit, Mira stops army rotations and waits for the current follow move to finish before the main generator enters `finally`. You can't start a new rotation or follow during cleanup.
+
+On stop, `finally` blocks and Effect finalizers have up to 5 seconds to finish. Time spent waiting for a follow move, including a server switch already in progress, is counted separately. If JavaScript is still executing when you stop the script, Mira can skip cleanup.
 
 ## Available globals
 

@@ -2,12 +2,8 @@ use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
-    process,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, UNIX_EPOCH},
+    sync::{Arc, OnceLock},
+    time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,13 +13,12 @@ use tokio::{
     sync::Semaphore,
 };
 
+use crate::data_file;
+
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 1_000;
 const MAX_PATH_BYTES: usize = 1_024;
 const MAX_NAME_BYTES: usize = 255;
-const TEMPORARY_PREFIX: &str = ".mira-";
-const TEMPORARY_SUFFIX: &str = ".tmp";
-const LEFTOVER_AFTER: Duration = Duration::from_secs(60);
 const FINDER_METADATA: &str = ".DS_Store";
 
 struct Files {
@@ -45,41 +40,9 @@ pub(crate) fn init(root: PathBuf) {
         }
     };
     let files = FILES.get_or_init(|| Files { root, workers });
-    files.workers.spawn_blocking(|| sweep(&files.root));
-}
-
-fn sweep(root: &Path) {
-    let mut folders = vec![root.to_owned()];
-    while let Some(folder) = folders.pop() {
-        let Ok(items) = fs::read_dir(&folder) else {
-            continue;
-        };
-        for item in items.flatten() {
-            let name = item.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Ok(kind) = item.file_type() else {
-                continue;
-            };
-            if kind.is_dir() && !name.starts_with('.') {
-                folders.push(item.path());
-            } else if kind.is_file() && leftover(name, &item) {
-                let _ = fs::remove_file(item.path());
-            }
-        }
-    }
-}
-
-fn leftover(name: &str, item: &fs::DirEntry) -> bool {
-    name.starts_with(TEMPORARY_PREFIX)
-        && name.ends_with(TEMPORARY_SUFFIX)
-        && item
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > LEFTOVER_AFTER)
+    files
+        .workers
+        .spawn_blocking(|| data_file::sweep(&files.root));
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -313,7 +276,6 @@ fn read(root: &Path, path: &str) -> Result<Value, Failure> {
 }
 
 fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
     fits("write", path, text)?;
     let target = locate(root, "write", path)?;
     let target = match fs::canonicalize(&target) {
@@ -329,7 +291,7 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
         Err(error) if missing(&error) => target,
         Err(error) => return Err(Failure::io("write", path, &error)),
     };
-    let kept = match fs::metadata(&target) {
+    let written = match fs::metadata(&target) {
         Ok(replaced) if replaced.is_file() && replaced.permissions().readonly() => {
             return Err(Failure::new(
                 Reason::Denied,
@@ -338,22 +300,14 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
                 "the file is read-only",
             ));
         }
-        Ok(replaced) if replaced.is_file() => Some(replaced.permissions()),
-        _ => None,
+        Ok(replaced) if replaced.is_file() => data_file::stage(&target, text.as_bytes(), 0o600)
+            .and_then(|staged| {
+                staged.as_file().set_permissions(replaced.permissions())?;
+                staged.persist(&target)?;
+                Ok(())
+            }),
+        _ => data_file::write(&target, text.as_bytes()),
     };
-    let folder = target.parent().unwrap_or(root);
-    let temporary = folder.join(format!(
-        "{TEMPORARY_PREFIX}{}-{}{TEMPORARY_SUFFIX}",
-        process::id(),
-        WRITES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = fs::create_dir_all(folder)
-        .and_then(|()| fs::write(&temporary, text))
-        .and_then(|()| kept.map_or(Ok(()), |kept| fs::set_permissions(&temporary, kept)))
-        .and_then(|()| fs::rename(&temporary, &target));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
     written
         .map(|()| Value::Null)
         .map_err(|error| Failure::io("write", path, &error))
@@ -467,7 +421,7 @@ mod tests {
         },
         sync::mpsc,
         thread,
-        time::{Instant, SystemTime},
+        time::{Duration, Instant, SystemTime},
     };
 
     use super::*;
@@ -576,10 +530,12 @@ mod tests {
 
         folder.value(write("farm/save.json", "{\"runs\":1}"));
         let saved = folder.data().join("farm/save.json");
-        fs::set_permissions(&saved, Permissions::from_mode(0o600)).unwrap();
-        folder.value(write("farm/save.json", "{\"runs\":2}"));
-        assert_eq!(folder.value(read("farm/save.json")), "{\"runs\":2}");
-        assert_eq!(fs::metadata(&saved).unwrap().mode() & 0o777, 0o600);
+        for mode in [0o600, 0o660] {
+            fs::set_permissions(&saved, Permissions::from_mode(mode)).unwrap();
+            folder.value(write("farm/save.json", "{\"runs\":2}"));
+            assert_eq!(folder.value(read("farm/save.json")), "{\"runs\":2}");
+            assert_eq!(fs::metadata(&saved).unwrap().mode() & 0o777, mode);
+        }
 
         folder.value(append("farm/logs/today.txt", "one\n"));
         folder.value(append("farm/logs/today.txt", "två\n"));
@@ -650,7 +606,7 @@ mod tests {
         let hidden = folder.data().join("farm/.DS_Store");
         let named_alike = folder.data().join(".git/.mira-3-3.tmp");
         fs::create_dir_all(named_alike.parent().unwrap()).unwrap();
-        let long_ago = SystemTime::now() - LEFTOVER_AFTER * 2;
+        let long_ago = SystemTime::now() - Duration::from_secs(120);
         for (path, modified) in [
             (&stale, long_ago),
             (&in_flight, SystemTime::now()),
@@ -666,7 +622,7 @@ mod tests {
                 .unwrap();
         }
 
-        sweep(&folder.data());
+        data_file::sweep(&folder.data());
 
         assert!(!stale.exists());
         assert!(in_flight.exists() && hidden.exists() && named_alike.exists());

@@ -326,11 +326,35 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ProfileChoice {
     Named(String),
     Inline(Profile),
+}
+
+impl<'de> Deserialize<'de> for ProfileChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Choice;
+
+        impl<'de> de::Visitor<'de> for Choice {
+            type Value = ProfileChoice;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a combat profile name or an inline profile")
+            }
+
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(ProfileChoice::Named(name.to_owned()))
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                Profile::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(ProfileChoice::Inline)
+            }
+        }
+
+        deserializer.deserialize_any(Choice)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

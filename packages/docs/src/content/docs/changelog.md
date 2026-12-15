@@ -4,6 +4,74 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.5.2
+
+December 14, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.2)
+
+### New
+
+- Scripts can react to monster counterattacks with counterAttackStart and counterAttackStop events.
+- Scripts can stop event, packet and session listeners from the returned handle or inside the callback.
+
+## 0.5.1
+
+December 13, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.1)
+
+### New
+
+- Press ⌘⇧T to reopen the last closed account tab.
+- Double-click a grid tile or sidebar tab to open it in single view.
+- Scripts can show live updates in the app and on paired dashboards with Script.status.
+
+### Bugfixes and improvements
+
+- The game stays sharp and responsive when switching tabs or changing the grid layout.
+- Closing a window with running scripts now asks for confirmation.
+- Closing a tab, window or account now respects safe stop.
+- Live script logs resume when switching tabs on the dashboard.
+- Weekly reset schedules stay on time across daylight saving changes.
+- Stopping a script no longer redirects a queued login to another tab.
+- Selecting a script folder’s current location no longer removes it from the Library.
+- Failed preference saves are retried without repeated notifications.
+- Completed armies release the memory used by their shared data.
+- After a canceled wait, scripts can keep receiving subscription events.
+
+## 0.5.0
+
+December 12, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.0)
+
+### New
+
+- **Web dashboard.** Turn on Settings → Remote access → Web dashboard to control tabs, scripts and setups in a browser.
+- Pair a browser on this Mac or turn on Tailscale to use the dashboard from another device.
+- **Scheduled setups.** In Manager, choose Start → Schedule… to pick days and run at daily reset or a set time.
+- **Automatic restarts.** In Scripts → Options, choose Restart or Relog when a script stalls or runs too long.
+- Scripts can follow a character with Player.follow, even across servers when following another tab.
+- Scripts can limit settings and quest, drop and boost registrations to one run with `{ temporary: true }`.
+- Scripts can check quest completion and cooldowns with Quests.hasCompleted and Quests.isOnCooldown.
+- **Quests.complete now defaults to the maximum number of turn-ins.** Pass `{ turnIns: 1 }` to turn in just once.
+- Scripts can check faction ranks and reputation by name or ID with Player.factions.
+- Scripts can read the character's AC balance with Player.getAcs.
+- Scripts can pass shop listings directly to Shops.canBuy and Shops.buy.
+- Script.inputs(inputs) infers the type of each input from its definition.
+
+### Bugfixes and improvements
+
+- Other windows stay responsive while tabs close.
+- Manager handles large groups of tabs more efficiently.
+- Combat pauses while the character changes cells or maps.
+- If the game crashes in a tab, automation stops in that tab.
+- Scripts queued for the same account while its tab opens no longer replace each other.
+- Stopping a setup leaves other setups running on the same account.
+- Changing a setup's script takes effect on the next run.
+- A warning appears at login if the server clock disagrees with New York time.
+- Skua alerts now appear in the script log, and Skua scripts can load individual quests again.
+- Quests.get replaces Quests.load and returns the quest with its status, or null if it can't load.
+- Faction objects now require factionId alongside the deprecated id field.
+- Item checks with contains and Items.ensure use the item's quantity unless a second argument overrides it.
+- Options number fields now enforce each setting's limits.
+- Nightly builds show their build number and date.
+
 ## 0.4.0
 
 December 10, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.4.0)

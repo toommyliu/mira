@@ -429,8 +429,12 @@ impl Automation {
         Some(fps)
     }
 
+    pub(crate) fn rendering(&self) -> game_settings::Rendering {
+        self.game.borrow().rendering
+    }
+
     pub(crate) fn minimal_rendering(&self) -> bool {
-        self.game.borrow().rendering.minimal()
+        self.rendering().minimal()
     }
 
     fn request_frame_rate(&self, fps: u32) -> u32 {
@@ -446,6 +450,10 @@ impl Automation {
 
     pub(crate) fn watch_presentation(&self) -> watch::Receiver<game_settings::Presentation> {
         self.presentation.subscribe()
+    }
+
+    pub(crate) fn online(&self) -> bool {
+        self.presentation.borrow().online
     }
 
     pub(crate) fn set_online(&self, online: bool) {

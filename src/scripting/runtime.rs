@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::RefCell,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     rc::Rc,
@@ -16,7 +16,7 @@ use rquickjs::{
     CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Module, Object, Persistent,
     Promise, Runtime, function::Opt, promise::PromiseState,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     calls::{self, Call, CallId, Replier, Reply, Request, RunId, ToPlayer},
@@ -75,6 +75,7 @@ pub(super) struct Link {
     pub(super) run: RunId,
     pub(super) player: Rc<dyn Fn(ToPlayer)>,
     pub(super) dialogs: Rc<dyn Fn(ToDialogs)>,
+    pub(super) activity: watch::Sender<Option<String>>,
     pub(super) commands: mpsc::Sender<Command>,
 }
 
@@ -85,6 +86,7 @@ pub(crate) struct Launch {
 }
 
 pub(crate) struct Run {
+    pub(crate) activity: watch::Receiver<Option<String>>,
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
@@ -122,6 +124,7 @@ impl Run {
                 ((report, startup.clone()), inputs)
             })
             .unzip();
+        let (publish, activity) = watch::channel(None);
         let span = tracing::Span::current();
         let worker = crate::worker::Worker::spawn("mira-script", move || {
             let _span = span.entered();
@@ -129,6 +132,7 @@ impl Run {
                 run,
                 player: Rc::new(player),
                 dialogs: Rc::new(dialogs),
+                activity: publish,
                 commands: replies,
             };
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -158,6 +162,7 @@ impl Run {
             finish(outcome);
         })?;
         let run = Self {
+            activity,
             commands,
             clock,
             refusing,
@@ -230,9 +235,7 @@ fn execute(
         Err(message) => return failed(message),
     };
     modules.retain_entry(entry.clone(), text);
-    let refused = Rc::new(Cell::new(false));
-    let Ok(runtime) = Runtime::new_with_alloc(CappedAllocator::new(limits.memory, refused.clone()))
-    else {
+    let Ok(runtime) = Runtime::new_with_alloc(CappedAllocator::new(limits.memory)) else {
         return failed("couldn't start the script runtime".into());
     };
     runtime.set_max_stack_size(limits.stack);
@@ -244,13 +247,9 @@ fn execute(
     let Ok(context) = Context::full(&runtime) else {
         return failed("couldn't start the script runtime".into());
     };
-    let outcome = run(
+    run(
         &context, &modules, &entry, &values, limits, clock, commands, log, link,
-    );
-    match outcome {
-        Outcome::Failed { .. } if refused.get() => Outcome::Killed(Limit::Memory),
-        outcome => outcome,
-    }
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +276,7 @@ fn run(
         Err(outcome) => return clock_outcome(clock).unwrap_or(outcome),
     };
     let mut phase = Phase::Importing(import);
-    let mut stopping: Option<Instant> = None;
+    let mut stopping = false;
     loop {
         let drained = context.with(|ctx| clock.turn(|| ctx.drain_jobs()));
         if let Err(error) = drained {
@@ -290,7 +289,7 @@ fn run(
                     .map_or_else(|error| error, |value| ctx.throw(value));
                 describe(CaughtError::from_error(&ctx, error), modules)
             });
-            return finalize(outcome, stopping.is_some(), &**log);
+            return finalize(outcome, stopping, &**log);
         }
         if let Some(outcome) = clock_outcome(clock) {
             return outcome;
@@ -340,7 +339,7 @@ fn run(
             }
         }
         if let Some(outcome) = settled.borrow_mut().take() {
-            return finalize(outcome, stopping.is_some(), &**log);
+            return finalize(outcome, stopping, &**log);
         }
         let next_timer = context.with(|ctx| {
             hooks
@@ -351,8 +350,8 @@ fn run(
                 .and_then(|next: Function| clock.turn(|| next.call::<_, f64>(())).ok())
         });
         let mut wait = next_timer.and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
-        if let Some(since) = stopping {
-            let left = limits.stop_grace.saturating_sub(since.elapsed());
+        if stopping {
+            let left = clock.remaining(limits.stop_grace);
             if left.is_zero() {
                 return Outcome::Stopped;
             }
@@ -365,8 +364,8 @@ fn run(
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         let delivered = match command {
-            Ok(Command::Stop) if stopping.is_none() => {
-                stopping = Some(Instant::now());
+            Ok(Command::Stop) if !stopping => {
+                stopping = true;
                 match &phase {
                     Phase::Running(interrupt) => context.with(|ctx| {
                         if let Ok(interrupt) = interrupt.clone().restore(&ctx) {
@@ -377,21 +376,23 @@ fn run(
                 }
                 Ok(())
             }
-            Ok(Command::Reply { id, reply }) => hooks.call(
-                context,
-                clock,
-                modules,
-                |hooks| &hooks.deliver,
-                (id.0, calls::encode(reply)),
-            ),
+            Ok(Command::Reply { id, reply }) => {
+                clock.replied(id);
+                hooks.call(
+                    context,
+                    clock,
+                    modules,
+                    |hooks| &hooks.deliver,
+                    (id.0, calls::encode(reply)),
+                )
+            }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
         };
         let fired = delivered
             .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
         if let Err(outcome) = fired {
-            return clock_outcome(clock)
-                .unwrap_or_else(|| finalize(outcome, stopping.is_some(), &**log));
+            return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
     }
 }
@@ -424,6 +425,18 @@ impl Hooks {
     }
 }
 
+fn activity_line(message: &str) -> Option<String> {
+    let mut line: String = message
+        .split_whitespace()
+        .flat_map(|word| word.chars().chain([' ']))
+        .take(96)
+        .collect();
+    if line.ends_with(' ') {
+        line.pop();
+    }
+    (!line.is_empty()).then_some(line)
+}
+
 fn setup<'js>(
     ctx: &Ctx<'js>,
     entry: &str,
@@ -431,7 +444,7 @@ fn setup<'js>(
     started: Instant,
     log: Rc<Log>,
     link: Link,
-    clock: &Clock,
+    clock: &Arc<Clock>,
 ) -> Result<
     (
         Hooks,
@@ -467,7 +480,23 @@ fn setup<'js>(
         }),
     )
     .catch(ctx)?;
+    let activity = link.activity.clone();
+    host.set(
+        "status",
+        Function::new(ctx.clone(), move |message: Option<String>| {
+            let next = message.as_deref().and_then(activity_line);
+            activity.send_if_modified(|current| {
+                if *current == next {
+                    return false;
+                }
+                *current = next;
+                true
+            });
+        }),
+    )
+    .catch(ctx)?;
     let calling = link.clone();
+    let call_clock = clock.clone();
     let asking = link.clone();
     let dismissing = link.clone();
     host.set(
@@ -479,6 +508,9 @@ fn setup<'js>(
                     Exception::throw_type(&ctx, &format!("Mira can't send {request}: {error}"))
                 })?;
                 let id = CallId(id);
+                if matches!(request, Request::Follow(super::follow::Request::Stop)) {
+                    call_clock.stopping_follow(id);
+                }
                 (calling.player)(ToPlayer::Call(Call {
                     run: calling.run,
                     id,
@@ -535,6 +567,10 @@ fn setup<'js>(
         .finish()
         .catch(ctx)?;
     let start: Function = bootstrap.get("start").catch(ctx)?;
+    let preserve: Function = bootstrap.get("preserveThrow").catch(ctx)?;
+    ctx.store_userdata(preserve)
+        .map_err(rquickjs::Error::from)
+        .catch(ctx)?;
     let import = clock.turn(|| Module::import(ctx, entry)).catch(ctx)?;
     Ok((
         Hooks {
