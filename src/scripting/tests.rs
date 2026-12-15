@@ -1687,19 +1687,140 @@ fn a_script_that_waits_is_not_a_hang() {
 }
 
 #[test]
-fn running_out_of_memory_ends_the_run() {
-    let folder = Folder::new(&[(
+fn catching_an_allocation_failure_preserves_the_next_error_in_the_same_turn() {
+    let finished = run(&[(
         "main.js",
-        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }\n",
+        r#"await Promise.resolve();
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            throw new Error("failed after " + error.message);
+        });"#,
     )]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "failed after out of memory");
+    assert!(stack.contains("main.js"), "{stack}");
+}
+
+#[test]
+fn throwing_null_after_a_rejected_allocation_is_a_script_failure() {
+    let finished = run(&[(
+        "main.js",
+        "await new Promise(() => new ArrayBuffer(128 << 20)).catch(() => { throw null; });",
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "the script threw null");
+}
+
+#[test]
+fn mutating_a_caught_error_cannot_hide_the_next_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"function fill() {
+            let head;
+            while (true) head = { head };
+        }
+        await new Promise(fill).catch(error => {
+            Reflect.set(error, "message", "changed");
+            fill();
+        });"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
+fn a_stack_formatter_can_only_annotate_the_error_after_a_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"let previous;
+        Error.prepareStackTrace = error => {
+            error.message = "annotated after " + previous;
+            return "";
+        };
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            previous = error.message;
+            null.missing;
+        });"#,
+    )]);
+    assert_eq!(
+        failure(&finished.outcome).0,
+        "annotated after out of memory"
+    );
+}
+
+#[test]
+fn running_out_of_memory_ends_the_run() {
     let limits = Limits {
         memory: 32 << 20,
         ..Limits::default()
     };
-    assert_eq!(
-        run_in(&folder, "main.js", limits).outcome,
-        Outcome::Killed(Limit::Memory)
-    );
+    for script in [
+        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }",
+        "export default function* () { let head; while (true) head = { head }; }",
+        r#"export default function* () {
+            Error.stackTraceLimit = 0;
+            const messages = new Array(300_000).fill(null);
+            for (let i = 0; i < messages.length; i++) {
+                try {
+                    null.inventoryItemsByCharacterId;
+                } catch (error) {
+                    if (i && error.message !== messages[0]) throw error;
+                    messages[i] = error.message;
+                }
+            }
+        }"#,
+        r#"export default function* () { "a".repeat(2_000_000).replace(/(a)+/g, ""); }"#,
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        assert_eq!(
+            run_in(&folder, "main.js", limits).outcome,
+            Outcome::Killed(Limit::Memory),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn copying_a_sliced_property_key_can_hit_the_memory_limit() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
+            const key = "x".repeat(33 << 20).slice(1);
+            globalThis[key] = 1;
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
+fn regexp_compilation_preserves_memory_and_syntax_errors() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
+            new RegExp("a".repeat(20 << 20));
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated " + error.name);
+                return "";
+            };
+            new RegExp("(");
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "annotated SyntaxError");
 }
 
 #[test]
