@@ -530,8 +530,33 @@ impl RenderOnce for List {
             LIST_INSET
         };
         let bar = Scrollbar::new((self.id.clone(), "scrollbar"), scroll.clone());
+        let keys = options.keys({
+            let reveal = reveal.clone();
+            move |index| scroll_into_view(&reveal, index, block_inset)
+        });
+        let (selected, count, pinned) = (self.selected, self.count, self.pinned);
+        let move_by_key = self.on_reorder.clone();
         let list = list_frame(self.id, self.label, self.flush, &options)
-            .on_key_down(options.keys(move |index| scroll_into_view(&reveal, index, block_inset)))
+            .on_key_down(move |event, window, cx| {
+                let stroke = &event.keystroke;
+                let alone = gpui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                };
+                let (Some(reorder), Some(from), true) =
+                    (&move_by_key, selected, stroke.modifiers == alone)
+                else {
+                    return keys(event, window, cx);
+                };
+                let to = match stroke.key.as_str() {
+                    "up" if from > pinned => from - 1,
+                    "down" if from >= pinned && from + 1 < count => from + 1,
+                    _ => return keys(event, window, cx),
+                };
+                scroll_into_view(&reveal, to, block_inset);
+                reorder(from, to, window, cx);
+                cx.stop_propagation();
+            })
             .flex()
             .flex_col()
             .gap(px(1.0))

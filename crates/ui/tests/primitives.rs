@@ -3218,6 +3218,84 @@ impl Render for Panes {
     }
 }
 
+struct Queue {
+    focus: FocusHandle,
+    items: Vec<SharedString>,
+    selected: usize,
+}
+
+impl Render for Queue {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::primitives::{List, ListItem};
+        let items = self.items.clone();
+        let (selecting, moving) = (cx.weak_entity(), cx.weak_entity());
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                List::new("queue", "Queue", items.len(), move |index| {
+                    ListItem::new(items[index].clone())
+                })
+                .selected(Some(self.selected))
+                .pin_first(1)
+                .on_select(move |index, _, cx| {
+                    let _ = selecting.update(cx, |this, cx| {
+                        this.selected = index;
+                        cx.notify();
+                    });
+                })
+                .on_reorder(move |from, to, _, cx| {
+                    let _ = moving.update(cx, |this, cx| {
+                        let item = this.items.remove(from);
+                        this.items.insert(to, item);
+                        this.selected = to;
+                        cx.notify();
+                    });
+                }),
+            )
+    }
+}
+
+#[gpui::test]
+fn option_arrows_move_the_selected_row_and_stop_at_pinned_rows_and_the_ends(
+    cx: &mut TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Queue {
+            focus,
+            items: ["All", "hunt", "farm", "bank"]
+                .map(SharedString::from)
+                .to_vec(),
+            selected: 2,
+        }
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |queue, _| (queue.items.join(" "), queue.selected))
+    };
+    for key in ["tab", "alt-down", "alt-down"] {
+        press(cx, key);
+    }
+    assert_eq!(state(cx), ("All hunt bank farm".into(), 3));
+    for key in ["alt-up", "alt-up", "alt-up"] {
+        press(cx, key);
+    }
+    assert_eq!(state(cx), ("All farm hunt bank".into(), 1));
+    for key in ["up", "alt-down"] {
+        press(cx, key);
+    }
+    assert_eq!(state(cx), ("All farm hunt bank".into(), 0));
+    for key in ["down", "down", "alt-up"] {
+        press(cx, key);
+    }
+    assert_eq!(state(cx), ("All hunt farm bank".into(), 1));
+}
+
 #[gpui::test]
 fn virtual_and_plain_lists_space_their_rows_alike(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
