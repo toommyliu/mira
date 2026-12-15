@@ -380,7 +380,7 @@ pub(crate) async fn accept(
     }
     let replies = Packets::<AcceptQuestPacket>::subscribe(subscribe);
     if !bridge::quests::accept(loader, quest_id)? {
-        return Ok(false);
+        return bridge::quests::is_in_progress(loader, quest_id);
     }
     Ok(reply(&replies, |packet| {
         (packet.quest_id == Some(quest_id)).then_some(packet.success)
@@ -821,6 +821,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_refused_accept_succeeds_only_if_the_quest_started_during_cooldown() {
+        for accepted_during_cooldown in [true, false] {
+            let started = tokio::time::Instant::now();
+            let loader = FakeLoader::new(move |callback, args| {
+                let cooled_down = !started.elapsed().is_zero();
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "quests.getPresence" => Value::List(vec![Value::Bool(true)]),
+                    "quests.isInProgress" => {
+                        assert_eq!(args, [Value::Number(6552.0)]);
+                        Value::Bool(cooled_down && accepted_during_cooldown)
+                    }
+                    "world.isActionAvailable" => Value::Bool(cooled_down),
+                    "quests.accept" => Value::Bool(false),
+                    other => panic!("unexpected call {other} {args:?}"),
+                })
+            });
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            assert_eq!(
+                accept(&loader, subscribe, 6552, false).await,
+                Ok(accepted_during_cooldown)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn accepting_finishes_on_the_servers_answer_for_that_quest() {
         let other = json!({ "cmd": "acceptQuest", "QuestID": 9, "bSuccess": 1, "msg": "success" });
         for (answer, expected) in [(1, true), (0, false)] {
@@ -833,11 +860,13 @@ mod tests {
                 Ok(expected),
                 "bSuccess {answer}"
             );
+            assert_eq!(loader.count("quests.isInProgress"), 1);
         }
 
         let (loader, events, log) = quest_log(vec![6552], vec![6552], Vec::new());
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(accept(&loader, subscribe, 6552, false).await, Ok(true));
+        assert_eq!(loader.count("world.isActionAvailable"), 0);
         assert!(log.borrow().sent.is_empty());
     }
 
