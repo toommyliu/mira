@@ -176,15 +176,12 @@ export type State = "dead" | "idle" | "combat";
 export type Position = { readonly x: number; readonly y: number };
 /** Names ignore case and surrounding spaces. */
 export type FactionQuery = string | { readonly factionId: number };
-/** In 0.5.x, set `id` and `factionId` to the same value. */
 export type Faction = {
   readonly factionId: number;
   readonly name: string;
   readonly rank: number;
   /** Total reputation across all ranks. */
   readonly rep: number;
-  /** @deprecated Since 0.5.0. Use {@link Faction.factionId} before removal in 0.6.0. */
-  readonly id: number;
 };
 export type Boost = "gold" | "xp" | "rep" | "classPoints";
 export type BoostConfig = {
@@ -216,7 +213,6 @@ export type Aura = {
   readonly expiresAt: number | null;
 };
 
-const getFactions = () => player<readonly Faction[]>("factions");
 const getFactionRank = (query: FactionQuery) => player<number>("factionRank", { query });
 
 export const Player = {
@@ -293,7 +289,7 @@ export const Player = {
       boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
   },
   factions: {
-    getAll: getFactions,
+    getAll: () => player<readonly Faction[]>("factions"),
     get: (query: FactionQuery) => player<Faction | null>("faction", { query }),
     /** Returns `0` for an unlisted faction. */
     getRank: getFactionRank,
@@ -312,8 +308,6 @@ export const Player = {
     wear: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("wearOutfit", { name, ...options }),
   },
-  /** @deprecated Since 0.5.0. Use {@link Player.factions.getAll} before removal in 0.6.0. */
-  getFactions,
 };
 
 /** Use `"*"` for any monster or `monMapId` for a specific spawn. */
