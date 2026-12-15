@@ -167,7 +167,11 @@ export type AutoReloginSettings = {
 
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Returns the saved values after rounding and clamping. */
+  /**
+   * Updates this tab's settings and returns them after rounding and clamping numeric values.
+   * Changes remain in effect after the script ends. This call doesn't save them per character.
+   * Editing auto relogin in the app saves only the numeric settings.
+   */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
