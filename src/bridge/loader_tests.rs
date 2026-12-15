@@ -129,7 +129,6 @@ fn loader_callbacks() {
     with_game(&root, loader, |game, advance| {
         assert_eq!(game.get("versionAtAttach"), "42");
         verify_callbacks(game, advance);
-        game.check_failed_cutscene();
         game.check_classic_drop_names();
         game.check_skua_jumps(advance);
         game.check_server_selection(advance);
@@ -149,6 +148,9 @@ fn loader_callbacks() {
     });
     with_game(&root, loader, |game, advance| {
         game.check_frame_effects(advance);
+    });
+    with_game(&root, loader, |game, advance| {
+        game.check_cutscenes(advance);
     });
     with_game(&root, loader, |game, _| {
         game.check_logged_out_target();
@@ -217,7 +219,6 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     game.check_quest_status();
     game.check_settings_restore();
     game.check_combat();
-    game.check_effects();
     game.call("settings.setCollisionsEnabled", json!([false]));
     game.set("world.arrSolid", json!([3]));
     advance(2);
@@ -639,6 +640,8 @@ impl Callbacks<'_> {
     }
 
     fn check_settings_restore(&self) {
+        self.call("skua.disableDeathAd", json!([true]));
+        assert_eq!(self.get("userPreference.data.bDeathAd"), false);
         self.call("settings.setInfiniteRange", json!([true]));
         assert_eq!(self.get("world.actions.active.1.range"), 20000);
         self.set("world.actions.active.2.range", json!(30));
@@ -899,16 +902,6 @@ impl Callbacks<'_> {
         }
     }
 
-    fn check_failed_cutscene(&self) {
-        self.set("world.visible", json!(false));
-        self.set("ui.visible", json!(false));
-        self.set("world.mapLoadInProgress", json!(false));
-        self.call("settings.skipCutscenes", json!([]));
-        assert_eq!(self.history(), json!(["clear"]));
-        assert_eq!(self.get("world.visible"), true);
-        assert_eq!(self.get("ui.visible"), true);
-    }
-
     fn check_logged_out_target(&self) {
         for field in ["world.myAvatar", "world"] {
             self.set(field, Json::Null);
@@ -917,15 +910,65 @@ impl Callbacks<'_> {
         }
     }
 
-    fn check_effects(&self) {
-        self.call("skua.disableDeathAd", json!([true]));
-        assert_eq!(self.get("userPreference.data.bDeathAd"), false);
+    fn check_cutscenes(&self, advance: &mut dyn FnMut(u32)) {
+        let skip = |enabled| self.call("settings.setSkipCutscenes", json!([enabled]));
+        let start =
+            |cell: &str| self.call("flash.callGameFunction", json!(["startCutscene", cell]));
+        let finish = || self.call("flash.callGameFunction0", json!(["finishMovie"]));
+        let movies = || self.get("mcExtSWF.numChildren");
+        let arrived = |cell: &str, visible: bool| {
+            assert_eq!(
+                self.history(),
+                json!([["jump", cell, "Left", false], "clear"])
+            );
+            assert_eq!(movies(), 0);
+            assert_eq!(self.get("ui.visible"), true);
+            assert_eq!(self.get("world.visible"), visible);
+        };
+
+        self.set("stage.frameRate", json!(2));
         self.call("settings.setWorldVisible", json!([false]));
-        self.call("settings.skipCutscenes", json!([]));
-        assert_eq!(self.get("world.visible"), false);
-        self.call("settings.skipCutscenes", json!([]));
+        skip(true);
+        advance(1_000 / TICK_MS);
         assert_eq!(self.history(), json!(["clear"]));
+        assert_eq!(self.get("world.visible"), false);
+
+        start("Cut1");
+        finish();
+        advance(1_000 / TICK_MS);
+        arrived("Cut1", false);
+
+        start("Cut3");
+        self.set("stage.frameRate", json!(1));
+        advance(2_000 / TICK_MS);
+        arrived("Cut3", false);
+        assert_eq!(self.get("ldrMC.history"), json!({}));
+        assert_eq!(self.get("ldrMC.parent"), Json::Null);
+
+        self.set("stage.frameRate", json!(24));
         self.call("settings.setWorldVisible", json!([true]));
+        self.call("flash.callGameFunction0", json!(["startForegroundLoad"]));
+        advance(4);
+        start("Cut4");
+        advance(4);
+        arrived("Cut4", true);
+        assert_eq!(
+            self.get("ldrMC.history"),
+            json!({"front": {"dest": "foreground"}})
+        );
+        assert_eq!(self.get("numChildren"), 1);
+
+        start("Cut5");
+        skip(false);
+        finish();
+        advance(4);
+        assert_eq!(self.history(), json!([["jump", "Cut5", "Left", false]]));
+        assert_eq!(movies(), 1);
+        skip(true);
+        advance(4);
+        assert_eq!(movies(), 0);
+        assert_eq!(self.history(), json!(["clear"]));
+
         for (world, ui, loading) in [
             (false, true, false),
             (true, false, false),
@@ -934,10 +977,18 @@ impl Callbacks<'_> {
             self.set("world.visible", json!(world));
             self.set("ui.visible", json!(ui));
             self.set("world.mapLoadInProgress", json!(loading));
-            self.call("settings.skipCutscenes", json!([]));
+            skip(true);
+            advance(2);
             assert_eq!(self.history(), json!([]));
             assert_eq!(self.get("world.visible"), world);
             assert_eq!(self.get("ui.visible"), ui);
         }
+
+        self.set("world.mapLoadInProgress", json!(false));
+        skip(true);
+        advance(2);
+        assert_eq!(self.history(), json!(["clear"]));
+        assert_eq!(self.get("world.visible"), true);
+        assert_eq!(self.get("ui.visible"), true);
     }
 }

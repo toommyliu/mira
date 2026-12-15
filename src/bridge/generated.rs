@@ -150,10 +150,10 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setFrameRate",
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
+    "settings.setSkipCutscenes",
     "settings.setStageFrameRate",
     "settings.setWalkSpeed",
     "settings.setWorldVisible",
-    "settings.skipCutscenes",
     "shops.buy",
     "shops.canBuyItem",
     "shops.canEnhance",
@@ -1420,6 +1420,12 @@ pub(crate) mod settings {
         Ok(decode("settings.setOtherPlayersVisible", reply)?)
     }
 
+    pub(crate) fn set_skip_cutscenes(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("settings.setSkipCutscenes", call_args)?;
+        Ok(decode("settings.setSkipCutscenes", reply)?)
+    }
+
     pub(crate) fn set_stage_frame_rate(loader: &impl Loader, fps: i32) -> Result<(), CallError> {
         let call_args = vec![Value::Number(f64::from(fps))];
         let reply = loader.call("settings.setStageFrameRate", call_args)?;
@@ -1436,12 +1442,6 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setWorldVisible", call_args)?;
         Ok(decode("settings.setWorldVisible", reply)?)
-    }
-
-    pub(crate) fn skip_cutscenes(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("settings.skipCutscenes", call_args)?;
-        Ok(decode("settings.skipCutscenes", reply)?)
     }
 }
 
