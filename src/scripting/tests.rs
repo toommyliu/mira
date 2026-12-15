@@ -1653,6 +1653,19 @@ fn running_out_of_memory_ends_the_run() {
 }
 
 #[test]
+fn copying_a_sliced_property_key_can_hit_the_memory_limit() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            const key = "x".repeat(33 << 20).slice(1);
+            globalThis[key] = 1;
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
 fn an_error_thrown_by_a_timer_ends_the_run() {
     let folder = Folder::new(&[
         (

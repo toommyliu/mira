@@ -34,7 +34,53 @@
 +    JS_FreeValue(ctx, ctx->out_of_memory_error);
      JS_FreeValue(ctx, ctx->error_ctor);
      JS_FreeValue(ctx, ctx->error_back_trace);
-@@ -8661,9 +8671,9 @@
+@@ -3907,2 +3917,10 @@
++static JSAtom JS_NewAtomInternal(JSContext *ctx, JSString *p, int atom_type)
++{
++    JSAtom atom = __JS_NewAtom(ctx->rt, p, atom_type);
++    if (unlikely(atom == JS_ATOM_NULL))
++        JS_ThrowOutOfMemory(ctx);
++    return atom;
++}
++
+ /* Warning: 'p' is freed */
+ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
+@@ -3916,5 +3934,4 @@
+         }
+     }
+-    /* XXX: should generate an exception */
+-    return __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
++    return JS_NewAtomInternal(ctx, p, JS_ATOM_TYPE_STRING);
+ }
+@@ -3954,6 +3971,6 @@
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return JS_NewAtomInternal(ctx, JS_VALUE_GET_STRING(val),
++                                  JS_ATOM_TYPE_STRING);
+     }
+ }
+@@ -3969,6 +3986,6 @@
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return JS_NewAtomInternal(ctx, JS_VALUE_GET_STRING(val),
++                                  JS_ATOM_TYPE_STRING);
+     }
+ }
+@@ -3979,7 +3996,7 @@
+     JSRuntime *rt = ctx->rt;
+     JSAtom atom;
+-    atom = __JS_NewAtom(rt, p, atom_type);
++    atom = JS_NewAtomInternal(ctx, p, atom_type);
+     if (atom == JS_ATOM_NULL)
+-        return JS_ThrowOutOfMemory(ctx);
++        return JS_EXCEPTION;
+     return JS_MKPTR(JS_TAG_SYMBOL, rt->atom_array[atom]);
+ }
+@@ -8661,9 +8678,9 @@
          return JS_EXCEPTION;
      msg = JS_NewString(ctx, message);
 -    if (JS_IsException(msg))
@@ -49,7 +95,7 @@
 +        return JS_EXCEPTION;
      }
      if (add_backtrace)
-@@ -8691,6 +8701,6 @@
+@@ -8691,6 +8708,6 @@
      obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
      if (unlikely(JS_IsException(obj))) {
 -        /* out of memory: throw JS_NULL to avoid recursing */
@@ -58,14 +104,37 @@
 +        obj = js_dup(ctx->out_of_memory_error);
      }
      return JS_Throw(ctx, obj);
-@@ -50503,5 +50513,5 @@
+@@ -10645,4 +10662,6 @@
+                 while (cur_len > len) {
+                     atom = JS_NewAtomUInt32(ctx, cur_len - 1);
++                    if (unlikely(atom == JS_ATOM_NULL))
++                        return -1;
+                     ret = delete_property(ctx, p, atom);
+                     JS_FreeAtom(ctx, atom);
+@@ -24461,5 +24480,7 @@
+         js_dup(val);
+         atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(val));
+-        if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
++        if (unlikely(atom == JS_ATOM_NULL)) {
++            JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++        } else if (!__JS_AtomIsTaggedInt(atom)) {
+             emit_op(s, OP_push_atom_value);
+             emit_u32(s, atom);
+@@ -41046,5 +41067,5 @@
+             if (!p)
+                 return -1;
+-            atom = __JS_NewAtom(s->ctx->rt, p, type);
++            atom = JS_NewAtomInternal(s->ctx, p, type);
+         }
+         if (atom == JS_ATOM_NULL)
+@@ -50503,5 +50524,5 @@
                      break;
                  case LRE_RET_MEMORY_ERROR:
 -                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
 +                    JS_ThrowOutOfMemory(ctx);
                      break;
                  case LRE_RET_BYTECODE_ERROR:
-@@ -57344,4 +57354,6 @@
+@@ -57344,4 +57365,6 @@
                  err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
                                      "throw is not a method");
 +                if (JS_IsException(err))
