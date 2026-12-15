@@ -1134,6 +1134,65 @@ fn snapshot_alert_tones() {
 }
 
 #[test]
+fn snapshot_menu_preview_scrolled() {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+
+    mira_ui::snapshot_with(
+        "menu-preview-scrolled",
+        size(px(480.0), px(260.0)),
+        |window, cx| {
+            Scene::open(
+                |_, _| {
+                    DropdownMenu::new("presets")
+                        .width(px(200.0))
+                        .max_height(px(180.0))
+                        .trigger(Button::new("presets", "Presets").size(Size::Small))
+                        .items(|_, _| {
+                            ["Daily", "Weekly"]
+                                .map(|name| {
+                                    MenuItem::action(name, |_, _| {}).preview(move |_| {
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .p(px(8.0))
+                                            .gap(px(8.0))
+                                            .children((1..=12).map(|n| format!("{name} {n}")))
+                                            .into_any_element()
+                                    })
+                                })
+                                .into()
+                        })
+                        .into_any_element()
+                },
+                window,
+                cx,
+            )
+        },
+        |cx, owner| {
+            for key in ["tab", "enter"] {
+                cx.update_window(owner, |_, window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(owner, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(320.0), px(120.0)),
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        },
+    );
+}
+
+#[test]
 fn snapshot_menubar() {
     scene("menubar", 560.0, 300.0, |_, cx| {
         let theme = cx.theme().clone();
