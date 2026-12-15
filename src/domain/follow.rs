@@ -10,7 +10,9 @@ use super::{
     auth::{self, Logins, SwitchError},
     events::{GameEvent, Kind, KnownPlayer},
     player::{self, Arrival, Refusal},
-    players, world,
+    players,
+    rooms::Rooms,
+    world,
 };
 use crate::{
     bridge::{self, CallError, Event, Lagged, Loader, Subscription},
@@ -138,6 +140,7 @@ pub(crate) async fn reach(
                 loader,
                 subscribe,
                 &place.area(),
+                Rooms::Public,
                 Some(&place.cell),
                 Some(&place.pad),
             )

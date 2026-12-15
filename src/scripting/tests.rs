@@ -2546,6 +2546,114 @@ export default function* () {
     );
 }
 
+fn in_private_room(map: &'static str, destination: &'static str) -> FakeLoader {
+    use crate::{
+        bridge::Value,
+        domain::testing::{readiness, value},
+    };
+
+    FakeLoader::new(move |callback, args| {
+        Ok(match callback {
+            "player.getReadiness" => readiness(true, true, true),
+            "player.getMap" => Value::String(map.into()),
+            "flash.getGameObject" if args == ["world.strAreaName".into()] => {
+                Value::String(format!(r#""{map}-20000""#))
+            }
+            "player.getCell" => Value::String("Enter".into()),
+            "world.isCellReady" | "world.isActionAvailable" => Value::Bool(true),
+            "player.getHp" | "player.getLevel" => Value::Number(100.0),
+            "player.getState" => Value::Number(1.0),
+            "player.joinMap" => {
+                assert_eq!(args, [destination.into(), "Enter".into(), "Spawn".into()]);
+                Value::Undefined
+            }
+            "inventory.getItem" => value(json!({ "itemId": 5, "slot": "Weapon" })),
+            "shops.isOpen" => Value::Bool(true),
+            "player.isMember" => Value::Bool(false),
+            "shops.getShop" => Value::Null,
+            other => panic!("unexpected call {other} {args:?}"),
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn joining_a_public_room_leaves_a_private_room_on_the_same_map() {
+    let events = Events::default();
+    let viewer = crate::roster::Roster::default().seat().viewer();
+    for (settings, chosen, map, transfer) in [
+        (Rooms::Public, None, "yulgar", true),
+        (Rooms::default(), Some(Rooms::Public), "yulgar", true),
+        (Rooms::Public, Some(Rooms::default()), "yulgar", false),
+        (Rooms::Public, None, "yulgar-20000", false),
+    ] {
+        let loader = in_private_room("Yulgar", "yulgar");
+        let result = super::player::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            settings,
+            &viewer,
+            P::JoinMap {
+                map: map.into(),
+                cell: None,
+                pad: None,
+                rooms: chosen,
+            },
+        )
+        .await;
+        assert_eq!(loader.count("player.joinMap"), usize::from(transfer));
+        assert_eq!(
+            result,
+            Ok(json!(!transfer)),
+            "an unanswered transfer must fail"
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn enhancements_follow_the_script_room_setting_on_the_same_map() {
+    let events = Events::default();
+    let pinned = Rooms::Private {
+        room: Some(4242.try_into().unwrap()),
+    };
+    for (map, rooms, destination, enhancement, special) in [
+        ("forge", pinned, Some("forge-4242"), "forge", None),
+        ("forge", Rooms::default(), None, "forge", None),
+        (
+            "museum",
+            Rooms::Public,
+            Some("museum"),
+            "lucky",
+            Some("spiral carve"),
+        ),
+    ] {
+        let loader = in_private_room(map, destination.unwrap_or_default());
+        let result = super::shops::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            rooms,
+            S::EnhanceItem {
+                query: crate::domain::inventory::ItemQuery::Name("Sword".into()),
+                enhancement: enhancement.into(),
+                special: special.map(str::to_owned),
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(json!(false)), "{rooms:?}");
+        assert_eq!(
+            loader.count("player.joinMap"),
+            usize::from(destination.is_some())
+        );
+        assert_eq!(
+            loader.count("shops.isOpen"),
+            usize::from(destination.is_none())
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
 #[tokio::test]
 async fn scripts_can_list_factions_read_one_and_check_rank_requirements() {
     use crate::{bridge::Value, domain::testing::value, roster::Roster};

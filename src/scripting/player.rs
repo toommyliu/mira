@@ -8,7 +8,7 @@ use crate::{
         self, auras, auth,
         follow::{self, Here, Step},
         player::{Boost, FactionQuery},
-        rooms::{self, Rooms},
+        rooms::Rooms,
         world,
     },
     roster::Viewer,
@@ -158,16 +158,17 @@ pub(super) async fn serve(
             cell,
             pad,
             rooms: chosen,
-        } => {
-            if !domain::wait_until_ready(loader).await? {
-                return Ok(json!(false));
-            }
-            let map = rooms::destination(loader, &map, chosen.unwrap_or(rooms))?;
-            json!(
-                domain::player::join(loader, &subscribe, &map, cell.as_deref(), pad.as_deref())
-                    .await?
+        } => json!(
+            domain::player::join(
+                loader,
+                &subscribe,
+                &map,
+                chosen.unwrap_or(rooms),
+                cell.as_deref(),
+                pad.as_deref()
             )
-        }
+            .await?
+        ),
         Request::JumpToCell { cell, pad } => {
             json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
         }

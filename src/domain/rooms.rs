@@ -57,54 +57,45 @@ impl From<PrivateRoom> for u32 {
     }
 }
 
-pub(crate) fn destination(
+pub(super) fn destination(
     loader: &impl Loader,
     map: &str,
     rooms: Rooms,
-) -> Result<String, CallError> {
-    let bare = map.trim();
-    let here = match rooms {
-        Rooms::Private { room: None } if player::split_room(bare).1.is_none() => {
-            bridge::player::get_map(loader)?.filter(|name| name.eq_ignore_ascii_case(bare))
-        }
-        _ => None,
+) -> Result<Option<String>, CallError> {
+    let map = map.trim();
+    let (name, explicit) = player::split_room(map);
+    let same_map =
+        bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
+    let current = if same_map {
+        world::room_number(loader)?
+    } else {
+        None
     };
-    let room = match here {
-        Some(_) => world::room_number(loader)?,
-        None => None,
-    };
-    Ok(resolve(
-        map,
-        rooms,
-        here.as_deref().map(|name| (name, room)),
-        random,
-    ))
+    if let Some(room) = explicit {
+        let matches = room.parse().is_ok_and(|room: u32| current == Some(room));
+        return Ok((!matches).then(|| map.to_owned()));
+    }
+    Ok(resolve(map, rooms, same_map, current, random))
 }
 
 fn resolve(
     map: &str,
     rooms: Rooms,
-    here: Option<(&str, Option<u32>)>,
+    same_map: bool,
+    current: Option<u32>,
     random: impl FnOnce() -> u32,
-) -> String {
-    let map = map.trim();
-    if map.is_empty() || player::split_room(map).1.is_some() {
-        return map.to_owned();
+) -> Option<String> {
+    if map.is_empty() {
+        return Some(String::new());
     }
-    let room = match rooms {
-        Rooms::Public => return map.to_owned(),
-        Rooms::Private { room: Some(room) } => room.get(),
-        Rooms::Private { room: None } => {
-            let current = here
-                .filter(|(name, _)| name.eq_ignore_ascii_case(map))
-                .and_then(|(_, room)| room);
-            match current {
-                Some(room) if PRIVATE.contains(&room) => return map.to_owned(),
-                _ => random(),
-            }
+    let private = current.is_some_and(|room| PRIVATE.contains(&room));
+    match rooms {
+        Rooms::Public => (!same_map || private).then(|| map.to_owned()),
+        Rooms::Private { room: Some(room) } => {
+            (current != Some(room.get())).then(|| format!("{map}-{}", room.get()))
         }
-    };
-    format!("{map}-{room}")
+        Rooms::Private { room: None } => (!private).then(|| format!("{map}-{}", random())),
+    }
 }
 
 fn random() -> u32 {
@@ -129,65 +120,36 @@ mod tests {
 
     #[test]
     fn a_bare_map_goes_where_the_rooms_setting_says() {
-        let random = || 54_321;
-        let elsewhere = Some(("battleon", Some(1)));
-        assert_eq!(
-            resolve("yulgar", Rooms::Public, elsewhere, random),
-            "yulgar"
-        );
-        assert_eq!(
-            resolve(" yulgar ", Rooms::default(), elsewhere, random),
-            "yulgar-54321"
-        );
-        assert_eq!(
-            resolve("yulgar", pinned(4242), elsewhere, random),
-            "yulgar-4242"
-        );
-        assert_eq!(
-            resolve("yulgar", Rooms::default(), None, random),
-            "yulgar-54321"
-        );
+        for (rooms, expected) in [
+            (Rooms::Public, "yulgar"),
+            (Rooms::default(), "yulgar-54321"),
+            (pinned(4242), "yulgar-4242"),
+        ] {
+            assert_eq!(
+                resolve("yulgar", rooms, false, None, || 54_321).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
     fn a_random_private_room_keeps_the_player_in_a_private_room_of_the_same_map() {
-        let random = || 54_321;
         for (room, expected) in [
-            (Some(1_001), "Yulgar"),
-            (Some(20_000), "Yulgar"),
-            (Some(1_000), "Yulgar-54321"),
-            (None, "Yulgar-54321"),
+            (Some(1_001), None),
+            (Some(20_000), None),
+            (Some(1_000), Some("Yulgar-54321")),
+            (None, Some("Yulgar-54321")),
         ] {
             assert_eq!(
-                resolve("Yulgar", Rooms::default(), Some(("yulgar", room)), random),
+                resolve("Yulgar", Rooms::default(), true, room, || 54_321).as_deref(),
                 expected,
                 "{room:?}"
             );
         }
-        assert_eq!(
-            resolve(
-                "yulgar",
-                pinned(4242),
-                Some(("yulgar", Some(20_000))),
-                random
-            ),
-            "yulgar-4242"
-        );
     }
 
     #[test]
-    fn a_map_with_its_own_room_is_never_rewritten() {
-        for rooms in [Rooms::Public, Rooms::default(), pinned(4242)] {
-            assert_eq!(
-                resolve("bossmap-7", rooms, None, || unreachable!()),
-                "bossmap-7"
-            );
-            assert_eq!(resolve("", rooms, None, || unreachable!()), "");
-        }
-    }
-
-    #[test]
-    fn the_destination_reads_the_players_map_and_room() {
+    fn only_the_current_map_needs_a_room_lookup() {
         let loader = FakeLoader::new(|callback, args| {
             Ok(match callback {
                 "player.getMap" => Value::String("yulgar".into()),
@@ -197,20 +159,21 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         });
-        assert_eq!(
-            destination(&loader, "yulgar", Rooms::default()),
-            Ok("yulgar".into())
-        );
+        assert_eq!(destination(&loader, " Yulgar ", Rooms::default()), Ok(None));
+        assert_eq!(destination(&loader, "yulgar", pinned(20_000)), Ok(None));
         assert_eq!(
             destination(&loader, "yulgar", pinned(4242)),
-            Ok("yulgar-4242".into())
+            Ok(Some("yulgar-4242".into()))
         );
         let rooms_read = loader.count("flash.getGameObject");
-        assert_eq!(
-            destination(&loader, "yulgar-7", Rooms::default()),
-            Ok("yulgar-7".into())
-        );
-        destination(&loader, "battleon", Rooms::default()).unwrap();
+        for rooms in [Rooms::Public, Rooms::default(), pinned(4242)] {
+            assert_eq!(
+                destination(&loader, "bossmap-7", rooms),
+                Ok(Some("bossmap-7".into()))
+            );
+            assert_eq!(destination(&loader, "", rooms), Ok(Some(String::new())));
+            destination(&loader, "battleon", rooms).unwrap();
+        }
         assert_eq!(loader.count("flash.getGameObject"), rooms_read);
     }
 

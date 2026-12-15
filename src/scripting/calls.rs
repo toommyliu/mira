@@ -338,7 +338,13 @@ async fn serve(
             drops::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
         Request::Shops(request) => {
-            shops::serve(bridge, |wants| bridge.subscribe(wants), request).await
+            shops::serve(
+                bridge,
+                |wants| bridge.subscribe(wants),
+                automation.scripts().rooms,
+                request,
+            )
+            .await
         }
     }
 }
