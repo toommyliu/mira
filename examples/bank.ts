@@ -16,8 +16,8 @@ export default function* () {
     return;
   }
 
-  if (!(yield* Bank.load())) {
-    console.log("The bank didn't load.");
+  if (!(yield* Bank.open())) {
+    console.log("The bank didn't open.");
     return;
   }
 
@@ -28,7 +28,7 @@ export default function* () {
     console.log(`${item.name} x${item.quantity}/${item.maxStack} [${item.pool}]`);
   }
 
-  console.log(`open: ${yield* Bank.open()}, isOpen: ${yield* Bank.isOpen()}`);
+  console.log(`isOpen: ${yield* Bank.isOpen()}`);
 
   const [fromBag, fromBank] = reverse ? [DEPOSIT, SWAP_FOR] : [SWAP_FOR, DEPOSIT];
   console.log(`before: ${yield* where(DEPOSIT)}, ${yield* where(SWAP_FOR)}`);

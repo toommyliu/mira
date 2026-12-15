@@ -6,7 +6,7 @@ declare const run: <A, E = never>(...args: readonly unknown[]) => Effect.Effect<
 export type Query = string | { readonly id: number };
 export type Aura = {
   readonly name: string;
-  /** @deprecated since 1.2.0. Use {@link Aura.name} before removal in 2.0.0. */
+  /** @deprecated Since 1.2.0. Use {@link Aura.name} before removal in 2.0.0. */
   readonly label: string;
 };
 export type Target = { readonly name: string; readonly auras: readonly Aura[] };
@@ -45,7 +45,7 @@ const listCells = () => run<readonly string[]>();
 
 export const World = {
   find: (query: Query) => run<boolean>(query),
-  /** @deprecated since 1.2.0. Use {@link World.cells.list} before removal in 2.0.0. */
+  /** @deprecated Since 1.2.0. Use {@link World.cells.list} before removal in 2.0.0. */
   listCells,
   cells: {
     list: listCells,
