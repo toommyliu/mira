@@ -33,6 +33,7 @@ mod shown_tab;
 mod stats;
 mod text_input;
 mod tools;
+mod window_drag;
 
 #[path = "macos.rs"]
 mod native;

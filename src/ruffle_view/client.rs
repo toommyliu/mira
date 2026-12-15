@@ -2913,7 +2913,7 @@ pub(crate) fn drag_area() -> gpui::Div {
             if event.click_count == 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                super::window_drag::start(window);
             }
         })
 }
