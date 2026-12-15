@@ -152,6 +152,37 @@ package {
       };
     }
 
+    public function awaitCutscene(cut:String):void {
+      enterMap();
+      var leaf:Object = world.myAvatar.dataLeaf;
+      var arrive:Function = world.moveToCell;
+      var pending:Boolean = true;
+      leaf.strFrame = world.map.currentLabel = "Enter";
+      leaf.strPad = "Spawn";
+      world.mapEntered = true;
+      world.mapLoadInProgress = false;
+      world.myLeaf = function():Object { return leaf; };
+      world.moveToCell = function(cell:String, pad:String, clientOnly:Boolean = false):void {
+        leaf.strFrame = cell;
+        leaf.strPad = pad;
+        if (pending) {
+          history.push(["dropped", cell, pad]);
+        } else {
+          arrive(cell, pad, clientOnly);
+        }
+      };
+      world.cHandle = {
+        isPending: function():Boolean { return pending; },
+        cancel: function():void { pending = false; },
+        frame: function():void {
+          if (pending && mcExtSWF.numChildren) {
+            pending = false;
+            world.moveToCell(cut, "Left");
+          }
+        }
+      };
+    }
+
     public function addDrop(name:String):void {
       var frame:DFrame2MC = new DFrame2MC();
       frame.cnt = {strName: {text: name}, nbtn: new MovieClip(), ybtn: new MovieClip()};
@@ -167,6 +198,7 @@ package {
     }
 
     public function drain():Array { return history.splice(0); }
+    public function attachMovie():void { mcExtSWF.addChild(new MovieClip()); }
     public function clearExternamSWF():void {
       history.push("clear");
       mcExtSWF.removeChildren();

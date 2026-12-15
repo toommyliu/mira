@@ -151,6 +151,9 @@ fn loader_callbacks() {
         game.check_frame_effects(advance);
     });
     with_game(&root, loader, |game, _| {
+        game.call("settings.skipCutscenes", json!([]));
+        game.history();
+        game.check_pending_cutscene();
         game.check_logged_out_target();
     });
     if let Some(bytes) = &baseline {
@@ -907,6 +910,117 @@ impl Callbacks<'_> {
         assert_eq!(self.history(), json!(["clear"]));
         assert_eq!(self.get("world.visible"), true);
         assert_eq!(self.get("ui.visible"), true);
+    }
+
+    fn check_pending_cutscene(&self) {
+        const PATIENCE: usize = 81;
+        let skip = || self.call("settings.skipCutscenes", json!([]));
+        let wait = || self.call("flash.callGameFunction", json!(["awaitCutscene", "Cut1"]));
+        let handler = |step: &'static str| {
+            self.call(
+                "flash.callGameFunction0",
+                json!([format!("world.cHandle.{step}")]),
+            )
+        };
+        let pending = || {
+            self.json_text(
+                "flash.callGameFunction0",
+                json!(["world.cHandle.isPending"]),
+            )
+        };
+        let jump = |cell: &str| self.call("skua.jumpCorrectRoom", json!([cell, "Left"]));
+        let attach = || self.call("flash.callGameFunction0", json!(["attachMovie"]));
+
+        wait();
+        jump("Cut1");
+        self.set("world.visible", json!(false));
+        self.set("ui.visible", json!(false));
+        skip();
+        assert_eq!(self.get("world.visible"), true);
+        attach();
+        skip();
+        assert_eq!(self.get("mcExtSWF.numChildren"), 1);
+        handler("frame");
+        skip();
+        assert_eq!(
+            self.history(),
+            json!([
+                ["dropped", "Cut1", "Left"],
+                "clear",
+                ["jump", "Cut1", "Left", false],
+                "clear"
+            ])
+        );
+        assert_eq!(self.get("mcExtSWF.numChildren"), 0);
+
+        wait();
+        jump("r2");
+        for _ in 1..PATIENCE {
+            skip();
+        }
+        attach();
+        handler("frame");
+        skip();
+        assert_eq!(
+            self.history(),
+            json!([
+                ["dropped", "r2", "Left"],
+                ["jump", "Cut1", "Left", false],
+                "clear"
+            ])
+        );
+
+        wait();
+        for _ in 1..PATIENCE {
+            skip();
+        }
+        wait();
+        jump("r2");
+        self.call("settings.setWorldVisible", json!([false]));
+        self.set("ui.visible", json!(false));
+        for _ in 1..PATIENCE {
+            skip();
+        }
+        assert_eq!(pending(), true);
+        skip();
+        assert_eq!(pending(), false);
+        assert_eq!(
+            self.history(),
+            json!([
+                ["dropped", "r2", "Left"],
+                ["jump", "r2", "Left", true],
+                "clear"
+            ])
+        );
+        assert_eq!(self.get("ui.visible"), true);
+        assert_eq!(self.get("world.visible"), false);
+        self.call("settings.setWorldVisible", json!([true]));
+        attach();
+        skip();
+        assert_eq!(self.history(), json!(["clear"]));
+
+        wait();
+        for _ in 0..PATIENCE {
+            skip();
+        }
+        assert_eq!(
+            self.history(),
+            json!([["jump", "Enter", "Spawn", true], "clear"])
+        );
+
+        for (field, blocking) in [
+            ("world.mapEntered", false),
+            ("world.mapLoadInProgress", true),
+        ] {
+            wait();
+            jump("r2");
+            self.set(field, json!(blocking));
+            for _ in 0..PATIENCE {
+                skip();
+            }
+            assert_eq!(pending(), false);
+            assert_eq!(self.history(), json!([["dropped", "r2", "Left"], "clear"]));
+        }
     }
 
     fn check_logged_out_target(&self) {

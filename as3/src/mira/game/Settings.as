@@ -15,6 +15,10 @@ package mira.game {
     private static const INFINITE_RANGE:int = 20000;
     private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
+    // The game waits up to 450 frames for the map, 3 s, then 450 frames for the movie. This is that long at its 24 fps, in 500 ms ticks.
+    private static const CUTSCENE_TICKS:int = 81;
+    private static var cutsceneTicks:int = 0;
+    private static var cutsceneTimed:Object;
 
     private static function sanitizeText(value:String):String {
       return value ? value : "";
@@ -81,12 +85,31 @@ package mira.game {
       if (!game.mcExtSWF || !world) {
         return;
       }
+      var pending:Boolean = cutscenePending(world);
+      if (!pending || world.cHandle !== cutsceneTimed) {
+        cutsceneTicks = 0;
+        cutsceneTimed = world.cHandle;
+      }
+      var expired:Boolean = pending && ++cutsceneTicks == CUTSCENE_TICKS;
+      if (expired) {
+        world.cHandle.cancel();
+        var leaf:Object = world.map && world.mapEntered && !world.mapLoadInProgress ? world.myLeaf() : null;
+        // While a cutscene is pending, moveToCell tears the cell down and tells the server but leaves the map on its frame.
+        if (leaf && leaf.strFrame) {
+          world.moveToCell(leaf.strFrame, leaf.strPad, true);
+        }
+      }
       // Failed external loads can hide both layers without attaching a child.
-      if (game.mcExtSWF.numChildren || (worldVisible && world.visible === false &&
-          game.ui && game.ui.visible === false && !world.mapLoadInProgress)) {
+      if (expired || (game.mcExtSWF.numChildren ? !pending : (worldVisible && world.visible === false &&
+          game.ui && game.ui.visible === false && !world.mapLoadInProgress))) {
         game.clearExternamSWF();
         applyWorldVisibility();
       }
+    }
+
+    // The game enters a cutscene's cell on the first frame that finds the movie attached, so a pending one keeps its movie.
+    private static function cutscenePending(world:Object):Boolean {
+      return world && world.cHandle && world.cHandle.isPending();
     }
 
     [BridgeExport]
