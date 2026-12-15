@@ -21,10 +21,6 @@ In **Manager**, edit a setup and choose a default script and preset. Each accoun
 
 **Current inputs** uses whatever values the script has when the setup starts. Choose a named preset to keep a scheduled run independent of one-off edits. Updating that preset affects future starts. Jobs already queued or running keep their inputs.
 
-## Run from the web dashboard
-
-The [web dashboard](/docs/app/remote-access/) uses the current values in **Scripts**, or each input's `default`.
-
 ## Upgrading
 
 Mira shortens existing preset names longer than 32 characters and adds a number if two names would match. The next time you save inputs for that script, Mira saves the shorter names. Your setups keep using the same presets.
