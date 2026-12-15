@@ -149,11 +149,11 @@ test("a deprecated alias links to its replacement and keeps the migration search
   assert.ok(alias?.comment);
   assert.equal(
     deprecationMarkdown(alias.comment, links),
-    "**Deprecated** since 1.2.0. Use [`World.cells.list`](/reference/world/#cells.list) before removal in 2.0.0.",
+    "**Deprecated** Since 1.2.0. Use [`World.cells.list`](/reference/world/#cells.list) before removal in 2.0.0.",
   );
   assert.equal(
     commentText(alias.comment),
-    "Deprecated since 1.2.0. Use World.cells.list before removal in 2.0.0.",
+    "Deprecated Since 1.2.0. Use World.cells.list before removal in 2.0.0.",
   );
   const replacement = world.members.find((member) => member.path === "cells.list");
   assert.ok(replacement);
