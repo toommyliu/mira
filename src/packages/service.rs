@@ -91,17 +91,15 @@ pub(crate) async fn install(
         .repository(&locator.owner, &locator.repo)
         .await
         .map_err(|error| explain(error, github, &label))?;
-    if store.kind() == Kind::Mira
-        && let Some(dir) = store
+    let receipts: Vec<(String, Receipt)> = match store.kind() {
+        Kind::Mira => store
             .receipts()
             .into_iter()
-            .find(|(_, receipt)| {
-                receipt.repository == repository.id && receipt.path == locator.path
-            })
-            .map(|(dir, _)| dir)
-    {
-        return Err(Failure::AlreadyInstalled(store.package(&dir)));
-    }
+            .filter(|(_, receipt)| receipt.repository == repository.id)
+            .collect(),
+        Kind::Skua => Vec::new(),
+    };
+    let already = |(dir, _): &(String, Receipt)| Failure::AlreadyInstalled(store.package(dir));
     let source = Source {
         owner: repository.owner,
         repo: repository.name,
@@ -118,7 +116,20 @@ pub(crate) async fn install(
             "GitHub didn’t return the Skua script repository.".into(),
         ));
     }
-    let head = head(github, &source).await?;
+    let linked = tree_path(&source.branch, &source.path);
+    if let Some(same) = receipts
+        .iter()
+        .find(|(_, receipt)| tree_path(&receipt.branch, &receipt.path) == linked)
+    {
+        return Err(already(same));
+    }
+    let (source, head) = locate(github, source).await?;
+    if let Some(same) = receipts
+        .iter()
+        .find(|(_, receipt)| receipt.path == source.path)
+    {
+        return Err(already(same));
+    }
     let (staged, files, name) = fetch(github, store, &source, &head).await?;
     let dir = match store.kind() {
         Kind::Mira => match source.path.split_last() {
@@ -193,7 +204,9 @@ async fn latest(
         branch: receipt.branch.clone(),
         path: receipt.path.clone(),
     };
-    let head = head(github, &source).await?;
+    let head = head(github, &source)
+        .await
+        .map_err(|error| unavailable(error, github, &source))?;
     Ok((head.tree != receipt.tree).then_some((source, head)))
 }
 
@@ -254,21 +267,59 @@ impl Source {
     }
 }
 
-async fn head(github: &GitHub, source: &Source) -> Result<Head, String> {
-    let label = source.label();
+fn tree_path(branch: &str, path: &PackagePath) -> String {
+    if path.is_root() {
+        branch.to_owned()
+    } else {
+        format!("{branch}/{path}")
+    }
+}
+
+async fn head(github: &GitHub, source: &Source) -> Result<Head, GitHubError> {
     github
         .head(&source.owner, &source.repo, &source.branch, &source.path)
         .await
-        .map_err(|error| match error {
-            GitHubError::NoBranch => format!("{label} has no {} branch.", source.branch),
-            GitHubError::NoFolder => {
-                format!(
-                    "{label} has no {} folder on {}.",
-                    source.path, source.branch
-                )
-            }
-            error => explain(error, github, &label),
-        })
+}
+
+fn unavailable(error: GitHubError, github: &GitHub, source: &Source) -> String {
+    let label = source.label();
+    match error {
+        GitHubError::NoBranch => format!("{label} has no {} branch.", source.branch),
+        GitHubError::NoFolder => {
+            format!(
+                "{label} has no {} folder on {}.",
+                source.path, source.branch
+            )
+        }
+        error => explain(error, github, &label),
+    }
+}
+
+// A GitHub tree link doesn't mark where a branch name containing slashes ends and the folder begins.
+async fn locate(github: &GitHub, mut source: Source) -> Result<(Source, Head), String> {
+    let named = source.branch.clone();
+    loop {
+        match head(github, &source).await {
+            Ok(head) => return Ok((source, head)),
+            Err(GitHubError::NoBranch) => match source.path.split_first() {
+                Some((first, rest)) => {
+                    source.branch = format!("{}/{first}", source.branch);
+                    source.path = rest;
+                }
+                None if source.branch == named => {
+                    return Err(unavailable(GitHubError::NoBranch, github, &source));
+                }
+                None => {
+                    return Err(format!(
+                        "{} has no branch matching {}.",
+                        source.label(),
+                        source.branch
+                    ));
+                }
+            },
+            Err(error) => return Err(unavailable(error, github, &source)),
+        }
+    }
 }
 
 async fn fetch(
@@ -546,9 +597,19 @@ mod tests {
             );
         }
 
-        fn serve_root(&self, (commit, _): (&str, &str), files: &[(&str, &str)]) {
+        fn serve_root(&self, release: (&str, &str), files: &[(&str, &str)]) {
+            self.serve_root_at("auqw/Scripts", "Skua", release, files);
+        }
+
+        fn serve_root_at(
+            &self,
+            repo: &str,
+            branch: &str,
+            (commit, _): (&str, &str),
+            files: &[(&str, &str)],
+        ) {
             self.fake.route(
-                "/repos/auqw/Scripts/branches/Skua",
+                &format!("/repos/{repo}/branches/{branch}"),
                 Reply::json(format!(
                     r#"{{"commit":{{"sha":"{commit}","commit":{{"tree":{{"sha":"{commit}"}}}}}}}}"#
                 )),
@@ -566,7 +627,7 @@ mod tests {
             let zip = self.root.join(format!("{commit}.zip"));
             write_zip(&zip, &items);
             self.fake.route(
-                &format!("/repos/auqw/Scripts/zipball/{commit}"),
+                &format!("/repos/{repo}/zipball/{commit}"),
                 Reply::bytes(fs::read(&zip).unwrap()),
             );
         }
@@ -606,7 +667,7 @@ mod tests {
     );
 
     fn dailies() -> Locator {
-        Locator::parse("github.com/o/r/tree/main/pkgs/dailies", "").unwrap()
+        Locator::parse("github.com/o/r/tree/main/pkgs/dailies").unwrap()
     }
 
     #[tokio::test]
@@ -706,7 +767,7 @@ mod tests {
         }
 
         let world = World::new();
-        let missing = Locator::parse("github.com/o/private", "").unwrap();
+        let missing = Locator::parse("github.com/o/private").unwrap();
         assert_eq!(
             install(&world.github(None), &world.store, &missing).await,
             Err(Failure::Other(
@@ -734,7 +795,7 @@ mod tests {
                 .header("x-ratelimit-remaining", "0")
                 .header("x-ratelimit-reset", "0"),
         );
-        let limited = Locator::parse("github.com/o/limited", "").unwrap();
+        let limited = Locator::parse("github.com/o/limited").unwrap();
         assert_eq!(
             install(&world.github(Some("revoked")), &world.store, &limited).await,
             Err(Failure::Other(
@@ -742,10 +803,93 @@ mod tests {
                     .into()
             ))
         );
-        let branch = Locator::parse("github.com/o/r", "gone").unwrap();
+        for (link, problem) in [
+            ("github.com/o/r/tree/gone", "o/r has no gone branch."),
+            (
+                "github.com/o/r/tree/gone/pkgs/dailies",
+                "o/r has no branch matching gone/pkgs/dailies.",
+            ),
+        ] {
+            let branch = Locator::parse(link).unwrap();
+            assert_eq!(
+                install(&world.github(None), &world.store, &branch).await,
+                Err(Failure::Other(problem.into())),
+                "{link}"
+            );
+        }
+    }
+
+    fn branch_lookups(world: &World) -> Vec<String> {
+        world
+            .fake
+            .requests()
+            .iter()
+            .filter_map(|request| request.split(' ').nth(1))
+            .filter(|target| target.contains("/branches/"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_link_to_a_branch_with_slashes_in_its_name_installs_from_that_branch() {
+        let tip = || {
+            Reply::json(format!(
+                r#"{{"commit":{{"sha":"{0}","commit":{{"tree":{{"sha":"{0}"}}}}}}}}"#,
+                FIRST.0
+            ))
+        };
+        let files = [("package.json", MANIFEST), ("scripts/spin.ts", "spin")];
+
+        let world = World::new();
+        world.serve(FIRST, Some(MANIFEST), &files);
+        world.fake.route("/repos/o/r/branches/feat/x", tip());
+        let github = world.github(None);
+        let link = Locator::parse("github.com/o/r/tree/feat/x/pkgs/dailies").unwrap();
+        install(&github, &world.store, &link).await.unwrap();
+        let installed = world.store.package("o-r-dailies");
+        let receipt = Receipt::read(&installed).unwrap().unwrap();
         assert_eq!(
-            install(&world.github(None), &world.store, &branch).await,
-            Err(Failure::Other("o/r has no gone branch.".into()))
+            (receipt.branch.as_str(), receipt.path.as_str()),
+            ("feat/x", "pkgs/dailies")
+        );
+        let lookups = ["/repos/o/r/branches/feat", "/repos/o/r/branches/feat/x"];
+        assert_eq!(branch_lookups(&world), lookups);
+
+        world
+            .fake
+            .route("/repos/o/r/branches/feat/x", Reply::status(404));
+        assert_eq!(
+            install(&github, &world.store, &link).await,
+            Err(Failure::AlreadyInstalled(installed.clone()))
+        );
+        assert_eq!(branch_lookups(&world), lookups);
+
+        let other = Locator::parse("github.com/o/r/tree/main/pkgs/dailies").unwrap();
+        assert_eq!(
+            install(&github, &world.store, &other).await,
+            Err(Failure::AlreadyInstalled(installed))
+        );
+
+        let world = World::new();
+        world.serve_root_at("o/r", "feat/x", FIRST, &files);
+        world.fake.route(
+            &format!("/repos/o/r/contents/package.json?ref={}", FIRST.0),
+            Reply::bytes(MANIFEST.into()),
+        );
+        let link = Locator::parse("github.com/o/r/tree/feat/x").unwrap();
+        assert_eq!(
+            install(&world.github(None), &world.store, &link).await,
+            Ok(Installed {
+                root: world.store.package("o-r"),
+                name: "Dailies".into(),
+                repository: 42,
+                path: PackagePath::default(),
+            })
+        );
+        let receipt = Receipt::read(&world.store.package("o-r")).unwrap().unwrap();
+        assert_eq!(
+            (receipt.branch.as_str(), receipt.path.as_str()),
+            ("feat/x", "")
         );
     }
 

@@ -146,7 +146,7 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
     fs::write(root.join("QuestData.json"), "local cache").unwrap();
     for link in ["github.com/AUQW/scripts", "auqw/Scripts/tree/Skua"] {
         let duplicate = packages.update(cx, |state, cx| {
-            state.install(Locator::parse(link, "").unwrap(), cx).1
+            state.install(Locator::parse(link).unwrap(), cx).1
         });
         assert_eq!(
             duplicate.await,
