@@ -25,6 +25,7 @@ package {
     public var litePreference:Object = {data: {}};
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
     public var mcExtSWF:MovieClip = new MovieClip();
+    public var ldrMC:MovieClip = new MovieClip();
     public var userPreference:Object = {data: {}};
     public var server:Object = {sName: "Twilly", bOnline: 1, iCount: 4, iMax: 2000, iChat: 2};
     public var cDropsUI:Object;
@@ -201,6 +202,7 @@ package {
 
     public function drain():Array { return history.splice(0); }
     public function attachMovie():void { mcExtSWF.addChild(new MovieClip()); }
+    public function loadMovie():void { addChild(ldrMC); }
     public function clearExternamSWF():void {
       history.push("clear");
       mcExtSWF.removeChildren();

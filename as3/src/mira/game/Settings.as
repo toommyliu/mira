@@ -16,9 +16,9 @@ package mira.game {
     private static const INFINITE_RANGE:int = 20000;
     private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
-    // The game waits up to 450 frames for the map, 3 s, then 450 frames for the movie. This is that long at its 24 fps, in 500 ms ticks.
-    private static const CUTSCENE_TICKS:int = 81;
-    private static var cutsceneTicks:int = 0;
+    // The game waits up to 450 frames for the map, 3 s, then 450 frames for the movie. This is that long at its 24 fps.
+    private static const CUTSCENE_SECONDS:Number = 40.5;
+    private static var cutsceneWaits:int = 0;
     private static var cutsceneTimed:Object;
 
     private static function sanitizeText(value:String):String {
@@ -86,20 +86,9 @@ package mira.game {
       if (!game.mcExtSWF || !world) {
         return;
       }
+      // Mira calls this twice a second.
+      var expired:Boolean = expireCutscene(world, CUTSCENE_SECONDS * 2);
       var pending:Boolean = cutscenePending(world);
-      if (!pending || world.cHandle !== cutsceneTimed) {
-        cutsceneTicks = 0;
-        cutsceneTimed = world.cHandle;
-      }
-      var expired:Boolean = pending && ++cutsceneTicks == CUTSCENE_TICKS;
-      if (expired) {
-        world.cHandle.cancel();
-        var leaf:Object = world.map && world.mapEntered && !world.mapLoadInProgress ? world.myLeaf() : null;
-        // While a cutscene is pending, moveToCell tears the cell down and tells the server but leaves the map on its frame.
-        if (leaf && leaf.strFrame) {
-          world.moveToCell(leaf.strFrame, leaf.strPad, true);
-        }
-      }
       // Failed external loads can hide both layers without attaching a child.
       if (expired || (game.mcExtSWF.numChildren ? !pending : (worldVisible && world.visible === false &&
           game.ui && game.ui.visible === false && !world.mapLoadInProgress))) {
@@ -113,20 +102,40 @@ package mira.game {
       return world && world.cHandle && world.cHandle.isPending();
     }
 
+    private static function expireCutscene(world:Object, patience:Number):Boolean {
+      var pending:Boolean = cutscenePending(world);
+      if (!pending || world.cHandle !== cutsceneTimed) {
+        cutsceneWaits = 0;
+        cutsceneTimed = pending ? world.cHandle : null;
+      }
+      if (!pending || ++cutsceneWaits < patience) {
+        return false;
+      }
+      cutsceneWaits = 0;
+      world.cHandle.cancel();
+      var leaf:Object = world.map && world.mapEntered && !world.mapLoadInProgress ? world.myLeaf() : null;
+      // While a cutscene is pending, moveToCell tears the cell down and tells the server but leaves the map on its frame.
+      if (leaf && leaf.strFrame) {
+        world.moveToCell(leaf.strFrame, leaf.strPad, true);
+      }
+      return true;
+    }
+
     private static function awaitCutsceneEnd(event:Event = null):void {
       Main.Game.addEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
     }
 
     private static function endUndrawnCutscene(event:Event):void {
       var game:Object = Main.Game;
-      var attached:Boolean = game.mcExtSWF && game.mcExtSWF.numChildren;
-      if (attached && cutscenePending(game.world)) {
+      var world:Object = game.world;
+      var expired:Boolean = expireCutscene(world, CUTSCENE_SECONDS * game.stage.frameRate);
+      if (cutscenePending(world)) {
         return;
       }
       game.removeEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
-      if (attached) {
+      if (expired || (game.mcExtSWF && game.mcExtSWF.numChildren)) {
         game.clearExternamSWF();
-        if (game.world) {
+        if (world) {
           applyWorldVisibility();
         }
       }
@@ -207,12 +216,15 @@ package mira.game {
       if (!game.mcExtSWF) {
         return;
       }
+      // The game adds ldrMC to the stage when it starts loading a movie, and nothing else marks a cutscene whose movie never arrives.
       if (drawn) {
         game.mcExtSWF.removeEventListener(Event.ADDED, awaitCutsceneEnd);
+        game.ldrMC.removeEventListener(Event.ADDED, awaitCutsceneEnd);
         game.removeEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
       }
       else {
         game.mcExtSWF.addEventListener(Event.ADDED, awaitCutsceneEnd);
+        game.ldrMC.addEventListener(Event.ADDED, awaitCutsceneEnd);
         awaitCutsceneEnd();
       }
     }

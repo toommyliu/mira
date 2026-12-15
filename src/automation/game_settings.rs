@@ -185,6 +185,11 @@ impl Settings {
         }
     }
 
+    // The loader skips cutscenes without a tick in a tab it was told isn't drawn.
+    fn ticks_cutscenes(&self, applied: &Self) -> bool {
+        self.skip_cutscenes && !applied.rendering.minimal()
+    }
+
     fn needs_tick(&self, applied: &Self, online: bool) -> bool {
         if !online {
             return self.custom_name != applied.custom_name
@@ -194,7 +199,7 @@ impl Settings {
             || self.infinite_range
             || self.provoke_cell
             || self.enemy_magnet
-            || self.skip_cutscenes
+            || self.ticks_cutscenes(applied)
             || self.walk_speed != Self::default().walk_speed
     }
 }
@@ -381,6 +386,7 @@ fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, 
     applied.anti_counter = desired.anti_counter;
     applied.anti_afk = desired.anti_afk;
     applied.auto_zone = desired.auto_zone;
+    applied.skip_cutscenes = desired.skip_cutscenes;
     sync(
         &desired.custom_name,
         &mut applied.custom_name,
@@ -454,7 +460,7 @@ fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, 
     };
     act(desired.provoke_cell, settings::provoke_cell);
     act(desired.enemy_magnet, settings::enemy_magnet);
-    act(desired.skip_cutscenes, settings::skip_cutscenes);
+    act(desired.ticks_cutscenes(applied), settings::skip_cutscenes);
 }
 
 fn sync<T: Clone + PartialEq>(
@@ -957,17 +963,31 @@ mod tests {
     async fn minimal_rendering_leaves_a_settled_game_idle() {
         LocalSet::new()
             .run_until(async {
-                let (sent, loader, settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                rates.stage.send_replace(Some(24));
-                tokio::task::yield_now().await;
-                settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
-                tokio::task::yield_now().await;
-                assert_eq!(loader.count("settings.setDrawn"), 1);
-                assert!(drain(&sent).contains(&stage(2.0)));
-                let before = loader.total_calls();
-                ticks(20).await;
-                assert_eq!(loader.total_calls(), before);
+                for skip_cutscenes in [false, true] {
+                    let (sent, loader, settings, rates) = start(
+                        Rc::new(RefCell::new(true)),
+                        Settings {
+                            skip_cutscenes,
+                            ..Settings::default()
+                        },
+                    );
+                    rates.stage.send_replace(Some(24));
+                    tokio::task::yield_now().await;
+                    settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
+                    tokio::task::yield_now().await;
+                    assert_eq!(loader.count("settings.setDrawn"), 1);
+                    assert!(drain(&sent).contains(&stage(2.0)));
+                    let before = loader.total_calls();
+                    ticks(20).await;
+                    assert_eq!(loader.total_calls(), before);
+
+                    settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
+                    ticks(2).await;
+                    assert_eq!(
+                        loader.count("settings.skipCutscenes"),
+                        if skip_cutscenes { 2 } else { 0 }
+                    );
+                }
             })
             .await;
     }

@@ -1025,11 +1025,19 @@ impl Callbacks<'_> {
     }
 
     fn check_undrawn_cutscene(&self, advance: &mut dyn FnMut(u32)) {
+        const PATIENCE_MS: u32 = 40_500;
         let drawn = |drawn: bool| self.call("settings.setDrawn", json!([drawn]));
         let attach = || self.call("flash.callGameFunction0", json!(["attachMovie"]));
         let movies = || self.get("mcExtSWF.numChildren");
+        let wait = || self.call("flash.callGameFunction", json!(["awaitCutscene", "Cut1"]));
+        let pending = || {
+            self.json_text(
+                "flash.callGameFunction0",
+                json!(["world.cHandle.isPending"]),
+            )
+        };
 
-        self.call("flash.callGameFunction", json!(["awaitCutscene", "Cut1"]));
+        wait();
         self.call("settings.setWorldVisible", json!([false]));
         drawn(false);
         attach();
@@ -1051,6 +1059,28 @@ impl Callbacks<'_> {
         advance(2);
         assert_eq!(self.history(), json!(["clear"]));
 
+        self.set("stage.frameRate", json!(2));
+        wait();
+        self.call("skua.jumpCorrectRoom", json!(["r2", "Left"]));
+        self.set("ui.visible", json!(false));
+        advance(PATIENCE_MS / TICK_MS);
+        assert_eq!(pending(), true);
+        self.call("flash.callGameFunction0", json!(["loadMovie"]));
+        advance((PATIENCE_MS - 2_000) / TICK_MS);
+        assert_eq!(pending(), true);
+        advance(4_000 / TICK_MS);
+        assert_eq!(pending(), false);
+        assert_eq!(
+            self.history(),
+            json!([
+                ["dropped", "r2", "Left"],
+                ["jump", "r2", "Left", true],
+                "clear"
+            ])
+        );
+        assert_eq!(self.get("ui.visible"), true);
+
+        self.set("stage.frameRate", json!(24));
         drawn(true);
         self.call("settings.setWorldVisible", json!([true]));
     }
