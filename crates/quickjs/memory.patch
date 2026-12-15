@@ -140,14 +140,21 @@
 +            atom = JS_NewAtomInternal(s->ctx, p, type);
          }
          if (atom == JS_ATOM_NULL)
-@@ -50503,5 +50529,5 @@
+@@ -49754,4 +49780,6 @@
+     JS_FreeCString(ctx, str);
+     if (!re_bytecode_buf) {
++        if (strcmp(error_msg, "out of memory") == 0)
++            return JS_ThrowOutOfMemory(ctx);
+         JS_ThrowSyntaxError(ctx, "%s", error_msg);
+         return JS_EXCEPTION;
+@@ -50503,5 +50531,5 @@
                      break;
                  case LRE_RET_MEMORY_ERROR:
 -                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
 +                    JS_ThrowOutOfMemory(ctx);
                      break;
                  case LRE_RET_BYTECODE_ERROR:
-@@ -57344,4 +57370,6 @@
+@@ -57344,4 +57372,6 @@
                  err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
                                      "throw is not a method");
 +                if (JS_IsException(err))

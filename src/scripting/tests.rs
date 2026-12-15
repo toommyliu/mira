@@ -1690,6 +1690,35 @@ fn copying_a_sliced_property_key_can_hit_the_memory_limit() {
 }
 
 #[test]
+fn regexp_compilation_preserves_memory_and_syntax_errors() {
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
+            new RegExp("a".repeat(20 << 20));
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+
+    let finished = run(&[(
+        "main.js",
+        r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated " + error.name);
+                return "";
+            };
+            new RegExp("(");
+            resolve();
+        }, 10));"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "annotated SyntaxError");
+}
+
+#[test]
 fn an_error_thrown_by_a_timer_ends_the_run() {
     let folder = Folder::new(&[
         (
