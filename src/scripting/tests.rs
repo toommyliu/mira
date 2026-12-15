@@ -1582,19 +1582,45 @@ fn a_script_that_waits_is_not_a_hang() {
 }
 
 #[test]
-fn running_out_of_memory_ends_the_run() {
-    let folder = Folder::new(&[(
+fn catching_an_allocation_failure_preserves_the_next_error_in_the_same_turn() {
+    let finished = run(&[(
         "main.js",
-        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }\n",
+        r#"await Promise.resolve();
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            throw new Error("failed after " + error.message);
+        });"#,
     )]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "failed after out of memory");
+    assert!(stack.contains("main.js"), "{stack}");
+}
+
+#[test]
+fn throwing_null_after_a_rejected_allocation_is_a_script_failure() {
+    let finished = run(&[(
+        "main.js",
+        "await new Promise(() => new ArrayBuffer(128 << 20)).catch(() => { throw null; });",
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "the script threw null");
+}
+
+#[test]
+fn running_out_of_memory_ends_the_run() {
     let limits = Limits {
         memory: 32 << 20,
         ..Limits::default()
     };
-    assert_eq!(
-        run_in(&folder, "main.js", limits).outcome,
-        Outcome::Killed(Limit::Memory)
-    );
+    for script in [
+        "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }",
+        "export default function* () { let head; while (true) head = { head }; }",
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        assert_eq!(
+            run_in(&folder, "main.js", limits).outcome,
+            Outcome::Killed(Limit::Memory),
+            "{script}"
+        );
+    }
 }
 
 #[test]

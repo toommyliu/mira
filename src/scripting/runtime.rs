@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::RefCell,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     rc::Rc,
@@ -235,9 +235,7 @@ fn execute(
         Err(message) => return failed(message),
     };
     modules.retain_entry(entry.clone(), text);
-    let refused = Rc::new(Cell::new(false));
-    let Ok(runtime) = Runtime::new_with_alloc(CappedAllocator::new(limits.memory, refused.clone()))
-    else {
+    let Ok(runtime) = Runtime::new_with_alloc(CappedAllocator::new(limits.memory)) else {
         return failed("couldn't start the script runtime".into());
     };
     runtime.set_max_stack_size(limits.stack);
@@ -249,13 +247,9 @@ fn execute(
     let Ok(context) = Context::full(&runtime) else {
         return failed("couldn't start the script runtime".into());
     };
-    let outcome = run(
+    run(
         &context, &modules, &entry, &values, limits, clock, commands, log, link,
-    );
-    match outcome {
-        Outcome::Failed { .. } if refused.get() => Outcome::Killed(Limit::Memory),
-        outcome => outcome,
-    }
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,7 +1,5 @@
 use std::{
-    cell::Cell,
     ptr,
-    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -164,24 +162,15 @@ impl Clock {
 pub(super) struct CappedAllocator {
     limit: usize,
     used: usize,
-    refused: Rc<Cell<bool>>,
 }
 
 impl CappedAllocator {
-    pub(super) fn new(limit: usize, refused: Rc<Cell<bool>>) -> Self {
-        Self {
-            limit,
-            used: 0,
-            refused,
-        }
+    pub(super) fn new(limit: usize) -> Self {
+        Self { limit, used: 0 }
     }
 
-    fn admit(&mut self, size: usize) -> bool {
-        let fits = self.used.saturating_add(size) <= self.limit;
-        if !fits {
-            self.refused.set(true);
-        }
-        fits
+    fn admit(&self, size: usize) -> bool {
+        self.used.saturating_add(size) <= self.limit
     }
 }
 
