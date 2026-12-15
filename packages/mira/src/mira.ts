@@ -167,7 +167,7 @@ export type AutoReloginSettings = {
 
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Updates only this tab. Returns values after rounding and clamping. */
+  /** Changes stay in this tab after the script ends. Returns normalized settings. */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
