@@ -711,8 +711,8 @@ mod tests {
         assert_eq!(
             ask(&loader, Request::Factions).await,
             Ok(json!([
-                { "factionId": 8, "id": 8, "name": "Good", "rank": 10, "rep": 302500 },
-                { "factionId": 9, "id": 9, "name": "Evil", "rank": 0, "rep": 0 },
+                { "factionId": 8, "name": "Good", "rank": 10, "rep": 302500 },
+                { "factionId": 9, "name": "Evil", "rank": 0, "rep": 0 },
             ]))
         );
         assert_eq!(
