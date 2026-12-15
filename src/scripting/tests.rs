@@ -39,7 +39,7 @@ use crate::{
         config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
         watchdog::Action,
     },
-    bridge::{CallError, Event, Events, packets::Sender},
+    bridge::{CallError, Event, Events, Value, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
 };
 
@@ -2731,6 +2731,226 @@ export default function* () {
             Seen::Ended,
         ]
     );
+}
+
+fn room_call(map: &str, room: u32, callback: &str, args: &[Value]) -> Value {
+    use crate::domain::testing::{readiness, value};
+
+    match callback {
+        "player.getReadiness" => readiness(true, true, true),
+        "player.getMap" => Value::String(map.into()),
+        "flash.getGameObject" if args == ["world.strAreaName".into()] => {
+            Value::String(format!(r#""{map}-{room}""#))
+        }
+        "player.getCell" => Value::String("Enter".into()),
+        "world.isCellReady" | "world.isActionAvailable" => Value::Bool(true),
+        "player.getHp" | "player.getLevel" => Value::Number(100.0),
+        "player.getState" => Value::Number(1.0),
+        "inventory.getItem" => value(json!({ "itemId": 5, "slot": "Weapon" })),
+        "player.isMember" => Value::Bool(false),
+        other => panic!("unexpected call {other} {args:?}"),
+    }
+}
+
+fn in_private_room(map: &'static str, destination: &'static str) -> FakeLoader {
+    FakeLoader::new(move |callback, args| {
+        Ok(match callback {
+            "player.joinMap" => {
+                assert_eq!(args, [destination.into(), "Enter".into(), "Spawn".into()]);
+                Value::Undefined
+            }
+            "shops.isOpen" => Value::Bool(true),
+            "shops.getShop" => Value::Null,
+            _ => room_call(map, 20000, callback, args),
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn joining_a_public_room_leaves_a_private_room_on_the_same_map() {
+    let events = Events::default();
+    let viewer = crate::roster::Roster::default().seat().viewer();
+    for (settings, chosen, map, transfer) in [
+        (Rooms::Public, None, "yulgar", true),
+        (Rooms::default(), Some(Rooms::Public), "yulgar", true),
+        (Rooms::Public, Some(Rooms::default()), "yulgar", false),
+        (Rooms::Public, None, "yulgar-20000", false),
+    ] {
+        let loader = in_private_room("Yulgar", "yulgar");
+        let result = super::player::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            settings,
+            &viewer,
+            P::JoinMap {
+                map: map.into(),
+                cell: None,
+                pad: None,
+                rooms: chosen,
+            },
+        )
+        .await;
+        assert_eq!(loader.count("player.joinMap"), usize::from(transfer));
+        assert_eq!(
+            result,
+            Ok(json!(!transfer)),
+            "an unanswered transfer must fail"
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn enhancements_follow_the_script_room_setting_on_the_same_map() {
+    let events = Events::default();
+    let pinned = Rooms::Private {
+        room: Some(4242.try_into().unwrap()),
+    };
+    for (map, rooms, destination, enhancement, special) in [
+        ("forge", pinned, Some("forge-4242"), "forge", None),
+        ("forge", Rooms::default(), None, "forge", None),
+        (
+            "museum",
+            Rooms::Public,
+            Some("museum"),
+            "lucky",
+            Some("spiral carve"),
+        ),
+    ] {
+        let loader = in_private_room(map, destination.unwrap_or_default());
+        let result = super::shops::serve(
+            &loader,
+            |wants| events.subscribe(wants),
+            rooms,
+            S::EnhanceItem {
+                query: crate::domain::inventory::ItemQuery::Name("Sword".into()),
+                enhancement: enhancement.into(),
+                special: special.map(str::to_owned),
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(json!(false)), "{rooms:?}");
+        assert_eq!(
+            loader.count("player.joinMap"),
+            usize::from(destination.is_some())
+        );
+        assert_eq!(
+            loader.count("shops.isOpen"),
+            usize::from(destination.is_none())
+        );
+        assert_eq!(loader.count("player.getMap"), 1);
+        assert_eq!(loader.count("flash.getGameObject"), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_script_enhances_after_changing_rooms_on_the_same_map() {
+    use std::{cell::Cell, rc::Rc};
+
+    use crate::{automation::settings::Automation, domain::testing::value};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script, Shops, World } from "mira";
+
+export default function* () {
+  yield* Script.options.update({ rooms: { kind: "private", room: 4242 } });
+  const enhanced = yield* Shops.enhanceItem("Sword", { enhancement: "forge" });
+  console.log(enhanced, yield* World.getRoomNumber());
+}
+"#,
+    )]);
+    let (send, messages) = mpsc::channel();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        Box::new(move |message| send.send(message).unwrap()),
+    );
+    let room = Rc::new(Cell::new(20000));
+    let current = room.clone();
+    let mut open = false;
+    let loader = FakeLoader::new(move |callback, args| {
+        Ok(match callback {
+            "player.joinMap" => {
+                assert_eq!(args, ["forge-4242".into(), "Enter".into(), "Spawn".into()]);
+                Value::Undefined
+            }
+            "player.hasAvatar" => Value::Bool(true),
+            "world.getCells" => value(json!(["Enter"])),
+            "shops.isOpen" => Value::Bool(open),
+            "shops.close" => Value::Bool(false),
+            "shops.load" => {
+                assert_eq!(args, [Value::Number(2142.0)]);
+                open = true;
+                Value::Undefined
+            }
+            "shops.getShop" if open => value(json!({
+                "id": 2142,
+                "items": [{
+                    "shopItemId": 7, "itemId": 1007, "category": "Enhancement",
+                    "slot": "Weapon", "patternId": 10, "level": 100
+                }]
+            })),
+            "shops.canEnhance" => Value::Bool(true),
+            "shops.enhance" => {
+                assert_eq!(
+                    args,
+                    [value(json!({ "shopItemId": 7 })), Value::Number(5.0)]
+                );
+                Value::Bool(true)
+            }
+            _ => room_call("forge", current.get(), callback, args),
+        })
+    });
+    let automation = Automation::default();
+    let events = Events::default();
+    let publish = |data: serde_json::Value| {
+        events.publish(&Event::ExtensionResponse {
+            packet: json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
+        });
+    };
+    while let ToPlayer::Call(call) = messages.recv_timeout(Duration::from_secs(5)).unwrap() {
+        let subscribe = |wants| events.subscribe(wants);
+        let reply = match call.request {
+            Request::ScriptOptions(request) => {
+                super::automation::serve_script_options(&automation, request)
+            }
+            Request::Shops(request) => {
+                let mut enhance = std::pin::pin!(super::shops::serve(
+                    &loader,
+                    subscribe,
+                    automation.scripts().rooms,
+                    request
+                ));
+                assert!(futures::poll!(&mut enhance).is_pending());
+                assert_eq!(loader.count("player.joinMap"), 1);
+                assert!(!loader.calls().iter().any(|call| call.starts_with("shops.")));
+
+                room.set(4242);
+                publish(json!({
+                    "cmd": "moveToArea", "strMapName": "forge", "areaName": "forge-4242"
+                }));
+                assert!(futures::poll!(&mut enhance).is_pending());
+                assert_eq!(loader.count("shops.load"), 1);
+                assert_eq!(loader.count("shops.enhance"), 1);
+
+                publish(json!({
+                    "cmd": "enhanceItemShop", "ItemIDs": [5], "EnhPID": 10, "ProcID": 0
+                }));
+                enhance.await
+            }
+            Request::World(request) => super::world::serve(&loader, subscribe, request).await,
+            other => panic!("unexpected {other:?}"),
+        };
+        call.reply.send(reply);
+    }
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true 4242"]);
 }
 
 #[tokio::test]

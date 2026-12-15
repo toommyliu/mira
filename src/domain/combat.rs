@@ -923,6 +923,7 @@ mod tests {
         domain::{
             counter_attack::Signal,
             profiles::Profile,
+            rooms::Rooms,
             testing::{FakeLoader, readiness},
         },
     };
@@ -2632,7 +2633,8 @@ mod tests {
                         sleep(TICK * 2 + TICK / 2).await;
                         let begun = loader.total_calls();
                         let left = if joining {
-                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                            player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
+                                .await
                         } else {
                             exit(&loader).await
                         };
@@ -2737,7 +2739,8 @@ mod tests {
                     async {
                         sleep(Duration::from_secs(1)).await;
                         if joining {
-                            player::join(&loader, &subscribe, "yulgar", None, None).await
+                            player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
+                                .await
                         } else {
                             player::go_to(&loader, &subscribe, "Ally")
                                 .await

@@ -6,7 +6,9 @@ use tokio::time::{Instant, sleep, timeout_at};
 use super::{
     POLL, Readiness, State, WarningLine, arrive, bank, combat,
     inventory::{self, ItemQuery, Row},
-    players, poll, wait_for_action, wait_until_ready, world,
+    players, poll,
+    rooms::{self, Rooms},
+    wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
     self, CallError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
@@ -211,30 +213,37 @@ pub(crate) async fn join(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     map: &str,
+    rooms: Rooms,
     cell: Option<&str>,
     pad: Option<&str>,
 ) -> Result<bool, CallError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    let map = map.trim();
-    let (name, room) = split_room(map);
-    let pad = pad.unwrap_or(DEFAULT_PAD);
-    let here = bridge::player::get_map(loader)?;
-    if here.is_some_and(|here| here.eq_ignore_ascii_case(name)) && in_room(loader, room)? {
-        return match cell {
-            Some(cell) => jump(loader, cell, Some(pad), true).await,
-            None => {
-                let Some(here) = bridge::player::get_cell(loader)? else {
-                    return Ok(false);
-                };
-                arrive(loader, JUMP_TIMEOUT, |_| {
-                    Ok(bridge::world::is_cell_ready(loader, &here, None)?.then_some(true))
-                })
-                .await
-            }
-        };
+    if let Some(area) = rooms::destination(loader, map, rooms)? {
+        return transfer(loader, subscribe, &area, cell, pad).await;
     }
+    if let Some(cell) = cell {
+        return jump(loader, cell, pad, true).await;
+    }
+    let Some(here) = bridge::player::get_cell(loader)? else {
+        return Ok(false);
+    };
+    arrive(loader, JUMP_TIMEOUT, |_| {
+        Ok(bridge::world::is_cell_ready(loader, &here, None)?.then_some(true))
+    })
+    .await
+}
+
+pub(super) async fn transfer(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    map: &str,
+    cell: Option<&str>,
+    pad: Option<&str>,
+) -> Result<bool, CallError> {
+    let (name, _) = split_room(map);
+    let pad = pad.unwrap_or(DEFAULT_PAD);
     let cell = cell.unwrap_or(DEFAULT_CELL);
     let _moving = loader.moves().begin();
     if !ready_to_transfer(loader).await? {
@@ -632,14 +641,6 @@ pub(super) fn split_room(map: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn in_room(loader: &impl Loader, room: Option<&str>) -> Result<bool, CallError> {
-    let Some(room) = room else {
-        return Ok(true);
-    };
-    let here = world::room_number(loader)?;
-    Ok(room.parse().is_ok_and(|room: u32| here == Some(room)))
-}
-
 pub(crate) fn walk_to(loader: &impl Loader, x: i32, y: i32) -> Result<bool, CallError> {
     if bridge::player::get_hp(loader)? <= 0 {
         return Ok(false);
@@ -794,6 +795,7 @@ pub(crate) async fn wear_outfit(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use super::Rooms::Public;
     use super::*;
     use crate::bridge::{Event, Events, Value};
     use crate::domain::testing::{FakeLoader, debug_logs, readiness};
@@ -1018,7 +1020,14 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-1234", Some("Room"), None),
+            join(
+                &loader,
+                &subscribe,
+                "yulgar-1234",
+                Public,
+                Some("Room"),
+                None
+            ),
             transfer_later(&place, &events, "yulgar", "Room", 0),
         );
         assert_eq!(joined, Ok(true));
@@ -1036,7 +1045,7 @@ mod tests {
             ..in_map("battleon", "Enter")
         });
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-1234", None, None),
+            join(&loader, &subscribe, "yulgar-1234", Public, None, None),
             transfer_later(&place, &events, "yulgar", "Enter", 0),
         );
         assert_eq!(joined, Ok(true));
@@ -1048,7 +1057,7 @@ mod tests {
                 ..in_map("battleon", "Enter")
             });
             let (joined, (), ()) = tokio::join!(
-                join(&loader, &subscribe, "yulgar-1234", None, None),
+                join(&loader, &subscribe, "yulgar-1234", Public, None, None),
                 async {
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     if place.borrow().state == State::Dead {
@@ -1219,6 +1228,7 @@ mod tests {
                 &loader,
                 &subscribe,
                 "yulgar-1234",
+                Public,
                 Some("Room"),
                 Some("Left")
             ),
@@ -1242,7 +1252,14 @@ mod tests {
             let events = Events::default();
             let subscribe = |wants| events.subscribe(wants);
             let (joined, ()) = tokio::join!(
-                join(&loader, &subscribe, "yulgar-1234", Some("room"), None),
+                join(
+                    &loader,
+                    &subscribe,
+                    "yulgar-1234",
+                    Public,
+                    Some("room"),
+                    None
+                ),
                 transfer_later(&place, &events, "yulgar", landing, 0),
             );
             assert_eq!(joined, Ok(true), "{landing}");
@@ -1258,7 +1275,7 @@ mod tests {
         let started = Instant::now();
         let ((joined, took), ()) = tokio::join!(
             async {
-                let joined = join(&loader, &subscribe, "battleon-5", None, None).await;
+                let joined = join(&loader, &subscribe, "battleon-5", Public, None, None).await;
                 (joined, started.elapsed())
             },
             transfer_later(&place, &events, "battleon", "Enter", 0),
@@ -1274,7 +1291,7 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar", None, None),
+            join(&loader, &subscribe, "yulgar", Public, None, None),
             transfer_later(&place, &events, "yulgar", "Enter", 5),
         );
         assert_eq!(joined, Ok(true));
@@ -1288,7 +1305,7 @@ mod tests {
             let events = Events::default();
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                join(&loader, &subscribe, target, Some("r2"), None).await,
+                join(&loader, &subscribe, target, Public, Some("r2"), None).await,
                 Ok(true),
                 "{target}"
             );
@@ -1301,7 +1318,7 @@ mod tests {
 
             let (loader, place) = traveller(in_map("battleon", "r5"));
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(true),
                 "{target}"
             );
@@ -1310,7 +1327,7 @@ mod tests {
 
             place.borrow_mut().cell_busy = true;
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(false),
                 "{target}"
             );
@@ -1337,7 +1354,7 @@ mod tests {
                     .into(),
             });
             assert_eq!(
-                join(&loader, &subscribe, target, None, None).await,
+                join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(false),
                 "{target}"
             );
@@ -1349,10 +1366,13 @@ mod tests {
         ] {
             let (loader, _) = traveller(in_map("battleon", "Enter"));
             let started = Instant::now();
-            let (joined, ()) = tokio::join!(join(&loader, &subscribe, target, None, None), async {
-                sleep(Duration::from_secs(1)).await;
-                events.publish(&warning(message));
-            });
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, target, Public, None, None),
+                async {
+                    sleep(Duration::from_secs(1)).await;
+                    events.publish(&warning(message));
+                }
+            );
             assert_eq!(joined, Ok(false), "{target}");
             assert_eq!(started.elapsed(), Duration::from_secs(1), "{target}");
         }
@@ -1363,12 +1383,15 @@ mod tests {
         let (loader, place) = traveller(in_map("battleon", "Enter"));
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
-        let (joined, ()) = tokio::join!(join(&loader, &subscribe, "yulgar", None, None), async {
-            sleep(Duration::from_millis(100)).await;
-            events.publish(&warning("Cannot goto to player in a Locked zone."));
-            events.publish(&warning(r#""mogloween" is not available."#));
-            transfer_later(&place, &events, "yulgar", "Enter", 0).await;
-        });
+        let (joined, ()) = tokio::join!(
+            join(&loader, &subscribe, "yulgar", Public, None, None),
+            async {
+                sleep(Duration::from_millis(100)).await;
+                events.publish(&warning("Cannot goto to player in a Locked zone."));
+                events.publish(&warning(r#""mogloween" is not available."#));
+                transfer_later(&place, &events, "yulgar", "Enter", 0).await;
+            }
+        );
         assert_eq!(joined, Ok(true));
     }
 
@@ -1384,7 +1407,8 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         let ((joined, took), ()) = tokio::join!(
             async {
-                let joined = join(&loader, &subscribe, "yulgar", Some("Nowhere"), None).await;
+                let joined =
+                    join(&loader, &subscribe, "yulgar", Public, Some("Nowhere"), None).await;
                 (joined, started.elapsed())
             },
             transfer_later(&place, &events, "yulgar", "Enter", 0),
@@ -1441,7 +1465,7 @@ mod tests {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
-            join(&loader, &subscribe, "yulgar", None, None).await,
+            join(&loader, &subscribe, "yulgar", Public, None, None).await,
             Ok(false)
         );
         assert_eq!(jump(&loader, "r2", None, true).await, Ok(false));
