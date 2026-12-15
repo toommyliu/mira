@@ -4,9 +4,8 @@ mod skua;
 use std::{collections::VecDeque, path::PathBuf};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Tone, h_flex,
@@ -30,7 +29,6 @@ pub(super) enum PackageEvent {
 }
 
 struct Install {
-    background_focus: gpui::FocusHandle,
     link: Entity<Input>,
     branch: Entity<Input>,
     error: Option<SharedString>,
@@ -66,17 +64,21 @@ pub(super) struct Pending {
     pub(super) to: SharedString,
 }
 
-enum Progress {
-    Dialog {
-        cancel: tokio::sync::oneshot::Sender<()>,
-        label: &'static str,
-    },
-    Toast(ToastId),
+#[derive(Clone)]
+struct Draft {
+    link: SharedString,
+    branch: SharedString,
+    error: SharedString,
+}
+
+struct Installing {
+    toast: ToastId,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub(super) struct PackageDialogs {
     install: Option<Install>,
-    installing: Option<Progress>,
+    installing: Option<Installing>,
     confirm: Option<Confirm>,
     uninstall: Option<Uninstall>,
     review: Option<Vec<Pending>>,
@@ -124,8 +126,29 @@ impl PackageDialogs {
     }
 
     pub(super) fn open_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = cx.new(|cx| Input::new("GitHub link", cx).placeholder("github.com/owner/repo"));
-        let branch = cx.new(|cx| Input::new("Branch", cx).placeholder("Default branch"));
+        self.show_install(None, window, cx);
+    }
+
+    fn show_install(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
+        let filled = |label, placeholder, text: Option<SharedString>| {
+            move |cx: &mut Context<Input>| {
+                let mut input = Input::new(label, cx).placeholder(placeholder);
+                if let Some(text) = text {
+                    input.set_text(text, cx);
+                }
+                input
+            }
+        };
+        let link = cx.new(filled(
+            "GitHub link",
+            "github.com/owner/repo",
+            draft.as_ref().map(|draft| draft.link.clone()),
+        ));
+        let branch = cx.new(filled(
+            "Branch",
+            "Default branch",
+            draft.as_ref().map(|draft| draft.branch.clone()),
+        ));
         let changes = [
             cx.subscribe_in(&link, window, Self::input_changed),
             cx.subscribe_in(&branch, window, Self::input_changed),
@@ -142,15 +165,15 @@ impl PackageDialogs {
             });
         });
         self.install = Some(Install {
-            background_focus: cx.focus_handle(),
             link,
             branch,
-            error: None,
+            error: draft.map(|draft| draft.error),
             recommended: Vec::new(),
             loading: Some(loading),
             skua_link: false,
             _changes: changes,
         });
+        self.sync_skua_link(cx);
         cx.notify();
     }
 
@@ -158,17 +181,24 @@ impl PackageDialogs {
         &mut self,
         _: &Entity<Input>,
         event: &InputEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(event, InputEvent::Submitted) {
-            return self.install_link(window, cx);
+            return self.install_link(cx);
         }
         let Some(install) = &mut self.install else {
             return;
         };
         install.error = None;
         cx.notify();
+        self.sync_skua_link(cx);
+    }
+
+    fn sync_skua_link(&mut self, cx: &mut Context<Self>) {
+        let Some(install) = &mut self.install else {
+            return;
+        };
         let skua = install
             .locator(cx)
             .is_ok_and(|locator| packages::is_skua(&locator));
@@ -193,36 +223,24 @@ impl PackageDialogs {
         });
     }
 
-    fn close_install(&mut self, cancel: bool, cx: &mut Context<Self>) {
+    fn close_install(&mut self, cx: &mut Context<Self>) {
         self.install = None;
-        self.installing = match self.installing.take() {
-            Some(Progress::Dialog {
-                cancel: stop,
-                label,
-            }) => {
-                let message = if cancel {
-                    let _ = stop.send(());
-                    "Cancelling installation…"
-                } else {
-                    label
-                };
-                let toast = Toast::new(message).loading();
-                Some(Progress::Toast(Toaster::push(&self.toasts, toast, cx)))
-            }
-            other => other,
-        };
         cx.notify();
     }
 
-    fn install_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn install_link(&mut self, cx: &mut Context<Self>) {
         let Some(install) = &mut self.install else {
             return;
         };
         if install.link.read(cx).text().trim().is_empty() {
             return;
         }
+        let typed = (
+            SharedString::from(install.link.read(cx).text().to_owned()),
+            SharedString::from(install.branch.read(cx).text().to_owned()),
+        );
         match install.locator(cx) {
-            Ok(locator) => self.begin_install(locator, window, cx),
+            Ok(locator) => self.begin_install(locator, Some(typed), cx),
             Err(message) => {
                 install.error = Some(message.into());
                 cx.notify();
@@ -230,13 +248,20 @@ impl PackageDialogs {
         }
     }
 
-    fn begin_install(&mut self, locator: Locator, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(install) = &mut self.install else {
-            return;
-        };
+    fn begin_install(
+        &mut self,
+        locator: Locator,
+        typed: Option<(SharedString, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
         let packages = packages::packages(cx);
         if self.installing.is_some() || packages.read(cx).activity().is_some() {
-            install.error = Some(packages::BUSY.into());
+            match &mut self.install {
+                Some(install) => install.error = Some(packages::BUSY.into()),
+                None => {
+                    Toaster::push(&self.toasts, Toast::new(packages::BUSY), cx);
+                }
+            }
             cx.notify();
             return;
         }
@@ -245,11 +270,17 @@ impl PackageDialogs {
         } else {
             "Installing package…"
         };
-        let (cancel, task) = packages.update(cx, |state, cx| state.install(locator, cx));
-        install.error = None;
-        window.focus(&install.background_focus, cx);
-        let window = window.window_handle();
-        self.installing = Some(Progress::Dialog { cancel, label });
+        let (cancel, task) = packages.update(cx, |state, cx| state.install(locator.clone(), cx));
+        self.install = None;
+        let this = cx.weak_entity();
+        let toast = Toast::new(label).loading().action("Cancel", move |_, cx| {
+            let _ = this.update(cx, |this, cx| this.cancel_install(cx));
+        });
+        self.installing = Some(Installing {
+            toast: Toaster::push(&self.toasts, toast, cx),
+            cancel: Some(cancel),
+        });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let Some(dialogs) = this.upgrade() else {
@@ -260,31 +291,53 @@ impl PackageDialogs {
                 return;
             };
             dialogs.update(cx, |this, cx| {
-                if let Some(Progress::Toast(loading)) = this.installing.take() {
-                    if result.is_ok() {
-                        cx.emit(PackageEvent::Changed);
-                    }
-                    Toaster::replace(&this.toasts, loading, install_toast(result), cx);
+                let Some(installing) = this.installing.take() else {
                     return;
-                }
-                match result {
+                };
+                cx.emit(match &result {
                     Ok(Installed { root, .. }) | Err(Failure::AlreadyInstalled(root)) => {
-                        this.close_install(false, cx);
-                        cx.emit(PackageEvent::Installed(root));
+                        PackageEvent::Installed(root.clone())
                     }
-                    Err(error) => {
-                        if let Some(install) = &mut this.install {
-                            install.error = Some(error.to_string().into());
-                            let _ = cx.update_window(window, |_, window, cx| {
-                                window.focus(&install.link.focus_handle(cx), cx);
-                            });
-                        }
-                        cx.notify();
-                    }
+                    Err(_) => PackageEvent::Changed,
+                });
+                let error = match &result {
+                    Err(Failure::Other(message)) => Some(SharedString::from(message.clone())),
+                    _ => None,
+                };
+                let mut toast = install_toast(result);
+                if let Some(error) = error {
+                    let this = cx.weak_entity();
+                    toast = toast.action("Retry", move |window, cx| {
+                        let _ = this.update(cx, |this, cx| match &typed {
+                            Some((link, branch)) => {
+                                let draft = Draft {
+                                    link: link.clone(),
+                                    branch: branch.clone(),
+                                    error: error.clone(),
+                                };
+                                this.show_install(Some(draft), window, cx);
+                            }
+                            None => this.begin_install(locator.clone(), None, cx),
+                        });
+                    });
                 }
+                Toaster::replace(&this.toasts, installing.toast, toast, cx);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn cancel_install(&mut self, cx: &mut Context<Self>) {
+        let Some(installing) = &mut self.installing else {
+            return;
+        };
+        let Some(cancel) = installing.cancel.take() else {
+            return;
+        };
+        let _ = cancel.send(());
+        let toast = Toast::new("Cancelling installation…").loading();
+        installing.toast = Toaster::replace(&self.toasts, installing.toast, toast, cx);
     }
 
     pub(super) fn update(
@@ -421,20 +474,12 @@ impl Render for PackageDialogs {
         let layout = theme.layout;
         let typography = theme.typography;
         let state = packages::packages(cx).read(cx);
-        let installing = matches!(self.installing, Some(Progress::Dialog { .. }));
         let busy = self.installing.is_some() || state.activity().is_some();
         let skua_link = self
             .install
             .as_ref()
             .is_some_and(|install| install.skua_link);
         let install = self.install.as_ref().map(|install| {
-            if let Some(Progress::Dialog { label, .. }) = self.installing {
-                return v_flex().child(mira_ui::primitives::Progress::new(
-                    "install-progress",
-                    label,
-                    None,
-                ));
-            }
             let label = |text: &'static str| {
                 div()
                     .text_caption(typography)
@@ -513,15 +558,9 @@ impl Render for PackageDialogs {
                                                 })
                                                 .size(Size::Small)
                                                 .disabled(busy)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.begin_install(
-                                                            chosen.clone(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                )),
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.begin_install(chosen.clone(), None, cx)
+                                                })),
                                         )
                                 },
                             )),
@@ -605,27 +644,22 @@ impl Render for PackageDialogs {
                 Dialog::new("install-package", self.install.is_some(), "Install package")
                     .width(px(WIDTH))
                     .when_some(install, |dialog, body| dialog.body(body))
-                    .when(installing, |dialog| dialog.alert().action(
-                        Button::new("hide-install", "Continue in background")
-                            .when_some(self.install.as_ref(), |button, install| button.focus(install.background_focus.clone()))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_install(false, cx))),
-                    ))
                     .action(
                         Button::new("cancel-install", "Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_install(true, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close_install(cx))),
                     )
-                    .when(!installing, |dialog| dialog.action(
+                    .action(
                         Button::new("confirm-install", "Install")
                             .variant(Variant::Primary)
                             .when(skua_link, |button| button.description(packages::SKUA_DESCRIPTION))
                             .disabled(busy || !has_link)
                             .when(!busy && !has_link, |button| button.tooltip("Enter a GitHub link to install a package."))
-                            .on_click(cx.listener(|this, _, window, cx| this.install_link(window, cx))),
-                    ))
+                            .on_click(cx.listener(|this, _, _, cx| this.install_link(cx))),
+                    )
                     .on_close({
                         let this = cx.weak_entity();
                         move |_, cx| {
-                            let _ = this.update(cx, |this, cx| this.close_install(true, cx));
+                            let _ = this.update(cx, |this, cx| this.close_install(cx));
                         }
                     }),
             )
@@ -903,17 +937,13 @@ mod tests {
     fn start_install(
         dialogs: &mut PackageDialogs,
         link: &str,
-        close: bool,
         window: &mut Window,
         cx: &mut Context<PackageDialogs>,
     ) {
         dialogs.open_install(window, cx);
         let input = dialogs.install.as_ref().unwrap().link.clone();
         input.update(cx, |input, cx| input.set_text(link.to_owned(), cx));
-        dialogs.install_link(window, cx);
-        if close {
-            dialogs.close_install(false, cx);
-        }
+        dialogs.install_link(cx);
     }
 
     fn scratch(label: &str) -> std::path::PathBuf {
@@ -957,7 +987,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn install_results_reach_the_user_after_the_dialog_closes(cx: &mut gpui::TestAppContext) {
+    fn installing_closes_the_dialog_and_reports_in_a_toast(cx: &mut gpui::TestAppContext) {
         let root = scratch("install");
         let fake = Fake::start();
         serve_dailies(&fake);
@@ -978,43 +1008,33 @@ mod tests {
             })
         });
         let loading = "toast: Installing package…";
-        let install = |link: &str, close: bool, cx: &mut gpui::VisualTestContext| {
+        let install = |link: &str, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                dialogs.update(cx, |dialogs, cx| {
-                    start_install(dialogs, link, close, window, cx)
-                });
+                dialogs.update(cx, |dialogs, cx| start_install(dialogs, link, window, cx));
                 window.draw(cx).clear(cx);
             });
-            assert_eq!(cx.debug_bounds(loading).is_some(), close, "{link}");
+            assert!(dialogs.read_with(cx, |dialogs, _| dialogs.install.is_none()));
+            assert!(cx.debug_bounds(loading).is_some(), "{link}");
             cx.run_until_parked();
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
             assert!(cx.debug_bounds(loading).is_none(), "{link}");
         };
 
-        install("github.com/o/missing", false, cx);
-        dialogs.read_with(cx, |dialogs, _| {
-            let error = dialogs
-                .install
-                .as_ref()
-                .and_then(|install| install.error.clone());
-            assert!(
-                error
-                    .as_ref()
-                    .is_some_and(|error| error.starts_with("Couldn't find o/missing")),
-                "{error:?}"
-            );
-        });
-        assert!(cx.debug_bounds("toast: Couldn't install package").is_none());
-        dialogs.update(cx, |dialogs, cx| dialogs.close_install(false, cx));
-
-        install("github.com/o/missing", true, cx);
+        install("github.com/o/missing", cx);
         assert!(cx.debug_bounds("toast: Couldn't install package").is_some());
+        assert_eq!(*events.borrow(), ["rescan"]);
 
-        install("github.com/o/r", true, cx);
+        install("github.com/o/r", cx);
         assert!(cx.debug_bounds("toast: Installed Dailies").is_some());
         assert!(root.join("packages/o-r/scripts/spin.ts").exists());
-        assert_eq!(*events.borrow(), ["rescan"]);
+        assert_eq!(
+            *events.borrow(),
+            [
+                "rescan".to_owned(),
+                format!("show {}", root.join("packages/o-r").display())
+            ]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
