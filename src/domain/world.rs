@@ -243,12 +243,12 @@ impl Settle {
     }
 }
 
-pub(crate) enum Departure {
-    Cell { cell: String, pad: String },
-    Map,
+pub(crate) enum Departure<S = String> {
+    Cell { cell: S, pad: S },
+    Map(Option<S>),
 }
 
-pub(crate) fn departure(event: &Event) -> Option<Departure> {
+pub(crate) fn departure<'a, S: From<&'a str>>(event: &'a Event) -> Option<Departure<S>> {
     let Event::SmartFoxDebug { line } = event else {
         return None;
     };
@@ -261,18 +261,24 @@ pub(crate) fn departure(event: &Event) -> Option<Departure> {
     let mut fields = rest.trim_end().split('%');
     match (command, fields.next()?, fields.next()?, fields.next()?) {
         ("moveToCell", _room, cell, pad) => Some(Departure::Cell {
-            cell: cell.to_owned(),
-            pad: pad.to_owned(),
+            cell: cell.into(),
+            pad: pad.into(),
         }),
-        ("cmd", _, "tfer" | "goto", _) | ("house", ..) => Some(Departure::Map),
+        ("cmd", _, "tfer", _) => Some(Departure::Map(
+            fields.next().map(|map| player::split_room(map).0.into()),
+        )),
+        ("cmd", _, "goto", _) | ("house", ..) => Some(Departure::Map(None)),
         _ => None,
     }
 }
 
 fn sent_move(event: &Event) -> Option<Settle> {
-    match departure(event)? {
-        Departure::Cell { cell, pad } => Some(Settle::At { cell, pad }),
-        Departure::Map => None,
+    match departure::<&str>(event)? {
+        Departure::Cell { cell, pad } => Some(Settle::At {
+            cell: cell.into(),
+            pad: pad.into(),
+        }),
+        Departure::Map(_) => None,
     }
 }
 
@@ -1088,10 +1094,11 @@ mod tests {
     #[test]
     fn a_departure_is_a_cell_move_or_a_map_transfer_the_client_sends() {
         let line = |line: &str| Event::SmartFoxDebug { line: line.into() };
-        let leaves = |packet: &str| match departure(&line(&format!("[Sending - STR]: {packet}\n")))
-        {
+        let leaves = |packet: &str| match departure::<&str>(&line(&format!(
+            "[Sending - STR]: {packet}\n"
+        ))) {
             Some(Departure::Cell { cell, pad }) => format!("{cell} {pad}"),
-            Some(Departure::Map) => "map".into(),
+            Some(Departure::Map(_)) => "map".into(),
             None => "stays".into(),
         };
         assert_eq!(leaves("%xt%zm%moveToCell%1%r2%Left%"), "r2 Left");
@@ -1105,7 +1112,7 @@ mod tests {
         assert_eq!(leaves("%xt%zm%cmd%1%uopref%bGoto%true%"), "stays");
         assert_eq!(leaves("%xt%zm%mv%1%223%446%10%"), "stays");
         let received = line("[ RECEIVED ]: %xt%moveToCell%-1%r2%Left%, (len: 28)");
-        assert!(departure(&received).is_none());
+        assert!(departure::<&str>(&received).is_none());
     }
 
     #[tokio::test(start_paused = true)]
