@@ -68,7 +68,7 @@ pub use menu::{DropdownMenu, MenuItem, MenuList, divider};
 pub use menubar::Menubar;
 pub use placement::{Align, Placement, Side};
 pub use popover::{Popover, PopoverClose};
-pub use progress::{Progress, SegmentedProgress};
+pub use progress::SegmentedProgress;
 pub use qr_code::QrCode;
 pub use radio_group::{Radio, RadioGroup};
 pub use scrollbar::Scrollbar;

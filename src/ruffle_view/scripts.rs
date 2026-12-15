@@ -932,7 +932,9 @@ impl ScriptsWindow {
         let subscriptions = [
             cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&package_dialogs, |this, _, event: &PackageEvent, cx| {
-                if let PackageEvent::Installed(root) = event {
+                if let PackageEvent::Installed(root) = event
+                    && matches!(this.page, Page::Library(_))
+                {
                     this.set_page(Page::Library(Some(root.clone())), cx);
                 }
                 this.rescan(cx);
@@ -5412,7 +5414,9 @@ export default function* () {}"#,
         for (name, toast) in [
             (
                 "scripts-toast-installing-min",
-                Toast::new("Installing package…").loading(),
+                Toast::new("Installing package…")
+                    .loading()
+                    .action("Cancel", |_, _| {}),
             ),
             (
                 "scripts-toast-installed-min",
@@ -5424,7 +5428,8 @@ export default function* () {}"#,
                     .body(
                         "Couldn't find o/missing. If it's private, add a GitHub token in Settings.",
                     )
-                    .tone(Tone::Danger),
+                    .tone(Tone::Danger)
+                    .action("Retry", |_, _| {}),
             ),
         ] {
             snapshot_window_with(
@@ -6698,7 +6703,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     }
 
     #[gpui::test]
-    fn installing_a_package_selects_its_first_script(cx: &mut gpui::TestAppContext) {
+    fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::TestAppContext) {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -6750,6 +6755,13 @@ Cells visited: Enter, r1, r2, r3, r4.";
             selected(cx),
             Some(temp.join("packages/dailies/scripts/spin.ts"))
         );
+
+        scripts.update(cx, |scripts, cx| scripts.set_page(Page::Log, cx));
+        dialogs.update(cx, |_, cx| {
+            cx.emit(PackageEvent::Installed(temp.join("packages/dailies")))
+        });
+        cx.run_until_parked();
+        assert!(scripts.read_with(cx, |scripts, _| scripts.page == Page::Log));
         fs::remove_dir_all(temp).unwrap();
     }
 
