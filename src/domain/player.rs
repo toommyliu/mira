@@ -249,8 +249,14 @@ pub(crate) async fn join(
     let sent = loader.moves().departed_since(before);
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
-        Some(()) = warnings.answer(JOIN_TIMEOUT, |warning| {
-            (refused(&warning.message) == Some(Refusal::RoomFull)).then_some(())
+        Some(()) = warnings.answer(JOIN_TIMEOUT, |warning| match refused(&warning.message)? {
+            Refusal::RoomFull => Some(()),
+            Refusal::LockedZone => {
+                let (zone, reason) = warning.message.strip_prefix('"')?.split_once('"')?;
+                (zone.eq_ignore_ascii_case(name) && reason.eq_ignore_ascii_case(" is not available."))
+                    .then_some(())
+            }
+            Refusal::IgnoringGoto => None,
         }) => false,
     };
     if !moved {
@@ -1312,6 +1318,14 @@ mod tests {
         }
     }
 
+    fn warning(message: &str) -> Event {
+        Event::ExtensionResponse {
+            packet: serde_json::json!({ "type": "str", "dataObj": ["warning", "-1", message] })
+                .to_string()
+                .into(),
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_join_the_server_never_answers_or_refuses_returns_false() {
         let events = Events::default();
@@ -1329,19 +1343,33 @@ mod tests {
             );
         }
 
-        let (loader, _) = traveller(in_map("battleon", "Enter"));
-        let started = Instant::now();
-        let (joined, ()) = tokio::join!(
-            join(&loader, &subscribe, "yulgar-9999", None, None),
-            async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                events.publish(&Event::ExtensionResponse {
-                packet: serde_json::json!({ "type": "str", "dataObj": ["warning", "-1", "Room join failed, destination room is full."] }).to_string().into(),
+        for (target, message) in [
+            ("yulgar-9999", "Room join failed, destination room is full."),
+            ("Mogloween-9999", r#""mogloween" is not available."#),
+        ] {
+            let (loader, _) = traveller(in_map("battleon", "Enter"));
+            let started = Instant::now();
+            let (joined, ()) = tokio::join!(join(&loader, &subscribe, target, None, None), async {
+                sleep(Duration::from_secs(1)).await;
+                events.publish(&warning(message));
             });
-            }
-        );
-        assert_eq!(joined, Ok(false));
-        assert_eq!(started.elapsed(), Duration::from_secs(1));
+            assert_eq!(joined, Ok(false), "{target}");
+            assert_eq!(started.elapsed(), Duration::from_secs(1), "{target}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_ignores_refusals_for_a_goto_or_another_map() {
+        let (loader, place) = traveller(in_map("battleon", "Enter"));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let (joined, ()) = tokio::join!(join(&loader, &subscribe, "yulgar", None, None), async {
+            sleep(Duration::from_millis(100)).await;
+            events.publish(&warning("Cannot goto to player in a Locked zone."));
+            events.publish(&warning(r#""mogloween" is not available."#));
+            transfer_later(&place, &events, "yulgar", "Enter", 0).await;
+        });
+        assert_eq!(joined, Ok(true));
     }
 
     #[tokio::test(start_paused = true)]
