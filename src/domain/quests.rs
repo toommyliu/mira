@@ -131,9 +131,6 @@ pub(crate) async fn get(
     quest_id: i32,
     silent: bool,
 ) -> Result<Option<Quest>, CallError> {
-    if quest_id <= 0 {
-        return Ok(None);
-    }
     read_or_load(loader, quest_id, silent, || {
         Ok(quest_from(bridge::quests::get(loader, quest_id)?))
     })
@@ -198,6 +195,9 @@ async fn read_or_load<T>(
     silent: bool,
     read: impl Fn() -> Result<Option<T>, CallError>,
 ) -> Result<Option<T>, CallError> {
+    if quest_id <= 0 {
+        return Ok(None);
+    }
     if has_avatar(loader)?
         && let Some(value) = read()?
     {
@@ -264,11 +264,24 @@ pub(crate) async fn load_batch(
     quest_ids: &[i32],
     silent: bool,
 ) -> Result<Vec<bool>, CallError> {
-    if !wait_until_ready(loader).await? {
-        return Ok(vec![false; quest_ids.len()]);
+    if quest_ids.iter().all(|&id| id > 0) {
+        return load_valid_batch(loader, quest_ids, silent).await;
     }
-    if quest_ids.is_empty() {
-        return Ok(Vec::new());
+    let valid: Vec<_> = quest_ids.iter().copied().filter(|&id| id > 0).collect();
+    let mut loaded = load_valid_batch(loader, &valid, silent).await?.into_iter();
+    Ok(quest_ids
+        .iter()
+        .map(|&id| id > 0 && loaded.next().unwrap_or(false))
+        .collect())
+}
+
+async fn load_valid_batch(
+    loader: &impl Loader,
+    quest_ids: &[i32],
+    silent: bool,
+) -> Result<Vec<bool>, CallError> {
+    if quest_ids.is_empty() || !wait_until_ready(loader).await? {
+        return Ok(vec![false; quest_ids.len()]);
     }
     let present = presence(loader, quest_ids)?;
     let mut missing = Vec::new();
@@ -559,7 +572,10 @@ mod tests {
                 "quests.load" | "quests.accept" | "quests.complete" => {
                     log.sent.push((callback, args.to_vec()));
                     if let Some(Value::String(list)) = args.first() {
-                        let ids = list.split(',').map(|id| id.parse::<i32>().unwrap());
+                        let ids = list
+                            .split(',')
+                            .map(|id| id.parse::<i32>().unwrap())
+                            .filter(|&id| id > 0);
                         log.loaded.extend(ids);
                         log.loads_sent_at.push(tokio::time::Instant::now());
                         return Ok(Value::String("sent".into()));
@@ -710,6 +726,34 @@ mod tests {
         assert!(
             sent.windows(2)
                 .all(|pair| pair[1] - pair[0] >= Duration::from_millis(1500))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nonpositive_quest_ids_fail_without_calling_the_game() {
+        let (loader, _, _) = quest_log(Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(history(&loader, 0, true).await, Ok(None));
+        assert_eq!(fake_complete(&loader, -1, true).await, Ok(false));
+        assert_eq!(
+            load_batch(&loader, &[0, -1], false).await,
+            Ok(vec![false, false])
+        );
+        assert_eq!(loader.total_calls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nonpositive_quest_ids_do_not_delay_a_mixed_batch() {
+        let (loader, _, log) = quest_log(vec![7], Vec::new(), Vec::new());
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            load_batch(&loader, &[0, 5, -1, 7, 5], true).await,
+            Ok(vec![false, true, false, true, true])
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(loader.total_calls() <= 8);
+        assert_eq!(
+            log.borrow().sent,
+            [("quests.load", vec![text("5"), Value::Bool(true)])]
         );
     }
 
