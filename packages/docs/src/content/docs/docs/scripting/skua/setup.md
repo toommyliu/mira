@@ -12,7 +12,7 @@ Mira includes C# support and its own .NET runtime. If you already use Mira, upda
 Install this optional collection for community scripts and shared helpers such as `CoreBots.cs`.
 
 1. In **Scripts**, select **Install package**.
-2. Under **Recommended**, select **Install Skua scripts**.
+2. Under **Recommended**, select **Install** next to **Skua**.
 
 Mira installs the [Skua branch of auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) in `~/Mira/skua/Scripts`. Search by script name, description, or tag.
 

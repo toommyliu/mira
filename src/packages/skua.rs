@@ -8,7 +8,7 @@ use super::{
 
 pub(crate) const FOLDER: &str = "Scripts";
 pub(crate) const NAME: &str = "Skua";
-pub(crate) const DESCRIPTION: &str = "Scripts by auqw. Selecting a script can run C#.";
+pub(crate) const DESCRIPTION: &str = "Skua scripts from auqw/Scripts.";
 const OWNER: &str = "auqw";
 const REPO: &str = "Scripts";
 pub(crate) const BRANCH: &str = "Skua";
