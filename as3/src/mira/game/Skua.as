@@ -170,6 +170,9 @@ package mira.game {
 
     private static function currentTarget():Object {
       var world:Object = Main.Game.world;
+      if (!world || !world.myAvatar) {
+        return null;
+      }
       var target:Object = world.myAvatar.target;
       if (!target || (target.dataLeaf && target.dataLeaf.intHP <= 0)) {
         world.cancelTarget();
