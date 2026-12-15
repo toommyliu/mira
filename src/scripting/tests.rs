@@ -363,6 +363,40 @@ fn a_failure_reports_the_typescript_line_that_threw() {
 }
 
 #[test]
+fn stack_mapping_preserves_method_names_that_look_like_locations() {
+    let finished = run(&[(
+        "main.ts",
+        r#"type Count = number;
+
+const tasks = {
+  "farm (/join)"() {
+    throw new Error("failed");
+  },
+  "farm (internal:/label)"() {
+    this["farm (/join)"]();
+  },
+};
+
+export default function* () {
+  tasks["farm (internal:/label)"]();
+}
+"#,
+    )]);
+    let (_, stack) = failure(&finished.outcome);
+    for (name, location) in [
+        ("farm (/join)", "main.ts:5:"),
+        ("farm (internal:/label)", "main.ts:8:"),
+    ] {
+        assert!(
+            stack
+                .lines()
+                .any(|line| line.contains(name) && line.contains(location)),
+            "stack was {stack}"
+        );
+    }
+}
+
+#[test]
 fn a_syntax_error_names_the_file_and_position() {
     let finished = run(&[(
         "main.ts",

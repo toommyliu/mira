@@ -338,24 +338,33 @@ impl Modules {
     }
 
     fn own_frame(&self, line: &str, maps: &HashMap<String, LineMap>) -> Option<String> {
-        let (prefix, location, suffix) = if let Some(frame) = line.strip_suffix(')') {
-            let start = frame
-                .match_indices(" (")
-                .map(|(index, _)| index + 2)
-                .find(|&i| frame[i..].starts_with('/') || frame[i..].starts_with(INTERNAL))
-                .or_else(|| frame.find('(').map(|i| i + 1))?;
-            (&frame[..start], &frame[start..], ")")
+        let (frame, suffix) = match line.strip_suffix(')') {
+            Some(frame) => (frame, ")"),
+            None => (line, ""),
+        };
+        let (frame, column) = frame.rsplit_once(':')?;
+        let (prefix, row) = frame.rsplit_once(':')?;
+        let row = row.parse::<u32>().ok()?;
+        let column = column.parse::<u32>().ok()?;
+
+        let file = if suffix.is_empty() {
+            prefix.split_once("at ")?.1
         } else {
-            let start = line.find("at ")? + 3;
-            (&line[..start], &line[start..], "")
-        };
-        let mut parts = location.rsplitn(3, ':');
-        let (Some(column), Some(row), Some(file)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return None;
-        };
-        let (Ok(row), Ok(column)) = (row.parse::<u32>(), column.parse::<u32>()) else {
-            return None;
+            // QuickJS prints both method names and paths verbatim, so either can contain " (".
+            let (name, last) = prefix.rsplit_once(" (")?;
+            if name.contains(" (") {
+                maps.keys()
+                    .map(String::as_str)
+                    .filter(|file| {
+                        prefix
+                            .strip_suffix(*file)
+                            .is_some_and(|s| s.ends_with(" ("))
+                    })
+                    .max_by_key(|file| file.len())
+                    .unwrap_or(last)
+            } else {
+                last
+            }
         };
         if file.starts_with(INTERNAL) {
             return None;
@@ -364,7 +373,7 @@ impl Modules {
             .get(file)
             .and_then(|map| map.original(row, column))
             .unwrap_or((row, column));
-        Some(format!("{prefix}{file}:{row}:{column}{suffix}"))
+        Some(format!("{prefix}:{row}:{column}{suffix}"))
     }
 }
 
@@ -544,9 +553,17 @@ fn stack_mapping_uses_the_full_script_path() {
     modules.retain_entry(file.into(), "type Count = number;\n\nthrow 1;".into());
     modules.source(file).unwrap();
 
-    let stack = "    at run (local) (/main (copy).ts:1:1)\n    at /main (copy).ts:1:1\n    at run (/other/main (copy).ts:1:1)\n    at run (internal:/mira/bootstrap.js:1:1)";
+    let stack = "    at run (local) (/main (copy).ts:1:1)
+    at /main (copy).ts:1:1
+    at run (/other/main (copy).ts:1:1)
+    at farm (internal:/label) (/other/plain.js:1:1)
+    at farm (/join) (internal:/mira/bootstrap.js:1:1)
+    at internal:/mira/bootstrap.js:1:1";
     assert_eq!(
         modules.rewrite_stack(stack),
-        "    at run (local) (/main (copy).ts:3:1)\n    at /main (copy).ts:3:1\n    at run (/other/main (copy).ts:1:1)"
+        "    at run (local) (/main (copy).ts:3:1)
+    at /main (copy).ts:3:1
+    at run (/other/main (copy).ts:1:1)
+    at farm (internal:/label) (/other/plain.js:1:1)"
     );
 }
