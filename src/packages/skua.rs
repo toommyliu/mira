@@ -11,7 +11,7 @@ pub(crate) const NAME: &str = "Skua";
 pub(crate) const DESCRIPTION: &str = "Skua scripts from auqw/Scripts.";
 const OWNER: &str = "auqw";
 const REPO: &str = "Scripts";
-pub(crate) const BRANCH: &str = "Skua";
+const BRANCH: &str = "Skua";
 
 pub(crate) struct Listed {
     pub(crate) path: PackagePath,

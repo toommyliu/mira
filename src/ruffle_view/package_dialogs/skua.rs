@@ -49,7 +49,7 @@ fn the_recommendation_and_pasted_links_install_only_the_collection(cx: &mut Test
             cx.simulate_input(link);
             press(cx, "enter");
         } else {
-            press(cx, "tab tab enter");
+            press(cx, "tab enter");
         }
         let scripts = cx.update(|_, cx| packages::packages(cx).read(cx).skua_scripts());
         assert!(scripts.join("Example.cs").is_file());
@@ -71,7 +71,7 @@ fn updating_and_removing_the_collection_each_refresh_the_library_once(cx: &mut T
     let fixture = SkuaFixture::new();
     fixture.scripts();
     let (dialogs, cx) = open(&fixture, cx);
-    press(cx, "tab tab enter");
+    press(cx, "tab enter");
     let root = cx.update(|_, cx| packages::packages(cx).read(cx).skua_scripts());
     fixture.newer_scripts();
     let mut events = cx.events::<PackageEvent, _>(&dialogs);
@@ -122,7 +122,7 @@ fn open_hosted(
 fn start_collection(dialogs: &Entity<PackageDialogs>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         dialogs.update(cx, |dialogs, cx| {
-            dialogs.begin_install(Locator::parse("auqw/Scripts", "").unwrap(), None, cx)
+            dialogs.begin_install(Locator::parse("auqw/Scripts").unwrap(), None, cx)
         });
         window.draw(cx).clear(cx);
     });
@@ -157,8 +157,6 @@ fn retrying_a_typed_link_reopens_it_with_the_error(cx: &mut TestAppContext) {
     let (dialogs, mut window) = open_hosted(&fixture, cx);
     let cx = &mut window;
     cx.simulate_input("github.com/auqw/Scripts");
-    press(cx, "tab");
-    cx.simulate_input("Skua");
     press(cx, "enter");
     assert!(dialogs.read_with(cx, |dialogs, _| dialogs.install.is_none()));
     assert!(cx.debug_bounds("toast: Couldn't install package").is_some());
@@ -166,7 +164,6 @@ fn retrying_a_typed_link_reopens_it_with_the_error(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let install = dialogs.read(cx).install.as_ref().unwrap();
         assert_eq!(install.link.read(cx).text(), "github.com/auqw/Scripts");
-        assert_eq!(install.branch.read(cx).text(), "Skua");
         assert!(install.error.is_some());
         assert!(install.link.focus_handle(cx).is_focused(window));
     });
@@ -181,7 +178,7 @@ fn retrying_a_recommendation_installs_it_again(cx: &mut TestAppContext) {
     let fixture = SkuaFixture::new();
     let (dialogs, mut window) = open_hosted(&fixture, cx);
     let cx = &mut window;
-    press(cx, "tab tab enter");
+    press(cx, "tab enter");
     assert!(cx.debug_bounds("toast: Couldn't install package").is_some());
     fixture.scripts();
     press(cx, "f6 tab enter");
@@ -195,7 +192,7 @@ fn another_enter_during_install_leaves_the_download_running(cx: &mut TestAppCont
     let fixture = SkuaFixture::new();
     fixture.scripts();
     let (_dialogs, cx) = open(&fixture, cx);
-    press(cx, "tab tab");
+    press(cx, "tab");
     cx.update(|window, cx| {
         let enter = gpui::Keystroke::parse("enter").unwrap();
         for _ in 0..2 {
@@ -324,22 +321,18 @@ fn install_controls_describe_the_source(cx: &mut TestAppContext) {
         assert_eq!(control["label"], label);
         assert_eq!(control["description"], "Skua scripts from auqw/Scripts.");
     };
-    press(cx, "tab tab");
+    press(cx, "tab");
     check(cx, "Install");
-    press(cx, "shift-tab shift-tab");
+    press(cx, "shift-tab");
     cx.simulate_input("github.com/auqw/Scripts");
     cx.run_until_parked();
     check(cx, "GitHub link");
-    press(cx, "tab");
-    check(cx, "Branch");
     press(cx, "tab tab");
     check(cx, "Install");
-    press(cx, "shift-tab shift-tab");
-    check(cx, "Branch");
-    cx.simulate_input("main");
+    press(cx, "shift-tab shift-tab cmd-a");
+    cx.simulate_input("github.com/auqw/Scripts/tree/main");
     cx.run_until_parked();
-    assert!(focused_control(cx)["description"].is_null());
-    press(cx, "shift-tab");
+    assert_eq!(focused_control(cx)["label"], "GitHub link");
     assert!(focused_control(cx)["description"].is_null());
     assert!(fixture.requests().is_empty());
 }

@@ -30,7 +30,7 @@ pub(crate) struct Locator {
 }
 
 impl Locator {
-    pub(crate) fn parse(link: &str, branch: &str) -> Result<Self, String> {
+    pub(crate) fn parse(link: &str) -> Result<Self, String> {
         let unusable = || "Use a link like github.com/owner/repo.".to_owned();
         let link = link.trim();
         let link = link.split(['?', '#']).next().unwrap_or_default();
@@ -68,19 +68,9 @@ impl Locator {
             }
             Some(_) => return Err(unusable()),
         };
-        let typed = branch.trim();
-        let (branch, path) = match (typed.is_empty(), tree.as_slice()) {
-            (true, []) => (None, String::new()),
-            (true, [branch, path @ ..]) => (Some(branch.clone()), path.join("/")),
-            (false, []) => (Some(typed.to_owned()), String::new()),
-            (false, tree) => {
-                let tree = tree.join("/");
-                let path = tree
-                    .strip_prefix(typed)
-                    .and_then(|rest| rest.strip_prefix('/').or(rest.is_empty().then_some("")))
-                    .ok_or("The link's branch doesn't match the branch you entered.")?;
-                (Some(typed.to_owned()), path.to_owned())
-            }
+        let (branch, path) = match tree.as_slice() {
+            [] => (None, String::new()),
+            [branch, path @ ..] => (Some(branch.clone()), path.join("/")),
         };
         if let Some(branch) = &branch
             && !valid_branch(branch)
@@ -513,10 +503,6 @@ mod tests {
     const ROOT_TREE: &str = "1111111111111111111111111111111111111111";
     const FOLDER_TREE: &str = "2222222222222222222222222222222222222222";
 
-    fn locator(link: &str, branch: &str) -> Result<Locator, String> {
-        Locator::parse(link, branch)
-    }
-
     fn located(owner: &str, repo: &str, branch: Option<&str>, path: &str) -> Locator {
         Locator {
             owner: owner.into(),
@@ -536,16 +522,13 @@ mod tests {
             "https://github.com/toommyliu/mira?tab=readme#install",
         ] {
             assert_eq!(
-                locator(link, ""),
+                Locator::parse(link),
                 Ok(located("toommyliu", "mira", None, "")),
                 "{link}"
             );
         }
         assert_eq!(
-            locator(
-                "https://github.com/toommyliu/mira/tree/main/script-packages/dailies",
-                ""
-            ),
+            Locator::parse("https://github.com/toommyliu/mira/tree/main/script-packages/dailies"),
             Ok(located(
                 "toommyliu",
                 "mira",
@@ -554,63 +537,40 @@ mod tests {
             ))
         );
         assert_eq!(
-            locator(
-                "github.com/toommyliu/mira/tree/feat/x/script-packages/dailies",
-                "feat/x"
-            ),
-            Ok(located(
-                "toommyliu",
-                "mira",
-                Some("feat/x"),
-                "script-packages/dailies"
-            ))
-        );
-        assert_eq!(
-            locator("github.com/o/r/tree/main/my%20scripts/d%C3%A9j%C3%A0", ""),
+            Locator::parse("github.com/o/r/tree/main/my%20scripts/d%C3%A9j%C3%A0"),
             Ok(located("o", "r", Some("main"), "my scripts/déjà"))
         );
         assert_eq!(
-            locator("github.com/toommyliu/mira", "dev"),
+            Locator::parse("github.com/toommyliu/mira/tree/dev"),
             Ok(located("toommyliu", "mira", Some("dev"), ""))
         );
-        for (link, branch, problem) in [
+        for (link, problem) in [
             (
                 "https://gitlab.com/a/b",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/toommyliu",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/a/b/issues",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/a/b/blob/main/package.json",
-                "",
                 "That's a link to a file. Link to the package's folder.",
             ),
             (
-                "github.com/a/b/tree/main/x",
-                "dev",
-                "The link's branch doesn't match the branch you entered.",
-            ),
-            (
                 "github.com/a/b/tree/main/../x",
-                "",
                 "That link points outside the repository.",
             ),
             (
-                "github.com/a/b",
-                "bad..name",
+                "github.com/a/b/tree/bad..name",
                 "\u{201c}bad..name\u{201d} isn't a valid branch name.",
             ),
         ] {
-            assert_eq!(locator(link, branch), Err(problem.into()), "{link}");
+            assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");
         }
     }
 

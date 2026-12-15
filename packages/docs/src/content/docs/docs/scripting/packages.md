@@ -9,7 +9,9 @@ Install scripts and shared code from GitHub.
 
 1. In **Scripts**, select **Install package**.
 2. Paste a repository or folder URL into **GitHub link**.
-3. Optionally choose a **Branch**, then select **Install**.
+3. Select **Install**.
+
+A repository URL installs from its default branch. To install from another branch, switch to it on GitHub and paste that URL, such as `github.com/owner/repo/tree/dev`. To change an installed package's branch, uninstall it first.
 
 Find installed packages under **Packages** in **Scripts**. Mira stores them in `~/Mira/packages`, except for Skua, which lives in `~/Mira/skua/Scripts`.
 

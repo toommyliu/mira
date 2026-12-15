@@ -30,17 +30,16 @@ pub(super) enum PackageEvent {
 
 struct Install {
     link: Entity<Input>,
-    branch: Entity<Input>,
     error: Option<SharedString>,
     recommended: Vec<Recommended>,
     loading: Option<Task<()>>,
     skua_link: bool,
-    _changes: [Subscription; 2],
+    _changes: Subscription,
 }
 
 impl Install {
     fn locator(&self, cx: &App) -> Result<Locator, String> {
-        Locator::parse(self.link.read(cx).text(), self.branch.read(cx).text())
+        Locator::parse(self.link.read(cx).text())
     }
 }
 
@@ -67,7 +66,6 @@ pub(super) struct Pending {
 #[derive(Clone)]
 struct Draft {
     link: SharedString,
-    branch: SharedString,
     error: SharedString,
 }
 
@@ -130,29 +128,15 @@ impl PackageDialogs {
     }
 
     fn show_install(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
-        let filled = |label, placeholder, text: Option<SharedString>| {
-            move |cx: &mut Context<Input>| {
-                let mut input = Input::new(label, cx).placeholder(placeholder);
-                if let Some(text) = text {
-                    input.set_text(text, cx);
-                }
-                input
+        let link = cx.new(|cx| {
+            let mut input =
+                Input::new("GitHub link", cx).placeholder("Repository, branch or folder link");
+            if let Some(draft) = &draft {
+                input.set_text(draft.link.clone(), cx);
             }
-        };
-        let link = cx.new(filled(
-            "GitHub link",
-            "github.com/owner/repo",
-            draft.as_ref().map(|draft| draft.link.clone()),
-        ));
-        let branch = cx.new(filled(
-            "Branch",
-            "Default branch",
-            draft.as_ref().map(|draft| draft.branch.clone()),
-        ));
-        let changes = [
-            cx.subscribe_in(&link, window, Self::input_changed),
-            cx.subscribe_in(&branch, window, Self::input_changed),
-        ];
+            input
+        });
+        let changes = cx.subscribe_in(&link, window, Self::input_changed);
         let recommendations = packages::packages(cx).read(cx).recommended(cx);
         let loading = cx.spawn(async move |this, cx| {
             let recommended = recommendations.await;
@@ -166,7 +150,6 @@ impl PackageDialogs {
         });
         self.install = Some(Install {
             link,
-            branch,
             error: draft.map(|draft| draft.error),
             recommended: Vec::new(),
             loading: Some(loading),
@@ -207,20 +190,9 @@ impl PackageDialogs {
         }
         install.skua_link = skua;
         let description = skua.then(|| SharedString::from(packages::SKUA_DESCRIPTION));
-        install.link.update(cx, |input, cx| {
-            input.set_description(description.clone(), cx)
-        });
-        install.branch.update(cx, |branch, cx| {
-            branch.set_placeholder(
-                if skua {
-                    packages::SKUA_BRANCH
-                } else {
-                    "Default branch"
-                },
-                cx,
-            );
-            branch.set_description(description, cx);
-        });
+        install
+            .link
+            .update(cx, |input, cx| input.set_description(description, cx));
     }
 
     fn close_install(&mut self, cx: &mut Context<Self>) {
@@ -235,10 +207,7 @@ impl PackageDialogs {
         if install.link.read(cx).text().trim().is_empty() {
             return;
         }
-        let typed = (
-            SharedString::from(install.link.read(cx).text().to_owned()),
-            SharedString::from(install.branch.read(cx).text().to_owned()),
-        );
+        let typed = SharedString::from(install.link.read(cx).text().to_owned());
         match install.locator(cx) {
             Ok(locator) => self.begin_install(locator, Some(typed), cx),
             Err(message) => {
@@ -251,7 +220,7 @@ impl PackageDialogs {
     fn begin_install(
         &mut self,
         locator: Locator,
-        typed: Option<(SharedString, SharedString)>,
+        typed: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
         let packages = packages::packages(cx);
@@ -309,10 +278,9 @@ impl PackageDialogs {
                     let this = cx.weak_entity();
                     toast = toast.action("Retry", move |window, cx| {
                         let _ = this.update(cx, |this, cx| match &typed {
-                            Some((link, branch)) => {
+                            Some(link) => {
                                 let draft = Draft {
                                     link: link.clone(),
-                                    branch: branch.clone(),
                                     error: error.clone(),
                                 };
                                 this.show_install(Some(draft), window, cx);
@@ -493,21 +461,7 @@ impl Render for PackageDialogs {
             };
             v_flex()
                 .gap(layout.space(4.0))
-                .child(
-                    h_flex()
-                        .gap(layout.space(3.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Field::new("GitHub link", install.link.clone())),
-                        )
-                        .child(
-                            div()
-                                .w(px(140.0))
-                                .child(Field::new("Branch", install.branch.clone())),
-                        ),
-                )
+                .child(Field::new("GitHub link", install.link.clone()))
                 .when(busy && install.error.is_none(), |body| {
                     body.child(note(packages::BUSY, true, &theme))
                 })
