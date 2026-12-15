@@ -146,11 +146,9 @@ async fn load(
     let response = send(http, cookies, device, request, etag).await?;
     if response.url() == &url {
         if response.status() == 304
-            && let Some(mut entry) = previous
+            && let Some(entry) = previous
         {
-            if entry.refresh(&slot, response.headers()) {
-                slot.remember(entry.clone());
-            } else {
+            if !slot.refresh(&entry, response.headers()) {
                 slot.remove().await;
             }
             return Ok(Source::Cached(entry.into_response(url)));

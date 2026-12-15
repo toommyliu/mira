@@ -475,3 +475,91 @@ async fn replacing_a_file_at_capacity_keeps_unrelated_assets() {
         updated.as_bytes()
     );
 }
+
+#[tokio::test]
+async fn revalidations_do_not_postpone_daily_disk_touches() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = Origin::new([
+        ok(PUBLIC, "same"),
+        format!("304 Not Modified\r\n{PUBLIC}\r\n"),
+        format!("304 Not Modified\r\n{PUBLIC}\r\n"),
+    ])
+    .await;
+    let net = origin.client(Cache::new(dir.path().into(), 4096));
+    for _ in 0..2 {
+        fetch(&net, origin.request("game.swf?ver=1")).await.unwrap();
+    }
+    let path = fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_hours(26))
+        .unwrap();
+    for version in [2, 3] {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_hours(13)).await;
+        tokio::time::resume();
+        let request = origin.request(&format!("game.swf?ver={version}"));
+        assert_eq!(fetch(&net, request).await.unwrap(), b"same");
+    }
+    assert!(
+        path.metadata()
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed()
+            .unwrap()
+            < super::DAY
+    );
+}
+
+#[tokio::test]
+async fn running_copies_share_one_disk_limit_and_transfer_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let large = "x".repeat(600);
+    let origin = Origin::new([
+        ok("", "probe"),
+        ok("", "probe"),
+        ok(PUBLIC, &large),
+        ok(PUBLIC, &large),
+        ok(PUBLIC, &large),
+    ])
+    .await;
+    let client = || origin.client(Cache::new(dir.path().into(), 1024));
+    let a = client();
+    let b = client();
+    for net in [&a, &b] {
+        fetch(net, origin.request("probe.swf")).await.unwrap();
+    }
+    for (net, name) in [(&a, "one.swf"), (&b, "two.swf")] {
+        for _ in 0..2 {
+            assert_eq!(
+                fetch(net, origin.request(name)).await.unwrap(),
+                large.as_bytes()
+            );
+        }
+    }
+    let stored = || {
+        fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().metadata().unwrap().len())
+            .sum::<u64>()
+    };
+    assert!(stored() <= 1024);
+    assert_eq!(
+        fetch(&b, origin.request("one.swf")).await.unwrap(),
+        large.as_bytes()
+    );
+    drop(a);
+    for net in [&b, &b, &client()] {
+        assert_eq!(
+            fetch(net, origin.request("three.swf")).await.unwrap(),
+            large.as_bytes()
+        );
+    }
+    assert!(stored() <= 1024);
+}

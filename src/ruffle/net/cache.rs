@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
 use reqwest::header::{self, HeaderMap};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::task::spawn_blocking;
+use tokio::time::Instant;
 
 use super::{HttpBody, HttpRequest, HttpResponse, Method};
 
@@ -34,8 +36,32 @@ pub(super) struct Cache {
 
 #[derive(Default)]
 struct DiskSpace {
+    owner: Option<fs::File>,
     remaining: u64,
     last_scan: Option<Instant>,
+}
+
+impl DiskSpace {
+    // Only the process holding the directory lock can rely on its free-space estimate.
+    fn claim(&mut self, dir: &Path) -> io::Result<bool> {
+        if let Some(owner) = &self.owner {
+            let locked = owner.metadata()?;
+            let current = dir.metadata()?;
+            if (locked.dev(), locked.ino()) == (current.dev(), current.ino()) {
+                return Ok(true);
+            }
+            *self = Self::default();
+        }
+        let owner = fs::File::open(dir)?;
+        match owner.try_lock() {
+            Ok(()) => {
+                self.owner = Some(owner);
+                Ok(true)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
 }
 
 struct Memory {
@@ -142,6 +168,7 @@ impl Cache {
             let cache = &slot.cache;
             if let Ok(mut disk) = cache.disk.try_lock()
                 && disk.last_scan.is_none_or(|last| last.elapsed() >= DAY)
+                && disk.claim(&cache.dir).unwrap_or(false)
             {
                 disk.remaining = cache.trim(0, None).unwrap_or_default();
                 disk.last_scan = Some(Instant::now());
@@ -163,6 +190,9 @@ impl Cache {
             return Ok(());
         }
         fs::create_dir_all(&self.dir)?;
+        if !self.disk.lock().unwrap().claim(&self.dir)? {
+            return Ok(());
+        }
         let mut file = tempfile::Builder::new()
             .suffix(".part")
             .tempfile_in(&self.dir)?;
@@ -238,7 +268,7 @@ impl Slot {
         entry.meta.version == self.version && entry.meta.expires > now()
     }
 
-    pub fn remember(&self, entry: Entry) {
+    fn remember(&self, entry: Entry) {
         self.cache
             .memory
             .lock()
@@ -246,12 +276,27 @@ impl Slot {
             .insert(self.path.clone(), entry);
     }
 
+    pub fn refresh(&self, entry: &Entry, headers: &HeaderMap) -> bool {
+        let Some((max_age, expires)) = freshness(headers, Some(entry.meta.max_age)) else {
+            return false;
+        };
+        let mut memory = self.cache.memory.lock().unwrap();
+        if let Some((_, cached)) = memory.entries.get_mut(&self.path) {
+            cached.meta.version = self.version;
+            cached.meta.max_age = max_age;
+            cached.meta.expires = expires;
+        }
+        true
+    }
+
     pub async fn remove(self) {
         self.cache.memory.lock().unwrap().remove(&self.path);
         let _ = spawn_blocking(move || {
             let _guard = self._guard;
-            let _disk = self.cache.disk.lock().unwrap();
-            fs::remove_file(self.path)
+            let mut disk = self.cache.disk.lock().unwrap();
+            if disk.claim(&self.cache.dir).unwrap_or(false) {
+                let _ = fs::remove_file(self.path);
+            }
         })
         .await;
     }
@@ -358,16 +403,6 @@ impl Entry {
             },
             bytes: Arc::new(Vec::with_capacity(length as usize)),
         })
-    }
-
-    pub fn refresh(&mut self, slot: &Slot, headers: &HeaderMap) -> bool {
-        let Some((max_age, expires)) = freshness(headers, Some(self.meta.max_age)) else {
-            return false;
-        };
-        self.meta.version = slot.version;
-        self.meta.max_age = max_age;
-        self.meta.expires = expires;
-        true
     }
 }
 
