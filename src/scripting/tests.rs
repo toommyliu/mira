@@ -419,12 +419,49 @@ fn an_import_used_only_for_its_side_effect_still_runs() {
 #[test]
 fn a_failure_reports_the_typescript_line_that_threw() {
     let finished = run(&[(
-        "main.ts",
+        "scripts (local)/main (copy).ts",
         "type Quantity = number;\nconst needed: Quantity = 10;\n\nexport default function* () {\n  throw new Error(`need ${needed}`);\n}\n",
     )]);
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "need 10");
-    assert!(stack.contains("main.ts:5:"), "stack was {stack}");
+    assert!(
+        stack.contains("scripts (local)/main (copy).ts:5:"),
+        "stack was {stack}"
+    );
+}
+
+#[test]
+fn stack_mapping_preserves_method_names_that_look_like_locations() {
+    let finished = run(&[(
+        "main.ts",
+        r#"type Count = number;
+
+const tasks = {
+  "farm (/join)"() {
+    throw new Error("failed");
+  },
+  "farm (internal:/label)"() {
+    this["farm (/join)"]();
+  },
+};
+
+export default function* () {
+  tasks["farm (internal:/label)"]();
+}
+"#,
+    )]);
+    let (_, stack) = failure(&finished.outcome);
+    for (name, location) in [
+        ("farm (/join)", "main.ts:5:"),
+        ("farm (internal:/label)", "main.ts:8:"),
+    ] {
+        assert!(
+            stack
+                .lines()
+                .any(|line| line.contains(name) && line.contains(location)),
+            "stack was {stack}"
+        );
+    }
 }
 
 #[test]
