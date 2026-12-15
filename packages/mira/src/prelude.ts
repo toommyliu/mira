@@ -77,13 +77,14 @@ export function install(host: Host) {
   const clear = (id: unknown) => {
     timers.delete(Number(id));
   };
+  const log = (level: Level, message: string) => host.log(level, message.toWellFormed());
   const console = Object.fromEntries(
     (["debug", "info", "warn", "error"] as const).map((level) => [
       level,
-      (...values: unknown[]) => host.log(level, values.map(describe).join(" ")),
+      (...values: unknown[]) => log(level, values.map(describe).join(" ")),
     ]),
   );
-  reportListenerErrors((error) => host.log("error", describe(error)));
+  reportListenerErrors((error) => log("error", describe(error)));
   Object.assign(globalThis, {
     AbortController,
     AbortSignal,
