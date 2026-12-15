@@ -204,6 +204,9 @@ impl Toaster {
                 else {
                     return;
                 };
+                if active[current].toast.loading {
+                    return;
+                }
                 self.dismiss_card(active[current].id, window, cx);
             } else {
                 let stops: Vec<_> = active
@@ -212,7 +215,7 @@ impl Toaster {
                         [
                             Some(&s.focus),
                             s.toast.action.as_ref().map(|_| &s.action_focus),
-                            Some(&s.dismiss_focus),
+                            (!s.toast.loading).then_some(&s.dismiss_focus),
                         ]
                         .into_iter()
                         .flatten()
@@ -657,7 +660,12 @@ fn natural_width(toast: &Toast, window: &Window, theme: &crate::Theme) -> Pixels
         .lead()
         .map_or(Pixels::ZERO, |_| ICON + theme.space(2.0));
     let chrome = theme.space(3.0) * 2.0 + px(2.0) + icon;
-    (chrome + text + action + gap + theme.layout.control_sm).ceil()
+    let dismiss = if toast.loading {
+        Pixels::ZERO
+    } else {
+        gap + theme.layout.control_sm
+    };
+    (chrome + text + action + dismiss).ceil()
 }
 
 fn rest(depth: usize, expanded: bool, before: Pixels, front: Pixels) -> Pixels {
@@ -804,12 +812,14 @@ fn card(
                                 }),
                         )
                     })
-                    .child(
-                        Button::icon("dismiss", Icon::X, "Dismiss")
-                            .focus(shown.dismiss_focus.clone())
-                            .size(Size::Small)
-                            .on_click(dismiss),
-                    ),
+                    .when(!toast.loading, |row| {
+                        row.child(
+                            Button::icon("dismiss", Icon::X, "Dismiss")
+                                .focus(shown.dismiss_focus.clone())
+                                .size(Size::Small)
+                                .on_click(dismiss),
+                        )
+                    }),
             )
         })
 }

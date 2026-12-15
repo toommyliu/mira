@@ -16,7 +16,6 @@ pub const TRAVEL: Duration = Duration::from_millis(150);
 pub const GLIDE: Duration = Duration::from_millis(400);
 pub const SETTLE: Duration = Duration::from_millis(200);
 pub const PATIENCE: Duration = Duration::from_millis(300);
-const SWEEP: Duration = Duration::from_millis(1400);
 const SPIN: Duration = Duration::from_millis(1000);
 const ARRIVE_DISTANCE: f32 = 8.0;
 const SETTLE_DISTANCE: f32 = 4.0;
@@ -107,20 +106,6 @@ pub fn spin(id: impl Into<ElementId>, element: Svg, cx: &App) -> AnyElement {
             svg.with_transformation(Transformation::rotate(percentage(t)))
         })
         .into_any_element()
-}
-
-pub fn sweep<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    animate: impl Fn(E, f32) -> E + 'static,
-) -> AnimationElement<E> {
-    element.with_animation(
-        id,
-        Animation::new(SWEEP)
-            .repeat()
-            .with_easing(gpui::ease_in_out),
-        animate,
-    )
 }
 
 pub fn leaving(since: Instant, window: &mut Window, cx: &App) -> Option<f32> {
