@@ -30,7 +30,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[name = "MiraCallback"]
     #[ivars = Box<dyn Fn(&AnyObject)>]
-    struct Callback;
+    pub(super) struct Callback;
 
     impl Callback {
         #[unsafe(method(call:))]
@@ -41,7 +41,7 @@ define_class!(
 );
 
 impl Callback {
-    fn new(callback: impl Fn(&AnyObject) + 'static) -> Retained<Callback> {
+    pub(super) fn new(callback: impl Fn(&AnyObject) + 'static) -> Retained<Callback> {
         unsafe { msg_send![super(Callback::alloc().set_ivars(Box::new(callback))), init] }
     }
 }
