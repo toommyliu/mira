@@ -453,7 +453,7 @@ mod tests {
         let early = packages
             .update(cx, |packages, cx| {
                 packages
-                    .install(Locator::parse("github.com/o/r", "").unwrap(), cx)
+                    .install(Locator::parse("github.com/o/r").unwrap(), cx)
                     .1
             })
             .await;
