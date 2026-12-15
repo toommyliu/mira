@@ -8,7 +8,10 @@ public sealed class Game
 {
     private readonly IConnection connection;
     private readonly AsyncLocal<(CancellationToken? Worker, CallScope? Wait)> calls = new();
+    private readonly ThreadLocal<Pace> threads = new(() => new(TimeProvider.System));
+    private readonly Pace pooled = new(TimeProvider.System);
     private CancellationToken scriptCalls;
+    private int warned;
 
     public Game(IConnection connection, CancellationToken stopping)
     {
@@ -131,7 +134,28 @@ public sealed class Game
         var request = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields, Json.Options)!.AsObject();
         request["domain"] = domain;
         request["op"] = op;
-        return Json.Parse(connection.Call(Json.Bytes(request), call.Token));
+        byte[] asked = Json.Bytes(request);
+        if (calls.Value.Worker is not null)
+            return Json.Parse(connection.Call(asked, call.Token));
+
+        var pace = Thread.CurrentThread.IsThreadPoolThread ? pooled : threads.Value!;
+        var delay = pace.Delay();
+        if (delay > TimeSpan.Zero)
+        {
+            if (pace.Slowed && Interlocked.Exchange(ref warned, 1) == 0)
+                Warn("This script polls the game too fast, so Mira is slowing it down.");
+            if (call.Token.WaitHandle.WaitOne(delay))
+                throw new OperationCanceledException(call.Token);
+        }
+        byte[]? reply = null;
+        try
+        {
+            return Json.Parse(reply = connection.Call(asked, call.Token));
+        }
+        finally
+        {
+            pace.Answered(asked, reply);
+        }
     }
 
     public JsonNode? Ask(JsonObject dialog)
