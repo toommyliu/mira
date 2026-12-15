@@ -150,6 +150,9 @@ fn loader_callbacks() {
     with_game(&root, loader, |game, advance| {
         game.check_frame_effects(advance);
     });
+    with_game(&root, loader, |game, _| {
+        game.check_logged_out_target();
+    });
     if let Some(bytes) = &baseline {
         with_game(&root, bytes, verify_callbacks);
     }
@@ -904,6 +907,14 @@ impl Callbacks<'_> {
         assert_eq!(self.history(), json!(["clear"]));
         assert_eq!(self.get("world.visible"), true);
         assert_eq!(self.get("ui.visible"), true);
+    }
+
+    fn check_logged_out_target(&self) {
+        for field in ["world.myAvatar", "world"] {
+            self.set(field, Json::Null);
+            assert_eq!(self.call("skua.hasTarget", json!([])), false);
+            assert_eq!(self.call("skua.getTargetMonster", json!([])), "{}");
+        }
     }
 
     fn check_effects(&self) {
