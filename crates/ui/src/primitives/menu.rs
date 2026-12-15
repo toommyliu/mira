@@ -819,20 +819,13 @@ pub(crate) fn first_navigable(items: &[MenuItem], from_end: bool) -> Option<usiz
     )
 }
 
-pub(crate) fn panel_shell(
-    id: impl Into<ElementId>,
-    max_height: Option<Pixels>,
-    theme: &Theme,
-) -> Stateful<Div> {
+pub(crate) fn panel_shell(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let typography = theme.typography;
     div()
         .id(id)
         .occlude()
         .flex()
         .flex_col()
-        .when_some(max_height, |panel, height| {
-            panel.max_h(height).overflow_y_scroll()
-        })
         .min_w(px(128.0))
         .p(PANEL_INSET)
         .rounded(theme.radius.panel)
@@ -1158,7 +1151,7 @@ impl RenderOnce for OpenSubmenu {
             ),
             &scrolled,
         );
-        let panel = panel_shell(("submenu-panel", index), None, theme)
+        let panel = panel_shell(("submenu-panel", index), theme)
             .max_h(max_height)
             .role(Role::Menu)
             .aria_label(self.label)
@@ -1285,7 +1278,7 @@ pub(super) fn popup_panel(
         ),
         &scrolled,
     );
-    panel_shell((id.clone(), "panel"), None, theme)
+    panel_shell((id.clone(), "panel"), theme)
         .debug_selector(|| "menu-panel".into())
         .max_h(max_height)
         .child(theme.surface_ring(theme.radius.panel))
@@ -1778,11 +1771,18 @@ impl RenderOnce for DropdownMenu {
             let mut items = (self.items)(window, cx);
             let id = self.id.clone();
             let has_preview = items.iter().any(|item| item.preview.is_some());
-            let preview = state
-                .read(cx)
-                .highlighted
-                .and_then(|index| items.get_mut(index))
-                .and_then(|row| row.preview.take());
+            let preview = state.read(cx).highlighted.and_then(|index| {
+                let preview = items.get_mut(index)?.preview.take()?;
+                let scroll = window
+                    .use_keyed_state(
+                        (id.clone(), format!("preview-scroll-{index}")),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
+                    .read(cx)
+                    .clone();
+                Some((preview, scroll))
+            });
             let (width, max_height) = (self.width, self.max_height);
             let beside = self.beside;
             let on_outside = dismiss(&state);
@@ -1798,7 +1798,7 @@ impl RenderOnce for DropdownMenu {
                     match width {
                         Some(width) => {
                             let panel = div().flex_none().w(width).child(panel);
-                            let Some(preview) = preview else {
+                            let Some((preview, scroll)) = preview else {
                                 return panel.into_any_element();
                             };
                             let theme = cx.theme();
@@ -1809,10 +1809,19 @@ impl RenderOnce for DropdownMenu {
                             } else {
                                 (room.height - max_height - WINDOW_MARGIN * 3.0).max(px(72.0))
                             };
-                            let details = panel_shell((id.clone(), "preview"), Some(height), theme)
+                            let details = panel_shell((id.clone(), "preview"), theme)
                                 .w(width)
+                                .max_h(height)
                                 .child(theme.surface_ring(theme.radius.panel))
-                                .child(preview(cx));
+                                .child(scrolling(
+                                    (id.clone(), "preview-scroll").into(),
+                                    height,
+                                    false,
+                                    vec![preview(cx)],
+                                    &scroll,
+                                    None,
+                                    theme,
+                                ));
                             div()
                                 .flex()
                                 .items_start()

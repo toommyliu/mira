@@ -279,6 +279,75 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     );
 }
 
+struct Presets {
+    focus: FocusHandle,
+}
+
+impl Render for Presets {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::px;
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("presets")
+                    .width(px(200.0))
+                    .max_height(px(180.0))
+                    .trigger(Button::new("presets", "Presets"))
+                    .items(|_, _| {
+                        ["Daily", "Weekly"]
+                            .map(|name| {
+                                MenuItem::action(name, |_, _| {}).preview(move |_| {
+                                    div()
+                                        .child(
+                                            div()
+                                                .h(px(40.0))
+                                                .debug_selector(move || format!("{name}-top")),
+                                        )
+                                        .children((0..12).map(|_| div().h(px(40.0))))
+                                        .into_any_element()
+                                })
+                            })
+                            .into()
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn highlighting_another_preset_shows_its_preview_from_the_top(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px, size};
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Presets { focus }
+    });
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    press(cx, "tab");
+    press(cx, "enter");
+    let top = cx.debug_bounds("Daily-top").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: top.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+        ..Default::default()
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("Daily-top").unwrap().top(),
+        top.top() - px(20.0)
+    );
+
+    press(cx, "down");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("Weekly-top").unwrap().top(), top.top());
+}
+
 struct SessionRow;
 
 impl Render for SessionRow {
