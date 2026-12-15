@@ -892,7 +892,7 @@ export const Quests = {
   /** Returns `false` for unloaded quests. Load with {@link Quests.get} first. */
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
   canComplete: (questId: number) => quests<boolean>("canComplete", { questId }),
-  /** Returns `0` for unloaded quests. */
+  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.7.0. */
   getMaxTurnIns: (questId: number) => quests<number>("maxTurnIns", { questId }),
   /** Returns `true` for quests already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>

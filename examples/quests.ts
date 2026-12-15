@@ -40,9 +40,7 @@ export default function* () {
   console.log(
     `accepted: ${(yield* Quests.getAccepted()).map((accepted) => accepted.id).join(", ")}`,
   );
-  console.log(
-    `can complete ${yield* Quests.canComplete(QUEST)}, max turn-ins ${yield* Quests.getMaxTurnIns(QUEST)}`,
-  );
+  console.log(`can complete ${yield* Quests.canComplete(QUEST)}`);
 
   const choice = quest.rewards.find((reward) => reward.kind === "choice");
   if (choice) {
