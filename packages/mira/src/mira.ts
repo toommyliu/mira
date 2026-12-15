@@ -1347,17 +1347,23 @@ const openFeed = <I extends object, A>(
   read: Read<I, A>,
 ): Effect.Effect<Subscription<A | Lost>, never, Scope.Scope> =>
   Effect.gen(function* () {
+    const parent = yield* Effect.scope;
     const id = ++lastFeed;
-    const scope = yield* Scope.fork(yield* Effect.scope);
     let pulling: Deferred.Deferred<void> | undefined;
-    yield* Scope.provide(
-      Effect.acquireRelease(subscribe(id), () =>
-        Effect.suspend(() => {
-          if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
-          return feeds<null>("close", { id });
-        }),
-      ),
-      scope,
+    const release = Effect.suspend(() => {
+      if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
+      return feeds<void>("close", { id });
+    });
+    const scope = yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // The feed may already be open when we cancel. Ending the run drops all its feeds.
+        yield* Effect.onInterrupt(restore(subscribe(id)), () =>
+          stopping.signal.aborted ? Effect.void : release,
+        );
+        const scope = yield* Scope.fork(parent);
+        yield* Scope.addFinalizer(scope, release);
+        return scope;
+      }),
     );
     const closed = () => scope.state._tag === "Closed";
     const buffer: (A | Lost)[] = [];
