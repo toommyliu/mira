@@ -358,7 +358,7 @@ fn focused_control(cx: &mut VisualTestContext) -> serde_json::Value {
 }
 
 #[gpui::test]
-fn install_controls_describe_the_source_and_script_execution(cx: &mut TestAppContext) {
+fn install_controls_describe_the_source(cx: &mut TestAppContext) {
     let fixture = SkuaFixture::new();
     let (_dialogs, cx) = open(&fixture, cx);
     cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
@@ -367,12 +367,10 @@ fn install_controls_describe_the_source_and_script_execution(cx: &mut TestAppCon
     let check = |cx: &mut VisualTestContext, label: &str| {
         let control = focused_control(cx);
         assert_eq!(control["label"], label);
-        let detail = control["description"].as_str().unwrap();
-        assert!(detail.contains("Selecting a script can run C#."));
-        assert!(detail.contains("auqw"));
+        assert_eq!(control["description"], "Skua scripts from auqw/Scripts.");
     };
     press(cx, "tab tab");
-    check(cx, "Install Skua scripts");
+    check(cx, "Install");
     press(cx, "shift-tab shift-tab");
     cx.simulate_input("github.com/auqw/Scripts");
     cx.run_until_parked();
@@ -380,7 +378,7 @@ fn install_controls_describe_the_source_and_script_execution(cx: &mut TestAppCon
     press(cx, "tab");
     check(cx, "Branch");
     press(cx, "tab tab");
-    check(cx, "Install Skua scripts");
+    check(cx, "Install");
     press(cx, "shift-tab shift-tab");
     check(cx, "Branch");
     cx.simulate_input("main");
