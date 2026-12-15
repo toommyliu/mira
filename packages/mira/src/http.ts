@@ -4,6 +4,7 @@ import * as Durations from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import { call } from "./call.ts";
+import { parseJson } from "./json.ts";
 import type { Duration } from "./mira.ts";
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
@@ -138,7 +139,7 @@ export const request = (
 export const json = (response: Response): Effect.Effect<unknown, ResponseError> =>
   response.ok
     ? Effect.try({
-        try: (): unknown => JSON.parse(response.text),
+        try: () => parseJson(response.text),
         catch: (cause) =>
           new ResponseError({
             reason: "invalidJson",

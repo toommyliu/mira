@@ -209,7 +209,9 @@ pub(crate) async fn answer(
     call: Call,
 ) {
     let Call { request, reply, .. } = call;
-    bridge.ready().await;
+    if !matches!(request, Request::Feeds(feeds::Request::Close { .. })) {
+        bridge.ready().await;
+    }
     reply.send(
         serve(
             &bridge,

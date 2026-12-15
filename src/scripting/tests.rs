@@ -333,6 +333,74 @@ export default function* () {
 }
 
 #[test]
+fn console_replaces_lone_surrogates_and_keeps_pairs() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const face = "😀";
+  console.log(face.slice(0, 1));
+  console.warn(face.slice(1), face);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["�", "warn: � 😀"]);
+}
+
+#[test]
+fn calls_and_dialogs_replace_lone_surrogates_and_keep_literal_escapes() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Flash, Script } from "mira";
+
+export default function* () {
+  const face = "😀";
+  yield* Flash.set("world.questTree", {
+    [face.slice(1)]: [face.slice(0, 1), face, "\\ud800", "\\" + face.slice(1)],
+    raw: JSON.rawJSON('"\\ud83d\\ude00\\uD800"'),
+  });
+  yield* Script.alert(face.slice(0, 1));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let (dialogs, shown) = asking(|dialog, _| dialog.accept(""));
+    let finished = start_with(
+        &folder,
+        "main.ts",
+        Supplied::Values(Values::new()),
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+        dialogs,
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        player.seen(),
+        [
+            Seen::Call(
+                1,
+                Request::Flash(FL::Set {
+                    path: "world.questTree".into(),
+                    value: json!({
+                        "�": ["�", "😀", "\\ud800", "\\�"],
+                        "raw": "😀�",
+                    }),
+                })
+            ),
+            Seen::Ended,
+        ]
+    );
+    assert_eq!(
+        *shown.lock().unwrap(),
+        [Shown::Open(DG::Alert {
+            message: "�".into(),
+            title: None,
+        })]
+    );
+}
+
+#[test]
 fn an_import_used_only_for_its_side_effect_still_runs() {
     let finished = run(&[
         (
@@ -2241,6 +2309,88 @@ export default function* () {
 }
 
 #[test]
+fn stopping_during_subscribe_cancels_the_call_and_runs_cleanup() {
+    for listen in [
+        r#"Events.on({ type: "message" }, function* () {})"#,
+        "Packets.on({}, function* () {})",
+    ] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Events, Packets }} from "mira";
+
+export default function* () {{
+  try {{
+    yield* {listen};
+  }} finally {{
+    console.log("cleanup");
+  }}
+}}
+"#,
+            ),
+        )]);
+        let (send, messages) = mpsc::channel();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            Box::new(move |message| send.send(message).unwrap()),
+        );
+        let receive = || messages.recv_timeout(Duration::from_secs(5)).unwrap();
+        let ToPlayer::Call(call) = receive() else {
+            panic!("expected a subscription from {listen}");
+        };
+        started.run.stop();
+        assert!(matches!(receive(), ToPlayer::Cancel { id, .. } if id == call.id));
+        let finished = started.finish();
+        assert_eq!(finished.outcome, Outcome::Stopped);
+        assert_eq!(finished.logs, ["cleanup"], "{listen}");
+        assert!(matches!(receive(), ToPlayer::Ended(_)));
+    }
+}
+
+#[test]
+fn interrupting_subscribe_closes_the_feed_before_the_script_continues() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Fiber } from "effect";
+import { Packets, Session } from "mira";
+
+export default function* () {
+  const pending = yield* Effect.forkChild(Packets.subscribe(), { startImmediately: true });
+  yield* Fiber.interrupt(pending);
+  yield* Session.getAll();
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Packets(PK::Subscribe { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [
+                Seen::Call(call, Request::Packets(PK::Subscribe { id, .. })),
+                Seen::Cancel(cancelled),
+                Seen::Call(_, Request::Feeds(F::Close { id: closed })),
+                Seen::Call(_, Request::Session(super::session::Request::All)),
+                Seen::Ended,
+            ] if call == cancelled && id == closed
+        ),
+        "{seen:?}"
+    );
+}
+
+#[test]
 fn stopping_immediately_after_on_closes_feeds_before_the_first_read() {
     let player = FakePlayer::default();
     let finished = start(
@@ -3641,6 +3791,7 @@ fn script_status_replaces_one_line_without_game_calls_or_log_entries() {
             Some("18/50 Bone Dust".to_owned()),
         ),
         (r#""🌙".repeat(100)"#, Some("🌙".repeat(96))),
+        (r#""🌙".slice(1)"#, Some("�".to_owned())),
         ("18", Some("18".to_owned())),
         (r#"" \t ""#, None),
         ("null", None),
@@ -5085,21 +5236,21 @@ export default function* () {
     assert_eq!(finished.logs, ["done"]);
     assert_eq!(checks.load(Ordering::SeqCst), 2);
     let requests = army_requests(player.seen());
-    let Some(AY::LoopTaunt { plan, timeout_ms }) = requests.get(1) else {
-        panic!("{requests:?}");
-    };
-    assert_eq!(*timeout_ms, Some(5000));
+    let plan = json!([
+        [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
+        [{
+            "target": { "monMapId": 3.0 },
+            "players": [2, 1],
+            "on": { "type": "message", "includes": "prepares" },
+            "skips": true,
+        }],
+    ]);
     assert_eq!(
-        serde_json::to_value(plan).unwrap(),
-        json!([
-            [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
-            [{
-                "target": { "monMapId": 3.0 },
-                "players": [2, 1],
-                "on": { "type": "message", "includes": "prepares" },
-                "skips": true,
-            }],
-        ])
+        requests[1],
+        AY::LoopTaunt {
+            plan: serde_json::from_value(plan).unwrap(),
+            timeout_ms: Some(5000),
+        }
     );
     let answers: Vec<_> = requests
         .iter()

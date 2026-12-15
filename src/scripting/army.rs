@@ -333,6 +333,7 @@ mod tests {
                 "auth.isLoggedIn" | "player.hasAvatar" => LoaderValue::Bool(true),
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.getHp" => LoaderValue::Number(100.0),
+                "player.getUserId" => LoaderValue::Number(1.0),
                 "player.getState" => LoaderValue::Number(1.0),
                 "world.getMonsters" => row(json!([
                     { "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1 },
@@ -352,12 +353,68 @@ mod tests {
         }
     }
 
-    fn taunt_the_boss(on: serde_json::Value) -> Request {
-        let plan = json!([[{ "target": "Boss", "players": [1, 2], "on": on, "skips": true }]]);
+    fn taunt_the_boss(on: serde_json::Value, skips: bool) -> Request {
+        let plan = json!([[{ "target": "Boss", "players": [1, 2], "on": on, "skips": skips }]]);
         Request::LoopTaunt {
             plan: serde_json::from_value(plan).unwrap(),
             timeout_ms: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loop_taunt_only_asks_players_with_skip_when_before_casting() {
+        use futures::FutureExt;
+
+        let (armies, folder) = armies("player1, player2");
+        let players = ["player1", "player2"].map(|name| {
+            (
+                Membership::default(),
+                Events::default(),
+                facing_the_boss(name),
+            )
+        });
+        let serve = |player: usize, request| {
+            let (membership, events, loader) = &players[player];
+            serve(
+                &armies,
+                loader,
+                |wants| events.subscribe(wants),
+                RunId(1),
+                membership,
+                request,
+            )
+        };
+        let join = |player, skips| async move {
+            serve(
+                player,
+                Request::Start {
+                    name: "army".into(),
+                    timeout_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+            serve(player, taunt_the_boss(json!({ "type": "focus" }), skips))
+                .await
+                .unwrap();
+        };
+        tokio::join!(join(0, true), join(1, false));
+        let [(_, _, first), (_, _, second)] = &players;
+        assert_eq!(first.total_calls(), 3);
+        assert_eq!(second.total_calls(), 3);
+
+        let turn = |player, answered| serve(player, Request::TauntTurn { answered });
+        let offer = turn(0, None).now_or_never().unwrap().unwrap();
+        assert_eq!(offer["assignment"], 0);
+        let pass =
+            serde_json::from_value(json!({ "lease": offer["lease"], "cast": false })).unwrap();
+        assert!(turn(0, Some(pass)).now_or_never().is_none());
+        assert!(turn(1, None).now_or_never().is_none());
+        assert_eq!(first.count("combat.castConsumableOnMonster"), 0);
+        assert_eq!(second.count("combat.castConsumableOnMonster"), 1);
+        assert_eq!(first.total_calls(), 3 + 5);
+        assert_eq!(second.total_calls(), 3 + 5 + 3);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[tokio::test]
@@ -444,7 +501,7 @@ mod tests {
         first.unwrap();
         second.unwrap();
         let on = json!({ "type": "message", "includes": "prepares" });
-        let mut early = std::pin::pin!(serve(0, taunt_the_boss(on.clone())));
+        let mut early = std::pin::pin!(serve(0, taunt_the_boss(on.clone(), true)));
         assert!(
             tokio::time::timeout(Duration::ZERO, &mut early)
                 .await
@@ -458,7 +515,7 @@ mod tests {
                 .to_string()
                 .into(),
         });
-        let (early, late) = tokio::join!(early, serve(1, taunt_the_boss(on)));
+        let (early, late) = tokio::join!(early, serve(1, taunt_the_boss(on, true)));
         early.unwrap();
         late.unwrap();
         let waiting = Duration::from_secs(10);

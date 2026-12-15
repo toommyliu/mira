@@ -27,7 +27,7 @@ const connected = (): Native => {
 };
 
 export const publishStatus = (message: unknown): void =>
-  connected().status(message == null ? null : String(message));
+  connected().status(message == null ? null : String(message).toWellFormed());
 
 export const deliver = (id: number, reply: string): void => {
   const settle = pending.get(id);
@@ -36,6 +36,14 @@ export const deliver = (id: number, reply: string): void => {
   dialogs.delete(id);
   const settled: Settled = JSON.parse(reply);
   settle(settled);
+};
+
+const encodeRequest = (request: object): string => {
+  const json = JSON.stringify(request);
+  if (!json.includes("\\u")) return json;
+  // Preserve escaped backslashes and pairs written verbatim by JSON.rawJSON.
+  const escapes = /(\\\\|\\ud[89ab]..\\ud[c-f]..)|\\ud[89a-f]../gi;
+  return json.replace(escapes, (_, keep: string | undefined) => keep ?? "\ufffd");
 };
 
 export const send = (
@@ -47,7 +55,7 @@ export const send = (
   if (channel === "ask" && dialogs.size >= MAX_OPEN_DIALOGS)
     throw new Error(`A script can have at most ${MAX_OPEN_DIALOGS} dialogs open at once`);
   const id = ++lastId;
-  host[channel](id, JSON.stringify(request));
+  host[channel](id, encodeRequest(request));
   pending.set(id, settle);
   if (channel === "ask") dialogs.add(id);
   return () => {
