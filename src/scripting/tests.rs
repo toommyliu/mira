@@ -333,6 +333,74 @@ export default function* () {
 }
 
 #[test]
+fn console_replaces_lone_surrogates_and_keeps_pairs() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const face = "😀";
+  console.log(face.slice(0, 1));
+  console.warn(face.slice(1), face);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["�", "warn: � 😀"]);
+}
+
+#[test]
+fn calls_and_dialogs_replace_lone_surrogates_and_keep_literal_escapes() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Flash, Script } from "mira";
+
+export default function* () {
+  const face = "😀";
+  yield* Flash.set("world.questTree", {
+    [face.slice(1)]: [face.slice(0, 1), face, "\\ud800", "\\" + face.slice(1)],
+    raw: JSON.rawJSON('"\\ud83d\\ude00\\uD800"'),
+  });
+  yield* Script.alert(face.slice(0, 1));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let (dialogs, shown) = asking(|dialog, _| dialog.accept(""));
+    let finished = start_with(
+        &folder,
+        "main.ts",
+        Supplied::Values(Values::new()),
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+        dialogs,
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        player.seen(),
+        [
+            Seen::Call(
+                1,
+                Request::Flash(FL::Set {
+                    path: "world.questTree".into(),
+                    value: json!({
+                        "�": ["�", "😀", "\\ud800", "\\�"],
+                        "raw": "😀�",
+                    }),
+                })
+            ),
+            Seen::Ended,
+        ]
+    );
+    assert_eq!(
+        *shown.lock().unwrap(),
+        [Shown::Open(DG::Alert {
+            message: "�".into(),
+            title: None,
+        })]
+    );
+}
+
+#[test]
 fn an_import_used_only_for_its_side_effect_still_runs() {
     let finished = run(&[
         (
@@ -3421,6 +3489,7 @@ fn script_status_replaces_one_line_without_game_calls_or_log_entries() {
             Some("18/50 Bone Dust".to_owned()),
         ),
         (r#""🌙".repeat(100)"#, Some("🌙".repeat(96))),
+        (r#""🌙".slice(1)"#, Some("�".to_owned())),
         ("18", Some("18".to_owned())),
         (r#"" \t ""#, None),
         ("null", None),
