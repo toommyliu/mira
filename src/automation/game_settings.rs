@@ -185,6 +185,13 @@ impl Settings {
         }
     }
 
+    fn for_loader(&self) -> Self {
+        Self {
+            skip_cutscenes: self.skip_cutscenes || self.rendering.minimal(),
+            ..self.clone()
+        }
+    }
+
     fn needs_tick(&self, applied: &Self, online: bool) -> bool {
         if !online {
             return self.custom_name != applied.custom_name
@@ -194,7 +201,6 @@ impl Settings {
             || self.infinite_range
             || self.provoke_cell
             || self.enemy_magnet
-            || self.skip_cutscenes
             || self.walk_speed != Self::default().walk_speed
     }
 }
@@ -243,7 +249,7 @@ pub(crate) async fn run(
     mut presentation: watch::Receiver<Presentation>,
     settle: impl Fn(u32),
 ) {
-    let mut desired = settings.borrow_and_update().clone();
+    let mut desired = settings.borrow_and_update().for_loader();
     let mut applied = Settings::default();
     let mut stage = Stage {
         run_frame_rate: desired.run_frame_rate.take(),
@@ -258,10 +264,15 @@ pub(crate) async fn run(
         // a rate the game has already replaced.
         stage.observe(stage_frame_rate());
         let display = *presentation.borrow_and_update();
-        // AQW creates a new world and new aura panels on every login.
-        if display.online && !online && !desired.rendering.shows_world() {
-            world.mode.set(None);
-            step(&world, &desired, &mut applied, false);
+        // AQW recreates the world, aura panels and movie layer on login.
+        if display.online && !online {
+            if desired.skip_cutscenes {
+                applied.skip_cutscenes = false;
+            }
+            if !desired.rendering.shows_world() {
+                world.mode.set(None);
+                step(&world, &desired, &mut applied, false);
+            }
         }
         online = display.online;
         let minimal = display.online && desired.rendering.minimal();
@@ -288,7 +299,7 @@ pub(crate) async fn run(
                 if changed.is_err() {
                     return;
                 }
-                desired = settings.borrow_and_update().clone();
+                desired = settings.borrow_and_update().for_loader();
                 stage.run_frame_rate = desired.run_frame_rate.take();
                 if desired != applied || world.mode.get().is_none() {
                     step(&world, &desired, &mut applied, false);
@@ -416,6 +427,14 @@ fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, 
             settings::set_animations_enabled(loader, *on)
         });
     }
+    if in_game || !desired.skip_cutscenes {
+        sync(
+            &desired.skip_cutscenes,
+            &mut applied.skip_cutscenes,
+            false,
+            |enabled| settings::set_skip_cutscenes(loader, *enabled),
+        );
+    }
     if !in_game {
         return;
     }
@@ -454,7 +473,6 @@ fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, 
     };
     act(desired.provoke_cell, settings::provoke_cell);
     act(desired.enemy_magnet, settings::enemy_magnet);
-    act(desired.skip_cutscenes, settings::skip_cutscenes);
 }
 
 fn sync<T: Clone + PartialEq>(
@@ -954,6 +972,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn skipping_cutscenes_stays_idle_across_rendering_changes_and_rebinds_on_login() {
+        LocalSet::new()
+            .run_until(async {
+                let (sent, loader, settings, rates) =
+                    start(Rc::new(RefCell::new(true)), Settings::default());
+                tokio::task::yield_now().await;
+                settings.send_modify(|game| game.skip_cutscenes = true);
+                ticks(2).await;
+                let skip = |enabled| ("settings.setSkipCutscenes", vec![Value::Bool(enabled)]);
+                assert_eq!(drain(&sent), [skip(true)]);
+                for mode in [
+                    RenderingMode::InterfaceOnly,
+                    RenderingMode::Full,
+                    RenderingMode::Minimal,
+                ] {
+                    settings.send_modify(|game| game.rendering.set(mode));
+                    tokio::task::yield_now().await;
+                    let settled = loader.total_calls();
+                    ticks(4).await;
+                    assert_eq!(loader.total_calls(), settled);
+                }
+                settings.send_modify(|game| game.rendering.resume());
+                ticks(1).await;
+                assert_eq!(loader.count("settings.setSkipCutscenes"), 1);
+                drain(&sent);
+                rates.display.send_modify(|state| state.online = false);
+                ticks(1).await;
+                rates.display.send_modify(|state| state.online = true);
+                ticks(2).await;
+                assert_eq!(drain(&sent), [skip(true)]);
+                settings.send_modify(|game| game.skip_cutscenes = false);
+                ticks(2).await;
+                assert_eq!(drain(&sent), [skip(false)]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn minimal_rendering_leaves_a_settled_game_idle() {
         LocalSet::new()
             .run_until(async {
@@ -982,6 +1038,7 @@ mod tests {
                 settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
                 ticks(1).await;
                 let hidden = [
+                    ("settings.setSkipCutscenes", vec![Value::Bool(true)]),
                     ("settings.setWorldVisible", vec![Value::Bool(false)]),
                     ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
                 ];
@@ -1010,11 +1067,15 @@ mod tests {
                     start(Rc::new(RefCell::new(true)), Settings::default());
                 let world = |visible| ("settings.setWorldVisible", vec![Value::Bool(visible)]);
                 let auras = |active| ("settings.setAuraHudsActive", vec![Value::Bool(active)]);
+                let skip = |on| ("settings.setSkipCutscenes", vec![Value::Bool(on)]);
                 rates.stage.send_replace(Some(24));
                 tokio::task::yield_now().await;
                 settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(false), auras(false), stage(2.0)]);
+                assert_eq!(
+                    drain(&sent),
+                    [skip(true), world(false), auras(false), stage(2.0)]
+                );
                 rates.stage.send_replace(Some(2));
                 rates.stage.send_replace(Some(30));
                 tokio::task::yield_now().await;
@@ -1023,7 +1084,10 @@ mod tests {
                 assert_eq!(drain(&sent), [stage(2.0)]);
                 settings.send_modify(|settings| settings.rendering.resume());
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(true), auras(true), set(48.0)]);
+                assert_eq!(
+                    drain(&sent),
+                    [skip(false), world(true), auras(true), set(48.0)]
+                );
             })
             .await;
     }

@@ -24,6 +24,7 @@ package {
     public var mcGameMenu:Object;
     public var litePreference:Object = {data: {}};
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
+    public var ldrMC:MovieClip = new MovieClip();
     public var mcExtSWF:MovieClip = new MovieClip();
     public var userPreference:Object = {data: {}};
     public var server:Object = {sName: "Twilly", bOnline: 1, iCount: 4, iMax: 2000, iChat: 2};
@@ -45,6 +46,12 @@ package {
       row.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void { history.push("click"); });
       mcLogin.sl.iList.addChild(row);
 
+      ldrMC.history = {};
+      ldrMC.closeHistory = function(dest:MovieClip):void {
+        for (var key:String in ldrMC.history) {
+          if (ldrMC.history[key].dest === dest) delete ldrMC.history[key];
+        }
+      };
       mcExtSWF.addChild(new MovieClip());
       addDrop("Gem");
       addDrop("Ore x3");
@@ -150,6 +157,35 @@ package {
         world.myAvatar.pMC.x = destination ? destination.x : 480;
         world.myAvatar.pMC.y = destination ? destination.y : 275;
       };
+    }
+
+    public function startForegroundLoad():void {
+      addChild(ldrMC);
+      ldrMC.history.front = {dest: "foreground"};
+    }
+
+    public function startCutscene(cell:String):void {
+      enterMap();
+      var pending:Boolean = true;
+      var base:int = mcExtSWF.numChildren;
+      world.cHandle = {isPending: function():Boolean { return pending; }};
+      addChild(ldrMC);
+      ldrMC.history.movie = {dest: mcExtSWF};
+      ui.visible = world.visible = false;
+      var poll:Function = function(event:Event):void {
+        if (mcExtSWF.numChildren > base) {
+          removeEventListener(Event.ENTER_FRAME, poll);
+          pending = false;
+          world.moveToCell(cell, "Left");
+        }
+      };
+      addEventListener(Event.ENTER_FRAME, poll);
+    }
+
+    public function finishMovie():void {
+      mcExtSWF.addChild(new MovieClip());
+      delete ldrMC.history.movie;
+      removeChild(ldrMC);
     }
 
     public function addDrop(name:String):void {
