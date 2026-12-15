@@ -80,7 +80,7 @@
 +        return JS_EXCEPTION;
      return JS_MKPTR(JS_TAG_SYMBOL, rt->atom_array[atom]);
  }
-@@ -8661,9 +8678,9 @@
+@@ -8661,9 +8678,10 @@
          return JS_EXCEPTION;
      msg = JS_NewString(ctx, message);
 -    if (JS_IsException(msg))
@@ -90,12 +90,13 @@
 -                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
 +    if (JS_IsException(msg) ||
 +        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
++                               ctx->rt->in_out_of_memory ? 0 :
 +                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
 +        JS_FreeValue(ctx, obj);
 +        return JS_EXCEPTION;
      }
      if (add_backtrace)
-@@ -8691,6 +8708,6 @@
+@@ -8691,6 +8709,6 @@
      obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
      if (unlikely(JS_IsException(obj))) {
 -        /* out of memory: throw JS_NULL to avoid recursing */
@@ -104,14 +105,14 @@
 +        obj = js_dup(ctx->out_of_memory_error);
      }
      return JS_Throw(ctx, obj);
-@@ -10645,4 +10662,6 @@
+@@ -10645,4 +10663,6 @@
                  while (cur_len > len) {
                      atom = JS_NewAtomUInt32(ctx, cur_len - 1);
 +                    if (unlikely(atom == JS_ATOM_NULL))
 +                        return -1;
                      ret = delete_property(ctx, p, atom);
                      JS_FreeAtom(ctx, atom);
-@@ -24461,5 +24480,7 @@
+@@ -24461,5 +24481,7 @@
          js_dup(val);
          atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(val));
 -        if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
@@ -120,21 +121,21 @@
 +        } else if (!__JS_AtomIsTaggedInt(atom)) {
              emit_op(s, OP_push_atom_value);
              emit_u32(s, atom);
-@@ -41046,5 +41067,5 @@
+@@ -41046,5 +41068,5 @@
              if (!p)
                  return -1;
 -            atom = __JS_NewAtom(s->ctx->rt, p, type);
 +            atom = JS_NewAtomInternal(s->ctx, p, type);
          }
          if (atom == JS_ATOM_NULL)
-@@ -50503,5 +50524,5 @@
+@@ -50503,5 +50525,5 @@
                      break;
                  case LRE_RET_MEMORY_ERROR:
 -                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
 +                    JS_ThrowOutOfMemory(ctx);
                      break;
                  case LRE_RET_BYTECODE_ERROR:
-@@ -57344,4 +57365,6 @@
+@@ -57344,4 +57366,6 @@
                  err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
                                      "throw is not a method");
 +                if (JS_IsException(err))

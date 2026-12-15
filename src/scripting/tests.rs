@@ -1621,6 +1621,26 @@ fn mutating_a_caught_error_cannot_hide_the_next_memory_failure() {
 }
 
 #[test]
+fn a_stack_formatter_can_only_annotate_the_error_after_a_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"let previous;
+        Error.prepareStackTrace = error => {
+            error.message = "annotated after " + previous;
+            return "";
+        };
+        await new Promise(() => new ArrayBuffer(128 << 20)).catch(error => {
+            previous = error.message;
+            null.missing;
+        });"#,
+    )]);
+    assert_eq!(
+        failure(&finished.outcome).0,
+        "annotated after out of memory"
+    );
+}
+
+#[test]
 fn running_out_of_memory_ends_the_run() {
     let limits = Limits {
         memory: 32 << 20,
@@ -1657,6 +1677,10 @@ fn copying_a_sliced_property_key_can_hit_the_memory_limit() {
     let finished = run(&[(
         "main.js",
         r#"await new Promise(resolve => setTimeout(() => {
+            Error.prepareStackTrace = error => {
+                Reflect.set(error, "message", "annotated");
+                return "";
+            };
             const key = "x".repeat(33 << 20).slice(1);
             globalThis[key] = 1;
             resolve();
