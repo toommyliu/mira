@@ -10,7 +10,7 @@ type Host = Native & {
   readonly log: (level: Level, message: string) => void;
 };
 
-type Timer = { readonly at: number; readonly run: () => void };
+type Timer = { readonly id: number; readonly at: number; readonly run: () => void };
 
 const describe = (value: unknown): string => {
   if (typeof value === "string") return value;
@@ -71,11 +71,20 @@ export function install(host: Host) {
   inputs.values = freeze(JSON.parse(host.inputs)) as Readonly<Record<string, unknown>>;
   const timers = new Map<number, Timer>();
   let lastId = 0;
+  let earliest: number | undefined;
+  const nextDeadline = () => {
+    if (earliest === undefined) {
+      earliest = Infinity;
+      for (const timer of timers.values()) earliest = Math.min(earliest, timer.at);
+    }
+    return earliest;
+  };
   const schedule = (id: number, delay: unknown, run: () => void) => {
-    timers.set(id, { at: host.now() + Math.max(0, Number(delay) || 0), run });
+    timers.set(id, { id, at: host.now() + Math.max(0, Number(delay) || 0), run });
+    earliest = undefined;
   };
   const clear = (id: unknown) => {
-    timers.delete(Number(id));
+    if (timers.delete(Number(id))) earliest = undefined;
   };
   const console = Object.fromEntries(
     (["debug", "info", "warn", "error"] as const).map((level) => [
@@ -129,17 +138,22 @@ export function install(host: Host) {
   return {
     deliver,
     nextTimer: (): number => {
-      let earliest = Infinity;
-      for (const timer of timers.values()) earliest = Math.min(earliest, timer.at);
-      return earliest === Infinity ? -1 : Math.max(0, earliest - host.now());
+      const at = nextDeadline();
+      return at === Infinity ? -1 : Math.max(0, at - host.now());
     },
     runTimers: (): void => {
+      if (timers.size === 0) return;
       const now = host.now();
-      for (const [id, timer] of Array.from(timers)) {
-        if (timer.at <= now && timers.get(id) === timer) {
-          timers.delete(id);
-          timer.run();
-        }
+      if (now < nextDeadline()) return;
+      const due: Timer[] = [];
+      for (const timer of timers.values()) {
+        if (timer.at <= now) due.push(timer);
+      }
+      if (due.length > 1) due.sort((a, b) => a.at - b.at);
+      for (const timer of due) {
+        if (timers.get(timer.id) !== timer) continue;
+        clear(timer.id);
+        timer.run();
       }
     },
   };
