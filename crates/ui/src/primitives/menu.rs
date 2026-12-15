@@ -1774,9 +1774,11 @@ impl RenderOnce for DropdownMenu {
             let preview = state.read(cx).highlighted.and_then(|index| {
                 let preview = items.get_mut(index)?.preview.take()?;
                 let scroll = window
-                    .use_keyed_state((id.clone(), "preview-scroll"), cx, |_, _| {
-                        ScrollHandle::new()
-                    })
+                    .use_keyed_state(
+                        (id.clone(), format!("preview-scroll-{index}")),
+                        cx,
+                        |_, _| ScrollHandle::new(),
+                    )
                     .read(cx)
                     .clone();
                 Some((preview, scroll))
