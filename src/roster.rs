@@ -53,6 +53,8 @@ struct Held {
     status: Status,
 }
 
+const ABSENT_VERSION: u64 = 0;
+
 #[derive(Debug)]
 struct Entry {
     version: u64,
@@ -64,8 +66,12 @@ impl Entry {
         if self.held == held {
             return false;
         }
+        self.version = if held.is_some() {
+            version
+        } else {
+            ABSENT_VERSION
+        };
         self.held = held;
-        self.version = version;
         true
     }
 }
@@ -103,7 +109,7 @@ impl Roster {
     ) -> &'a watch::Sender<Entry> {
         entries.entry(key.to_owned()).or_insert_with(|| {
             watch::Sender::new(Entry {
-                version: 0,
+                version: ABSENT_VERSION,
                 held: None,
             })
         })
@@ -223,7 +229,7 @@ impl Viewer {
         let entries = self.roster.0.entries.lock().unwrap();
         entries
             .get(&key(username))
-            .map_or(0, |entry| entry.borrow().version)
+            .map_or(ABSENT_VERSION, |entry| entry.borrow().version)
     }
 
     pub(crate) async fn changed(
@@ -378,6 +384,29 @@ mod tests {
         assert_eq!(remembered(), 1);
         drop(tab);
         assert_eq!(remembered(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pending_watch_reports_a_tab_closing_once_then_waits_for_it_to_reopen() {
+        let roster = Roster::default();
+        let viewer = roster.seat().viewer();
+        let mut leader = roster.seat();
+        leader.publish(Some(status("Leader", "Enter")));
+        let (seen, _) = viewer.changed("Leader", None).await;
+
+        let mut closing = std::pin::pin!(viewer.changed("Leader", Some(seen)));
+        assert!(futures::poll!(&mut closing).is_pending());
+        drop(leader);
+        let (closed, listed) = closing.await;
+        assert_eq!(listed, None);
+
+        let mut reopening = std::pin::pin!(viewer.changed("Leader", Some(closed)));
+        assert!(futures::poll!(&mut reopening).is_pending());
+        let mut leader = roster.seat();
+        leader.publish(Some(status("Leader", "Enter")));
+        let (reopened, listed) = reopening.await;
+        assert_ne!(reopened, seen);
+        assert_eq!(cell(listed), Some("Enter".into()));
     }
 
     #[tokio::test(start_paused = true)]
