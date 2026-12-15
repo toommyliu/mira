@@ -7,6 +7,7 @@ mod army;
 mod automation;
 mod beep;
 mod bridge;
+mod builder;
 mod characters;
 mod clock;
 mod combat_profiles;

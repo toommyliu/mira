@@ -6603,3 +6603,129 @@ export default function* () {
         "{seen:?}"
     );
 }
+
+#[test]
+fn a_script_saved_by_the_builder_runs_its_steps_in_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let program: crate::builder::Program = serde_json::from_value(json!({
+        "name": "Gem run",
+        "profile": "Farm",
+        "steps": [
+            { "type": "do", "kind": "autoDrops", "with": { "items": "Tainted Gem" } },
+            { "type": "do", "kind": "joinMap", "with": { "map": "tercessuinotlim", "cell": "m2" } },
+            {
+                "type": "while",
+                "when": { "kind": "hasItem", "with": { "item": "Tainted Gem", "quantity": "2" }, "not": true },
+                "body": [
+                    { "type": "do", "kind": "kill", "with": { "monster": "Dark Makai" } },
+                    { "type": "do", "kind": "log", "with": { "message": "killed" }, "skipped": true },
+                ],
+            },
+            { "type": "do", "kind": "equip", "with": { "item": "18927" } },
+            { "type": "do", "kind": "log", "with": { "message": "done" } },
+        ],
+    }))
+    .unwrap();
+    let folder = Folder::new(&[("Gem run.ts", &crate::builder::render(&program))]);
+    let player = FakePlayer::default();
+    let kills = Arc::new(AtomicUsize::new(0));
+    let counted = kills.clone();
+    let finished = start(
+        &folder,
+        "Gem run.ts",
+        Limits::default(),
+        player.answering(move |request, _| {
+            Some(Ok(match request {
+                Request::Combat(C::Kill { .. }) => {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    json!(true)
+                }
+                Request::Inventory(I::Contains { .. }) => {
+                    json!(counted.load(Ordering::SeqCst) >= 2)
+                }
+                Request::Inventory(I::Equip { .. }) => json!(false),
+                Request::Player(P::JoinMap { .. }) => json!(true),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["warn: Step 6 failed: Equip item (Item 18927)", "done"]
+    );
+    let calls: Vec<Request> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    let names: Vec<&str> = calls
+        .iter()
+        .map(|request| match request {
+            Request::DropRegistry(_) => "register drops",
+            Request::Player(P::JoinMap { .. }) => "join",
+            Request::Inventory(I::Contains { .. }) => "has item",
+            Request::Combat(C::Kill { .. }) => "kill",
+            Request::Inventory(I::Equip { .. }) => "equip",
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "register drops",
+            "join",
+            "has item",
+            "kill",
+            "has item",
+            "kill",
+            "has item",
+            "equip"
+        ]
+    );
+    assert!(
+        calls.contains(&Request::Player(P::JoinMap {
+            map: "tercessuinotlim".into(),
+            cell: Some("m2".into()),
+            pad: None,
+            rooms: None,
+        })),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_built_script_with_an_unfinished_step_fails_before_it_does_anything() {
+    let program: crate::builder::Program = serde_json::from_value(json!({
+        "name": "Gem run",
+        "steps": [
+            { "type": "do", "kind": "joinMap", "with": { "map": "tercessuinotlim" } },
+            { "type": "do", "kind": "kill", "with": { "monster": "" } },
+        ],
+    }))
+    .unwrap();
+    let folder = Folder::new(&[("Gem run.ts", &crate::builder::render(&program))]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "Gem run.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(true)))),
+    )
+    .finish();
+    assert_eq!(
+        failure(&finished.outcome).0,
+        "1 step isn't finished. Open this script in the script builder to finish it."
+    );
+    assert!(
+        !player
+            .seen()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Call(..)))
+    );
+}
