@@ -778,7 +778,7 @@ const moveEach = (op: "deposit" | "withdraw", queries: readonly ItemQuery[]) =>
   });
 
 export const Bank = {
-  /** Optional before reading bank items. */
+  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.7.0. */
   load: () => bank<boolean>("load"),
   getItems: () => bank<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => bank<Item | null>("item", { query }),
