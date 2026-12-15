@@ -83,6 +83,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
     super::manager::bind_keys(cx);
     super::scripts::bind_keys(cx);
+    super::script_builder::bind_keys(cx);
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewSession, None),
         gpui::KeyBinding::new("cmd-shift-t", ReopenSession, None),
@@ -4695,7 +4696,7 @@ mod tests {
         use crate::{
             ruffle_view::{
                 environment::Environment, init_tools, loader_grabber::LoaderGrabber,
-                packets::Packets, scripts::ScriptsWindow,
+                packets::Packets, script_builder::Builder, scripts::ScriptsWindow,
             },
             single_window::shown,
         };
@@ -4703,7 +4704,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("settings.json"),
-            r#"{"shortcuts":{"scripts":"ctrl-alt-s","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,
+            r#"{"shortcuts":{"scripts":"ctrl-alt-s","scriptBuilder":"ctrl-alt-b","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,
         )
         .unwrap();
         cx.update(|cx| {
@@ -4717,6 +4718,7 @@ mod tests {
                 cx,
             );
             crate::script_inputs::init(folder.join("inputs.json"), cx);
+            crate::combat_profiles::init(folder.join("profiles.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4731,8 +4733,9 @@ mod tests {
             .await
             .unwrap();
         type Shows = fn(&App) -> bool;
-        let tools: [(&str, Shows); 4] = [
+        let tools: [(&str, Shows); 5] = [
             ("ctrl-alt-s", |cx| shown::<ScriptsWindow>(cx).is_some()),
+            ("ctrl-alt-b", |cx| shown::<Builder>(cx).is_some()),
             ("ctrl-alt-e", |cx| shown::<Environment>(cx).is_some()),
             ("ctrl-alt-l", |cx| shown::<LoaderGrabber>(cx).is_some()),
             ("ctrl-alt-p", |cx| shown::<Packets>(cx).is_some()),

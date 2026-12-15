@@ -24,6 +24,7 @@ mod profiles;
 mod queue;
 mod requests;
 mod script;
+mod script_builder;
 mod script_dialog;
 mod script_form;
 mod script_log;

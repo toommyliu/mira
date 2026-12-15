@@ -656,6 +656,13 @@ pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
     shown_tab::close(client, |scripts: &ScriptsWindow| &scripts.client, cx);
 }
 
+pub(super) fn show_log(client: Entity<Client>, target: Target, cx: &mut App) {
+    super::Tool::Scripts.open(client, target, cx);
+    single_window::when_open(cx, |scripts: gpui::WindowHandle<ScriptsWindow>, cx| {
+        let _ = scripts.update(cx, |scripts, _, cx| scripts.set_page(Page::Log, cx));
+    });
+}
+
 pub(crate) fn open(
     client: Entity<Client>,
     folder: PathBuf,
@@ -3725,7 +3732,7 @@ struct Failure {
     message: SharedString,
 }
 
-fn run_status(
+pub(super) fn run_status(
     status: RunStatus,
     stop: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     show_log: impl Fn(&mut Window, &mut App) + 'static,

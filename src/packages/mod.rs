@@ -25,7 +25,7 @@ pub(crate) use skua::{
 pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
 #[cfg(test)]
 pub(crate) use state::{init_against, skua_tests::Fixture as SkuaFixture};
-pub(crate) use store::{Edits, Receipt, SkuaScripts};
+pub(crate) use store::{Edits, Receipt, SkuaScripts, move_to_trash};
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";
 

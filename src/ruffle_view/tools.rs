@@ -4,7 +4,7 @@ use gpui::{App, Entity, EntityId, Global};
 
 use super::{
     client::{self, Client},
-    environment, loader_grabber, packets,
+    environment, loader_grabber, packets, script_builder,
     scripts::{self, LoadScript},
     shown_tab::Target,
 };
@@ -12,6 +12,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
     Scripts,
+    Builder,
     Environment,
     LoaderGrabber,
     Packets,
@@ -29,8 +30,9 @@ struct ScriptPaths {
 impl Global for ScriptPaths {}
 
 impl Tool {
-    pub(crate) const ALL: [Tool; 4] = [
+    pub(crate) const ALL: [Tool; 5] = [
         Tool::Scripts,
+        Tool::Builder,
         Tool::Environment,
         Tool::LoaderGrabber,
         Tool::Packets,
@@ -39,6 +41,7 @@ impl Tool {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Tool::Scripts => "Scripts",
+            Tool::Builder => "Script builder",
             Tool::Environment => "Environment",
             Tool::LoaderGrabber => "Loader/grabber",
             Tool::Packets => "Packets",
@@ -52,6 +55,10 @@ impl Tool {
                 let (folder, types) = (paths.folder.clone(), paths.types.clone());
                 scripts::open(client, folder, types, target, cx);
             }
+            Tool::Builder => {
+                let folder = cx.global::<ScriptPaths>().folder.clone();
+                script_builder::open(client, folder, target, cx);
+            }
             Tool::Environment => environment::open(client, target, cx),
             Tool::LoaderGrabber => loader_grabber::open(client, target, cx),
             Tool::Packets => packets::open(client, target, cx),
@@ -61,6 +68,7 @@ impl Tool {
     fn close(self, client: EntityId, cx: &mut App) {
         match self {
             Tool::Scripts => scripts::close(client, cx),
+            Tool::Builder => script_builder::close(client, cx),
             Tool::Environment => environment::close(client, cx),
             Tool::LoaderGrabber => loader_grabber::close(client, cx),
             Tool::Packets => packets::close(client, cx),

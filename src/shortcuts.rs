@@ -62,6 +62,7 @@ pub(crate) enum Shortcut {
     GridView,
     Manager,
     Scripts,
+    ScriptBuilder,
     CombatProfiles,
     Environment,
     LoaderGrabber,
@@ -71,7 +72,7 @@ pub(crate) enum Shortcut {
 pub(crate) type Overrides = BTreeMap<Shortcut, Option<String>>;
 
 impl Shortcut {
-    pub(crate) const ALL: [Shortcut; 27] = [
+    pub(crate) const ALL: [Shortcut; 28] = [
         Shortcut::LoadScript,
         Shortcut::StartStopScript,
         Shortcut::AutoAttack,
@@ -95,6 +96,7 @@ impl Shortcut {
         Shortcut::GridView,
         Shortcut::Manager,
         Shortcut::Scripts,
+        Shortcut::ScriptBuilder,
         Shortcut::CombatProfiles,
         Shortcut::Environment,
         Shortcut::LoaderGrabber,
@@ -121,6 +123,7 @@ impl Shortcut {
     fn tool(self) -> Option<Tool> {
         Some(match self {
             Shortcut::Scripts => Tool::Scripts,
+            Shortcut::ScriptBuilder => Tool::Builder,
             Shortcut::Environment => Tool::Environment,
             Shortcut::LoaderGrabber => Tool::LoaderGrabber,
             Shortcut::Packets => Tool::Packets,
