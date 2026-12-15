@@ -23,6 +23,7 @@ pub(crate) struct Target {
     target: MonsterQuery,
     players: Vec<usize>,
     on: Trigger,
+    #[serde(skip_serializing)]
     skips: bool,
 }
 

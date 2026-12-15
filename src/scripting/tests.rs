@@ -5016,21 +5016,21 @@ export default function* () {
     assert_eq!(finished.logs, ["done"]);
     assert_eq!(checks.load(Ordering::SeqCst), 2);
     let requests = army_requests(player.seen());
-    let Some(AY::LoopTaunt { plan, timeout_ms }) = requests.get(1) else {
-        panic!("{requests:?}");
-    };
-    assert_eq!(*timeout_ms, Some(5000));
+    let plan = json!([
+        [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
+        [{
+            "target": { "monMapId": 3.0 },
+            "players": [2, 1],
+            "on": { "type": "message", "includes": "prepares" },
+            "skips": true,
+        }],
+    ]);
     assert_eq!(
-        serde_json::to_value(plan).unwrap(),
-        json!([
-            [{ "target": "Left Boss", "players": [1], "on": { "type": "focus" }, "skips": false }],
-            [{
-                "target": { "monMapId": 3.0 },
-                "players": [2, 1],
-                "on": { "type": "message", "includes": "prepares" },
-                "skips": true,
-            }],
-        ])
+        requests[1],
+        AY::LoopTaunt {
+            plan: serde_json::from_value(plan).unwrap(),
+            timeout_ms: Some(5000),
+        }
     );
     let answers: Vec<_> = requests
         .iter()
