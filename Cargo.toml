@@ -40,11 +40,13 @@ futures = "0.3"
 getrandom = "0.2"
 hex = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
+httpdate = "1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
 gpui_platform_apple.workspace = true
 libc = "0.2"
+lru = "0.18"
 mira-platform.workspace = true
 mira-ui.workspace = true
 objc2 = "0.6"
