@@ -143,10 +143,10 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.resetCustomName",
     "settings.setAdsVisible",
     "settings.setAnimationsEnabled",
-    "settings.setAuraHudsActive",
     "settings.setCollisionsEnabled",
     "settings.setCustomGuild",
     "settings.setCustomName",
+    "settings.setDrawn",
     "settings.setFrameRate",
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
@@ -1369,15 +1369,6 @@ pub(crate) mod settings {
         Ok(decode("settings.setAnimationsEnabled", reply)?)
     }
 
-    pub(crate) fn set_aura_huds_active(
-        loader: &impl Loader,
-        active: bool,
-    ) -> Result<(), CallError> {
-        let call_args = vec![Value::Bool(active)];
-        let reply = loader.call("settings.setAuraHudsActive", call_args)?;
-        Ok(decode("settings.setAuraHudsActive", reply)?)
-    }
-
     pub(crate) fn set_collisions_enabled(
         loader: &impl Loader,
         enabled: bool,
@@ -1397,6 +1388,12 @@ pub(crate) mod settings {
         let call_args = vec![Value::String(name.to_owned())];
         let reply = loader.call("settings.setCustomName", call_args)?;
         Ok(decode("settings.setCustomName", reply)?)
+    }
+
+    pub(crate) fn set_drawn(loader: &impl Loader, drawn: bool) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(drawn)];
+        let reply = loader.call("settings.setDrawn", call_args)?;
+        Ok(decode("settings.setDrawn", reply)?)
     }
 
     pub(crate) fn set_frame_rate(loader: &impl Loader, fps: i32) -> Result<(), CallError> {

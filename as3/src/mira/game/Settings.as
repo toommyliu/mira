@@ -1,4 +1,5 @@
 package mira.game {
+  import flash.events.Event;
   import mira.Main;
   import mira.module.CustomName;
   import mira.module.AnimationLimiter;
@@ -112,6 +113,25 @@ package mira.game {
       return world && world.cHandle && world.cHandle.isPending();
     }
 
+    private static function awaitCutsceneEnd(event:Event = null):void {
+      Main.Game.addEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
+    }
+
+    private static function endUndrawnCutscene(event:Event):void {
+      var game:Object = Main.Game;
+      var attached:Boolean = game.mcExtSWF && game.mcExtSWF.numChildren;
+      if (attached && cutscenePending(game.world)) {
+        return;
+      }
+      game.removeEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
+      if (attached) {
+        game.clearExternamSWF();
+        if (game.world) {
+          applyWorldVisibility();
+        }
+      }
+    }
+
     [BridgeExport]
     public static function setCustomName(name:String):void {
       CustomName.instance.setName(sanitizeText(name));
@@ -180,9 +200,21 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function setAuraHudsActive(active:Boolean):void {
-      setAuraHudActive("pAurasUI", active);
-      setAuraHudActive("tAurasUI", active);
+    public static function setDrawn(drawn:Boolean):void {
+      var game:Object = Main.Game;
+      setAuraHudActive("pAurasUI", drawn);
+      setAuraHudActive("tAurasUI", drawn);
+      if (!game.mcExtSWF) {
+        return;
+      }
+      if (drawn) {
+        game.mcExtSWF.removeEventListener(Event.ADDED, awaitCutsceneEnd);
+        game.removeEventListener(Event.ENTER_FRAME, endUndrawnCutscene);
+      }
+      else {
+        game.mcExtSWF.addEventListener(Event.ADDED, awaitCutsceneEnd);
+        awaitCutsceneEnd();
+      }
     }
 
     private static function setAuraHudActive(field:String, active:Boolean):void {

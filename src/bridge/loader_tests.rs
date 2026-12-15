@@ -150,10 +150,11 @@ fn loader_callbacks() {
     with_game(&root, loader, |game, advance| {
         game.check_frame_effects(advance);
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, loader, |game, advance| {
         game.call("settings.skipCutscenes", json!([]));
         game.history();
         game.check_pending_cutscene();
+        game.check_undrawn_cutscene(advance);
         game.check_logged_out_target();
     });
     if let Some(bytes) = &baseline {
@@ -1021,6 +1022,37 @@ impl Callbacks<'_> {
             assert_eq!(pending(), false);
             assert_eq!(self.history(), json!([["dropped", "r2", "Left"], "clear"]));
         }
+    }
+
+    fn check_undrawn_cutscene(&self, advance: &mut dyn FnMut(u32)) {
+        let drawn = |drawn: bool| self.call("settings.setDrawn", json!([drawn]));
+        let attach = || self.call("flash.callGameFunction0", json!(["attachMovie"]));
+        let movies = || self.get("mcExtSWF.numChildren");
+
+        self.call("flash.callGameFunction", json!(["awaitCutscene", "Cut1"]));
+        self.call("settings.setWorldVisible", json!([false]));
+        drawn(false);
+        attach();
+        advance(2);
+        assert_eq!(movies(), 1);
+        self.call("flash.callGameFunction0", json!(["world.cHandle.frame"]));
+        advance(2);
+        assert_eq!(
+            self.history(),
+            json!([["jump", "Cut1", "Left", false], "clear"])
+        );
+        assert_eq!(self.get("world.visible"), false);
+
+        drawn(true);
+        attach();
+        advance(2);
+        assert_eq!(movies(), 1);
+        drawn(false);
+        advance(2);
+        assert_eq!(self.history(), json!(["clear"]));
+
+        drawn(true);
+        self.call("settings.setWorldVisible", json!([true]));
     }
 
     fn check_logged_out_target(&self) {

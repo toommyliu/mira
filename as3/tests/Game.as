@@ -28,6 +28,8 @@ package {
     public var userPreference:Object = {data: {}};
     public var server:Object = {sName: "Twilly", bOnline: 1, iCount: 4, iMax: 2000, iChat: 2};
     public var cDropsUI:Object;
+    public var pAurasUI:Object;
+    public var tAurasUI:Object;
     private var history:Array = [];
 
     public function Game() {

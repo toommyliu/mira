@@ -228,7 +228,7 @@ impl<L: Loader> World<L> {
         // next attempt, including when the user returns to the previous mode.
         self.mode.set(None);
         settings::set_world_visible(&self.loader, rendering.shows_world())?;
-        settings::set_aura_huds_active(&self.loader, !rendering.minimal())?;
+        settings::set_drawn(&self.loader, !rendering.minimal())?;
         self.mode.set(Some(rendering.mode()));
         Ok(())
     }
@@ -934,7 +934,7 @@ mod tests {
             match callback {
                 "player.getReadiness" => return Ok(readiness(true, true, true)),
                 "settings.setWorldVisible" => seen.set(args[0] == Value::Bool(true)),
-                "settings.setAuraHudsActive" if !seen.get() => {
+                "settings.setDrawn" if !seen.get() => {
                     return Err(CallError::NotReady(callback));
                 }
                 _ => {}
@@ -963,7 +963,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
                 tokio::task::yield_now().await;
-                assert_eq!(loader.count("settings.setAuraHudsActive"), 1);
+                assert_eq!(loader.count("settings.setDrawn"), 1);
                 assert!(drain(&sent).contains(&stage(2.0)));
                 let before = loader.total_calls();
                 ticks(20).await;
@@ -983,7 +983,7 @@ mod tests {
                 ticks(1).await;
                 let hidden = [
                     ("settings.setWorldVisible", vec![Value::Bool(false)]),
-                    ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
+                    ("settings.setDrawn", vec![Value::Bool(false)]),
                 ];
                 assert_eq!(drain(&sent), hidden);
                 *ready.borrow_mut() = false;
@@ -1009,12 +1009,12 @@ mod tests {
                 let (sent, _loader, settings, rates) =
                     start(Rc::new(RefCell::new(true)), Settings::default());
                 let world = |visible| ("settings.setWorldVisible", vec![Value::Bool(visible)]);
-                let auras = |active| ("settings.setAuraHudsActive", vec![Value::Bool(active)]);
+                let drawn = |drawn| ("settings.setDrawn", vec![Value::Bool(drawn)]);
                 rates.stage.send_replace(Some(24));
                 tokio::task::yield_now().await;
                 settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(false), auras(false), stage(2.0)]);
+                assert_eq!(drain(&sent), [world(false), drawn(false), stage(2.0)]);
                 rates.stage.send_replace(Some(2));
                 rates.stage.send_replace(Some(30));
                 tokio::task::yield_now().await;
@@ -1023,7 +1023,7 @@ mod tests {
                 assert_eq!(drain(&sent), [stage(2.0)]);
                 settings.send_modify(|settings| settings.rendering.resume());
                 ticks(2).await;
-                assert_eq!(drain(&sent), [world(true), auras(true), set(48.0)]);
+                assert_eq!(drain(&sent), [world(true), drawn(true), set(48.0)]);
             })
             .await;
     }

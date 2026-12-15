@@ -310,6 +310,10 @@ impl GameOption {
         }
     }
 
+    fn held_on(self, settings: &GameSettings) -> bool {
+        self == GameOption::SkipCutscenes && settings.rendering.minimal()
+    }
+
     fn field(self, settings: &mut GameSettings) -> &mut bool {
         match self {
             GameOption::InfiniteRange => &mut settings.infinite_range,
@@ -522,8 +526,9 @@ impl RuffleView {
     }
 
     fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) {
-        if self.in_game() {
-            let on = !*option.field(&mut self.automation.game_settings());
+        let mut settings = self.automation.game_settings();
+        if self.in_game() && !option.held_on(&settings) {
+            let on = !*option.field(&mut settings);
             self.change_game_settings(|settings| *option.field(settings) = on, cx);
         }
     }
@@ -1377,19 +1382,20 @@ fn options_panel(
     let mode = settings.rendering.mode();
     let mut switch = |option: GameOption, cx: &App| {
         let this = this.clone();
+        let forced = option.held_on(&settings);
         let switch = Switch::new(
             SharedString::from(format!("{option:?}")),
             option.label(),
-            *option.field(&mut settings),
+            forced || *option.field(&mut settings),
         )
-        .disabled(!live)
+        .disabled(!live || forced)
         .on_toggle(move |on, _, cx| {
             update(&this, cx, |view, cx| {
                 view.change_game_settings(|settings| *option.field(settings) = on, cx)
             })
         });
         let switch = switch.trailing();
-        let switch = match shortcuts::keys_for(&ToggleOption(option), cx) {
+        let switch = match shortcuts::keys_for(&ToggleOption(option), cx).filter(|_| !forced) {
             Some(keys) => switch.end_slot(Kbd::new(keys)),
             None => switch,
         };
@@ -2360,6 +2366,33 @@ mod tests {
         assert!(focused(Setting::CustomName, cx));
     }
 
+    #[gpui::test]
+    fn the_skip_cutscenes_shortcut_does_nothing_while_minimal_rendering_holds_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(mira_ui::init);
+        let (tab, cx) = cx.add_window_view(RuffleView::detached);
+        let toggle = |rendering: RenderingMode, cx: &mut gpui::VisualTestContext| {
+            tab.update(cx, |view, cx| {
+                view.bar.location = Some(Location {
+                    map: "battleon".into(),
+                    room: None,
+                    house: None,
+                    cell: "Enter".into(),
+                    pad: "Spawn".into(),
+                });
+                view.automation
+                    .update_game_settings(|settings| settings.rendering.set(rendering));
+                view.toggle_option(GameOption::SkipCutscenes, cx);
+                view.automation.game_settings().skip_cutscenes
+            })
+        };
+
+        assert!(toggle(RenderingMode::Full, cx));
+        assert!(toggle(RenderingMode::Minimal, cx));
+        assert!(!toggle(RenderingMode::Full, cx));
+    }
+
     fn dismiss_options_after_run(
         name: Option<&str>,
         rate: Option<&str>,
@@ -2599,7 +2632,7 @@ mod tests {
         automation.set_frame_rate(30);
         automation.update_game_settings(|settings| {
             settings.hide_players = true;
-            settings.skip_cutscenes = true;
+            settings.skip_cutscenes = rendering != RenderingMode::Minimal;
             settings.walk_speed = 12;
             settings.rendering.set(rendering);
         });
