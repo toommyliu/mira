@@ -2106,6 +2106,41 @@ fn a_loading_toast_stays_until_its_result_replaces_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_loading_toast_keeps_its_action_until_its_result_replaces_it(cx: &mut TestAppContext) {
+    use mira_ui::primitives::{Toast, Toaster};
+    cx.update(mira_ui::init);
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.focus_handle();
+        window.activate_window();
+        window.focus(&editor, cx);
+        Host {
+            editor,
+            stack: Toaster::new(window, cx),
+            renders: Rc::default(),
+        }
+    });
+    let cancelled = Rc::new(Cell::new(false));
+    let cancel = cancelled.clone();
+    cx.update(|_, cx| {
+        let toast = Toast::new("Installing")
+            .loading()
+            .action("Cancel", move |_, _| cancel.set(true));
+        Toaster::push(&host.read(cx).stack.clone(), toast, cx);
+    });
+    cx.run_until_parked();
+    press(cx, "f6");
+    press(cx, "escape");
+    assert!(cx.debug_bounds("toast: Installing").is_some());
+    press(cx, "tab");
+    press(cx, "tab");
+    assert!(cx.update(|window, cx| host.read(cx).editor.is_focused(window)));
+    press(cx, "f6");
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cancelled.get());
+}
+
+#[gpui::test]
 fn a_replaced_toast_shows_its_final_size_on_the_first_frame(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
     cx.update(|cx| {
