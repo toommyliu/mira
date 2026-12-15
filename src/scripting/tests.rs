@@ -1605,6 +1605,22 @@ fn throwing_null_after_a_rejected_allocation_is_a_script_failure() {
 }
 
 #[test]
+fn mutating_a_caught_error_cannot_hide_the_next_memory_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"function fill() {
+            let head;
+            while (true) head = { head };
+        }
+        await new Promise(fill).catch(error => {
+            Reflect.set(error, "message", "changed");
+            fill();
+        });"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Killed(Limit::Memory));
+}
+
+#[test]
 fn running_out_of_memory_ends_the_run() {
     let limits = Limits {
         memory: 32 << 20,
@@ -1613,6 +1629,19 @@ fn running_out_of_memory_ends_the_run() {
     for script in [
         "export default function* () { const kept = []; while (true) kept.push(new Array(100000).fill(1)); }",
         "export default function* () { let head; while (true) head = { head }; }",
+        r#"export default function* () {
+            Error.stackTraceLimit = 0;
+            const messages = new Array(300_000).fill(null);
+            for (let i = 0; i < messages.length; i++) {
+                try {
+                    null.inventoryItemsByCharacterId;
+                } catch (error) {
+                    if (i && error.message !== messages[0]) throw error;
+                    messages[i] = error.message;
+                }
+            }
+        }"#,
+        r#"export default function* () { "a".repeat(2_000_000).replace(/(a)+/g, ""); }"#,
     ] {
         let folder = Folder::new(&[("main.js", script)]);
         assert_eq!(
