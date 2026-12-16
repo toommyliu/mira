@@ -136,10 +136,10 @@ package {
       world.lockdownPotsTS = new Date().time;
     }
 
-    public function startCooldown():void {
+    public function startCooldown(elapsed:int = 0):void {
       var skill:Object = world.actions.active[1];
       skill.cd = 30000;
-      skill.ts = new Date().time;
+      skill.ts = new Date().time - elapsed;
       delete world.myAvatar.dataLeaf.sta.$tha;
       delete world.actions.active[2].ts;
     }
