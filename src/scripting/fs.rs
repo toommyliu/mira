@@ -877,7 +877,7 @@ mod tests {
 
         let private = folder.data().join("private");
         fs::write(&private, "data").unwrap();
-        fs::set_permissions(&private, Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&private, Permissions::from_mode(0o000)).unwrap();
         std::os::unix::fs::symlink(&private, folder.data().join("alias")).unwrap();
         folder.value(remove("alias"));
         assert!(private.exists());
