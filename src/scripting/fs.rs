@@ -3,7 +3,7 @@ use std::{
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, PoisonError, RwLock},
+    sync::{Arc, OnceLock},
     time::UNIX_EPOCH,
 };
 
@@ -33,10 +33,6 @@ struct Files {
 }
 
 static FILES: OnceLock<Files> = OnceLock::new();
-
-// Paths can alias through links and case folding. Only a conditional commit
-// needs exclusive access, from checking the version through the rename.
-static MUTATIONS: RwLock<()> = RwLock::new(());
 
 pub(crate) fn init(root: PathBuf) {
     let workers = match Builder::new_current_thread()
@@ -442,11 +438,15 @@ fn create(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
         Err(error) if missing(&error) => {}
         Err(error) => return Err(failed(error)),
     }
-    let staged = data_file::stage(&target, text.as_bytes(), 0o666).map_err(failed)?;
-    match staged.persist_noclobber(&target) {
-        Ok(_) => Ok(Value::Bool(true)),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(Value::Bool(false)),
-        Err(error) => Err(failed(error.error)),
+    create_file(&target, text).map(Value::Bool).map_err(failed)
+}
+
+fn create_file(target: &Path, text: &str) -> io::Result<bool> {
+    let staged = data_file::stage(target, text.as_bytes(), 0o666)?;
+    match staged.persist_noclobber(target) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.error),
     }
 }
 
@@ -459,55 +459,102 @@ fn broken_link(path: &str) -> Failure {
     )
 }
 
+fn open_for_mutation(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.custom_flags(libc::O_NONBLOCK);
+    match options.read(true).open(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            options.read(false).write(true).open(path)
+        }
+        result => result,
+    }
+}
+
+// A rename can replace the directory entry while we wait for the open inode.
+fn lock_current(file: &File, opened: &Metadata, path: &Path) -> io::Result<Option<Metadata>> {
+    if opened.is_file() {
+        file.lock()?;
+        #[cfg(test)]
+        if let Some(pause) = tests::AFTER_LOCK.take() {
+            pause();
+        }
+    }
+    match fs::metadata(path) {
+        Ok(current) if (current.dev(), current.ino()) == (opened.dev(), opened.ino()) => {
+            Ok(Some(current))
+        }
+        Ok(_) => Ok(None),
+        Err(error) if missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn write(root: &Path, path: &str, text: &str, expected: Option<String>) -> Result<Value, Failure> {
     fits("write", path, text)?;
     let requested = locate(root, "write", path)?;
     let failed = |error: io::Error| Failure::io("write", path, &error);
-    let target = match fs::canonicalize(&requested) {
-        Ok(linked) => linked,
-        Err(error) if missing(&error) && requested.is_symlink() => return Err(broken_link(path)),
-        Err(error) if missing(&error) => requested.clone(),
-        Err(error) => return Err(failed(error)),
-    };
-    let metadata = || match fs::metadata(&requested) {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if missing(&error) => Ok(None),
-        Err(error) => Err(failed(error)),
-    };
-    let current = metadata()?;
-    if expected.is_some() && current.as_ref().map(version) != expected {
-        return Ok(Value::Bool(false));
-    }
-    let staged = if let Some(replaced) = current.filter(Metadata::is_file) {
-        if replaced.permissions().readonly() {
-            return Err(Failure::new(
-                Reason::Denied,
-                "write",
-                path,
-                "the file is read-only",
-            ));
-        }
-        let staged = data_file::stage(&target, text.as_bytes(), 0o600).map_err(failed)?;
-        staged
-            .as_file()
-            .set_permissions(replaced.permissions())
-            .map_err(failed)?;
-        staged
-    } else {
-        data_file::stage(&target, text.as_bytes(), 0o666).map_err(failed)?
-    };
-    let publish = || staged.persist(&target).map_err(|error| failed(error.error));
-    if expected.is_some() {
-        let _exclusive = MUTATIONS.write().unwrap_or_else(PoisonError::into_inner);
-        if metadata()?.as_ref().map(version) != expected {
+    loop {
+        let target = match fs::canonicalize(&requested) {
+            Ok(linked) => linked,
+            Err(error) if missing(&error) => {
+                if requested.is_symlink() {
+                    return Err(broken_link(path));
+                }
+                if expected.is_some() {
+                    return Ok(Value::Bool(false));
+                }
+                if create_file(&requested, text).map_err(failed)? {
+                    return Ok(Value::Null);
+                }
+                continue;
+            }
+            Err(error) => return Err(failed(error)),
+        };
+        let file = match open_for_mutation(&target) {
+            Ok(file) => file,
+            Err(error) if missing(&error) => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        let original = file.metadata().map_err(failed)?;
+        if let Some(expected) = &expected
+            && version(&original) != *expected
+        {
             return Ok(Value::Bool(false));
         }
-        publish()?;
-        Ok(Value::Bool(true))
-    } else {
-        let _shared = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
-        publish()?;
-        Ok(Value::Null)
+        let staged = if original.is_file() {
+            if original.permissions().readonly() {
+                return Err(Failure::new(
+                    Reason::Denied,
+                    "write",
+                    path,
+                    "the file is read-only",
+                ));
+            }
+            let staged = data_file::stage(&target, text.as_bytes(), 0o600).map_err(failed)?;
+            staged
+                .as_file()
+                .set_permissions(original.permissions())
+                .map_err(failed)?;
+            staged
+        } else {
+            data_file::stage(&target, text.as_bytes(), 0o666).map_err(failed)?
+        };
+        let current = lock_current(&file, &original, &requested).map_err(failed)?;
+        if expected.is_some() {
+            if current.as_ref().map(version) != expected {
+                return Ok(Value::Bool(false));
+            }
+        } else if current.is_none() {
+            continue;
+        }
+        staged
+            .persist(&target)
+            .map_err(|error| failed(error.error))?;
+        return Ok(if expected.is_some() {
+            Value::Bool(true)
+        } else {
+            Value::Null
+        });
     }
 }
 
@@ -519,27 +566,19 @@ fn append(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
         fs::create_dir_all(folder).map_err(failed)?;
     }
     loop {
-        // Opening a pipe can block indefinitely. Only regular files participate
-        // in conditional replacement, and one may have changed since open.
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
             .open(&target)
             .map_err(failed)?;
         let opened = file.metadata().map_err(failed)?;
-        let _shared = if opened.is_file() {
-            let guard = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
-            match fs::metadata(&target) {
-                Ok(current) if (current.dev(), current.ino()) == (opened.dev(), opened.ino()) => {
-                    Some(guard)
-                }
-                Ok(_) => continue,
-                Err(error) if missing(&error) => continue,
-                Err(error) => return Err(failed(error)),
-            }
-        } else {
-            None
-        };
+        if opened.is_file()
+            && lock_current(&file, &opened, &target)
+                .map_err(failed)?
+                .is_none()
+        {
+            continue;
+        }
         file.write_all(text.as_bytes()).map_err(failed)?;
         return Ok(Value::Null);
     }
@@ -597,18 +636,37 @@ fn stat(root: &Path, path: &str) -> Result<Value, Failure> {
 
 fn remove(root: &Path, path: &str) -> Result<Value, Failure> {
     let target = locate(root, "remove", path)?;
-    let _shared = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
-    let removed = fs::symlink_metadata(&target).and_then(|metadata| {
-        if metadata.is_dir() {
-            remove_folder(&target)
-        } else {
-            fs::remove_file(&target)
-        }
-    });
-    match removed {
+    match remove_entry(&target) {
         Ok(()) => Ok(Value::Null),
         Err(error) if missing(&error) => Ok(Value::Null),
         Err(error) => Err(Failure::io("remove", path, &error)),
+    }
+}
+
+fn remove_entry(target: &Path) -> io::Result<()> {
+    loop {
+        let entry = fs::symlink_metadata(target)?;
+        if entry.is_dir() {
+            return remove_folder(target);
+        }
+        if !entry.is_file() && !entry.is_symlink() {
+            return fs::remove_file(target);
+        }
+        let file = match open_for_mutation(target) {
+            Ok(file) => file,
+            Err(_) if entry.is_symlink() && fs::metadata(target).is_err() => {
+                let current = fs::symlink_metadata(target)?;
+                if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {
+                    continue;
+                }
+                return fs::remove_file(target);
+            }
+            Err(error) => return Err(error),
+        };
+        if lock_current(&file, &file.metadata()?, target)?.is_none() {
+            continue;
+        }
+        return fs::remove_file(target);
     }
 }
 
@@ -643,6 +701,10 @@ mod tests {
     };
 
     use super::*;
+
+    thread_local! {
+        pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
 
     struct Folder(PathBuf);
 
@@ -988,9 +1050,99 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_append_does_not_block_an_unrelated_update() {
+        let folder = Folder::new();
+        folder.value(write("save.json", "1"));
+        let external = folder.0.join("synced");
+        fs::write(&external, "a").unwrap();
+        std::os::unix::fs::symlink(&external, folder.data().join("log")).unwrap();
+        let path = "save.json".to_owned();
+        let snapshot = folder.value(Request::ReadVersioned { path: path.clone() });
+        let update = Request::WriteIfUnchanged {
+            path,
+            version: snapshot["version"].as_str().unwrap().into(),
+            text: "2".into(),
+        };
+
+        let root = folder.data();
+        let log = File::open(&external).unwrap();
+        AFTER_LOCK.set(Some(Box::new(move || {
+            assert!(matches!(log.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            let (done, committed) = mpsc::channel();
+            let writer = thread::spawn(move || {
+                let _ = done.send(perform(&root, update));
+            });
+            let result = committed.recv_timeout(Duration::from_secs(2)).unwrap();
+            writer.join().unwrap();
+            assert_eq!(result, Ok(Value::Bool(true)));
+        })));
+        folder.value(append("log", "b"));
+
+        assert_eq!(folder.value(read("save.json")), "2");
+        assert_eq!(fs::read_to_string(external).unwrap(), "ab");
+    }
+
+    #[test]
+    fn an_append_through_a_link_reopens_a_replaced_file() {
+        let folder = Folder::new();
+        folder.value(write("save", "old"));
+        let save = folder.data().join("save");
+        fs::hard_link(&save, folder.data().join("original")).unwrap();
+        std::os::unix::fs::symlink(&save, folder.data().join("alias")).unwrap();
+        AFTER_LOCK.set(Some(Box::new(move || {
+            data_file::write(&save, b"new").unwrap();
+        })));
+
+        folder.value(append("alias", "!"));
+
+        assert_eq!(folder.value(read("save")), "new!");
+        assert_eq!(folder.value(read("original")), "old");
+    }
+
+    #[test]
+    fn concurrent_processes_keep_every_committed_increment() {
+        use std::{env, process::Command};
+
+        const CHILD_ROOT: &str = "MIRA_INCREMENT_TEST_ROOT";
+        const INCREMENTS: usize = 100;
+        if let Some(root) = env::var_os(CHILD_ROOT) {
+            let root = Path::new(&root);
+            for _ in 0..INCREMENTS {
+                let committed = (0..=INCREMENTS).any(|_| {
+                    let snapshot = super::read(root, "count", ReadMode::Versioned).unwrap();
+                    let count: usize = snapshot["text"].as_str().unwrap().parse().unwrap();
+                    let version = snapshot["version"].as_str().unwrap().to_owned();
+                    let next = (count + 1).to_string();
+                    super::write(root, "count", &next, Some(version)).unwrap() == true
+                });
+                assert!(committed);
+            }
+            return;
+        }
+
+        let folder = Folder::new();
+        folder.value(write("count", "0"));
+        let start = || {
+            Command::new(env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD_ROOT, folder.data())
+                .spawn()
+                .unwrap()
+        };
+        let mut first = start();
+        let mut second = start();
+        let statuses = [first.wait().unwrap(), second.wait().unwrap()];
+        assert!(statuses.iter().all(std::process::ExitStatus::success));
+        assert_eq!(folder.value(read("count")), (2 * INCREMENTS).to_string());
+    }
+
+    #[test]
     fn only_one_writer_can_commit_the_same_snapshot() {
         let folder = Folder::new();
         let path = "farm/save.json";
+        fs::create_dir_all(folder.data().join("farm")).unwrap();
+        std::os::unix::fs::symlink(folder.data().join("farm"), folder.data().join("alias"))
+            .unwrap();
         for _ in 0..3 {
             let snapshot = folder.value(Request::ReadVersioned { path: path.into() });
             let version = snapshot["version"].as_str();
@@ -998,7 +1150,7 @@ mod tests {
             let winners = thread::scope(|scope| {
                 let writers: Vec<_> = (0..4)
                     .map(|i| {
-                        let path = path.to_owned();
+                        let path = if i % 2 == 0 { path } else { "alias/save.json" }.to_owned();
                         let text = i.to_string();
                         let request = match version {
                             None => Request::Create { path, text },
@@ -1040,7 +1192,8 @@ mod tests {
         };
         folder.value(write(path, "1"));
         let stale = update();
-        folder.value(append(path, "0"));
+        fs::hard_link(folder.data().join(path), folder.data().join("linked")).unwrap();
+        folder.value(append("linked", "0"));
         assert_eq!(folder.value(stale), false);
         assert_eq!(folder.value(read(path)), "10");
         let stale = update();
@@ -1136,6 +1289,8 @@ mod tests {
         assert_eq!(folder.reason(write("gone.json", "x")), "io");
         assert!(folder.data().join("gone.json").is_symlink());
         assert!(!outside.join("gone.json").exists());
+        folder.value(remove("gone.json"));
+        assert!(!folder.data().join("gone.json").is_symlink());
 
         folder.value(remove("save.json"));
         assert_eq!(folder.value(read("save.json")), Value::Null);
