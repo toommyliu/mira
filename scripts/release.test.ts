@@ -18,10 +18,10 @@ import {
   plan,
   releaseBody,
   remoteFor,
+  rootChangelog,
   withRelease,
   withVersion,
 } from "./release.ts";
-import { rootChangelog } from "./gen-changelog.ts";
 
 const manifest = `[package]
 name = "mira"
@@ -183,7 +183,7 @@ test("the root changelog is the docs changelog under a heading instead of frontm
   assert.equal(
     rootChangelog(docs),
     [
-      "<!-- Generated from packages/docs/src/content/docs/changelog.md by pnpm gen:changelog -->",
+      "<!-- Each release writes its notes here and to packages/docs/src/content/docs/changelog.md. Pull requests don't edit either file. -->",
       "",
       "# Changelog",
       "",

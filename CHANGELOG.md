@@ -1,4 +1,4 @@
-<!-- Generated from packages/docs/src/content/docs/changelog.md by pnpm gen:changelog -->
+<!-- Each release writes its notes here and to packages/docs/src/content/docs/changelog.md. Pull requests don't edit either file. -->
 
 # Changelog
 

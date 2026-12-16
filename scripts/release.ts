@@ -13,8 +13,9 @@ export type Repository = { readonly owner: string; readonly name: string };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
-export const changelogFile = "packages/docs/src/content/docs/changelog.md";
-export const changelogPath = join(root, changelogFile);
+const changelogFile = "packages/docs/src/content/docs/changelog.md";
+const changelogPath = join(root, changelogFile);
+const rootChangelogPath = join(root, "CHANGELOG.md");
 const usage = `Usage:
   pnpm release changes
   pnpm release publish <version> --notes <file> [--dry-run]
@@ -200,6 +201,16 @@ export function withRelease(
   const at = changelog.search(/^## /m);
   if (at === -1) return `${changelog.trimEnd()}\n\n${entry}`;
   return `${changelog.slice(0, at)}${entry}\n${changelog.slice(at)}`;
+}
+
+export function rootChangelog(docs: string): string {
+  return [
+    `<!-- Each release writes its notes here and to ${changelogFile}. Pull requests don't edit either file. -->`,
+    "",
+    "# Changelog",
+    "",
+    docs.replace(/^---\n[\s\S]*?\n---\n+/, ""),
+  ].join("\n");
 }
 
 export type Plan = "bump" | "resume";
@@ -412,7 +423,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     const release = { slug, version: formatVersion(version), date: new Date(), notes };
     await writeFile(changelogPath, withRelease(await readFile(changelogPath, "utf8"), release));
     run("pnpm", ["exec", "oxfmt", changelogPath]);
-    run("pnpm", ["gen:changelog"]);
+    await writeFile(rootChangelogPath, rootChangelog(await readFile(changelogPath, "utf8")));
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
     run("git", [
       "commit",
@@ -423,7 +434,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
       "Cargo.toml",
       "Cargo.lock",
       changelogPath,
-      "CHANGELOG.md",
+      rootChangelogPath,
     ]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
