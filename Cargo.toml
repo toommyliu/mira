@@ -61,10 +61,10 @@ raw-window-handle = "0.6"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls", "stream"] }
 rquickjs = { git = "https://github.com/DelSkayn/rquickjs", rev = "65683b3eb73a1818287357ddf2c3fddd23d281d4", features = ["loader"] }
-ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
-ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa", default-features = false, features = ["cpal", "fs"] }
-ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
-ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
+ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
+ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a", default-features = false, features = ["cpal", "fs"] }
+ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
+ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 semver = "1"
@@ -88,7 +88,7 @@ workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 mira-ui = { workspace = true, features = ["test-support"] }
-swf = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
+swf = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
 tokio = { version = "1", features = ["test-util"] }
 
 [patch."https://github.com/zed-industries/gpui"]
@@ -98,10 +98,10 @@ gpui_platform_apple = { path = "crates/gpui-apple" }
 rquickjs-sys = { path = "crates/quickjs" }
 
 [patch.crates-io]
-naga = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
-wgpu-core = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
-wgpu-hal = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
-wgpu-types = { git = "https://github.com/toommyliu/ruffle", rev = "5e4f60e1f1eb936ed42e9b1cdc78b947a25dfdfa" }
+naga = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
+wgpu-core = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
+wgpu-hal = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
+wgpu-types = { git = "https://github.com/toommyliu/ruffle", rev = "383eca5a8d27358d3b2cc02af6be2da619cc3c9a" }
 
 
 [profile.dev]
