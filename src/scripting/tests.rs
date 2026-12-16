@@ -3802,6 +3802,63 @@ export default function* () {
 }
 
 #[test]
+fn oversized_updates_fail_without_creating_or_overwriting_the_file() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+export default function* () {
+  const limit = 1024 * 1024;
+  const save = (path, update) => Fs.updateJson(path, S.string(), update);
+  yield* save("exact", () => "🌍" + "a".repeat(limit - 7));
+  console.log((yield* save("exact", (s) => s)).length);
+  for (const [path, update] of [
+    ["missing", () => "Ā" + "a".repeat(8 * limit - 5)],
+    ["exact", (s) => s + "a"],
+    ["large", () => { throw new Error("read an oversized file"); }],
+  ]) {
+    try {
+      yield* save(path, update);
+    } catch (error) {
+      if (!(error instanceof Fs.FileError)) throw error;
+      console.log(error.path, error.reason);
+    }
+  }
+}
+"#,
+    )]);
+    let data = folder.0.join("data");
+    fs::create_dir(&data).unwrap();
+    let oversized = format!("\"{}\"\n", "b".repeat((1 << 20) - 2));
+    fs::write(data.join("large"), &oversized).unwrap();
+    let root = data.clone();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "1048571",
+            "missing tooLarge",
+            "exact tooLarge",
+            "large tooLarge"
+        ]
+    );
+    assert!(!data.join("missing").exists());
+    assert_eq!(fs::metadata(data.join("exact")).unwrap().len(), 1 << 20);
+    assert_eq!(fs::read_to_string(data.join("large")).unwrap(), oversized);
+}
+
+#[test]
 fn a_contended_update_fails_without_overwriting_the_other_writer() {
     let folder = Folder::new(&[
         (

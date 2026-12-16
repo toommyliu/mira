@@ -20,6 +20,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 // Escaped JSON and QuickJS's wide strings can use several times the file size
 // at once while parsing a reply under the 64 MiB script limit.
 const MAX_CHUNK_BYTES: usize = 1024 * 1024;
+const MAX_UPDATE_BYTES: usize = 1024 * 1024;
 const MAX_SAFE_OFFSET: u64 = (1 << 53) - 1;
 const MAX_ENTRIES: usize = 1_000;
 const MAX_PATH_BYTES: usize = 1_024;
@@ -366,16 +367,25 @@ fn read(root: &Path, path: &str, mode: ReadMode) -> Result<Value, Failure> {
     } else {
         None
     };
+    let limit = if versioned {
+        MAX_UPDATE_BYTES
+    } else {
+        MAX_BYTES
+    };
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > limit {
         return Err(Failure::new(
             Reason::TooLarge,
             "read",
             path,
-            "it's larger than 8 MiB, use read(path, { offset })",
+            if versioned {
+                "it's larger than the 1 MiB update limit"
+            } else {
+                "it's larger than 8 MiB, use read(path, { offset })"
+            },
         ));
     }
     let text = String::from_utf8(bytes)

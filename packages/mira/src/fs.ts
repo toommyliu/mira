@@ -179,10 +179,26 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
 
 type Snapshot = { readonly version: string; readonly text: string };
 
+const MAX_UPDATE_BYTES = 1024 * 1024;
+
+const fitsUpdate = (text: string): boolean => {
+  if (text.length > MAX_UPDATE_BYTES) return false;
+  if (text.length * 3 <= MAX_UPDATE_BYTES) return true;
+  let bytes = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > MAX_UPDATE_BYTES) return false;
+  }
+  return true;
+};
+
 /**
  * Updates a JSON file shared by scripts and tabs. The callback receives
  * `undefined` for a missing file. Both the input and the saved JSON must
- * match the schema. Returns the saved value.
+ * match the schema. Returns the saved JSON decoded by the schema.
+ * Both versions must fit in 1 MiB each, including formatting and the final
+ * newline. Larger updates fail with `tooLarge` before the file is changed.
  *
  * Keep the callback free of side effects. It runs again if another script
  * changes the file before the write, failing with `conflict` after 32 attempts.
@@ -212,6 +228,12 @@ export const updateJson = <A>(
       const snapshot = yield* run<Snapshot | null>("readVersioned", path);
       const previous = snapshot === null ? undefined : yield* checked(path, snapshot.text, schema);
       const text = yield* encodeJson(path, update(previous));
+      if (!fitsUpdate(text))
+        return yield* new FileError({
+          reason: "tooLarge",
+          path,
+          message: `couldn't update ${path}: the new JSON is larger than 1 MiB`,
+        });
       const next = yield* checked(path, text, schema);
       const commit =
         snapshot === null
