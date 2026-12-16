@@ -654,7 +654,10 @@ fn remove_entry(target: &Path) -> io::Result<()> {
         }
         let file = match open_for_mutation(target) {
             Ok(file) => file,
-            Err(_) if entry.is_symlink() && fs::metadata(target).is_err() => {
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || (entry.is_symlink() && fs::metadata(target).is_err()) =>
+            {
                 let current = fs::symlink_metadata(target)?;
                 if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {
                     continue;
@@ -871,6 +874,15 @@ mod tests {
         folder.value(remove("farm"));
         assert!(!folder.data().join("farm").exists());
         folder.value(remove("never/there"));
+
+        let private = folder.data().join("private");
+        fs::write(&private, "data").unwrap();
+        fs::set_permissions(&private, Permissions::from_mode(0)).unwrap();
+        std::os::unix::fs::symlink(&private, folder.data().join("alias")).unwrap();
+        folder.value(remove("alias"));
+        assert!(private.exists());
+        folder.value(remove("private"));
+        assert!(!private.exists());
 
         folder.value(write("seen/save.json", "{}"));
         folder.value(remove("seen/save.json"));
