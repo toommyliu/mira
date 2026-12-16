@@ -80,16 +80,17 @@ export type ReadOptions = {
  * Reads the whole file or, with options, one UTF-8 chunk. Missing files return `undefined`.
  * Pass `nextOffset` as `offset` to continue.
  */
-export function read(path: string): Effect.Effect<string | undefined, FileError>;
 export function read(
   path: string,
   options: ReadOptions,
 ): Effect.Effect<Chunk | undefined, FileError>;
+export function read(path: string): Effect.Effect<string | undefined, FileError>;
 export function read(
   path: string,
   options?: ReadOptions,
 ): Effect.Effect<string | Chunk | undefined, FileError> {
-  if (options === undefined) return run<string | null>("read", path).pipe(Effect.map(found));
+  if (typeof options !== "object" || options === null)
+    return run<string | null>("read", path).pipe(Effect.map(found));
   const { offset = 0, maxBytes = 64 * 1024 } = options;
   if (
     !Number.isSafeInteger(offset) ||

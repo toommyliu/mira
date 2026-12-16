@@ -3874,6 +3874,7 @@ export default function* () {
   const show = (chunk) => console.log(`${JSON.stringify(chunk.text)} ${chunk.nextOffset} ${chunk.eof}`);
   show(yield* Fs.read(path, {}));
   yield* Fs.append(path, "aå🌍日!");
+  for (const read of [path].map(Fs.read)) console.log(yield* read);
   let offset = 0;
   for (;;) {
     const chunk = yield* Fs.read(path, { offset, maxBytes: 4 });
@@ -3918,6 +3919,7 @@ export default function* () {
         [
             "undefined",
             r#""" 0 true"#,
+            "aå🌍日!",
             r#""aå" 3 false"#,
             r#""🌍" 7 false"#,
             r#""日!" 11 true"#,
