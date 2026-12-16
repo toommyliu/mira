@@ -1,6 +1,6 @@
 # C# support on Apple silicon
 
-Keep builds private while [the runner notice](runner-notice.txt) says “Do not distribute.” The runner contains assemblies derived from [auqw/Skua](https://github.com/auqw/Skua). Stable publication and nightly scheduling are blocked pending clearance.
+The runner contains assemblies derived from [auqw/Skua](https://github.com/auqw/Skua).
 
 ## Development
 

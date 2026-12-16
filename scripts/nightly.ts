@@ -4,8 +4,6 @@ import {
   parseChanges,
   manifestVersion,
   nightlyTag,
-  privateBuild,
-  runnerNotice,
   published,
   publishAssets,
   releaseCommit,
@@ -173,9 +171,7 @@ async function main() {
   if (!slug || !sha || (event !== "schedule" && event !== "workflow_run")) {
     throw new Error("Nightlies require a scheduled or CI workflow run");
   }
-  const notice = await runnerNotice();
-  if (!notice && mode === "publish") throw new Error(privateBuild);
-  const plan = notice ? await prepare(slug, sha) : { skip: privateBuild };
+  const plan = await prepare(slug, sha);
   if ("skip" in plan) {
     await appendFile(
       process.env["GITHUB_STEP_SUMMARY"]!,

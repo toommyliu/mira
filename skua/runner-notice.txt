@@ -1,4 +1,3 @@
-Private test build. Do not distribute.
 Skua.Core assemblies derive from https://github.com/auqw/Skua/tree/{skua}.
 
 The .NET runtime, apphost and Roslyn (Microsoft.CodeAnalysis.Common and
