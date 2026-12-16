@@ -205,6 +205,7 @@ export const updateJson = <A>(
 ): Effect.Effect<A, FileError> =>
   Effect.gen(function* () {
     for (let attempt = 0; attempt < 32; attempt++) {
+      if (attempt > 1) yield* Effect.sleep(1 + Math.random() * attempt);
       const snapshot = yield* run<Snapshot | null>("readVersioned", path);
       const previous = snapshot === null ? undefined : yield* checked(path, snapshot.text, schema);
       const text = yield* encodeJson(path, update(previous));
