@@ -1,8 +1,9 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
     time::UNIX_EPOCH,
 };
 
@@ -32,6 +33,10 @@ struct Files {
 
 static FILES: OnceLock<Files> = OnceLock::new();
 
+// Paths can alias through links and case folding. Only a conditional commit
+// needs exclusive access, from checking the version through the rename.
+static MUTATIONS: RwLock<()> = RwLock::new(());
+
 pub(crate) fn init(root: PathBuf) {
     let workers = match Builder::new_current_thread()
         .thread_name("mira-files")
@@ -57,12 +62,39 @@ pub(crate) fn init(root: PathBuf) {
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    Read { path: String, range: Option<Range> },
-    Write { path: String, text: String },
-    Append { path: String, text: String },
-    List { path: Option<String> },
-    Stat { path: String },
-    Remove { path: String },
+    Read {
+        path: String,
+        range: Option<Range>,
+    },
+    ReadVersioned {
+        path: String,
+    },
+    Create {
+        path: String,
+        text: String,
+    },
+    WriteIfUnchanged {
+        path: String,
+        text: String,
+        version: String,
+    },
+    Write {
+        path: String,
+        text: String,
+    },
+    Append {
+        path: String,
+        text: String,
+    },
+    List {
+        path: Option<String>,
+    },
+    Stat {
+        path: String,
+    },
+    Remove {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -213,8 +245,17 @@ fn reply(result: Result<Value, Failure>) -> Value {
 
 fn perform(root: &Path, request: Request) -> Result<Value, Failure> {
     match request {
-        Request::Read { path, range } => read(root, &path, range),
-        Request::Write { path, text } => write(root, &path, &text),
+        Request::Read { path, range } => {
+            read(root, &path, range.map_or(ReadMode::Whole, ReadMode::Range))
+        }
+        Request::ReadVersioned { path } => read(root, &path, ReadMode::Versioned),
+        Request::Create { path, text } => create(root, &path, &text),
+        Request::WriteIfUnchanged {
+            path,
+            text,
+            version,
+        } => write(root, &path, &text, Some(version)),
+        Request::Write { path, text } => write(root, &path, &text, None),
         Request::Append { path, text } => append(root, &path, &text),
         Request::List { path } => list(root, path.as_deref()),
         Request::Stat { path } => stat(root, &path),
@@ -263,8 +304,29 @@ fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure> {
-    if range.is_some_and(|range| !(4..=MAX_BYTES).contains(&range.max_bytes)) {
+// Replacements change the inode. Appends grow the same inode. Sample the
+// open file before reading so a concurrent append can only invalidate it.
+fn version(file: &Metadata) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        file.dev(),
+        file.ino(),
+        file.len(),
+        file.mtime(),
+        file.mtime_nsec()
+    )
+}
+
+enum ReadMode {
+    Whole,
+    Versioned,
+    Range(Range),
+}
+
+fn read(root: &Path, path: &str, mode: ReadMode) -> Result<Value, Failure> {
+    if let ReadMode::Range(range) = mode
+        && !(4..=MAX_BYTES).contains(&range.max_bytes)
+    {
         return Err(Failure::new(
             Reason::InvalidRange,
             "read",
@@ -272,35 +334,74 @@ fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure>
             "maxBytes must be between 4 bytes and 8 MiB",
         ));
     }
+    let versioned = matches!(mode, ReadMode::Versioned);
     let failed = |error: io::Error| Failure::io("read", path, &error);
-    let mut file = match File::open(locate(root, "read", path)?) {
+    let target = locate(root, "read", path)?;
+    let mut options = File::options();
+    if versioned {
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = match options.read(true).open(&target) {
         Ok(file) => file,
+        Err(error) if versioned && missing(&error) && target.is_symlink() => {
+            return Err(broken_link(path));
+        }
         Err(error) if missing(&error) => return Ok(Value::Null),
         Err(error) => return Err(failed(error)),
     };
-    if let Some(range) = range {
-        file.seek(SeekFrom::Start(range.offset)).map_err(failed)?;
+    if let ReadMode::Range(range) = mode {
+        return read_range(file, path, range);
     }
-    let limit = range.map_or(MAX_BYTES, |range| range.max_bytes.min(MAX_CHUNK_BYTES));
+    let revision = if versioned {
+        let metadata = file.metadata().map_err(failed)?;
+        if !metadata.is_file() {
+            return Err(Failure::new(
+                Reason::NotFile,
+                "update",
+                path,
+                "it isn't a regular file",
+            ));
+        }
+        Some(version(&metadata))
+    } else {
+        None
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Failure::new(
+            Reason::TooLarge,
+            "read",
+            path,
+            "it's larger than 8 MiB, use read(path, { offset })",
+        ));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text"))?;
+    Ok(match revision {
+        Some(version) => Value::Object(
+            [
+                ("text".into(), Value::String(text)),
+                ("version".into(), Value::String(version)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        None => Value::String(text),
+    })
+}
+
+fn read_range(mut file: File, path: &str, range: Range) -> Result<Value, Failure> {
+    let failed = |error: io::Error| Failure::io("read", path, &error);
+    file.seek(SeekFrom::Start(range.offset)).map_err(failed)?;
+    let limit = range.max_bytes.min(MAX_CHUNK_BYTES);
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
     let invalid_utf8 = || Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text");
-    let Some(range) = range else {
-        if bytes.len() > MAX_BYTES {
-            return Err(Failure::new(
-                Reason::TooLarge,
-                "read",
-                path,
-                "it's larger than 8 MiB, use read(path, { offset })",
-            ));
-        }
-        return String::from_utf8(bytes)
-            .map(Value::String)
-            .map_err(|_| invalid_utf8());
-    };
-
     let eof = bytes.len() <= limit;
     bytes.truncate(limit);
     let text = match str::from_utf8(&bytes) {
@@ -322,24 +423,53 @@ fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure>
     Ok(json!({ "text": text, "nextOffset": next_offset, "eof": eof }))
 }
 
-fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+fn create(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+    fits("create", path, text)?;
+    let target = locate(root, "create", path)?;
+    let failed = |error: io::Error| Failure::io("create", path, &error);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Ok(Value::Bool(false)),
+        Err(error) if missing(&error) => {}
+        Err(error) => return Err(failed(error)),
+    }
+    let staged = data_file::stage(&target, text.as_bytes(), 0o666).map_err(failed)?;
+    match staged.persist_noclobber(&target) {
+        Ok(_) => Ok(Value::Bool(true)),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(Value::Bool(false)),
+        Err(error) => Err(failed(error.error)),
+    }
+}
+
+fn broken_link(path: &str) -> Failure {
+    Failure::new(
+        Reason::Io,
+        "write",
+        path,
+        "it links to a file that isn't there",
+    )
+}
+
+fn write(root: &Path, path: &str, text: &str, expected: Option<String>) -> Result<Value, Failure> {
     fits("write", path, text)?;
-    let target = locate(root, "write", path)?;
-    let target = match fs::canonicalize(&target) {
+    let requested = locate(root, "write", path)?;
+    let failed = |error: io::Error| Failure::io("write", path, &error);
+    let target = match fs::canonicalize(&requested) {
         Ok(linked) => linked,
-        Err(error) if missing(&error) && target.is_symlink() => {
-            return Err(Failure::new(
-                Reason::Io,
-                "write",
-                path,
-                "it links to a file that isn't there",
-            ));
-        }
-        Err(error) if missing(&error) => target,
-        Err(error) => return Err(Failure::io("write", path, &error)),
+        Err(error) if missing(&error) && requested.is_symlink() => return Err(broken_link(path)),
+        Err(error) if missing(&error) => requested.clone(),
+        Err(error) => return Err(failed(error)),
     };
-    let written = match fs::metadata(&target) {
-        Ok(replaced) if replaced.is_file() && replaced.permissions().readonly() => {
+    let metadata = || match fs::metadata(&requested) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if missing(&error) => Ok(None),
+        Err(error) => Err(failed(error)),
+    };
+    let current = metadata()?;
+    if expected.is_some() && current.as_ref().map(version) != expected {
+        return Ok(Value::Bool(false));
+    }
+    let staged = if let Some(replaced) = current.filter(Metadata::is_file) {
+        if replaced.permissions().readonly() {
             return Err(Failure::new(
                 Reason::Denied,
                 "write",
@@ -347,29 +477,62 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
                 "the file is read-only",
             ));
         }
-        Ok(replaced) if replaced.is_file() => data_file::stage(&target, text.as_bytes(), 0o600)
-            .and_then(|staged| {
-                staged.as_file().set_permissions(replaced.permissions())?;
-                staged.persist(&target)?;
-                Ok(())
-            }),
-        _ => data_file::write(&target, text.as_bytes()),
+        let staged = data_file::stage(&target, text.as_bytes(), 0o600).map_err(failed)?;
+        staged
+            .as_file()
+            .set_permissions(replaced.permissions())
+            .map_err(failed)?;
+        staged
+    } else {
+        data_file::stage(&target, text.as_bytes(), 0o666).map_err(failed)?
     };
-    written
-        .map(|()| Value::Null)
-        .map_err(|error| Failure::io("write", path, &error))
+    let publish = || staged.persist(&target).map_err(|error| failed(error.error));
+    if expected.is_some() {
+        let _exclusive = MUTATIONS.write().unwrap_or_else(PoisonError::into_inner);
+        if metadata()?.as_ref().map(version) != expected {
+            return Ok(Value::Bool(false));
+        }
+        publish()?;
+        Ok(Value::Bool(true))
+    } else {
+        let _shared = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
+        publish()?;
+        Ok(Value::Null)
+    }
 }
 
 fn append(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
     fits("append to", path, text)?;
     let target = locate(root, "append to", path)?;
-    target
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| OpenOptions::new().append(true).create(true).open(&target))
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map(|()| Value::Null)
-        .map_err(|error| Failure::io("append to", path, &error))
+    let failed = |error: io::Error| Failure::io("append to", path, &error);
+    if let Some(folder) = target.parent() {
+        fs::create_dir_all(folder).map_err(failed)?;
+    }
+    loop {
+        // Opening a pipe can block indefinitely. Only regular files participate
+        // in conditional replacement, and one may have changed since open.
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&target)
+            .map_err(failed)?;
+        let opened = file.metadata().map_err(failed)?;
+        let _shared = if opened.is_file() {
+            let guard = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
+            match fs::metadata(&target) {
+                Ok(current) if (current.dev(), current.ino()) == (opened.dev(), opened.ino()) => {
+                    Some(guard)
+                }
+                Ok(_) => continue,
+                Err(error) if missing(&error) => continue,
+                Err(error) => return Err(failed(error)),
+            }
+        } else {
+            None
+        };
+        file.write_all(text.as_bytes()).map_err(failed)?;
+        return Ok(Value::Null);
+    }
 }
 
 fn list(root: &Path, path: Option<&str>) -> Result<Value, Failure> {
@@ -424,6 +587,7 @@ fn stat(root: &Path, path: &str) -> Result<Value, Failure> {
 
 fn remove(root: &Path, path: &str) -> Result<Value, Failure> {
     let target = locate(root, "remove", path)?;
+    let _shared = MUTATIONS.read().unwrap_or_else(PoisonError::into_inner);
     let removed = fs::symlink_metadata(&target).and_then(|metadata| {
         if metadata.is_dir() {
             remove_folder(&target)
@@ -462,10 +626,7 @@ mod tests {
     use std::{
         ffi::CString,
         fs::Permissions,
-        os::unix::{
-            ffi::OsStrExt as _,
-            fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
-        },
+        os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
         sync::mpsc,
         thread,
         time::{Duration, Instant, SystemTime},
@@ -732,6 +893,13 @@ mod tests {
         folder.value(write("farm/save.json", "{}"));
         assert_eq!(folder.reason(read("farm")), "notFile");
         assert_eq!(folder.reason(read_range("farm", 0, 4)), "notFile");
+        folder.pipe();
+        assert_eq!(
+            folder.reason(Request::ReadVersioned {
+                path: "pipe".into()
+            }),
+            "notFile"
+        );
         assert_eq!(folder.reason(write("farm", "x")), "notFile");
         assert_eq!(folder.reason(append("farm", "x")), "notFile");
         assert_eq!(folder.reason(list("farm/save.json")), "notFolder");
@@ -807,6 +975,68 @@ mod tests {
         }
         fs::write(folder.data().join("log"), [b'a', 0xff, b'b', b'c', b'd']).unwrap();
         assert_eq!(folder.reason(read_range("log", 0, 4)), "invalidUtf8");
+    }
+
+    #[test]
+    fn only_one_writer_can_commit_the_same_snapshot() {
+        let folder = Folder::new();
+        let path = "farm/save.json";
+        for _ in 0..3 {
+            let snapshot = folder.value(Request::ReadVersioned { path: path.into() });
+            let version = snapshot["version"].as_str();
+            let ready = std::sync::Barrier::new(4);
+            let winners = thread::scope(|scope| {
+                let writers: Vec<_> = (0..4)
+                    .map(|i| {
+                        let path = path.to_owned();
+                        let text = i.to_string();
+                        let request = match version {
+                            None => Request::Create { path, text },
+                            Some(version) => Request::WriteIfUnchanged {
+                                path,
+                                text,
+                                version: version.into(),
+                            },
+                        };
+                        let ready = &ready;
+                        let folder = &folder;
+                        scope.spawn(move || {
+                            ready.wait();
+                            (folder.value(request) == true).then(|| i.to_string())
+                        })
+                    })
+                    .collect();
+                writers
+                    .into_iter()
+                    .filter_map(|w| w.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(winners.len(), 1);
+            assert_eq!(folder.value(read(path)), winners[0]);
+        }
+    }
+
+    #[test]
+    fn a_stale_update_cannot_undo_an_append_or_recreate_a_removed_file() {
+        let folder = Folder::new();
+        let path = "save.json";
+        let update = || {
+            let snapshot = folder.value(Request::ReadVersioned { path: path.into() });
+            Request::WriteIfUnchanged {
+                path: path.into(),
+                text: "2".into(),
+                version: snapshot["version"].as_str().unwrap().into(),
+            }
+        };
+        folder.value(write(path, "1"));
+        let stale = update();
+        folder.value(append(path, "0"));
+        assert_eq!(folder.value(stale), false);
+        assert_eq!(folder.value(read(path)), "10");
+        let stale = update();
+        folder.value(remove(path));
+        assert_eq!(folder.value(stale), false);
+        assert_eq!(folder.value(read(path)), Value::Null);
     }
 
     #[test]

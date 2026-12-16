@@ -45,6 +45,7 @@ export class FileError extends Data.TaggedError("FileError")<{
     | "invalidUtf8"
     | "invalidJson"
     | "invalidShape"
+    | "conflict"
     | "denied"
     | "io";
   readonly path: string;
@@ -108,23 +109,29 @@ export function read(
   return run<Chunk | null>("read", path, { range: { offset, maxBytes } }).pipe(Effect.map(found));
 }
 
-/**
- * A schema mismatch fails with `invalidShape`.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- * import * as Schema from "mira/schema";
- *
- * const path = "farm/save.json";
- * const Save = Schema.object({ runs: Schema.number().int().min(0) });
- *
- * export default function* () {
- *   const save = (yield* Fs.readJson(path, Save)) ?? { runs: 0 };
- *   yield* Fs.writeJson(path, { runs: save.runs + 1 });
- * }
- * ```
- */
+const decodeJson = (path: string, text: string) =>
+  Effect.try({
+    try: () => parseJson(text),
+    catch: (cause) =>
+      new FileError({ reason: "invalidJson", path, message: `${path} isn't JSON`, cause }),
+  });
+
+const checked = <A>(path: string, text: string, schema: Parser<A>) =>
+  decodeJson(path, text).pipe(
+    Effect.flatMap(schema.parse),
+    Effect.catchTag("ParseError", (cause) =>
+      Effect.fail(
+        new FileError({
+          reason: "invalidShape",
+          path,
+          message: `${path} doesn't match its schema:\n${cause.message}`,
+          cause,
+        }),
+      ),
+    ),
+  );
+
+/** A schema mismatch fails with `invalidShape`. Use `updateJson` for shared edits. */
 export function readJson(path: string): Effect.Effect<unknown, FileError>;
 export function readJson<A>(
   path: string,
@@ -137,25 +144,7 @@ export function readJson(
   return read(path).pipe(
     Effect.flatMap((text) => {
       if (text === undefined) return Effect.void;
-      const parsed = Effect.try({
-        try: () => parseJson(text),
-        catch: (cause) =>
-          new FileError({ reason: "invalidJson", path, message: `${path} isn't JSON`, cause }),
-      });
-      if (schema === undefined) return parsed;
-      return parsed.pipe(
-        Effect.flatMap(schema.parse),
-        Effect.catchTag("ParseError", (cause) =>
-          Effect.fail(
-            new FileError({
-              reason: "invalidShape",
-              path,
-              message: `${path} doesn't match its schema:\n${cause.message}`,
-              cause,
-            }),
-          ),
-        ),
-      );
+      return schema === undefined ? decodeJson(path, text) : checked(path, text, schema);
     }),
   );
 }
@@ -164,7 +153,11 @@ export function readJson(
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("write", path, { text }).pipe(Effect.asVoid);
 
-export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
+/** Creates a new file. Returns `false` if the path already exists. */
+export const create = (path: string, text: string): Effect.Effect<boolean, FileError> =>
+  run<boolean>("create", path, { text });
+
+const encodeJson = (path: string, value: unknown) =>
   Effect.try({
     try: () => {
       const text: string | undefined = JSON.stringify(value, null, 2);
@@ -178,7 +171,60 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
         message: `couldn't write ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
         cause,
       }),
-  }).pipe(Effect.flatMap((text) => write(path, text)));
+  });
+
+/** Replaces the entire file. Use `updateJson` when the edit depends on its contents. */
+export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
+  encodeJson(path, value).pipe(Effect.flatMap((text) => write(path, text)));
+
+type Snapshot = { readonly version: string; readonly text: string };
+
+/**
+ * Updates a JSON file shared by scripts and tabs. The callback receives
+ * `undefined` for a missing file. Both the input and the saved JSON must
+ * match the schema. Returns the saved value.
+ *
+ * Keep the callback free of side effects. It runs again if another script
+ * changes the file before the write, failing with `conflict` after 32 attempts.
+ *
+ * @example
+ * ```ts
+ * import * as Fs from "mira/fs";
+ * import * as Schema from "mira/schema";
+ *
+ * const Save = Schema.object({ runs: Schema.number().int().min(0) });
+ *
+ * export default function* () {
+ *   const save = yield* Fs.updateJson("farm/save.json", Save, (previous) => ({
+ *     runs: (previous?.runs ?? 0) + 1,
+ *   }));
+ *   console.log(save.runs);
+ * }
+ * ```
+ */
+export const updateJson = <A>(
+  path: string,
+  schema: Parser<A>,
+  update: (previous: NoInfer<A> | undefined) => NoInfer<A>,
+): Effect.Effect<A, FileError> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const snapshot = yield* run<Snapshot | null>("readVersioned", path);
+      const previous = snapshot === null ? undefined : yield* checked(path, snapshot.text, schema);
+      const text = yield* encodeJson(path, update(previous));
+      const next = yield* checked(path, text, schema);
+      const commit =
+        snapshot === null
+          ? create(path, text)
+          : run<boolean>("writeIfUnchanged", path, { version: snapshot.version, text });
+      if (yield* commit) return next;
+    }
+    return yield* new FileError({
+      reason: "conflict",
+      path,
+      message: `couldn't update ${path}: it kept changing`,
+    });
+  });
 
 /** Concurrent appends don't interleave. Use `read(path, { offset })` for files over 8 MiB. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>

@@ -3743,6 +3743,108 @@ export default function* () {
 }
 
 #[test]
+fn concurrent_save_increments_survive_creation_and_replacement() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+const Save = S.object({ runs: S.number() });
+export default function* () {
+  const save = yield* Fs.updateJson("save.json", Save, (previous) => ({
+    runs: (previous?.runs ?? 0) + 1,
+  }));
+  console.log(save.runs);
+}
+"#,
+    )]);
+    let root = folder.0.join("data");
+    let tab = || {
+        let root = root.clone();
+        let (tx, rx) = mpsc::channel();
+        let first = std::cell::Cell::new(true);
+        let script = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            Box::new(move |message| {
+                if let ToPlayer::Call(call) = message {
+                    let Request::Fs(request) = call.request else {
+                        panic!()
+                    };
+                    let result = super::fs::serve_now(&root, request);
+                    if first.replace(false) {
+                        tx.send((call.reply, result)).unwrap();
+                    } else {
+                        call.reply.send(Ok(result));
+                    }
+                }
+            }),
+        );
+        let (reply, read) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        move || {
+            reply.send(Ok(read));
+            let finished = script.finish();
+            assert_eq!(finished.outcome, Outcome::Completed);
+            finished.logs
+        }
+    };
+    for (first, second) in [("1", "2"), ("3", "4")] {
+        let a = tab();
+        let b = tab();
+        assert_eq!(a(), [first]);
+        assert_eq!(b(), [second]);
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("save.json")).unwrap(),
+        "{\n  \"runs\": 4\n}\n"
+    );
+}
+
+#[test]
+fn a_contended_update_fails_without_overwriting_the_other_writer() {
+    let folder = Folder::new(&[
+        (
+            "main.ts",
+            r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+export default function* () {
+  try {
+    yield* Fs.updateJson("count.json", S.number(), () => -1);
+  } catch (error) {
+    if (!(error instanceof Fs.FileError)) throw error;
+    console.log(error.reason);
+  }
+}
+"#,
+        ),
+        ("data/count.json", "0"),
+    ]);
+    let data = folder.0.join("data");
+    let path = data.join("count.json");
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| {
+            let Request::Fs(request) = request else {
+                panic!()
+            };
+            let reply = super::fs::serve_now(&data, request.clone());
+            if matches!(request, super::fs::Request::ReadVersioned { .. }) {
+                crate::data_file::write(&data.join("count.json"), b"1").unwrap();
+            }
+            Some(Ok(reply))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["conflict"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), "1");
+}
+
+#[test]
 fn a_script_reads_back_the_files_it_writes_and_fails_with_tagged_errors() {
     let folder = Folder::new(&[
         (
@@ -3758,7 +3860,7 @@ export default function* () {
   const save = yield* Fs.readJson("farm/save.json", Save);
   console.log(`${fresh} ${save?.runs} ${JSON.stringify(yield* Fs.readJson("farm/save.json"))}`);
   yield* Fs.write("farm/note.txt", "hi");
-  yield* Fs.append("farm/log.txt", "one\n");
+  console.log(yield* Fs.create("farm/log.txt", "one\n"), yield* Fs.create("farm/log.txt", "lost"));
   yield* Fs.append("farm/log.txt", "two\n");
   console.log(JSON.stringify(yield* Fs.read("farm/log.txt")));
   const entries = yield* Fs.list("farm");
@@ -3775,6 +3877,10 @@ export default function* () {
     () => Fs.read("farm"),
     () => Fs.writeJson("farm/save.json", 1n),
     () => Fs.writeJson("farm/save.json", undefined),
+    () => Fs.updateJson("farm/broken.json", Save, () => ({ runs: 1 })),
+    () => Fs.updateJson("farm/old.json", Save, () => ({ runs: 1 })),
+    () => Fs.updateJson("farm/save.json", Save, () => ({ runs: 4, toJSON: () => ({}) })),
+    () => Fs.updateJson("farm/save.json", Save, () => ({ runs: 1n })),
   ]) {
     try {
       yield* attempt();
@@ -3806,6 +3912,7 @@ export default function* () {
         finished.logs,
         [
             r#"undefined 3 {"runs":3}"#,
+            "true false",
             r#""one\ntwo\n""#,
             "broken.json file 1, log.txt file 8, note.txt file 2, old.json file 11, save.json file 16",
             "farm folder; note.txt 2 true",
@@ -3815,6 +3922,10 @@ export default function* () {
             "FileError invalidPath ../main.ts",
             "FileError notFile farm",
             "FileError invalidJson farm/save.json",
+            "FileError invalidJson farm/save.json",
+            "FileError invalidJson farm/broken.json",
+            "FileError invalidShape farm/old.json",
+            "FileError invalidShape farm/save.json",
             "FileError invalidJson farm/save.json",
         ]
     );
