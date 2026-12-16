@@ -1,4 +1,5 @@
 use std::{
+    fs::File,
     io::{BufRead as _, BufReader, Read as _},
     net::{TcpListener, TcpStream},
     path::PathBuf,
@@ -67,8 +68,10 @@ fn revoke_everyone(devices: &Devices) {
 }
 
 fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Harness {
-    let saved = scratch().join("remote-devices.json");
-    let devices = Arc::new(Devices::load(saved.clone(), now()).unwrap());
+    let folder = scratch();
+    let saved = folder.join("remote-devices.json");
+    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let devices = Arc::new(Devices::load(saved.clone(), lock, now()).unwrap());
     let shared = devices.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

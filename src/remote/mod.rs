@@ -13,8 +13,9 @@ use std::{
     io,
     net::{Ipv4Addr, TcpListener},
     os::fd::AsRawFd as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -84,10 +85,16 @@ pub(crate) enum Reach {
 }
 
 enum Owner {
+    Idle,
     Loading,
-    Ready { devices: Arc<Devices>, _lock: File },
+    Ready(Arc<Devices>),
     Elsewhere,
     Broken(SharedString),
+}
+
+enum Claim {
+    Busy,
+    Done(io::Result<Devices>),
 }
 
 struct Running {
@@ -101,7 +108,9 @@ struct Running {
 }
 
 pub(crate) struct Remote {
+    wanted: bool,
     owner: Owner,
+    data: PathBuf,
     instance: Arc<str>,
     scripts: PathBuf,
     accounts: PathBuf,
@@ -117,7 +126,9 @@ pub(crate) fn init(data: PathBuf, scripts: PathBuf, accounts: PathBuf, cx: &mut 
     let mut random = [0; 4];
     getrandom::getrandom(&mut random).expect("the system random source works");
     cx.set_global(Remote {
-        owner: Owner::Loading,
+        wanted: false,
+        owner: Owner::Idle,
+        data,
         instance: hex::encode(random).into(),
         scripts,
         accounts,
@@ -126,59 +137,100 @@ pub(crate) fn init(data: PathBuf, scripts: PathBuf, accounts: PathBuf, cx: &mut 
         saves: 0,
         unsaved: None,
     });
-    let opened = cx.background_spawn(async move { open(&data) });
-    cx.spawn(async move |cx| {
-        let owner = match opened.await {
-            Ok(Some((devices, lock))) => Owner::Ready {
-                devices: Arc::new(devices),
-                _lock: lock,
-            },
-            Ok(None) => Owner::Elsewhere,
-            Err(error) => {
-                tracing::error!(%error, "couldn't open the remote access devices");
-                Owner::Broken(format!("Couldn’t read paired devices: {error}").into())
-            }
-        };
-        cx.update(|cx| {
-            cx.global_mut::<Remote>().owner = owner;
-            sync(cx);
+    sync(cx);
+}
+
+fn claim(cx: &mut App) {
+    let remote = cx.global_mut::<Remote>();
+    let data = remote.data.clone();
+    let (steps, claimed) = async_channel::bounded(2);
+    let waiting = thread::Builder::new()
+        .name("mira-remote-lock".into())
+        .spawn(move || {
+            let devices = open(&data, || {
+                let _ = steps.send_blocking(Claim::Busy);
+            });
+            let _ = steps.send_blocking(Claim::Done(devices));
         });
+    remote.owner = match waiting {
+        Ok(_) => Owner::Loading,
+        Err(error) => {
+            tracing::error!(%error, "couldn't start the remote access lock thread");
+            Owner::Broken(format!("Couldn’t start: {error}").into())
+        }
+    };
+    cx.spawn(async move |cx| {
+        while let Ok(step) = claimed.recv().await {
+            cx.update(|cx| {
+                let remote = cx.global_mut::<Remote>();
+                remote.owner = match step {
+                    Claim::Busy => Owner::Elsewhere,
+                    Claim::Done(Ok(devices)) if remote.wanted => Owner::Ready(Arc::new(devices)),
+                    Claim::Done(Ok(_)) => Owner::Idle,
+                    Claim::Done(Err(error)) => {
+                        tracing::error!(%error, "couldn't open the remote access devices");
+                        Owner::Broken(format!("Couldn’t read paired devices: {error}").into())
+                    }
+                };
+                sync(cx);
+            });
+        }
     })
     .detach();
 }
 
-fn open(data: &std::path::Path) -> io::Result<Option<(Devices, File)>> {
+fn open(data: &Path, busy: impl FnOnce()) -> io::Result<Devices> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(data.join("remote.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => Ok(None),
-            _ => Err(error),
-        };
+    if !flock(&lock, libc::LOCK_NB)? {
+        busy();
+        flock(&lock, 0)?;
     }
-    let devices = Devices::load(data.join("remote-devices.json"), now())?;
-    Ok(Some((devices, lock)))
+    Devices::load(data.join("remote-devices.json"), lock, now())
+}
+
+fn flock(lock: &File, mode: libc::c_int) -> io::Result<bool> {
+    loop {
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | mode) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EWOULDBLOCK) => return Ok(false),
+            Some(libc::EINTR) => {}
+            _ => return Err(error),
+        }
+    }
 }
 
 pub(crate) fn sync(cx: &mut App) {
     let wanted = crate::settings::remote_access(cx);
     let remote = cx.global_mut::<Remote>();
-    match (wanted, remote.running.is_some()) {
-        (true, false) => start(cx),
-        (false, true) => {
-            remote.running = None;
-            remote.failure = None;
-            if let Owner::Ready { devices, .. } = &remote.owner {
+    remote.wanted = wanted;
+    if wanted {
+        match &remote.owner {
+            Owner::Idle => claim(cx),
+            Owner::Ready(_) if remote.running.is_none() => start(cx),
+            Owner::Ready(_) | Owner::Loading | Owner::Elsewhere | Owner::Broken(_) => {}
+        }
+    } else {
+        remote.failure = None;
+        let stopped = remote.running.take().is_some();
+        match &remote.owner {
+            Owner::Ready(devices) => {
                 devices.cancel_grant();
+                let devices = devices.clone();
+                save(devices, cx);
             }
+            Owner::Broken(_) => remote.owner = Owner::Idle,
+            Owner::Idle | Owner::Loading | Owner::Elsewhere => {}
+        }
+        if stopped {
             cx.remove_global::<tabs::Watching>();
         }
-        (false, false) => remote.failure = None,
-        (true, true) => {}
     }
     let serving = reach(cx).map(|reach| reach != Reach::Off);
     match (crate::settings::tailscale(cx), serving) {
@@ -200,11 +252,12 @@ fn changed(cx: &mut App) {
 
 fn start(cx: &mut App) {
     let remote = cx.global_mut::<Remote>();
-    let Owner::Ready { devices, .. } = &remote.owner else {
+    let Owner::Ready(devices) = &remote.owner else {
         return;
     };
     let devices = devices.clone();
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))
+    let port = if cfg!(test) { 0 } else { PORT };
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
     {
         Ok(listener) => listener,
@@ -394,25 +447,24 @@ fn stop_serving(reach: Reach, cx: &mut App) {
 }
 
 pub(crate) fn status(cx: &App) -> Status {
-    let Some(remote) = cx.try_global::<Remote>() else {
+    let Some(remote) = cx.try_global::<Remote>().filter(|remote| remote.wanted) else {
         return Status::Off;
     };
     match (&remote.owner, &remote.failure, &remote.running) {
-        (Owner::Loading, _, _) => Status::Loading,
         (Owner::Elsewhere, _, _) => {
             Status::Failed("Another copy of Mira is running with remote access.".into())
         }
         (Owner::Broken(problem), _, _) => Status::Failed(problem.clone()),
-        (Owner::Ready { .. }, Some(failure), _) => Status::Failed(failure.clone()),
-        (Owner::Ready { .. }, None, Some(_)) => Status::On,
-        (Owner::Ready { .. }, None, None) => Status::Off,
+        (Owner::Ready(_), Some(failure), _) => Status::Failed(failure.clone()),
+        (Owner::Ready(_), None, Some(_)) => Status::On,
+        (Owner::Idle | Owner::Loading, _, _) | (Owner::Ready(_), None, None) => Status::Loading,
     }
 }
 
 fn devices(cx: &App) -> Option<Arc<Devices>> {
     match &cx.try_global::<Remote>()?.owner {
-        Owner::Ready { devices, .. } => Some(devices.clone()),
-        _ => None,
+        Owner::Ready(devices) => Some(devices.clone()),
+        Owner::Idle | Owner::Loading | Owner::Elsewhere | Owner::Broken(_) => None,
     }
 }
 
@@ -513,6 +565,9 @@ fn save(devices: Arc<Devices>, cx: &mut App) {
                 tracing::error!(%error, "couldn't save the paired devices");
                 error.to_string().into()
             });
+            if !remote.wanted && remote.unsaved.is_none() {
+                remote.owner = Owner::Idle;
+            }
         });
     })
     .detach();
@@ -526,7 +581,8 @@ pub(crate) fn fake(
     unsaved: Option<&str>,
     cx: &mut App,
 ) {
-    let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), now()).unwrap());
+    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap());
     for (label, origin, days) in paired {
         let used = now() - days * 24 * 60 * 60;
         let grant = devices.grant(origin, used);
@@ -561,12 +617,10 @@ pub(crate) fn fake(
             _requests: Task::ready(()),
         }
     });
-    let lock = File::create(folder.join("remote.lock")).unwrap();
     cx.set_global(Remote {
-        owner: Owner::Ready {
-            devices,
-            _lock: lock,
-        },
+        wanted: running.is_some(),
+        owner: Owner::Ready(devices),
+        data: folder.to_owned(),
         instance: "test".into(),
         scripts: folder.join("scripts"),
         accounts: folder.join("accounts.json"),
@@ -616,7 +670,8 @@ mod tests {
             .unwrap();
         };
         let saved = || {
-            Devices::load(folder.join("remote-devices.json"), now())
+            let lock = File::open(folder.join("remote.lock")).unwrap();
+            Devices::load(folder.join("remote-devices.json"), lock, now())
                 .unwrap()
                 .list(now())
                 .len()

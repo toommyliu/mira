@@ -89,10 +89,11 @@ pub(crate) struct Devices {
     state: Mutex<State>,
     write: Mutex<()>,
     revoked: watch::Sender<u64>,
+    _lock: File,
 }
 
 impl Devices {
-    pub(crate) fn load(path: PathBuf, now: u64) -> io::Result<Self> {
+    pub(crate) fn load(path: PathBuf, lock: File, now: u64) -> io::Result<Self> {
         let file: Saved = data_file::read_json(&path)?.unwrap_or_default();
         let devices: Vec<_> = file
             .devices
@@ -112,6 +113,7 @@ impl Devices {
             }),
             write: Mutex::new(()),
             revoked: watch::Sender::new(0),
+            _lock: lock,
         })
     }
 
@@ -349,7 +351,8 @@ mod tests {
     }
 
     fn devices(folder: &Path) -> Devices {
-        Devices::load(folder.join("remote-devices.json"), NOW).unwrap()
+        let lock = File::create(folder.join("remote.lock")).unwrap();
+        Devices::load(folder.join("remote-devices.json"), lock, NOW).unwrap()
     }
 
     #[test]
