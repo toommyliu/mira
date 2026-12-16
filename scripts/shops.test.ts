@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { start } from "../packages/mira/src/bootstrap.ts";
 import { Shops } from "../packages/mira/src/mira.ts";
-import { connect, deliver } from "../packages/mira/src/native.ts";
+import { connect, takePending } from "../packages/mira/src/native.ts";
 
 test("shop rows select a listing to buy and an inventory item to sell", async () => {
   const requests: unknown[] = [];
@@ -11,7 +11,7 @@ test("shop rows select a listing to buy and an inventory item to sell", async ()
   connect({
     call(id, request) {
       requests.push(JSON.parse(request));
-      queueMicrotask(() => deliver(id, '{"ok":true}'));
+      queueMicrotask(() => takePending(id)?.({ ok: true }));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),

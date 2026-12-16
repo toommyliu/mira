@@ -29,21 +29,26 @@ const connected = (): Native => {
 export const publishStatus = (message: unknown): void =>
   connected().status(message == null ? null : String(message).toWellFormed());
 
-export const deliver = (id: number, reply: string): void => {
+export const takePending = (id: number) => {
   const settle = pending.get(id);
-  if (settle === undefined) return;
   pending.delete(id);
   dialogs.delete(id);
-  const settled: Settled = JSON.parse(reply);
-  settle(settled);
+  return settle;
 };
 
 const encodeRequest = (request: object): string => {
   const json = JSON.stringify(request);
-  if (!json.includes("\\u")) return json;
+  if (!json.includes("\\u") || !/\\ud[89a-f]/i.test(json)) return json;
   // Preserve escaped backslashes and pairs written verbatim by JSON.rawJSON.
   const escapes = /(\\\\|\\ud[89ab]..\\ud[c-f]..)|\\ud[89a-f]../gi;
-  return json.replace(escapes, (_, keep: string | undefined) => keep ?? "\ufffd");
+  let start = 0;
+  let result = "";
+  for (const match of json.matchAll(escapes)) {
+    if (match[1] !== undefined) continue;
+    result += json.slice(start, match.index) + "\ufffd";
+    start = match.index + match[0].length;
+  }
+  return start === 0 ? json : result + json.slice(start);
 };
 
 export const send = (

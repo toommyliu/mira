@@ -22,6 +22,13 @@ export type Entry = {
   readonly modified: number;
 };
 
+export type Chunk = {
+  readonly text: string;
+  readonly nextOffset: number;
+  /** True when this read reached the current end of the file. */
+  readonly eof: boolean;
+};
+
 export type Parser<A> = {
   readonly parse: (input: unknown) => Effect.Effect<A, ParseError>;
 };
@@ -29,6 +36,7 @@ export type Parser<A> = {
 export class FileError extends Data.TaggedError("FileError")<{
   readonly reason:
     | "invalidPath"
+    | "invalidRange"
     | "notFile"
     | "notFolder"
     | "folderNotEmpty"
@@ -37,6 +45,7 @@ export class FileError extends Data.TaggedError("FileError")<{
     | "invalidUtf8"
     | "invalidJson"
     | "invalidShape"
+    | "conflict"
     | "denied"
     | "io";
   readonly path: string;
@@ -61,26 +70,68 @@ const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Eff
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
-export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
-  run<string | null>("read", path).pipe(Effect.map(found));
+export type ReadOptions = {
+  /** Start at this UTF-8 byte offset. Defaults to 0. */
+  readonly offset?: number;
+  /** 4 bytes to 8 MiB. Defaults to 64 KiB. Chunks are capped at 1 MiB. */
+  readonly maxBytes?: number;
+};
 
 /**
- * A schema mismatch fails with `invalidShape`.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- * import * as Schema from "mira/schema";
- *
- * const path = "farm/save.json";
- * const Save = Schema.object({ runs: Schema.number().int().min(0) });
- *
- * export default function* () {
- *   const save = (yield* Fs.readJson(path, Save)) ?? { runs: 0 };
- *   yield* Fs.writeJson(path, { runs: save.runs + 1 });
- * }
- * ```
+ * Reads the whole file or, with options, one UTF-8 chunk. Missing files return `undefined`.
+ * Pass `nextOffset` as `offset` to continue.
  */
+export function read(
+  path: string,
+  options: ReadOptions,
+): Effect.Effect<Chunk | undefined, FileError>;
+export function read(path: string): Effect.Effect<string | undefined, FileError>;
+export function read(
+  path: string,
+  options?: ReadOptions,
+): Effect.Effect<string | Chunk | undefined, FileError> {
+  if (typeof options !== "object" || options === null)
+    return run<string | null>("read", path).pipe(Effect.map(found));
+  const { offset = 0, maxBytes = 64 * 1024 } = options;
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 0
+  )
+    return Effect.fail(
+      new FileError({
+        reason: "invalidRange",
+        path,
+        message: `couldn't read ${path}: offset and maxBytes must be nonnegative safe integers`,
+      }),
+    );
+  return run<Chunk | null>("read", path, { range: { offset, maxBytes } }).pipe(Effect.map(found));
+}
+
+const decodeJson = (path: string, text: string) =>
+  Effect.try({
+    try: () => parseJson(text),
+    catch: (cause) =>
+      new FileError({ reason: "invalidJson", path, message: `${path} isn't JSON`, cause }),
+  });
+
+const checked = <A>(path: string, text: string, schema: Parser<A>) =>
+  decodeJson(path, text).pipe(
+    Effect.flatMap(schema.parse),
+    Effect.catchTag("ParseError", (cause) =>
+      Effect.fail(
+        new FileError({
+          reason: "invalidShape",
+          path,
+          message: `${path} doesn't match its schema:\n${cause.message}`,
+          cause,
+        }),
+      ),
+    ),
+  );
+
+/** A schema mismatch fails with `invalidShape`. Use `updateJson` for shared edits. */
 export function readJson(path: string): Effect.Effect<unknown, FileError>;
 export function readJson<A>(
   path: string,
@@ -93,25 +144,7 @@ export function readJson(
   return read(path).pipe(
     Effect.flatMap((text) => {
       if (text === undefined) return Effect.void;
-      const parsed = Effect.try({
-        try: () => parseJson(text),
-        catch: (cause) =>
-          new FileError({ reason: "invalidJson", path, message: `${path} isn't JSON`, cause }),
-      });
-      if (schema === undefined) return parsed;
-      return parsed.pipe(
-        Effect.flatMap(schema.parse),
-        Effect.catchTag("ParseError", (cause) =>
-          Effect.fail(
-            new FileError({
-              reason: "invalidShape",
-              path,
-              message: `${path} doesn't match its schema:\n${cause.message}`,
-              cause,
-            }),
-          ),
-        ),
-      );
+      return schema === undefined ? decodeJson(path, text) : checked(path, text, schema);
     }),
   );
 }
@@ -120,7 +153,11 @@ export function readJson(
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("write", path, { text }).pipe(Effect.asVoid);
 
-export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
+/** Creates a new file. Returns `false` if the path already exists. */
+export const create = (path: string, text: string): Effect.Effect<boolean, FileError> =>
+  run<boolean>("create", path, { text });
+
+const encodeJson = (path: string, value: unknown) =>
   Effect.try({
     try: () => {
       const text: string | undefined = JSON.stringify(value, null, 2);
@@ -134,9 +171,61 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
         message: `couldn't write ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
         cause,
       }),
-  }).pipe(Effect.flatMap((text) => write(path, text)));
+  });
 
-/** Concurrent appends don't interleave. Files can grow past the 8 MiB read limit. */
+/** Replaces the entire file. Use `updateJson` when the edit depends on its contents. */
+export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
+  encodeJson(path, value).pipe(Effect.flatMap((text) => write(path, text)));
+
+type Snapshot = { readonly version: string; readonly text: string };
+
+const MAX_UPDATE_BYTES = 1024 * 1024;
+
+const fitsUpdate = (text: string): boolean => {
+  if (text.length > MAX_UPDATE_BYTES) return false;
+  if (text.length * 3 <= MAX_UPDATE_BYTES) return true;
+  let bytes = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > MAX_UPDATE_BYTES) return false;
+  }
+  return true;
+};
+
+/** Concurrent edits may rerun `update`. Limit 1 MiB. */
+export const updateJson = <A>(
+  path: string,
+  schema: Parser<A>,
+  update: (previous: NoInfer<A> | undefined) => NoInfer<A>,
+): Effect.Effect<A, FileError> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      if (attempt > 1) yield* Effect.sleep(1 + Math.random() * attempt);
+      const snapshot = yield* run<Snapshot | null>("readVersioned", path);
+      const previous = snapshot === null ? undefined : yield* checked(path, snapshot.text, schema);
+      const text = yield* encodeJson(path, update(previous));
+      if (!fitsUpdate(text))
+        return yield* new FileError({
+          reason: "tooLarge",
+          path,
+          message: `couldn't update ${path}: the new JSON is larger than 1 MiB`,
+        });
+      const next = yield* checked(path, text, schema);
+      const commit =
+        snapshot === null
+          ? create(path, text)
+          : run<boolean>("writeIfUnchanged", path, { version: snapshot.version, text });
+      if (yield* commit) return next;
+    }
+    return yield* new FileError({
+      reason: "conflict",
+      path,
+      message: `couldn't update ${path}: it kept changing`,
+    });
+  });
+
+/** Concurrent appends don't interleave. Use `read(path, { offset })` for files over 8 MiB. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("append", path, { text }).pipe(Effect.asVoid);
 

@@ -18,10 +18,10 @@ import {
   plan,
   releaseBody,
   remoteFor,
+  rootChangelog,
   withRelease,
   withVersion,
 } from "./release.ts";
-import { rootChangelog } from "./gen-changelog.ts";
 
 const manifest = `[package]
 name = "mira"
@@ -110,6 +110,14 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   assert.throws(() => checkNotes("### New\n- **Sidebar updates** Click to download."));
   assert.throws(() => checkNotes("### New\n- Fixes a crash"));
   assert.throws(() => checkNotes("### New\n- **Sidebar updates.** Click to download"));
+  assert.throws(() => checkNotes("### New\n- Fixes a crash. Admiral skins load."));
+  assert.throws(() =>
+    checkNotes("### New\n- **Sidebar updates.** Click to download. Then install."),
+  );
+  assert.equal(
+    checkNotes("### New\n- Fs.readJson reads v1.2 files."),
+    "### New\n- Fs.readJson reads v1.2 files.",
+  );
   assert.throws(() => checkNotes(`### New\n- ${"a".repeat(117)}.`));
   assert.equal(checkNotes(`### New\n- ${"a".repeat(116)}.`).split("\n")[1]?.length, 119);
   assert.throws(() => checkNotes("### New\n- Mira opens faster."), /app's name/);
@@ -119,6 +127,10 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   );
   assert.throws(() => checkNotes("### New\n- Your scripts start faster."), /you/);
   assert.equal(checkNotes("### New\n- Admiral skins load."), "### New\n- Admiral skins load.");
+  const ruffle = "### Bugfixes and improvements\n- Ruffle is updated for better performance.";
+  assert.equal(checkNotes(ruffle), ruffle);
+  assert.throws(() => checkNotes(ruffle.replace("for better performance", "to its latest build")));
+  assert.throws(() => checkNotes("### New\n- Ruffle keeps the game sharp."));
 });
 
 test("a release adds its notes above the previous one in the docs changelog", () => {
@@ -183,7 +195,7 @@ test("the root changelog is the docs changelog under a heading instead of frontm
   assert.equal(
     rootChangelog(docs),
     [
-      "<!-- Generated from packages/docs/src/content/docs/changelog.md by pnpm gen:changelog -->",
+      "<!-- Each release writes its notes here and to packages/docs/src/content/docs/changelog.md. Pull requests don't edit either file. -->",
       "",
       "# Changelog",
       "",
