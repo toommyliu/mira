@@ -193,11 +193,7 @@ const fitsUpdate = (text: string): boolean => {
   return true;
 };
 
-/**
- * Updates up to 1 MiB of JSON and returns the schema-decoded result.
- * The callback receives `undefined` for a missing file. Keep it free of side
- * effects because concurrent edits trigger retries (`conflict` after 32 attempts).
- */
+/** Concurrent edits may rerun `update`. Limit 1 MiB. */
 export const updateJson = <A>(
   path: string,
   schema: Parser<A>,
