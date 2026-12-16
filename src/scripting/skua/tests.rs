@@ -153,10 +153,16 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
             json!({ "type": "call", "run": 7, "id": 4, "request": { "domain": "player", "op": "cell" } }),
         );
         let _cell = next(&mut theirs);
-        frame(
-            &mut theirs,
-            json!({ "type": "log", "run": 7, "level": "info", "text": "Bot Started" }),
-        );
+        for text in [
+            "[23:13:51] (SetOptions) Bot Started",
+            "[Quest] Reset at [00:00:00]",
+            "[1:2:3] Ratio",
+        ] {
+            frame(
+                &mut theirs,
+                json!({ "type": "log", "run": 7, "level": "info", "text": text }),
+            );
+        }
         frame(
             &mut theirs,
             json!({ "type": "ended", "run": 7, "outcome": { "kind": "completed" } }),
@@ -204,7 +210,14 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
             calls::Request::Player(crate::scripting::player::Request::Cell),
         ]
     );
-    assert_eq!(harness.logs.try_iter().collect::<Vec<_>>(), ["Bot Started"]);
+    assert_eq!(
+        harness.logs.try_iter().collect::<Vec<_>>(),
+        [
+            "(SetOptions) Bot Started",
+            "[Quest] Reset at [00:00:00]",
+            "[1:2:3] Ratio",
+        ]
+    );
 }
 
 #[test]
