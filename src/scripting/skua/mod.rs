@@ -396,7 +396,14 @@ impl Session {
                 });
                 (self.link.dialogs)(ToDialogs::Close(CallId(id)));
             }
-            Inbound::Log { level, text, .. } => (self.log)(level.into(), &text),
+            Inbound::Log { level, text, .. } => {
+                let message = text
+                    .split_at_checked("[HH:MM:SS]".len())
+                    .filter(|(stamp, _)| chrono::NaiveTime::parse_from_str(stamp, "[%T]").is_ok())
+                    .and_then(|(_, rest)| rest.strip_prefix(' '))
+                    .unwrap_or(&text);
+                (self.log)(level.into(), message);
+            }
             Inbound::Ended { outcome, .. } => {
                 return Some(match outcome {
                     Ended::Completed => Outcome::Completed,
