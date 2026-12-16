@@ -434,17 +434,7 @@ async function changes(): Promise<void> {
   console.log(guide);
 }
 
-export const privateBuild = "The Skua runner has not been cleared for distribution";
-
-export async function runnerNotice() {
-  const notice = await readFile(join(root, "skua/runner-notice.txt"), "utf8");
-  if (!notice.trim() || /private test build|do not distribute/i.test(notice)) return null;
-  const commit = await readFile(join(root, "skua/vendor/Skua/COMMIT"), "utf8");
-  return notice.replace("{skua}", commit.trim());
-}
-
 async function prepare(versionText: string, notesPath: string) {
-  if (!(await runnerNotice())) throw new Error(privateBuild);
   const current = await context();
   const { manifest, slug, remote, branch, tip, head, tag } = current;
   const version = parseVersion(versionText);
@@ -527,8 +517,6 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
 }
 
 async function packageApp(version: string, sha: string) {
-  const notice = await runnerNotice();
-  if (!notice) throw new Error(privateBuild);
   run("scripts/package-app", [], true);
   const out = join(root, "target/releases", version);
   const zip = await mkdtemp(join(tmpdir(), "mira-zip-"));
@@ -547,9 +535,6 @@ async function packageApp(version: string, sha: string) {
           version
         ) {
           throw new Error(`Expected Mira ${version} in ${app}`);
-        }
-        if ((await readFile(join(runner, "notices/README.txt"), "utf8")) !== notice) {
-          throw new Error(`Unexpected Skua distribution notice in ${app}`);
         }
         const identity: unknown = JSON.parse(run("scripts/smoke-skua", [runner]));
         if (

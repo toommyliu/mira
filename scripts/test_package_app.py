@@ -27,7 +27,7 @@ class PackageAppTest(unittest.TestCase):
             Path(notice).touch()
         Path("skua/vendor/Skua").mkdir(parents=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")
-        Path("skua/runner-notice.txt").write_text("Do not distribute. Skua {skua}")
+        Path("skua/runner-notice.txt").write_text("Skua {skua}")
         Path("scripts").mkdir()
         for script in ["build-app", "bundle-app", "run-dev", "build-skua", "package-app", "package_mira.py"]:
             shutil.copy(SCRIPTS / script, "scripts")
@@ -111,7 +111,7 @@ class PackageAppTest(unittest.TestCase):
                     folder = "Mira.app/Contents/Resources/skua/"
                     self.assertEqual(bundle.read(folder + "Mira.Skua").decode().strip(), version)
                     self.assertTrue(bundle.getinfo(folder + "Mira.Skua").external_attr >> 16 & 0o111)
-                    self.assertIn(b"Do not distribute.", bundle.read(folder + "notices/README.txt"))
+                    self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
         self.assertEqual(Path("target/Resources/skua/Mira.Skua").read_text(), "local\n")
 
     def test_successful_build_steps_cannot_leave_writers_in_the_package(self):
