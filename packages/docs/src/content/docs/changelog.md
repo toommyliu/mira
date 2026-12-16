@@ -1,4 +1,5 @@
 ---
+# Each release writes its notes here and to CHANGELOG.md. Pull requests don't edit either file.
 title: Changelog
 description: What's new and fixed in each release of Mira.
 contentsDepth: 2
