@@ -22,6 +22,13 @@ export type Entry = {
   readonly modified: number;
 };
 
+export type Chunk = {
+  readonly text: string;
+  readonly nextOffset: number;
+  /** True when this read reached the current end of the file. */
+  readonly eof: boolean;
+};
+
 export type Parser<A> = {
   readonly parse: (input: unknown) => Effect.Effect<A, ParseError>;
 };
@@ -29,6 +36,7 @@ export type Parser<A> = {
 export class FileError extends Data.TaggedError("FileError")<{
   readonly reason:
     | "invalidPath"
+    | "invalidRange"
     | "notFile"
     | "notFolder"
     | "folderNotEmpty"
@@ -61,8 +69,44 @@ const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Eff
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
-export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
-  run<string | null>("read", path).pipe(Effect.map(found));
+export type ReadOptions = {
+  /** Start at this UTF-8 byte offset. Defaults to 0. */
+  readonly offset?: number;
+  /** 4 bytes to 8 MiB. Defaults to 64 KiB. Chunks are capped at 1 MiB. */
+  readonly maxBytes?: number;
+};
+
+/**
+ * Reads the whole file or, with options, one UTF-8 chunk. Missing files return `undefined`.
+ * Pass `nextOffset` as `offset` to continue.
+ */
+export function read(
+  path: string,
+  options: ReadOptions,
+): Effect.Effect<Chunk | undefined, FileError>;
+export function read(path: string): Effect.Effect<string | undefined, FileError>;
+export function read(
+  path: string,
+  options?: ReadOptions,
+): Effect.Effect<string | Chunk | undefined, FileError> {
+  if (typeof options !== "object" || options === null)
+    return run<string | null>("read", path).pipe(Effect.map(found));
+  const { offset = 0, maxBytes = 64 * 1024 } = options;
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 0
+  )
+    return Effect.fail(
+      new FileError({
+        reason: "invalidRange",
+        path,
+        message: `couldn't read ${path}: offset and maxBytes must be nonnegative safe integers`,
+      }),
+    );
+  return run<Chunk | null>("read", path, { range: { offset, maxBytes } }).pipe(Effect.map(found));
+}
 
 /**
  * A schema mismatch fails with `invalidShape`.
@@ -136,7 +180,7 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
       }),
   }).pipe(Effect.flatMap((text) => write(path, text)));
 
-/** Concurrent appends don't interleave. Files can grow past the 8 MiB read limit. */
+/** Concurrent appends don't interleave. Use `read(path, { offset })` for files over 8 MiB. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("append", path, { text }).pipe(Effect.asVoid);
 

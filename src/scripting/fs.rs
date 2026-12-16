@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::UNIX_EPOCH,
@@ -16,6 +16,10 @@ use tokio::{
 use crate::data_file;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+// Escaped JSON and QuickJS's wide strings can use several times the file size
+// at once while parsing a reply under the 64 MiB script limit.
+const MAX_CHUNK_BYTES: usize = 1024 * 1024;
+const MAX_SAFE_OFFSET: u64 = (1 << 53) - 1;
 const MAX_ENTRIES: usize = 1_000;
 const MAX_PATH_BYTES: usize = 1_024;
 const MAX_NAME_BYTES: usize = 255;
@@ -53,12 +57,19 @@ pub(crate) fn init(root: PathBuf) {
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    Read { path: String },
+    Read { path: String, range: Option<Range> },
     Write { path: String, text: String },
     Append { path: String, text: String },
     List { path: Option<String> },
     Stat { path: String },
     Remove { path: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Range {
+    offset: u64,
+    max_bytes: usize,
 }
 
 pub(crate) struct Queue(Arc<Semaphore>);
@@ -73,6 +84,7 @@ impl Default for Queue {
 #[serde(rename_all = "camelCase")]
 enum Reason {
     InvalidPath,
+    InvalidRange,
     NotFile,
     NotFolder,
     FolderNotEmpty,
@@ -201,7 +213,7 @@ fn reply(result: Result<Value, Failure>) -> Value {
 
 fn perform(root: &Path, request: Request) -> Result<Value, Failure> {
     match request {
-        Request::Read { path } => read(root, &path),
+        Request::Read { path, range } => read(root, &path, range),
         Request::Write { path, text } => write(root, &path, &text),
         Request::Append { path, text } => append(root, &path, &text),
         Request::List { path } => list(root, path.as_deref()),
@@ -251,28 +263,63 @@ fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn read(root: &Path, path: &str) -> Result<Value, Failure> {
+fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure> {
+    if range.is_some_and(|range| !(4..=MAX_BYTES).contains(&range.max_bytes)) {
+        return Err(Failure::new(
+            Reason::InvalidRange,
+            "read",
+            path,
+            "maxBytes must be between 4 bytes and 8 MiB",
+        ));
+    }
     let failed = |error: io::Error| Failure::io("read", path, &error);
-    let file = match File::open(locate(root, "read", path)?) {
+    let mut file = match File::open(locate(root, "read", path)?) {
         Ok(file) => file,
         Err(error) if missing(&error) => return Ok(Value::Null),
         Err(error) => return Err(failed(error)),
     };
+    if let Some(range) = range {
+        file.seek(SeekFrom::Start(range.offset)).map_err(failed)?;
+    }
+    let limit = range.map_or(MAX_BYTES, |range| range.max_bytes.min(MAX_CHUNK_BYTES));
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
-    if bytes.len() > MAX_BYTES {
+    let invalid_utf8 = || Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text");
+    let Some(range) = range else {
+        if bytes.len() > MAX_BYTES {
+            return Err(Failure::new(
+                Reason::TooLarge,
+                "read",
+                path,
+                "it's larger than 8 MiB, use read(path, { offset })",
+            ));
+        }
+        return String::from_utf8(bytes)
+            .map(Value::String)
+            .map_err(|_| invalid_utf8());
+    };
+
+    let eof = bytes.len() <= limit;
+    bytes.truncate(limit);
+    let text = match str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) if !eof && error.error_len().is_none() => {
+            str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|_| invalid_utf8())?
+        }
+        Err(_) => return Err(invalid_utf8()),
+    };
+    let next_offset = range.offset + text.len() as u64;
+    if next_offset > MAX_SAFE_OFFSET {
         return Err(Failure::new(
-            Reason::TooLarge,
+            Reason::InvalidRange,
             "read",
             path,
-            "it's larger than 8 MiB",
+            "the next offset exceeds Number.MAX_SAFE_INTEGER",
         ));
     }
-    String::from_utf8(bytes)
-        .map(Value::String)
-        .map_err(|_| Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text"))
+    Ok(json!({ "text": text, "nextOffset": next_offset, "eof": eof }))
 }
 
 fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
@@ -489,7 +536,17 @@ mod tests {
     }
 
     fn read(path: &str) -> Request {
-        Request::Read { path: path.into() }
+        Request::Read {
+            path: path.into(),
+            range: None,
+        }
+    }
+
+    fn read_range(path: &str, offset: u64, max_bytes: usize) -> Request {
+        Request::Read {
+            path: path.into(),
+            range: Some(Range { offset, max_bytes }),
+        }
     }
 
     fn write(path: &str, text: &str) -> Request {
@@ -652,6 +709,7 @@ mod tests {
         ] {
             for request in [
                 read(path),
+                read_range(path, 0, 4),
                 write(path, "x"),
                 append(path, "x"),
                 list(path),
@@ -673,6 +731,7 @@ mod tests {
         let folder = Folder::new();
         folder.value(write("farm/save.json", "{}"));
         assert_eq!(folder.reason(read("farm")), "notFile");
+        assert_eq!(folder.reason(read_range("farm", 0, 4)), "notFile");
         assert_eq!(folder.reason(write("farm", "x")), "notFile");
         assert_eq!(folder.reason(append("farm", "x")), "notFile");
         assert_eq!(folder.reason(list("farm/save.json")), "notFolder");
@@ -699,6 +758,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(folder.reason(read("farm/latin1.txt")), "invalidUtf8");
+        assert_eq!(
+            folder.reason(read_range("farm/latin1.txt", 0, 4)),
+            "invalidUtf8"
+        );
 
         let most = "a".repeat(MAX_BYTES);
         folder.value(write("farm/big.txt", &most));
@@ -708,6 +771,10 @@ mod tests {
         );
         folder.value(append("farm/big.txt", "b"));
         assert_eq!(folder.reason(read("farm/big.txt")), "tooLarge");
+        assert_eq!(
+            folder.value(read_range("farm/big.txt", MAX_BYTES as u64 - 3, 4)),
+            json!({ "text": "aaab", "nextOffset": MAX_BYTES + 1, "eof": true })
+        );
         let over = format!("{most}b");
         assert_eq!(folder.reason(write("farm/over.txt", &over)), "tooLarge");
         assert_eq!(folder.reason(append("farm/over.txt", &over)), "tooLarge");
@@ -723,6 +790,23 @@ mod tests {
         );
         fs::write(folder.data().join("many/one-more"), "").unwrap();
         assert_eq!(folder.reason(list("many")), "tooManyEntries");
+    }
+
+    #[test]
+    fn ranged_reads_distinguish_a_split_character_from_invalid_text() {
+        let folder = Folder::new();
+        folder.value(write("log", "abc🌍"));
+        for offset in 4..7 {
+            assert_eq!(folder.reason(read_range("log", offset, 4)), "invalidUtf8");
+        }
+        for limit in 4..=6 {
+            assert_eq!(
+                folder.value(read_range("log", 0, limit)),
+                json!({ "text": "abc", "nextOffset": 3, "eof": false })
+            );
+        }
+        fs::write(folder.data().join("log"), [b'a', 0xff, b'b', b'c', b'd']).unwrap();
+        assert_eq!(folder.reason(read_range("log", 0, 4)), "invalidUtf8");
     }
 
     #[test]
