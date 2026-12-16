@@ -3289,6 +3289,37 @@ export default function* () {
 }
 
 #[test]
+fn a_canceled_read_does_not_spend_the_script_heap_on_its_late_reply() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import * as Fs from "mira/fs";
+
+export default function* () {
+  const kept = new Uint8Array(42 << 20);
+  const result = yield* Fs.read("large").pipe(Effect.timeoutOption("50 millis"));
+  const next = yield* Fs.read("next");
+  console.log(result._tag, next, kept.length);
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|_, held| {
+            let late = held.pop()?;
+            let text = "日".to_owned() + &"x".repeat((8 << 20) - 3);
+            late.reply.send(Ok(json!({ "ok": true, "value": text })));
+            Some(Ok(json!({ "ok": true, "value": "done" })))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["None done 44040192"]);
+}
+
+#[test]
 fn a_reply_after_a_run_stops_never_reaches_the_next_run() {
     let folder = Folder::new(&[
         (

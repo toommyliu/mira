@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { start } from "../packages/mira/src/bootstrap.ts";
 import * as Fs from "../packages/mira/src/fs.ts";
 import * as Http from "../packages/mira/src/http.ts";
-import { connect, deliver } from "../packages/mira/src/native.ts";
+import { connect, takePending } from "../packages/mira/src/native.ts";
 
 const json = '\uFEFF{"name":"a\uFEFFb"}';
 const malformed = ["{", "\uFEFF{", "\uFEFF\uFEFF{}", " \uFEFF{}"];
@@ -20,7 +20,7 @@ test("Fs.readJson ignores one leading BOM and Fs.read preserves the file", async
   let text = json;
   connect({
     call(id) {
-      queueMicrotask(() => deliver(id, { ok: { ok: true, value: text } }));
+      queueMicrotask(() => takePending(id)?.({ ok: { ok: true, value: text } }));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),

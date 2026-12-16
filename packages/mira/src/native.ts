@@ -29,12 +29,11 @@ const connected = (): Native => {
 export const publishStatus = (message: unknown): void =>
   connected().status(message == null ? null : String(message).toWellFormed());
 
-export const deliver = (id: number, settled: Settled): void => {
+export const takePending = (id: number) => {
   const settle = pending.get(id);
-  if (settle === undefined) return;
   pending.delete(id);
   dialogs.delete(id);
-  settle(settled);
+  return settle;
 };
 
 const encodeRequest = (request: object): string => {
