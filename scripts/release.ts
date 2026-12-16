@@ -97,26 +97,38 @@ export function remoteFor(remotes: string, repository: Repository): string {
   throw new Error(`No git remote points at ${wanted}`);
 }
 
-const sections = ["New", "Bugfixes and improvements"];
+const added = "New";
+const fixed = "Bugfixes and improvements";
+const sections = [added, fixed];
 const longest = 120;
+const ruffleUpdate = "- Ruffle is updated for better performance.";
 const wording: readonly (readonly [RegExp, string])[] = [
   [/\bMira\b/, "Leave out the app's name"],
   [/\byou(r|rs)?\b/i, 'Say what changed without "you"'],
 ];
+const sentence = String.raw`\S(?:[^.!?]|[.!?](?! ))*\.$`;
+const plain = new RegExp(`^- ${sentence}`);
+const led = new RegExp(String.raw`^- \*\*[^*]+\.\*\* ${sentence}`);
+
 const guide = `
 Write the notes to a file, then check them:
   pnpm release publish <version> --notes <file> --dry-run
 
-### New
+Most commits get no note. Write one only for a change in what a player or script author does or
+sees: a feature to use, behavior that now works differently, or a fix for a problem that shows up in
+ordinary use. Leave out fixes for rare inputs and races, and anything nobody would notice. The
+release lists every commit under the notes, so nothing left out is lost.
+
+### ${added}
 - **Name of a feature that needs setup.** The shortest path to it, using the labels in the app.
 - Scripts can <what a script-only feature lets them do>.
 
-### Bugfixes and improvements
+### ${fixed}
 - One sentence on what a player or script author notices, most noticed first.
 
-Merge commits that make one change into one note. Say what changed for the player, never how:
-Ruffle updates and perf work become a line like "Ruffle is updated for better performance."
-Leave out a section with nothing in it.`;
+When several commits make one change, write one note. Say what changed for the player, never how.
+A Ruffle update is always the note "${ruffleUpdate}"`;
+
 const afterPublish = `
 The Release workflow has started on the default branch. Follow it with gh run watch.
 If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
@@ -145,12 +157,14 @@ export function checkNotes(notes: string): string {
       continue;
     }
     if (section < 0) throw new Error(`Start with a section heading, ${order}: ${line}`);
-    const bullet = line.startsWith("- **") ? /^- \*\*[^*]+\.\*\* \S.*\.$/ : /^- \S.*\.$/;
-    if (!bullet.test(line)) {
+    if (!(line.startsWith("- **") ? led : plain).test(line)) {
       throw new Error(`Each note is "- One sentence." or "- **Lead.** One sentence.": ${line}`);
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
+    if (/\bRuffle\b/.test(line) && line !== ruffleUpdate) {
+      throw new Error(`Only "${ruffleUpdate}" names Ruffle: ${line}`);
+    }
     for (const [pattern, problem] of wording) {
       if (pattern.test(line)) throw new Error(`${problem}: ${line}`);
     }
