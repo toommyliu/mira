@@ -2948,6 +2948,138 @@ mod tests {
         assert!(cx.update(|cx| remote::redeem(&local.link, cx)));
     }
 
+    fn launch_with_the_dashboard_on(dir: &Path, cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_global(Store {
+                path: dir.join("settings.json"),
+                settings: Settings {
+                    remote_access: true,
+                    ..Settings::default()
+                }
+                .into(),
+                on_change: |_| {},
+            });
+            remote::init(
+                dir.to_owned(),
+                dir.join("scripts"),
+                dir.join("accounts.json"),
+                cx,
+            );
+        });
+    }
+
+    fn until(what: &str, cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if cx.update(|cx| done(cx)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    fn pair(cx: &mut gpui::TestAppContext) {
+        let link = cx.update(|cx| remote::invite(cx).unwrap());
+        assert!(cx.update(|cx| remote::redeem(&link.link, cx)));
+    }
+
+    #[gpui::test]
+    fn a_copy_of_mira_waiting_for_the_dashboard_takes_it_over_when_the_other_turns_it_off(
+        first: &mut gpui::TestAppContext,
+        second: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::storyboard::scratch("settings-remote-handoff");
+        let on = |cx: &App| remote::status(cx) == remote::Status::On;
+        let refused = |cx: &App| matches!(remote::status(cx), remote::Status::Failed(_));
+
+        launch_with_the_dashboard_on(&dir, first);
+        until("the first copy serves", first, on);
+        pair(first);
+        launch_with_the_dashboard_on(&dir, second);
+        until("the second copy is refused", second, refused);
+        assert!(second.update(|cx| remote::paired(cx).is_empty()));
+
+        first.update(|cx| set_remote_access(false, cx));
+        until("the second copy serves", second, on);
+        assert_eq!(second.update(|cx| remote::paired(cx)).len(), 1);
+        assert_eq!(first.update(|cx| remote::status(cx)), remote::Status::Off);
+
+        pair(second);
+        first.update(|cx| set_remote_access(true, cx));
+        until("the first copy is refused", first, refused);
+        second.update(|cx| set_remote_access(false, cx));
+        until("the first copy serves again", first, on);
+        assert_eq!(first.update(|cx| remote::paired(cx)).len(), 2);
+    }
+
+    #[gpui::test]
+    fn a_copy_of_mira_waiting_for_the_dashboard_takes_it_over_when_the_other_quits(
+        first: &mut gpui::TestAppContext,
+        second: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::storyboard::scratch("settings-remote-quit");
+        launch_with_the_dashboard_on(&dir, first);
+        until("the first copy serves", first, |cx| {
+            remote::status(cx) == remote::Status::On
+        });
+        launch_with_the_dashboard_on(&dir, second);
+        until("the second copy is refused", second, |cx| {
+            matches!(remote::status(cx), remote::Status::Failed(_))
+        });
+
+        first.update(|cx| cx.remove_global::<remote::Remote>());
+        until("the second copy serves", second, |cx| {
+            remote::status(cx) == remote::Status::On
+        });
+    }
+
+    #[gpui::test]
+    fn a_copy_of_mira_that_stopped_waiting_for_the_dashboard_leaves_it_for_the_next_one(
+        first: &mut gpui::TestAppContext,
+        second: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::storyboard::scratch("settings-remote-stopped-waiting");
+        let on = |cx: &App| remote::status(cx) == remote::Status::On;
+        launch_with_the_dashboard_on(&dir, first);
+        until("the first copy serves", first, on);
+        launch_with_the_dashboard_on(&dir, second);
+        until("the second copy is refused", second, |cx| {
+            matches!(remote::status(cx), remote::Status::Failed(_))
+        });
+
+        second.update(|cx| set_remote_access(false, cx));
+        first.update(|cx| set_remote_access(false, cx));
+        until("the first copy lets go", first, |cx| {
+            remote::paired(cx).is_empty() && remote::unsaved(cx).is_none()
+        });
+        first.update(|cx| set_remote_access(true, cx));
+        until("the first copy serves again", first, on);
+        assert_eq!(second.update(|cx| remote::status(cx)), remote::Status::Off);
+    }
+
+    #[gpui::test]
+    fn the_dashboard_keeps_its_devices_when_it_is_turned_off_and_on(cx: &mut gpui::TestAppContext) {
+        let dir = crate::storyboard::scratch("settings-remote-off-and-on");
+        launch_with_the_dashboard_on(&dir, cx);
+        until("the dashboard serves", cx, |cx| {
+            remote::status(cx) == remote::Status::On
+        });
+        pair(cx);
+
+        cx.update(|cx| set_remote_access(false, cx));
+        until("the devices are put away", cx, |cx| {
+            remote::paired(cx).is_empty()
+        });
+        cx.update(|cx| set_remote_access(true, cx));
+        until("the dashboard serves again", cx, |cx| {
+            remote::status(cx) == remote::Status::On
+        });
+        assert_eq!(cx.update(|cx| remote::paired(cx)).len(), 1);
+    }
+
     #[test]
     fn snapshot_settings_sidebar_hover() {
         let dir = crate::storyboard::scratch("settings-sidebar-hover");
