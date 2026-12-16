@@ -840,8 +840,6 @@ impl RuffleView {
             _ => {}
         }
         // Resizing the same ShowAll stage preserves the pointer mapping.
-        // In particular, the second click of a double-click can arrive while
-        // the newly selected tile is still rendering at full resolution.
         let ready = self.stage.is_some() && self.pointer_ready();
         let frames = self.session.prepare_frame(viewport);
         self.display = Display::Streaming {

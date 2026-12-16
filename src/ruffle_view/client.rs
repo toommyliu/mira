@@ -2218,25 +2218,19 @@ impl Client {
         let area = self.sidebar.game_area(window, cx);
         let expanded = Sidebar::Hidden.game_area(window, cx);
         let shape = grid_shape(self.sessions.len());
+        let scale = window.scale_factor();
         for (index, session) in self.sessions.iter().enumerate() {
-            let tile = |area| Tile::new(area, shape, index, window.scale_factor()).game_area();
             let area = match self.layout {
                 Layout::Single if index != self.active => continue,
                 Layout::Single => area,
-                Layout::Grid => tile(area),
+                Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
             };
             session.view.update(cx, |view, cx| {
-                // ShowAll changes only the scale of the same movie. Keep the
-                // selected game's full detail even when it appears in a tile.
-                // Other games need at most one tile with the sidebar closed.
                 let bounds = view.layout(area, window);
+                // ShowAll fits the same movie at any size. Keep its rasterization
+                // stable across focus changes and ready to expand immediately.
                 let target = if view.stage.is_some() {
-                    let largest = if index == self.active {
-                        expanded
-                    } else {
-                        tile(expanded)
-                    };
-                    super::input::stage_bounds(largest, view.stage, window.scale_factor())
+                    super::input::stage_bounds(expanded, view.stage, scale)
                 } else {
                     bounds
                 };
@@ -5912,15 +5906,13 @@ mod tests {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
-                    client.sidebar = Sidebar::Hidden;
+                    client.sidebar = Sidebar::Full;
                     client.layout = Layout::Grid;
-                    for index in 0..8 {
+                    for _ in 0..8 {
                         let (runtime, messages) = Runtime::observed();
                         channels.borrow_mut().push(messages);
                         let tab = hold_player(client, runtime, window, cx);
-                        if index == 0 {
-                            tab.update(cx, |view, _| view.stage = Some(movie_stage()));
-                        }
+                        tab.update(cx, |view, _| view.stage = Some(movie_stage()));
                     }
                     client.select(1, window, cx);
                 });
@@ -5928,35 +5920,62 @@ mod tests {
             },
             |cx, window| {
                 let channels = channels.take();
-                let (tile, initial) = next_frame_request(&channels[0]);
-                let frame = Surface::rendered(tile, ruffle_core::Color::from_rgb(0x555555, 255));
-                initial.try_send(frame.clone()).unwrap();
+                let (full, frames) = next_frame_request(&channels[0]);
+                let stripes = Surface::stripes(full, 3);
+                frames.try_send(stripes.clone()).unwrap();
                 for messages in &channels[1..] {
-                    let (_, frames) = next_frame_request(messages);
-                    frames.try_send(frame.clone()).unwrap();
-                    cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
+                    let (size, other) = next_frame_request(messages);
+                    assert_eq!(size, full);
+                    other.try_send(stripes.clone()).unwrap();
+                    cx.update(|cx| cx.spawn(async move |_| other.closed().await).detach());
                 }
                 cx.run_until_parked();
-                cx.update_window(window, |root, window, cx| {
-                    root.downcast::<Client>().unwrap().update(cx, |client, cx| {
-                        client.select(0, window, cx);
-                    });
-                })
-                .unwrap();
+                let inactive = cx.capture_screenshot(window).unwrap();
+                let first_tile = |client: &Client, window: &Window, cx: &App| {
+                    client.sessions[0]
+                        .view
+                        .read(cx)
+                        .player_bounds
+                        .to_device_pixels(window.scale_factor())
+                };
+                let tile = cx
+                    .update_window(window, |root, window, cx| {
+                        root.downcast::<Client>().unwrap().update(cx, |client, cx| {
+                            client.select(0, window, cx);
+                            first_tile(client, window, cx)
+                        })
+                    })
+                    .unwrap();
                 cx.run_until_parked();
-                let before = cx.capture_screenshot(window).unwrap();
-                let (full, frames) = next_frame_request(&channels[0]);
-                frames.try_send(Surface::stripes(full, 3)).unwrap();
+                assert!(!frames.is_closed(), "focus resized the game");
+                frames.try_send(stripes).unwrap();
+                cx.run_until_parked();
+                let active = cx.capture_screenshot(window).unwrap();
+                let y = u32::from(tile.center().y);
+                for x in u32::from(tile.left())..u32::from(tile.right()) {
+                    let dimmed = inactive.get_pixel(x, y)[0];
+                    let bright = active.get_pixel(x, y)[0];
+                    let expected = (f32::from(bright) * 0.6).round() as u8;
+                    assert!(
+                        bright > 0 && dimmed.abs_diff(expected) <= 1,
+                        "column {x}: {dimmed} -> {bright}"
+                    );
+                }
+                let wider = cx
+                    .update_window(window, |root, window, cx| {
+                        root.downcast::<Client>().unwrap().update(cx, |client, cx| {
+                            client.toggle_sidebar(window, cx);
+                            first_tile(client, window, cx)
+                        })
+                    })
+                    .unwrap();
                 cx.run_until_parked();
                 let after = cx.capture_screenshot(window).unwrap();
                 // One white column in three covers a third of each tile pixel,
                 // with a small variation from the width of the grid dividers.
-                let y = after.height() / 5;
-                for x in 0..tile.width() {
-                    let gray = before.get_pixel(x, y)[0];
-                    assert_eq!(gray, 85);
-                    let value = after.get_pixel(x, y)[0];
-                    assert!(gray.abs_diff(value) <= 2, "column {x} changed to {value}");
+                for x in u32::from(wider.left())..u32::from(wider.right()) {
+                    let value = after.get_pixel(x, u32::from(wider.center().y))[0];
+                    assert!(value.abs_diff(85) <= 2, "column {x} changed to {value}");
                 }
                 cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
             },
@@ -6468,6 +6487,7 @@ mod tests {
             view::{Effect, ViewEvent, translate},
         };
         let (client, cx) = client_window(cx);
+        cx.simulate_resize(size(px(960.), px(600.)));
         let (runtime, messages) = Runtime::observed();
         let active = cx.update(|window, cx| {
             client.update(cx, |client, cx| {
@@ -6476,21 +6496,21 @@ mod tests {
                 hold_player(client, Runtime::observed().0, window, cx);
                 let tab = hold_player(client, runtime, window, cx);
                 tab.update(cx, |view, _| view.stage = Some(movie_stage()));
-                client.select(0, window, cx);
+                client.select(1, window, cx);
                 tab
             })
         });
         cx.run_until_parked();
-        let (tile, frames) = next_frame_request(&messages);
-        frames.try_send(Surface::new(tile)).unwrap();
+        let (original, frames) = next_frame_request(&messages);
+        frames.try_send(Surface::new(original)).unwrap();
         cx.run_until_parked();
-        cx.update(|window, cx| client.update(cx, |client, cx| client.select(1, window, cx)));
+        cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
-        let (full, pending) = next_frame_request(&messages);
-        assert!(full.width() > tile.width());
+        let (larger, pending) = next_frame_request(&messages);
+        assert!(larger.width() > original.width());
         let bounds = active.read_with(cx, |view, _| view.player_bounds);
         cx.simulate_click(bounds.center(), Modifiers::none());
-        cx.update(|window, cx| client.update(cx, |client, cx| client.select(0, window, cx)));
+        cx.simulate_resize(size(px(960.), px(600.)));
         cx.run_until_parked();
         assert!(pending.is_closed());
         let click = messages
@@ -6500,7 +6520,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        for viewport in [full, tile] {
+        for viewport in [larger, original] {
             let mut effects = Vec::new();
             translate(click.clone(), viewport, &mut effects);
             let Some(Effect::Event(ruffle_core::PlayerEvent::MouseDown { x, y, .. })) =
@@ -6554,20 +6574,10 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
-        let sent: Vec<Msg> = messages.try_iter().collect();
-        assert!(!sent.iter().any(|message| matches!(
+        assert!(!messages.try_iter().any(|message| matches!(
             message,
-            Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. })
+            Msg::Resize(..) | Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. })
         )));
-        let (full, reply) = sent
-            .into_iter()
-            .find_map(|message| match message {
-                Msg::Resize(viewport, Some(reply)) => Some((viewport, reply)),
-                _ => None,
-            })
-            .expect("the player was asked for a full-size frame");
-        assert!(reply.try_send(Surface::new(full)).is_ok());
-        cx.run_until_parked();
         client.read_with(cx, |client, cx| {
             assert!(client.layout == Layout::Single);
             assert_eq!(client.sessions[client.active].view, second);
