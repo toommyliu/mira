@@ -2,7 +2,7 @@
   "fill-specializations" : [
     {
       "value" : {
-        "automatic-gradient" : "srgb:0.96078,0.72157,0.23922,1.00000"
+        "automatic-gradient" : "srgb:0.61569,0.69804,1.00000,1.00000"
       }
     },
     {
@@ -17,7 +17,7 @@
           "fill-specializations" : [
             {
               "value" : {
-                "solid" : "srgb:0.96078,0.72157,0.23922,1.00000"
+                "solid" : "srgb:0.61569,0.69804,1.00000,1.00000"
               }
             },
             {
@@ -59,7 +59,7 @@
             {
               "appearance" : "dark",
               "value" : {
-                "automatic-gradient" : "srgb:0.96078,0.72157,0.23922,1.00000"
+                "automatic-gradient" : "srgb:0.61569,0.69804,1.00000,1.00000"
               }
             },
             {
