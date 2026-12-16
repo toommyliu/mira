@@ -3936,6 +3936,39 @@ export default function* () {
 }
 
 #[test]
+fn a_script_can_read_a_whole_file_that_expands_when_escaped() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+
+export default function* () {
+  const text = yield* Fs.read("log");
+  console.log(text.length, text.startsWith("日"), text.endsWith("\n"));
+}
+"#,
+    )]);
+    let root = folder.0.join("data");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("log"),
+        "日".to_owned() + &"\n".repeat((8 << 20) - 3),
+    )
+    .unwrap();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["8388606 true true"]);
+}
+
+#[test]
 fn a_script_reads_escape_heavy_text_within_its_memory_limit() {
     let folder = Folder::new(&[(
         "main.ts",

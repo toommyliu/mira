@@ -20,7 +20,7 @@ test("Fs.readJson ignores one leading BOM and Fs.read preserves the file", async
   let text = json;
   connect({
     call(id) {
-      queueMicrotask(() => deliver(id, JSON.stringify({ ok: { ok: true, value: text } })));
+      queueMicrotask(() => deliver(id, { ok: { ok: true, value: text } }));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),

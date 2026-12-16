@@ -383,7 +383,7 @@ fn run(
                     clock,
                     modules,
                     |hooks| &hooks.deliver,
-                    (id.0, calls::encode(reply)),
+                    (id.0, ReplyJson(calls::encode(reply))),
                 )
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
@@ -394,6 +394,16 @@ fn run(
         if let Err(outcome) = fired {
             return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
+    }
+}
+
+struct ReplyJson(String);
+
+impl<'js> rquickjs::IntoJs<'js> for ReplyJson {
+    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
+        // Parsing the Rust buffer avoids keeping both the escaped reply and
+        // its UTF-8 conversion in the script heap alongside the parsed value.
+        ctx.json_parse(self.0)
     }
 }
 

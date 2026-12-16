@@ -11,7 +11,7 @@ test("shop rows select a listing to buy and an inventory item to sell", async ()
   connect({
     call(id, request) {
       requests.push(JSON.parse(request));
-      queueMicrotask(() => deliver(id, '{"ok":true}'));
+      queueMicrotask(() => deliver(id, { ok: true }));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),
