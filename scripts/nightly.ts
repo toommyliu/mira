@@ -4,8 +4,6 @@ import {
   parseChanges,
   manifestVersion,
   nightlyTag,
-  privateBuild,
-  runnerNotice,
   published,
   publishAssets,
   releaseCommit,
@@ -175,10 +173,8 @@ async function main() {
   if (!slug || !sha || !["schedule", "workflow_run", "workflow_dispatch"].includes(event ?? "")) {
     throw new Error("Nightlies require a scheduled, CI or manual workflow run");
   }
-  const notice = await runnerNotice();
-  if (!notice && mode === "publish") throw new Error(privateBuild);
   const forced = event === "workflow_dispatch";
-  const plan = notice ? await prepare(slug, sha, forced) : { skip: privateBuild };
+  const plan = await prepare(slug, sha, forced);
   if ("skip" in plan || "current" in plan) {
     const reason = "skip" in plan ? plan.skip : plan.current;
     const skipped = `Skipped nightly for \`${sha.slice(0, 8)}\`. ${reason}`;

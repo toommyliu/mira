@@ -127,9 +127,6 @@ def build_runner(work, version):
     shutil.copyfile("LICENSE", notices / "Mira.txt")
     skua = Path("skua/vendor/Skua/COMMIT").read_text().strip()
     notice = Path("skua/runner-notice.txt").read_text().format(skua=skua)
-    if not notice.strip():
-        sys.exit("Missing Skua distribution notice.")
-    print(notice.splitlines()[0], file=sys.stderr)
     (notices / "README.txt").write_text(notice)
 
     (runner / "createdump").chmod(0o755)
