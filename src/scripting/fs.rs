@@ -16,6 +16,9 @@ use tokio::{
 use crate::data_file;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+// Escaped JSON and QuickJS's wide strings can use several times the file size
+// at once while parsing a reply under the 64 MiB script limit.
+const MAX_CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_SAFE_OFFSET: u64 = (1 << 53) - 1;
 const MAX_ENTRIES: usize = 1_000;
 const MAX_PATH_BYTES: usize = 1_024;
@@ -261,8 +264,7 @@ fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
 }
 
 fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure> {
-    let limit = range.map_or(MAX_BYTES, |range| range.max_bytes);
-    if !(4..=MAX_BYTES).contains(&limit) {
+    if range.is_some_and(|range| !(4..=MAX_BYTES).contains(&range.max_bytes)) {
         return Err(Failure::new(
             Reason::InvalidRange,
             "read",
@@ -279,6 +281,7 @@ fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure>
     if let Some(range) = range {
         file.seek(SeekFrom::Start(range.offset)).map_err(failed)?;
     }
+    let limit = range.map_or(MAX_BYTES, |range| range.max_bytes.min(MAX_CHUNK_BYTES));
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)

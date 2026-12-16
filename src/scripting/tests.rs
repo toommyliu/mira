@@ -3825,6 +3825,43 @@ export default function* () {
 }
 
 #[test]
+fn a_script_reads_escape_heavy_text_within_its_memory_limit() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+
+export default function* () {
+  let offset = 0;
+  let count = 0;
+  for (;;) {
+    const chunk = yield* Fs.readRange("log", { offset, maxBytes: 8 * 1024 * 1024 });
+    if (offset === 0 && !chunk.text.startsWith("日")) throw new Error("missing prefix");
+    count += chunk.text.length;
+    offset = chunk.nextOffset;
+    if (chunk.eof) break;
+  }
+  console.log(count, offset);
+}
+"#,
+    )]);
+    let root = folder.0.join("data");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("log"), "日".to_owned() + &"\0".repeat(8 << 20)).unwrap();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["8388609 8388611"]);
+}
+
+#[test]
 fn a_script_resumes_text_reads_at_byte_offsets_even_after_eof() {
     let folder = Folder::new(&[(
         "main.ts",

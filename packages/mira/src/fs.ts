@@ -76,6 +76,7 @@ export const read = (path: string): Effect.Effect<string | undefined, FileError>
 
 /**
  * Read up to `maxBytes` (default 64 KiB) starting at byte `offset` (default 0).
+ * Replies are capped at 1 MiB to leave room for decoding in the script.
  * A character that would cross the limit is left for the next read. Use
  * `nextOffset` to continue because JavaScript string lengths count UTF-16 units.
  *
