@@ -73,6 +73,7 @@ struct SelectSession(usize);
 const BAR_PADDING: Pixels = px(6.0);
 pub(super) const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.0);
 const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
+const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
@@ -111,6 +112,7 @@ pub struct Client {
     last_closed: Option<AccountId>,
     active: usize,
     layout: Layout,
+    expanding: Option<Task<()>>,
     sidebar: Sidebar,
     numbered: usize,
     focus: FocusHandle,
@@ -1185,6 +1187,7 @@ impl Client {
                 last_closed: None,
                 active: 0,
                 layout: Layout::Single,
+                expanding: None,
                 sidebar: if settings::sidebar(cx) {
                     Sidebar::Full
                 } else {
@@ -1257,6 +1260,7 @@ impl Client {
                 last_closed: None,
                 active: 0,
                 layout: Layout::Single,
+                expanding: None,
                 sidebar: Sidebar::Hidden,
                 numbered: 0,
                 focus: cx.focus_handle(),
@@ -2184,13 +2188,54 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.layout != layout {
+        if layout == Layout::Single
+            && self.layout == Layout::Grid
+            && self.needs_full_frame(window, cx)
+        {
+            // Keep the grid and its hitboxes in place until the selected player
+            // delivers a full-size frame. A stalled player gets the loading view.
+            self.expanding = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(EXPANSION_TIMEOUT).await;
+                let _ = cx.update(|window, cx| {
+                    this.update(cx, |client, cx| {
+                        if client.needs_full_frame(window, cx) {
+                            client.sessions[client.active]
+                                .view
+                                .update(cx, |view, _| view.picture = None);
+                        }
+                        client.layout = Layout::Single;
+                        client.show(window, cx);
+                    })
+                });
+            }));
+            self.prepare_players(window, cx);
+        } else if self.layout != layout || self.expanding.is_some() {
             self.layout = layout;
             self.show(window, cx);
         }
     }
 
+    fn needs_full_frame(&self, window: &Window, cx: &App) -> bool {
+        let Some(session) = self.sessions.get(self.active) else {
+            return false;
+        };
+        let view = session.view.read(cx);
+        let Some(frame) = &view.picture else {
+            return false;
+        };
+        view.stage.is_some()
+            && !view.minimal()
+            && super::input::viewport(Self::full_stage(view, window, cx), window.scale_factor())
+                .is_some_and(|full| !frame.covers(full))
+    }
+
+    fn full_stage(view: &RuffleView, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let area = Sidebar::Hidden.game_area(window, cx);
+        super::input::stage_bounds(area, view.stage, window.scale_factor())
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanding = None;
         self.present(window, cx);
         if !self.sessions.is_empty() {
             reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
@@ -2216,7 +2261,6 @@ impl Client {
 
     fn prepare_players(&self, window: &Window, cx: &mut Context<Self>) {
         let area = self.sidebar.game_area(window, cx);
-        let expanded = Sidebar::Hidden.game_area(window, cx);
         let shape = grid_shape(self.sessions.len());
         let scale = window.scale_factor();
         for (index, session) in self.sessions.iter().enumerate() {
@@ -2227,10 +2271,10 @@ impl Client {
             };
             session.view.update(cx, |view, cx| {
                 let bounds = view.layout(area, window);
-                // ShowAll fits the same movie at any size. Keep its rasterization
-                // stable across focus changes and ready to expand immediately.
-                let target = if view.stage.is_some() {
-                    super::input::stage_bounds(expanded, view.stage, scale)
+                let full = self.layout == Layout::Single
+                    || self.expanding.is_some() && index == self.active;
+                let target = if full && view.stage.is_some() {
+                    Self::full_stage(view, window, cx)
                 } else {
                     bounds
                 };
@@ -2610,6 +2654,7 @@ impl Client {
     fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = match self.layout {
             Layout::Single => Layout::Grid,
+            Layout::Grid if self.expanding.is_some() => Layout::Grid,
             Layout::Grid => Layout::Single,
         };
         self.set_layout(next, window, cx);
@@ -2919,7 +2964,12 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.prepare_players(window, cx);
+        if self.expanding.is_some() && !self.needs_full_frame(window, cx) {
+            self.layout = Layout::Single;
+            self.show(window, cx);
+        } else {
+            self.prepare_players(window, cx);
+        }
         let bar = bar_layout(window, self.sidebar, cx.theme());
         for session in &self.sessions {
             if session.view.read(cx).bar_layout != bar {
@@ -5920,29 +5970,25 @@ mod tests {
             },
             |cx, window| {
                 let channels = channels.take();
-                let (full, frames) = next_frame_request(&channels[0]);
-                let stripes = Surface::stripes(full, 3);
+                let (size, frames) = next_frame_request(&channels[0]);
+                let stripes = Surface::stripes(size, 2);
                 frames.try_send(stripes.clone()).unwrap();
                 for messages in &channels[1..] {
                     let (size, other) = next_frame_request(messages);
-                    assert_eq!(size, full);
-                    other.try_send(stripes.clone()).unwrap();
+                    other.try_send(Surface::stripes(size, 2)).unwrap();
                     cx.update(|cx| cx.spawn(async move |_| other.closed().await).detach());
                 }
                 cx.run_until_parked();
                 let inactive = cx.capture_screenshot(window).unwrap();
-                let first_tile = |client: &Client, window: &Window, cx: &App| {
-                    client.sessions[0]
-                        .view
-                        .read(cx)
-                        .player_bounds
-                        .to_device_pixels(window.scale_factor())
-                };
                 let tile = cx
                     .update_window(window, |root, window, cx| {
                         root.downcast::<Client>().unwrap().update(cx, |client, cx| {
                             client.select(0, window, cx);
-                            first_tile(client, window, cx)
+                            client.sessions[0]
+                                .view
+                                .read(cx)
+                                .player_bounds
+                                .to_device_pixels(window.scale_factor())
                         })
                     })
                     .unwrap();
@@ -5952,30 +5998,21 @@ mod tests {
                 cx.run_until_parked();
                 let active = cx.capture_screenshot(window).unwrap();
                 let y = u32::from(tile.center().y);
-                for x in u32::from(tile.left())..u32::from(tile.right()) {
-                    let dimmed = inactive.get_pixel(x, y)[0];
-                    let bright = active.get_pixel(x, y)[0];
-                    let expected = (f32::from(bright) * 0.6).round() as u8;
-                    assert!(
-                        bright > 0 && dimmed.abs_diff(expected) <= 1,
-                        "column {x}: {dimmed} -> {bright}"
+                let left = u32::from(tile.left());
+                assert_eq!(size.width(), u32::from(tile.size.width));
+                assert_eq!(size.height(), u32::from(tile.size.height));
+                for x in left..u32::from(tile.right()) {
+                    let white = (x - left) % 2 == 0;
+                    assert_eq!(
+                        inactive.get_pixel(x, y)[0],
+                        if white { 153 } else { 0 },
+                        "inactive column {x}"
                     );
-                }
-                let wider = cx
-                    .update_window(window, |root, window, cx| {
-                        root.downcast::<Client>().unwrap().update(cx, |client, cx| {
-                            client.toggle_sidebar(window, cx);
-                            first_tile(client, window, cx)
-                        })
-                    })
-                    .unwrap();
-                cx.run_until_parked();
-                let after = cx.capture_screenshot(window).unwrap();
-                // One white column in three covers a third of each tile pixel,
-                // with a small variation from the width of the grid dividers.
-                for x in u32::from(wider.left())..u32::from(wider.right()) {
-                    let value = after.get_pixel(x, u32::from(wider.center().y))[0];
-                    assert!(value.abs_diff(85) <= 2, "column {x} changed to {value}");
+                    assert_eq!(
+                        active.get_pixel(x, y)[0],
+                        if white { 255 } else { 0 },
+                        "active column {x}"
+                    );
                 }
                 cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
             },
@@ -5996,10 +6033,11 @@ mod tests {
                 let (runtime, messages) = Runtime::observed();
                 client.update(cx, |client, cx| {
                     client.sidebar = Sidebar::Full;
-                    client.layout = Layout::Grid;
                     let active = hold_player(client, runtime, window, cx);
                     active.update(cx, |view, _| view.stage = Some(movie_stage()));
-                    hold_player(client, Runtime::observed().0, window, cx);
+                    for _ in 1..8 {
+                        hold_player(client, Runtime::observed().0, window, cx);
+                    }
                     client.show(window, cx);
                 });
                 channel.replace(Some(messages));
@@ -6008,27 +6046,41 @@ mod tests {
             |cx, window| {
                 let messages = channel.take().unwrap();
                 let (viewport, frames) = next_frame_request(&messages);
-                frames.try_send(Surface::stripes(viewport, 2)).unwrap();
+                frames.try_send(Surface::stripes(viewport, 3)).unwrap();
                 cx.run_until_parked();
-                for grid in [false, true] {
-                    cx.update_window(window, |root, window, cx| {
-                        root.downcast::<Client>().unwrap().update(cx, |client, cx| {
-                            if grid {
-                                client.toggle_grid(window, cx);
-                            } else {
-                                client.toggle_sidebar(window, cx);
-                            }
-                        });
+                cx.update_window(window, |root, window, cx| {
+                    root.downcast::<Client>().unwrap().update(cx, |client, cx| {
+                        client.toggle_sidebar(window, cx);
+                        assert!(!frames.is_closed(), "sidebar resized the single game");
+                        client.toggle_grid(window, cx);
                     })
-                    .unwrap();
-                    cx.run_until_parked();
-                    assert!(!frames.is_closed(), "a layout change required the player");
+                })
+                .unwrap();
+                cx.run_until_parked();
+                let grid = cx.capture_screenshot(window).unwrap();
+                let (_, pending) = next_frame_request(&messages);
+                // Until the tile arrives, each pixel covers about three source columns.
+                for x in 0..grid.width() / 3 - viewport.scale() as u32 {
+                    let value = grid.get_pixel(x, grid.height() / 5)[0];
+                    assert!(value.abs_diff(85) <= 2, "column {x} changed to {value}");
                 }
+                cx.update_window(window, |root, window, cx| {
+                    root.downcast::<Client>().unwrap().update(cx, |client, cx| {
+                        client.toggle_grid(window, cx);
+                    })
+                })
+                .unwrap();
+                cx.run_until_parked();
+                assert!(
+                    pending.is_closed(),
+                    "the late tile must not replace the full frame"
+                );
+                let (_, resumed) = next_frame_request(&messages);
                 let image = cx.capture_screenshot(window).unwrap();
                 let (w, h) = image.dimensions();
                 assert_eq!(viewport.width(), w);
                 for x in 0..w {
-                    let value = if x % 2 == 0 { 255 } else { 0 };
+                    let value = if x % 3 == 0 { 255 } else { 0 };
                     assert_eq!(
                         image.get_pixel(x, h / 2).0,
                         [value, value, value, 255],
@@ -6036,7 +6088,7 @@ mod tests {
                     );
                 }
                 assert_eq!(image.get_pixel(w / 2, h - 1).0, [0, 0, 0, 255], "letterbox");
-                cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
+                cx.update(|cx| cx.spawn(async move |_| resumed.closed().await).detach());
             },
         );
     }
@@ -6465,6 +6517,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_grid_expansion_can_be_cancelled_or_outlive_a_stalled_player(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle::{Runtime, Surface};
+        let (client, cx) = client_window(cx);
+        let (player, messages) = Runtime::observed();
+        let active = cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                let active = hold_player(client, player, window, cx);
+                active.update(cx, |view, _| view.stage = Some(movie_stage()));
+                hold_player(client, Runtime::observed().0, window, cx);
+                client.set_layout(Layout::Grid, window, cx);
+                active
+            })
+        });
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+            cx.run_until_parked();
+        };
+        let (tile, first) = next_frame_request(&messages);
+        first.try_send(Surface::new(tile)).unwrap();
+        cx.run_until_parked();
+        toggle(cx);
+        let (full, stale) = next_frame_request(&messages);
+        assert!(full.width() > tile.width());
+        toggle(cx);
+        let (small, resumed) = next_frame_request(&messages);
+        assert_eq!(small, tile);
+        assert!(stale.is_closed());
+        resumed.try_send(Surface::new(tile)).unwrap();
+        cx.executor().advance_clock(EXPANSION_TIMEOUT);
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+
+        toggle(cx);
+        let (size, delayed) = next_frame_request(&messages);
+        assert_eq!(size, full);
+        cx.executor().advance_clock(EXPANSION_TIMEOUT);
+        cx.run_until_parked();
+        assert!(client.read_with(cx, |client, _| client.layout == Layout::Single));
+        assert!(active.read_with(cx, |view, _| view.picture.is_none()
+            && !view.pointer_ready()));
+        delayed.try_send(Surface::new(full)).unwrap();
+        cx.run_until_parked();
+        assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+    }
+
+    #[gpui::test]
     fn closing_a_grid_tab_moves_clicks_with_the_surviving_players(cx: &mut gpui::TestAppContext) {
         let (client, cx) = client_window(cx);
         let [(closed, _), (visible, _), _, _] = mounted_grid(&client, 3, cx);
@@ -6574,10 +6674,18 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
-        assert!(!messages.try_iter().any(|message| matches!(
-            message,
-            Msg::Resize(..) | Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. })
-        )));
+        let mut requests = messages.try_iter().filter_map(|message| match message {
+            Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. }) => {
+                panic!("double click reached the game")
+            }
+            Msg::Resize(size, Some(reply)) => Some((size, reply)),
+            _ => None,
+        });
+        let (full, reply) = requests.next().unwrap();
+        assert!(requests.next().is_none(), "focus also requested a resize");
+        assert_eq!(second.read_with(cx, |view, _| view.player_bounds), tile);
+        reply.try_send(Surface::new(full)).unwrap();
+        cx.run_until_parked();
         client.read_with(cx, |client, cx| {
             assert!(client.layout == Layout::Single);
             assert_eq!(client.sessions[client.active].view, second);
@@ -6815,19 +6923,29 @@ mod tests {
 
     #[test]
     fn snapshot_leaving_grid_clears_the_dividers_with_the_new_frame() {
+        record_leaving_grid("leaving-grid", None, 1);
+        record_leaving_grid("expanding-tile", Some(movie_stage()), 2);
+    }
+
+    fn record_leaving_grid(
+        name: &'static str,
+        stage: Option<crate::ruffle::view::StageFit>,
+        change_frame: usize,
+    ) {
         use crate::ruffle::{Runtime, Surface};
         use ruffle_core::Color;
         let folder = crate::storyboard::scratch("leaving-grid");
         let (player, messages) = Runtime::observed();
         let recording = mira_ui::record(
-            "leaving-grid",
+            name,
             size(px(921.), px(569.)),
             mira_ui::FRAME * 5,
             |window, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
-                    hold_player(client, player, window, cx);
+                    let active = hold_player(client, player, window, cx);
+                    active.update(cx, |view, _| view.stage = stage);
                     let others = [Color::GREEN, Color::BLUE, Color::WHITE].map(|color| {
                         let (runtime, messages) = Runtime::observed();
                         hold_player(client, runtime, window, cx);
@@ -6853,7 +6971,14 @@ mod tests {
                     window.on_next_frame(move |window, _| {
                         window.on_next_frame(move |_, cx| {
                             frames
-                                .try_send(Surface::rendered(full, Color::RED))
+                                .try_send(Surface::rendered(
+                                    full,
+                                    if stage.is_some() {
+                                        Color::GREEN
+                                    } else {
+                                        Color::RED
+                                    },
+                                ))
                                 .unwrap();
                             cx.spawn(async move |_| frames.closed().await).detach();
                         });
@@ -6862,9 +6987,16 @@ mod tests {
                 .unwrap();
             },
         );
-        let change = recording.frames[1].bounds.expect("the grid disappeared");
+        let change = recording.frames[change_frame]
+            .bounds
+            .expect("the grid disappeared");
         assert_eq!(change.size.width, px(921.));
-        assert_eq!(recording.settled_at(), mira_ui::FRAME);
+        assert!(
+            recording.frames[..change_frame]
+                .iter()
+                .all(|frame| frame.changed == 0)
+        );
+        assert_eq!(recording.settled_at(), mira_ui::FRAME * change_frame as u32);
     }
 
     #[gpui::test]

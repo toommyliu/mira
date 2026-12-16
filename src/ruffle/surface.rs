@@ -35,6 +35,13 @@ use super::view::Viewport;
 #[derive(Clone, Debug)]
 pub(crate) struct Surface(pub(crate) CFRetained<CVPixelBuffer>);
 
+impl Surface {
+    pub(crate) fn covers(&self, viewport: Viewport) -> bool {
+        objc2_core_video::CVPixelBufferGetWidth(&self.0) >= viewport.width() as usize
+            && objc2_core_video::CVPixelBufferGetHeight(&self.0) >= viewport.height() as usize
+    }
+}
+
 // Only completed, immutable buffers cross threads. The pool cannot recycle a
 // buffer while the scene or its Metal command buffer still retains it.
 unsafe impl Send for Surface {}

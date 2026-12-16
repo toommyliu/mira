@@ -814,7 +814,7 @@ impl RuffleView {
     }
 
     fn pointer_ready(&self) -> bool {
-        matches!(self.display, Display::Streaming { ready: true, .. })
+        self.picture.is_some() && matches!(self.display, Display::Streaming { ready: true, .. })
     }
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
