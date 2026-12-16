@@ -153,6 +153,7 @@ fn loader_callbacks() {
         game.check_cutscenes(advance);
     });
     with_game(&root, loader, |game, _| {
+        game.check_hasted_skill();
         game.check_logged_out_target();
     });
     if let Some(bytes) = &baseline {
@@ -731,6 +732,23 @@ impl Callbacks<'_> {
             json!([{"nam":"Weak","val":4}])
         );
         assert_eq!(self.get("world.monsters"), before);
+    }
+
+    fn check_hasted_skill(&self) {
+        self.call("flash.callGameFunction", json!(["startCooldown", 20_000]));
+        let snapshot = || self.call("combat.getSnapshot", json!([false, false, false]));
+        let cast = || self.call("combat.useSkill", json!(["1"]));
+
+        self.set("world.myAvatar.dataLeaf.sta.$tha", json!(0.2));
+        assert!(snapshot()["skills"][1]["cooldown"].as_f64().unwrap() > 0.0);
+        assert_eq!(cast(), false);
+
+        self.set("world.myAvatar.dataLeaf.sta.$tha", json!(0.4));
+        assert_eq!(
+            snapshot()["skills"][1],
+            json!({"castable":true, "cooldown":0.0})
+        );
+        assert_eq!(cast(), true);
     }
 
     fn check_skill_readiness(&self) {
