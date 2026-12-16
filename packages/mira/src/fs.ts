@@ -24,7 +24,6 @@ export type Entry = {
 
 export type Chunk = {
   readonly text: string;
-  /** Byte offset to pass to the next read, even after a later append. */
   readonly nextOffset: number;
   /** True when this read reached the current end of the file. */
   readonly eof: boolean;
@@ -70,50 +69,28 @@ const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Eff
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
-/** Returns `undefined` for a missing file. For files over 8 MiB, use {@link readRange}. */
-export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
-  run<string | null>("read", path).pipe(Effect.map(found));
+export type ReadOptions = {
+  /** Start at this UTF-8 byte offset. Defaults to 0. */
+  readonly offset?: number;
+  /** 4 bytes to 8 MiB. Defaults to 64 KiB. Chunks are capped at 1 MiB. */
+  readonly maxBytes?: number;
+};
 
 /**
- * Read up to `maxBytes` (default 64 KiB) starting at byte `offset` (default 0).
- * Replies are capped at 1 MiB to leave room for decoding in the script.
- * A character that would cross the limit is left for the next read. Use
- * `nextOffset` to continue because JavaScript string lengths count UTF-16 units.
- *
- * A missing file returns `undefined`. At or past EOF the text is empty,
- * `nextOffset` stays at the requested offset and `eof` is true. Each call
- * opens the file anew, so changes between calls are visible.
- *
- * `invalidRange` means the offset isn't a nonnegative safe integer or the
- * byte limit isn't an integer from 4 through 8 MiB. Four bytes fit any UTF-8
- * character. Starting inside a character or reading malformed text fails
- * with `invalidUtf8`.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- *
- * export default function* () {
- *   let offset = 0;
- *   let lines = 0;
- *   while (true) {
- *     const chunk = yield* Fs.readRange("farm/log.txt", { offset });
- *     if (!chunk) return;
- *     for (const char of chunk.text) if (char === "\n") lines++;
- *     if (chunk.eof) break;
- *     offset = chunk.nextOffset;
- *   }
- *   console.log(lines);
- * }
- * ```
+ * Reads the whole file or, with options, one UTF-8 chunk. Missing files return `undefined`.
+ * Pass `nextOffset` as `offset` to continue.
  */
-export const readRange = (
+export function read(path: string): Effect.Effect<string | undefined, FileError>;
+export function read(
   path: string,
-  {
-    offset = 0,
-    maxBytes = 64 * 1024,
-  }: { readonly offset?: number; readonly maxBytes?: number } = {},
-): Effect.Effect<Chunk | undefined, FileError> => {
+  options: ReadOptions,
+): Effect.Effect<Chunk | undefined, FileError>;
+export function read(
+  path: string,
+  options?: ReadOptions,
+): Effect.Effect<string | Chunk | undefined, FileError> {
+  if (options === undefined) return run<string | null>("read", path).pipe(Effect.map(found));
+  const { offset = 0, maxBytes = 64 * 1024 } = options;
   if (
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
@@ -128,7 +105,7 @@ export const readRange = (
       }),
     );
   return run<Chunk | null>("read", path, { range: { offset, maxBytes } }).pipe(Effect.map(found));
-};
+}
 
 /**
  * A schema mismatch fails with `invalidShape`.
@@ -202,7 +179,7 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
       }),
   }).pipe(Effect.flatMap((text) => write(path, text)));
 
-/** Concurrent appends don't interleave. Use {@link readRange} once the file exceeds 8 MiB. */
+/** Concurrent appends don't interleave. Use `read(path, { offset })` for files over 8 MiB. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("append", path, { text }).pipe(Effect.asVoid);
 

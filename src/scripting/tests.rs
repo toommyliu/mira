@@ -3834,7 +3834,7 @@ export default function* () {
   let offset = 0;
   let count = 0;
   for (;;) {
-    const chunk = yield* Fs.readRange("log", { offset, maxBytes: 8 * 1024 * 1024 });
+    const chunk = yield* Fs.read("log", { offset, maxBytes: 8 * 1024 * 1024 });
     if (offset === 0 && !chunk.text.startsWith("日")) throw new Error("missing prefix");
     count += chunk.text.length;
     offset = chunk.nextOffset;
@@ -3869,29 +3869,29 @@ fn a_script_resumes_text_reads_at_byte_offsets_even_after_eof() {
 
 export default function* () {
   const path = "log.txt";
-  console.log(String(yield* Fs.readRange(path)));
+  console.log(String(yield* Fs.read(path, {})));
   yield* Fs.write(path, "");
   const show = (chunk) => console.log(`${JSON.stringify(chunk.text)} ${chunk.nextOffset} ${chunk.eof}`);
-  show(yield* Fs.readRange(path));
+  show(yield* Fs.read(path, {}));
   yield* Fs.append(path, "aå🌍日!");
   let offset = 0;
   for (;;) {
-    const chunk = yield* Fs.readRange(path, { offset, maxBytes: 4 });
+    const chunk = yield* Fs.read(path, { offset, maxBytes: 4 });
     show(chunk);
     offset = chunk.nextOffset;
     if (chunk.eof) break;
   }
-  show(yield* Fs.readRange(path, { offset }));
-  show(yield* Fs.readRange(path, { offset: 2 ** 32 }));
+  show(yield* Fs.read(path, { offset }));
+  show(yield* Fs.read(path, { offset: 2 ** 32 }));
   yield* Fs.append(path, "more");
-  show(yield* Fs.readRange(path, { offset }));
+  show(yield* Fs.read(path, { offset }));
 
   for (const options of [
     { offset: -1 }, { offset: 0.5 }, { offset: 2 ** 53 }, { offset: NaN },
     { maxBytes: 0 }, { maxBytes: 3 }, { maxBytes: 4.5 }, { maxBytes: 8 * 1024 * 1024 + 1 },
   ]) {
     try {
-      yield* Fs.readRange(path, options);
+      yield* Fs.read(path, options);
       throw new Error("accepted an invalid range");
     } catch (error) {
       if (!(error instanceof Fs.FileError) || error.reason !== "invalidRange" || error.path !== path)

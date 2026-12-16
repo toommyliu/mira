@@ -293,7 +293,7 @@ fn read(root: &Path, path: &str, range: Option<Range>) -> Result<Value, Failure>
                 Reason::TooLarge,
                 "read",
                 path,
-                "it's larger than 8 MiB, use readRange",
+                "it's larger than 8 MiB, use read(path, { offset })",
             ));
         }
         return String::from_utf8(bytes)
