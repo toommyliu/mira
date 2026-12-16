@@ -3813,6 +3813,9 @@ export default function* () {
   const save = (path, update) => Fs.updateJson(path, S.string(), update);
   yield* save("exact", () => "🌍" + "a".repeat(limit - 7));
   console.log((yield* save("exact", (s) => s)).length);
+  const slashes = "\\".repeat(524286) + "u";
+  yield* save("escapes", () => slashes);
+  console.log((yield* save("escapes", (s) => s)) === slashes);
   for (const [path, update] of [
     ["missing", () => "Ā" + "a".repeat(8 * limit - 5)],
     ["exact", (s) => s + "a"],
@@ -3848,6 +3851,7 @@ export default function* () {
         finished.logs,
         [
             "1048571",
+            "true",
             "missing tooLarge",
             "exact tooLarge",
             "large tooLarge"
