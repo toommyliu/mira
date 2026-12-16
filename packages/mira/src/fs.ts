@@ -194,29 +194,9 @@ const fitsUpdate = (text: string): boolean => {
 };
 
 /**
- * Updates a JSON file shared by scripts and tabs. The callback receives
- * `undefined` for a missing file. Both the input and the saved JSON must
- * match the schema. Returns the saved JSON decoded by the schema.
- * Both versions must fit in 1 MiB each, including formatting and the final
- * newline. Larger updates fail with `tooLarge` before the file is changed.
- *
- * Keep the callback free of side effects. It runs again if another script
- * changes the file before the write, failing with `conflict` after 32 attempts.
- *
- * @example
- * ```ts
- * import * as Fs from "mira/fs";
- * import * as Schema from "mira/schema";
- *
- * const Save = Schema.object({ runs: Schema.number().int().min(0) });
- *
- * export default function* () {
- *   const save = yield* Fs.updateJson("farm/save.json", Save, (previous) => ({
- *     runs: (previous?.runs ?? 0) + 1,
- *   }));
- *   console.log(save.runs);
- * }
- * ```
+ * Updates up to 1 MiB of JSON and returns the schema-decoded result.
+ * The callback receives `undefined` for a missing file. Keep it free of side
+ * effects because concurrent edits trigger retries (`conflict` after 32 attempts).
  */
 export const updateJson = <A>(
   path: string,
