@@ -7,9 +7,14 @@ esac
 scripts=$(cd "$(dirname "$0")" && pwd)
 app="$(cd "$(dirname "$1")" && pwd)/Mira (Dev).app"
 "$scripts/bundle-app" --dev "$1" "$app" "$CARGO_PKG_VERSION"
-ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$app/Contents/Resources/script-packages"
-runner="$scripts/../target/Resources/skua"
-rm -rf "$app/Contents/Resources/skua" "$app/Contents/skua-built"
-ln -s "$runner" "$app/Contents/Resources/skua"
+resources="$app/Contents/Resources"
+ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages"
+target="$scripts/../target"
+relative=../../../..
+if [ "$resources/$relative" -ef "$target" ]; then
+    target=$relative
+fi
+rm -rf "$resources/skua" "$app/Contents/skua-built"
+ln -s "$target/Resources/skua" "$resources/skua"
 shift
 exec "$app/Contents/MacOS/mira" "$@"

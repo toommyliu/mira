@@ -99,6 +99,17 @@ class PackageAppTest(unittest.TestCase):
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
         self.assertFalse(Path("probed").exists())
 
+    def test_copied_dev_app_uses_its_own_worktree_runner(self):
+        subprocess.run(["scripts/run-dev", "target/debug/mira", "arg"], env=self.env, check=True)
+        shutil.copytree("target/debug", "other/target/debug", symlinks=True)
+        link = Path("other/target/debug/Mira (Dev).app/Contents/Resources/skua")
+        subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        self.assertFalse(link.exists())
+
+        local = Path("other/target/Resources/skua")
+        subprocess.run(["scripts/build-skua", local], env=self.env, check=True)
+        self.assertTrue(link.samefile(local))
+
     def test_packages_embed_a_fresh_runner_for_both_channels(self):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
         for version in ["0.6.0", "0.6.0-nightly.20261211.123"]:
