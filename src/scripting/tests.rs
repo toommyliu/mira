@@ -3825,6 +3825,73 @@ export default function* () {
 }
 
 #[test]
+fn a_script_resumes_text_reads_at_byte_offsets_even_after_eof() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+
+export default function* () {
+  const path = "log.txt";
+  console.log(String(yield* Fs.readRange(path)));
+  yield* Fs.write(path, "");
+  const show = (chunk) => console.log(`${JSON.stringify(chunk.text)} ${chunk.nextOffset} ${chunk.eof}`);
+  show(yield* Fs.readRange(path));
+  yield* Fs.append(path, "aå🌍日!");
+  let offset = 0;
+  for (;;) {
+    const chunk = yield* Fs.readRange(path, { offset, maxBytes: 4 });
+    show(chunk);
+    offset = chunk.nextOffset;
+    if (chunk.eof) break;
+  }
+  show(yield* Fs.readRange(path, { offset }));
+  show(yield* Fs.readRange(path, { offset: 2 ** 32 }));
+  yield* Fs.append(path, "more");
+  show(yield* Fs.readRange(path, { offset }));
+
+  for (const options of [
+    { offset: -1 }, { offset: 0.5 }, { offset: 2 ** 53 }, { offset: NaN },
+    { maxBytes: 0 }, { maxBytes: 3 }, { maxBytes: 4.5 }, { maxBytes: 8 * 1024 * 1024 + 1 },
+  ]) {
+    try {
+      yield* Fs.readRange(path, options);
+      throw new Error("accepted an invalid range");
+    } catch (error) {
+      if (!(error instanceof Fs.FileError) || error.reason !== "invalidRange" || error.path !== path)
+        throw error;
+    }
+  }
+}
+"#,
+    )]);
+    let root = folder.0.join("data");
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| match request {
+            Request::Fs(request) => Some(Ok(super::fs::serve_now(&root, request.clone()))),
+            _ => None,
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [
+            "undefined",
+            r#""" 0 true"#,
+            r#""aå" 3 false"#,
+            r#""🌍" 7 false"#,
+            r#""日!" 11 true"#,
+            r#""" 11 true"#,
+            r#""" 4294967296 true"#,
+            r#""more" 15 true"#,
+        ]
+    );
+}
+
+#[test]
 fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run() {
     use crate::automation::settings::Automation;
 
