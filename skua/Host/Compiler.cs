@@ -11,7 +11,7 @@ namespace Mira.Skua;
 
 static class Compiler
 {
-    private const string Version = "mira-skua-compile-4";
+    private const string Version = "mira-skua-compile-5";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);

@@ -7,7 +7,13 @@ namespace Mira.Skua;
 
 static class Rewrite
 {
-    private static readonly string[] Emptied = ["AprilFools", "UserSpecificMessages", "CollectData", "SkuaVersionCheckerAsync", "AutoReport"];
+    private static readonly string[] Emptied = ["AprilFools", "UserSpecificMessages", "CollectData", "SkuaVersionChecker", "AutoReport"];
+
+    private static string StubName(MethodDeclarationSyntax method) => method.Identifier.ValueText switch
+    {
+        "SkuaVersionCheckerAsync" => "SkuaVersionChecker",
+        var name => name,
+    };
 
     public static List<SyntaxTree> Stubs(List<SyntaxTree> trees) => trees.Select(tree =>
     {
@@ -17,9 +23,9 @@ static class Rewrite
         var methods = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
             .Where(type => type.Identifier.ValueText == "CoreBots")
             .SelectMany(type => type.Members.OfType<MethodDeclarationSyntax>())
-            .Where(method => Emptied.Contains(method.Identifier.ValueText))
+            .Where(method => Emptied.Contains(StubName(method)))
             .ToList();
-        var missing = Emptied.Except(methods.Select(method => method.Identifier.ValueText)).ToList();
+        var missing = Emptied.Except(methods.Select(StubName)).ToList();
         if (missing.Count > 0)
             throw new Compiler.Failure($"CoreBots changed in a way Mira hasn't checked ({string.Join(", ", missing)} is gone). Update Mira.");
         return CSharpSyntaxTree.Create((CSharpSyntaxNode)root.ReplaceNodes(methods, (method, _) => Empty(method)), (CSharpParseOptions)tree.Options, tree.FilePath, Encoding.UTF8);
