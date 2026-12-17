@@ -161,7 +161,7 @@ async function prepare(slug: string, sha: string, forced: boolean) {
   );
   if (!changes.length) return { current: "No changes to release." };
   const body = `Nightly build of ${branch} at ${sha.slice(0, 8)}.\n\n${changelog(changes)}`;
-  return { version, manifest, body, licenseRun: tested === sha ? ci.databaseId : "" };
+  return { version, previous, manifest, body, licenseRun: tested === sha ? ci.databaseId : "" };
 }
 
 async function main() {
@@ -201,7 +201,10 @@ async function main() {
   }
   await writeFile("Cargo.toml", withVersion(plan.manifest, plan.version));
   run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
-  await publishAssets(slug, sha, plan.version, plan.body, existing, { kind: "nightly" });
+  await publishAssets(slug, sha, plan.version, plan.body, existing, {
+    kind: "nightly",
+    previous: plan.previous ?? null,
+  });
 }
 
 if (import.meta.main) await main();
