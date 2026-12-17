@@ -5,6 +5,16 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.5.4
+
+December 17, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.4)
+
+### Bugfixes and improvements
+
+- Ruffle is updated for better performance.
+- Grid tiles stay sharp when focus changes and use about half the memory.
+- A second copy of the app takes over the web dashboard once the first turns it off or quits.
+
 ## 0.5.3
 
 December 15, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.3)
