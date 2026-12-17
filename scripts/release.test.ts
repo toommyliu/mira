@@ -92,7 +92,8 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
 });
 
-test("notes are short bullets under New, then Bugfixes and improvements", () => {
+test("notes are short bullets under Breaking changes, New, then Bugfixes and improvements", () => {
+  const breaking = "### Breaking changes\n- Faction.id is removed in favor of factionId.";
   const fixes = "### Bugfixes and improvements\n- Fixes a crash.";
   const notes = `### New\n- **Sidebar updates.** Click to download.\n- Scripts can follow tabs.\n${fixes}`;
   assert.equal(
@@ -100,6 +101,20 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
     notes.replace("\n### Bugfixes", "\n\n### Bugfixes"),
   );
   assert.equal(checkNotes(fixes), fixes);
+  assert.equal(checkNotes(`${breaking}\n${fixes}`), `${breaking}\n\n${fixes}`);
+  assert.equal(checkNotes(`${breaking}\n${notes}`).split("\n")[3], "### New");
+  assert.throws(
+    () => checkNotes(`### New\n- Scripts can follow tabs.\n${breaking}`),
+    /Sections are/,
+  );
+  assert.throws(
+    () => checkNotes("### Breaking changes\n- **Faction.id is removed.** Use factionId."),
+    /Only ### New notes lead with bold/,
+  );
+  assert.throws(
+    () => checkNotes("### Bugfixes and improvements\n- **Background tabs.** They run at 8 FPS."),
+    /Only ### New notes lead with bold/,
+  );
   assert.throws(() => checkNotes(""));
   assert.throws(() => checkNotes("- Fixes a crash."));
   assert.throws(() => checkNotes("### New"));

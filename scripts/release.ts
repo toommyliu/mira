@@ -97,9 +97,10 @@ export function remoteFor(remotes: string, repository: Repository): string {
   throw new Error(`No git remote points at ${wanted}`);
 }
 
+const breaking = "Breaking changes";
 const added = "New";
 const fixed = "Bugfixes and improvements";
-const sections = [added, fixed];
+const sections = [breaking, added, fixed];
 const longest = 120;
 const ruffleUpdate = "- Ruffle is updated for better performance.";
 const wording: readonly (readonly [RegExp, string])[] = [
@@ -119,12 +120,18 @@ sees: a feature to use, behavior that now works differently, or a fix for a prob
 ordinary use. Leave out fixes for rare inputs and races, and anything nobody would notice. The
 release lists every commit under the notes, so nothing left out is lost.
 
+### ${breaking}
+- One sentence on what stops working and what to use instead.
+
 ### ${added}
 - **Name of a feature that needs setup.** The shortest path to it, using the labels in the app.
 - Scripts can <what a script-only feature lets them do>.
 
 ### ${fixed}
 - One sentence on what a player or script author notices, most noticed first.
+
+A commit marked breaking, like feat!:, goes under ${breaking} when it breaks what the last release
+shipped.
 
 When several commits make one change, write one note. Say what changed for the player, never how.
 A Ruffle update is always the note "${ruffleUpdate}"`;
@@ -159,6 +166,9 @@ export function checkNotes(notes: string): string {
     if (section < 0) throw new Error(`Start with a section heading, ${order}: ${line}`);
     if (!(line.startsWith("- **") ? led : plain).test(line)) {
       throw new Error(`Each note is "- One sentence." or "- **Lead.** One sentence.": ${line}`);
+    }
+    if (line.startsWith("- **") && sections[section] !== added) {
+      throw new Error(`Only ### ${added} notes lead with bold text: ${line}`);
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
