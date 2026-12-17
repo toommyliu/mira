@@ -382,28 +382,15 @@ fn run(
                     context,
                     clock,
                     modules,
-                    |hooks| &hooks.take_pending,
-                    |take| {
-                        let Some(settle) = take.call::<_, Option<Function>>((id.0,))? else {
-                            return Ok(());
-                        };
-                        let value = settle.ctx().json_parse(calls::encode(reply))?;
-                        settle.call((value,))
-                    },
+                    |hooks| &hooks.deliver,
+                    (id.0, calls::encode(reply)),
                 )
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
         };
-        let fired = delivered.and_then(|()| {
-            hooks.call(
-                context,
-                clock,
-                modules,
-                |hooks| &hooks.run_timers,
-                |run| run.call(()),
-            )
-        });
+        let fired = delivered
+            .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
         if let Err(outcome) = fired {
             return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
@@ -413,17 +400,17 @@ fn run(
 struct Hooks {
     next_timer: Persistent<Function<'static>>,
     run_timers: Persistent<Function<'static>>,
-    take_pending: Persistent<Function<'static>>,
+    deliver: Persistent<Function<'static>>,
 }
 
 impl Hooks {
-    fn call(
+    fn call<A: for<'js> rquickjs::function::IntoArgs<'js>>(
         &self,
         context: &Context,
         clock: &Clock,
         modules: &Modules,
         hook: impl Fn(&Self) -> &Persistent<Function<'static>>,
-        invoke: impl FnOnce(Function<'_>) -> rquickjs::Result<()>,
+        args: A,
     ) -> Result<(), Outcome> {
         context.with(|ctx| {
             let function = hook(self)
@@ -431,7 +418,7 @@ impl Hooks {
                 .restore(&ctx)
                 .map_err(|_| failed("lost the runtime hooks".into()))?;
             clock
-                .turn(|| invoke(function))
+                .turn(|| function.call::<_, ()>(args))
                 .catch(&ctx)
                 .map_err(|error| describe(error, modules))
         })
@@ -574,7 +561,7 @@ fn setup<'js>(
     let hooks: Object = install.call((host,)).catch(ctx)?;
     let next: Function = hooks.get("nextTimer").catch(ctx)?;
     let run: Function = hooks.get("runTimers").catch(ctx)?;
-    let take_pending: Function = hooks.get("takePending").catch(ctx)?;
+    let deliver: Function = hooks.get("deliver").catch(ctx)?;
     let bootstrap: Object = Module::import(ctx, BOOTSTRAP)
         .catch(ctx)?
         .finish()
@@ -589,7 +576,7 @@ fn setup<'js>(
         Hooks {
             next_timer: Persistent::save(ctx, next),
             run_timers: Persistent::save(ctx, run),
-            take_pending: Persistent::save(ctx, take_pending),
+            deliver: Persistent::save(ctx, deliver),
         },
         Persistent::save(ctx, start),
         Persistent::save(ctx, import),

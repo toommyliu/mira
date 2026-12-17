@@ -815,7 +815,7 @@ impl RuffleView {
     }
 
     fn pointer_ready(&self) -> bool {
-        matches!(self.display, Display::Streaming { ready: true, .. })
+        self.picture.is_some() && matches!(self.display, Display::Streaming { ready: true, .. })
     }
 
     fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
@@ -841,8 +841,6 @@ impl RuffleView {
             _ => {}
         }
         // Resizing the same ShowAll stage preserves the pointer mapping.
-        // In particular, the second click of a double-click can arrive while
-        // the newly selected tile is still rendering at full resolution.
         let ready = self.stage.is_some() && self.pointer_ready();
         let frames = self.session.prepare_frame(viewport);
         self.display = Display::Streaming {
