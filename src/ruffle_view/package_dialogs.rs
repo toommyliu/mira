@@ -234,17 +234,14 @@ impl PackageDialogs {
             cx.notify();
             return;
         }
-        let label = if packages::is_skua(&locator) {
-            "Installing Skua scripts…"
-        } else {
-            "Installing package…"
-        };
         let (cancel, task) = packages.update(cx, |state, cx| state.install(locator.clone(), cx));
         self.install = None;
         let this = cx.weak_entity();
-        let toast = Toast::new(label).loading().action("Cancel", move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.cancel_install(cx));
-        });
+        let toast = Toast::new("Installing package…")
+            .loading()
+            .action("Cancel", move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.cancel_install(cx));
+            });
         self.installing = Some(Installing {
             toast: Toaster::push(&self.toasts, toast, cx),
             cancel: Some(cancel),
