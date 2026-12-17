@@ -42,13 +42,17 @@ struct Roots {
     built_in: PathBuf,
     added: Vec<PathBuf>,
     packages: PathBuf,
+    skua: PathBuf,
 }
 
 fn roots(cx: &App) -> Option<Roots> {
+    let remote = cx.try_global::<Remote>()?;
+    let packages = crate::packages::packages(cx).read(cx);
     Some(Roots {
-        built_in: cx.try_global::<Remote>()?.scripts.clone(),
+        built_in: remote.scripts.clone(),
         added: crate::settings::script_folders(cx).to_vec(),
-        packages: crate::packages::packages(cx).read(cx).root().to_owned(),
+        packages: packages.root().to_owned(),
+        skua: packages.skua_scripts(),
     })
 }
 
@@ -161,12 +165,11 @@ struct Script<'a> {
 fn scan(key: &RandomState, roots: Roots) -> Listing {
     let real: Vec<PathBuf> = iter::once(&roots.built_in)
         .chain(&roots.added)
-        .chain(iter::once(&roots.packages))
+        .chain([&roots.packages, &roots.skua])
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     let listed: Vec<_> =
-        ruffle_view::runnable_scripts(&roots.built_in, &roots.added, &roots.packages)
-            .into_iter()
+        ruffle_view::runnable_scripts(&roots.built_in, &roots.added, &roots.packages, &roots.skua)
             .filter(|listed| {
                 fs::canonicalize(&listed.path)
                     .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))
@@ -208,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalog_lists_mira_scripts_under_its_roots_with_ids_bound_to_each_file() {
+    fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file() {
         let root = crate::storyboard::scratch("remote-catalog");
         let (built_in, added, packages) = (
             root.join("scripts"),
@@ -225,6 +228,7 @@ mod tests {
                 "added/Bot.cs",
                 "public void ScriptMain(IScriptInterface bot) {}",
             ),
+            ("added/Helper.cs", "public static class Helper {}"),
             ("outside.ts", "export default function* () {}"),
             ("elsewhere/far.ts", "export default function* () {}"),
             ("packages/real/package.json", r#"{"name":"Real","mira":{}}"#),
@@ -236,6 +240,16 @@ mod tests {
                 "packages/linked/package.json",
                 r#"{"name":"Linked","mira":{}}"#,
             ),
+            (
+                "skua/Scripts/.mira-install.json",
+                r#"{"repository":1,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{}}"#,
+            ),
+            (
+                "skua/Scripts/scripts.json",
+                r#"[{"name":"Free Daily Boost","path":"Dailies/Boost.cs"}]"#,
+            ),
+            ("skua/Scripts/Dailies/Boost.cs", ""),
+            ("skua/Scripts/CoreBots.cs", ""),
         ] {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -250,6 +264,7 @@ mod tests {
                 built_in: built_in.clone(),
                 added: vec![added.clone()],
                 packages: packages.clone(),
+                skua: root.join("skua/Scripts"),
             };
             scan(&key, roots)
         };
@@ -274,11 +289,18 @@ mod tests {
             [
                 json!({"name": "hunt.ts"}),
                 json!({"name": "loop.mjs", "folder": "farm"}),
+                json!({"name": "Bot.cs", "source": "added"}),
                 json!({"name": "quest.js", "source": "added"}),
                 json!({"name": "daily.ts", "source": "Real"}),
+                json!({"name": "Free Daily Boost", "folder": "Dailies", "source": "Skua"}),
             ]
         );
         assert_eq!(first.scripts[&id(&entries[0])].0, built_in.join("hunt.ts"));
+        assert_eq!(first.scripts[&id(&entries[2])].0, added.join("Bot.cs"));
+        assert_eq!(
+            first.scripts[&id(&entries[5])].0,
+            root.join("skua/Scripts/Dailies/Boost.cs")
+        );
 
         let again = listed(&scan());
         assert_eq!(
