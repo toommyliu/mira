@@ -17,7 +17,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     private readonly Lazy<List<MetadataReference>> references = new(References);
     private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
 
-    private const string Version = "mira-skua-compile-6";
+    private const string Version = "mira-skua-compile-7";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private const string Staging = ".tmp-";

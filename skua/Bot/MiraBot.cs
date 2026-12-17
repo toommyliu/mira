@@ -105,7 +105,7 @@ public sealed class MiraBot : IScriptInterface
     public IScriptAccounts Accounts { get; }
     public IScriptOptionContainer? Config { get; }
     public bool ShouldExit => status.ShouldExit;
-    public Version Version => null!;
+    public Version Version { get; } = new(0, 0, 0, 0);
     public Random Random { get; set; } = new();
 
     public void SellJunk() => throw Unsupported.Member("SellJunk");
