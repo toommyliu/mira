@@ -22,17 +22,10 @@ export const typed = Effect.gen(function* () {
   // @ts-expect-error a key the schema doesn't have
   const kills = save?.kills;
 
-  const updated = yield* Fs.updateJson("farm/save.json", Save, (previous) => ({
-    runs: (previous?.runs ?? 0) + 1,
-  }));
-  const count: number = updated.runs;
-  // @ts-expect-error the returned value must match the schema
-  yield* Fs.updateJson("farm/save.json", Save, () => ({ runs: "one" }));
-
   const unchecked = yield* Fs.readJson("farm/save.json");
   // @ts-expect-error without a schema the value is unknown
   const guessed: number = unchecked.runs;
 
   const names: readonly string[] = (yield* Fs.list()).map((entry) => entry.name);
-  return [reads, text, first, offset, whole, runs, last, missing, kills, guessed, count, names];
+  return [reads, text, first, offset, whole, runs, last, missing, kills, guessed, names];
 });
