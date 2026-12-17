@@ -21,6 +21,7 @@ import {
   rootChangelog,
   withRelease,
   withVersion,
+  withoutReverts,
 } from "./release.ts";
 
 const manifest = `[package]
@@ -146,6 +147,36 @@ test("notes are short bullets under Breaking changes, New, then Bugfixes and imp
   assert.equal(checkNotes(ruffle), ruffle);
   assert.throws(() => checkNotes(ruffle.replace("for better performance", "to its latest build")));
   assert.throws(() => checkNotes("### New\n- Ruffle keeps the game sharp."));
+});
+
+test("a change reverted before the release pairs with its revert", () => {
+  const changes = parseChanges(
+    [
+      'h8\x1fReapply "feat!: remove Faction.id" (#18)\x1f\x1e',
+      'e5\x1fRevert "Revert "fix: keep tabs sharp"" (#16)\x1f\x1e',
+      'd4\x1fRevert "feat: read large text files in UTF-8 chunks" (#14)\x1f\x1e',
+      'c3\x1fRevert "fix: keep tabs sharp" (#13)\x1f\x1e',
+      'i9\x1fRevert "feat!: remove Faction.id"\x1f\x1e',
+      'b2\x1fRevert "fix: retry failed logins (#2)"\x1f\x1e',
+      "g7\x1ffix: retry failed logins (#12)\x1f\x1e",
+      "a1\x1ffeat: read large text files in UTF-8 chunks (#10)\x1f\x1e",
+      "j0\x1ffeat!: remove Faction.id (#11)\x1f\x1e",
+      "f6\x1ffix: keep tabs sharp (#9)\x1f\x1e",
+    ].join("\n"),
+  );
+  const { kept, reverted } = withoutReverts(changes);
+  assert.deepEqual(
+    kept.map((change) => change.sha),
+    ["b2", "g7", "j0", "f6"],
+  );
+  assert.deepEqual(
+    reverted.map(({ original, revert }) => [original.sha, revert.sha]),
+    [
+      ["i9", "h8"],
+      ["c3", "e5"],
+      ["a1", "d4"],
+    ],
+  );
 });
 
 test("a release adds its notes above the previous one in the docs changelog", () => {
