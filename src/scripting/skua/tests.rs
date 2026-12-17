@@ -996,11 +996,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         home.join("../cache"),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
-        "skua.isLoggedIn": true, "skua.isKicked": false,
-        "flash.getGameObject:world.myAvatar.items.length": "3",
-        "flash.getGameObject:world.mapLoadInProgress": "false",
-        "flash.callGameFunction0:world.myAvatar.pMC.artLoaded": "true",
-        "flash.getGameObject:world.myAvatar.dataLeaf.intHP": "2500",
+        "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
         "flash.getGameObject:world.strMapName": "\"battleon\"",
         "flash.getGameObject:world.myAvatar.items": "[]",
         "flash.getGameObject:world.myAvatar.houseitems": "[]",
