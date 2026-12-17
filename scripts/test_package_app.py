@@ -40,6 +40,12 @@ class PackageAppTest(unittest.TestCase):
         self.command("bin/git", "exit 1")
         self.command("bin/login", "touch probed; exit 1")
         self.command("bin/swift", "exit 0")
+        self.command("bin/node", 'test "$1" = scripts/licenses.ts; echo generated > "$2"')
+        self.command("scripts/bundle-sparkle", '''
+            echo "Sparkle license" > "$1/LICENSE"
+            touch "$1/Mira.app/Contents/MacOS/BinaryDelta"
+            chmod +x "$1/Mira.app/Contents/MacOS/BinaryDelta"
+        ''')
         self.command("bin/codesign", 'test -x "${5:-$4}/Contents/Resources/skua/Mira.Skua"')
         self.command("bin/uvx", '''
             while [ "$1" != Mira ]; do
@@ -112,13 +118,20 @@ class PackageAppTest(unittest.TestCase):
 
     def test_packages_embed_a_fresh_runner_for_both_channels(self):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        Path("THIRD_PARTY_LICENSES.md").write_text("cached\n")
         for version in ["0.6.0", "0.6.0-nightly.20261211.123"]:
             env = dict(self.env, CARGO_PKG_VERSION=version, LABEL=version)
+            if "nightly" not in version:
+                del env["MIRA_LICENSE_DIR"]
             subprocess.run(["scripts/package-app"], env=env, check=True)
             out = Path("target/releases") / version
             self.assertEqual({p.name for p in out.iterdir()}, {"Mira.zip", "Mira.dmg"})
             for filename in ["Mira.zip", "Mira.dmg"]:
                 with ZipFile(out / filename) as bundle:
+                    self.assertTrue(bundle.getinfo("Mira.app/Contents/MacOS/BinaryDelta").external_attr >> 16 & 0o111)
+                    notices = bundle.read("Mira.app/Contents/Resources/THIRD_PARTY_LICENSES.md")
+                    self.assertIn(b"cached" if "nightly" in version else b"generated", notices)
+                    self.assertEqual(notices.count(b"Sparkle license"), 1)
                     folder = "Mira.app/Contents/Resources/skua/"
                     self.assertEqual(bundle.read(folder + "Mira.Skua").decode().strip(), version)
                     self.assertTrue(bundle.getinfo(folder + "Mira.Skua").external_attr >> 16 & 0o111)

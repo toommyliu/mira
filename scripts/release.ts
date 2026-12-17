@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -481,7 +481,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   if (process.env["GITHUB_ACTIONS"] !== "true") {
     throw new Error("Releases run in the Release workflow. Start one with pnpm release publish");
   }
-  const { manifest, slug, remote, branch, tip, version, step, existing, notes, body } =
+  const { manifest, slug, remote, branch, tip, tag, version, step, existing, notes, body } =
     await prepare(versionText, notesPath);
   if (run("git", ["rev-parse", "HEAD"]).trim() !== tip) {
     throw new Error(`HEAD isn't the tip of ${remote}/${branch}`);
@@ -511,15 +511,56 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
   await publishAssets(slug, sha, formatVersion(version), body, existing, {
     kind: "stable",
+    previous: tag,
     remote,
     branch,
   });
 }
 
-async function packageApp(version: string, sha: string) {
+async function deltaAsset(slug: string, tag: string, zip: string, out: string) {
+  const app = join(zip, "Mira.app");
+  const previous = join(zip, "previous");
+  const base = join(previous, "Mira.app");
+  const tool = "Contents/MacOS/BinaryDelta";
+  const patched = join(zip, "patched.app");
+  const name = `Mira-from-${tag.slice(1)}.delta`;
+  const patch = join(zip, name);
+  run("gh", [
+    "release",
+    "download",
+    tag,
+    "--repo",
+    slug,
+    "--pattern",
+    "Mira.zip",
+    "--dir",
+    previous,
+  ]);
+  run("ditto", ["-x", "-k", join(previous, "Mira.zip"), previous]);
+  const installedTool = join(base, tool);
+  if (!(await stat(installedTool, { throwIfNoEntry: false }))?.isFile()) return;
+  // Verify with the same BinaryDelta clients run without executing a downloaded binary in CI.
+  if (!(await readFile(join(app, tool))).equals(await readFile(installedTool))) return;
+  const plist = join(base, "Contents/Info.plist");
+  if (
+    run("plutil", ["-extract", "MiraReleaseVersion", "raw", "-o", "-", plist]).trim() !==
+    tag.slice(1)
+  ) {
+    throw new Error(`Wrong base version for ${tag}`);
+  }
+  run(join(app, tool), ["create", "--version=4", base, app, patch]);
+  if ((await stat(patch)).size >= (await stat(join(out, "Mira.zip"))).size) return;
+  run(join(app, tool), ["apply", base, patched, patch]);
+  run("diff", ["-qr", app, patched]);
+  run("codesign", ["--verify", "--deep", "--strict", patched]);
+  await rename(patch, join(out, name));
+  return name;
+}
+
+async function packageApp(version: string, sha: string, slug: string, previous: string | null) {
   run("scripts/package-app", [], true);
   const out = join(root, "target/releases", version);
-  const zip = await mkdtemp(join(tmpdir(), "mira-zip-"));
+  const zip = await mkdtemp(join(out, ".mira-zip-"));
   const dmg = await mkdtemp(join(tmpdir(), "mira-dmg-"));
   try {
     run("ditto", ["-x", "-k", join(out, "Mira.zip"), zip]);
@@ -549,6 +590,13 @@ async function packageApp(version: string, sha: string) {
     } finally {
       run("hdiutil", ["detach", dmg]);
     }
+    if (previous) {
+      try {
+        return await deltaAsset(slug, previous, zip, out);
+      } catch (error) {
+        console.warn(`Skipping delta from ${previous}`, error);
+      }
+    }
   } finally {
     await rm(zip, { recursive: true, force: true });
     await rmdir(dmg);
@@ -566,19 +614,27 @@ export async function publishAssets(
   version: string,
   body: string,
   existing: Published | null,
-  channel: { kind: "stable"; remote: string; branch: string } | { kind: "nightly" },
+  channel: ({ kind: "stable"; remote: string; branch: string } | { kind: "nightly" }) & {
+    previous: string | null;
+  },
 ): Promise<void> {
   const name = `v${version}`;
   const nightly = channel.kind === "nightly";
   const assets = ["Mira.dmg", "Mira.zip"];
+  const deltas = existing?.assets.filter((asset) => !assets.includes(asset)) ?? [];
   if (
-    existing &&
-    (existing.prerelease !== nightly || existing.assets.some((asset) => !assets.includes(asset)))
+    (existing && existing.prerelease !== nightly) ||
+    deltas.some((asset) => !/^Mira-from-\d+\.\d+\.\d+(-nightly\.\d{8}\.\d+)?\.delta$/.test(asset))
   ) {
     throw new Error(`${name} has an unexpected channel or release assets`);
   }
   if (existing?.draft && existing.target !== sha) throw new Error(`${name} targets another commit`);
-  await packageApp(version, sha);
+  const published = existing && !existing.draft;
+  if (published && deltas.length && !existing.assets.includes("Mira.zip")) {
+    throw new Error(`Cannot rebuild Mira.zip for ${name} while a published delta exists`);
+  }
+  const delta = await packageApp(version, sha, slug, published ? null : channel.previous);
+  if (delta) assets.push(delta);
   if (!nightly) {
     run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
   }
@@ -596,6 +652,9 @@ export async function publishAssets(
       run("gh", ["release", "upload", name, "--repo", slug, "--clobber", ...files], true);
     }
     if (existing.draft) {
+      for (const stale of deltas.filter((asset) => asset !== delta)) {
+        run("gh", ["release", "delete-asset", name, stale, "--repo", slug, "--yes"], true);
+      }
       run("gh", ["release", "edit", name, "--repo", slug, "--draft=false", ...flags], true);
     }
     return;

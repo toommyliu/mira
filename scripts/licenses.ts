@@ -14,6 +14,11 @@ const BUNDLED = [
     path: join(root, "crates", "ui", "assets", "icons", "lucide", "LICENSE"),
   },
   {
+    license: "Apache License 2.0 with Swift Runtime Library Exception",
+    user: "Swift Argument Parser 0.4.4, embedded by Sparkle BinaryDelta",
+    path: join(root, "scripts", "licenses", "swift-argument-parser.txt"),
+  },
+  {
     license: "SIL Open Font License 1.1",
     user: "Noto Sans, embedded by Ruffle",
     path: join(root, "scripts", "licenses", "noto-sans.txt"),
