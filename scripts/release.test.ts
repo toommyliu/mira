@@ -21,6 +21,7 @@ import {
   rootChangelog,
   withRelease,
   withVersion,
+  withoutReverts,
 } from "./release.ts";
 
 const manifest = `[package]
@@ -92,7 +93,8 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
 });
 
-test("notes are short bullets under New, then Bugfixes and improvements", () => {
+test("notes are short bullets under Breaking changes, New, then Bugfixes and improvements", () => {
+  const breaking = "### Breaking changes\n- Faction.id is removed in favor of factionId.";
   const fixes = "### Bugfixes and improvements\n- Fixes a crash.";
   const notes = `### New\n- **Sidebar updates.** Click to download.\n- Scripts can follow tabs.\n${fixes}`;
   assert.equal(
@@ -100,6 +102,20 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
     notes.replace("\n### Bugfixes", "\n\n### Bugfixes"),
   );
   assert.equal(checkNotes(fixes), fixes);
+  assert.equal(checkNotes(`${breaking}\n${fixes}`), `${breaking}\n\n${fixes}`);
+  assert.equal(checkNotes(`${breaking}\n${notes}`).split("\n")[3], "### New");
+  assert.throws(
+    () => checkNotes(`### New\n- Scripts can follow tabs.\n${breaking}`),
+    /Sections are/,
+  );
+  assert.throws(
+    () => checkNotes("### Breaking changes\n- **Faction.id is removed.** Use factionId."),
+    /Only ### New notes lead with bold/,
+  );
+  assert.throws(
+    () => checkNotes("### Bugfixes and improvements\n- **Background tabs.** They run at 8 FPS."),
+    /Only ### New notes lead with bold/,
+  );
   assert.throws(() => checkNotes(""));
   assert.throws(() => checkNotes("- Fixes a crash."));
   assert.throws(() => checkNotes("### New"));
@@ -131,6 +147,36 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   assert.equal(checkNotes(ruffle), ruffle);
   assert.throws(() => checkNotes(ruffle.replace("for better performance", "to its latest build")));
   assert.throws(() => checkNotes("### New\n- Ruffle keeps the game sharp."));
+});
+
+test("a change reverted before the release pairs with its revert", () => {
+  const changes = parseChanges(
+    [
+      'h8\x1fReapply "feat!: remove Faction.id" (#18)\x1f\x1e',
+      'e5\x1fRevert "Revert "fix: keep tabs sharp"" (#16)\x1f\x1e',
+      'd4\x1fRevert "feat: read large text files in UTF-8 chunks" (#14)\x1f\x1e',
+      'c3\x1fRevert "fix: keep tabs sharp" (#13)\x1f\x1e',
+      'i9\x1fRevert "feat!: remove Faction.id"\x1f\x1e',
+      'b2\x1fRevert "fix: retry failed logins (#2)"\x1f\x1e',
+      "g7\x1ffix: retry failed logins (#12)\x1f\x1e",
+      "a1\x1ffeat: read large text files in UTF-8 chunks (#10)\x1f\x1e",
+      "j0\x1ffeat!: remove Faction.id (#11)\x1f\x1e",
+      "f6\x1ffix: keep tabs sharp (#9)\x1f\x1e",
+    ].join("\n"),
+  );
+  const { kept, reverted } = withoutReverts(changes);
+  assert.deepEqual(
+    kept.map((change) => change.sha),
+    ["b2", "g7", "j0", "f6"],
+  );
+  assert.deepEqual(
+    reverted.map(({ original, revert }) => [original.sha, revert.sha]),
+    [
+      ["i9", "h8"],
+      ["c3", "e5"],
+      ["a1", "d4"],
+    ],
+  );
 });
 
 test("a release adds its notes above the previous one in the docs changelog", () => {
@@ -265,7 +311,34 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
   assert.throws(() => plan([], "042"));
 });
 
-test("nightlies reuse notices only from CI on the selected main commit", (t) => {
+test("release nightly dispatches the default branch without stable release inputs", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-dispatch-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  writeFileSync(join(repo, "Cargo.toml"), manifest);
+  writeFileSync(
+    join(repo, "gh"),
+    `#!/bin/sh
+case "$*" in
+  "api repos/toommyliu/mira --jq .default_branch") echo trunk ;;
+  "workflow run "*) echo "$*" > dispatch ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  execFileSync(process.execPath, ["scripts/release.ts", "nightly"], {
+    cwd: repo,
+    env: { ...process.env, PATH: repo },
+  });
+  assert.equal(
+    readFileSync(join(repo, "dispatch"), "utf8").trim(),
+    "workflow run release.yml --repo toommyliu/mira --ref trunk -f channel=nightly",
+  );
+});
+
+test("manual nightlies skip only the cooldown and reuse the same CI checks as automatic runs", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-nightly-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(join(repo, "scripts"));
@@ -290,6 +363,8 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
     ).trim();
   git("init", "--quiet", "-b", "main");
   git("remote", "add", "origin", ".");
+  git("commit", "--quiet", "--allow-empty", "-m", "chore: start");
+  git("tag", "v0.1.3-nightly.20261127.40");
   writeFileSync(join(repo, "Cargo.toml"), manifest);
   git("add", "Cargo.toml");
   git("commit", "--quiet", "-m", "feat: add updates");
@@ -300,7 +375,7 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
 case "$*" in
   "run list "*"--commit $GREEN_SHA "*) echo '[{"databaseId":17,"conclusion":"success","status":"completed"}]' ;;
   "run list "*) echo '[]' ;;
-  "api "*/releases?page=*) echo '[]' ;;
+  "api "*/releases?page=*) echo "$RELEASES" ;;
   "api "*/actions/runs/*) echo '2026-11-28T00:00:00Z' ;;
   *) exit 1 ;;
 esac
@@ -309,7 +384,7 @@ esac
   );
   const output = join(repo, "output");
   const summary = join(repo, "summary");
-  function check(event: string, sha: string) {
+  function check(event: string, sha: string, env: Record<string, string> = {}) {
     writeFileSync(output, "");
     writeFileSync(summary, "");
     execFileSync(process.execPath, ["scripts/nightly.ts", "check"], {
@@ -327,6 +402,8 @@ esac
         GITHUB_RUN_NUMBER: "42",
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
+        RELEASES: "[]",
+        ...env,
       },
     });
     return readFileSync(output, "utf8");
@@ -340,7 +417,30 @@ esac
     readFileSync(summary, "utf8"),
     new RegExp(`${green.slice(0, 8)}.*main no longer points to this commit`),
   );
-  assert.equal(check("schedule", git("rev-parse", "HEAD")), "ready=true\nlicense_run=\n");
+  const head = git("rev-parse", "HEAD");
+  assert.equal(check("schedule", head), "ready=true\nlicense_run=\n");
+  assert.throws(() => check("workflow_dispatch", green), { status: 1 });
+  assert.match(readFileSync(summary, "utf8"), /main no longer points to this commit/);
+  assert.throws(() => check("workflow_dispatch", head, { GREEN_SHA: "" }), { status: 1 });
+  assert.match(readFileSync(summary, "utf8"), /No push CI run/);
+
+  const justPublished = (tag: string) =>
+    JSON.stringify([
+      { tag_name: tag, draft: false, prerelease: true, published_at: new Date().toISOString() },
+    ]);
+  const recent = { RELEASES: justPublished("v0.1.3-nightly.20261127.40") };
+  assert.equal(check("schedule", head, recent), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /Nightly cooldown until/);
+  assert.equal(check("workflow_run", head, recent), "ready=false\n");
+  assert.equal(check("workflow_dispatch", head, recent), "ready=true\nlicense_run=\n");
+
+  git("tag", "v0.1.3-nightly.20261128.41");
+  const shipped = { RELEASES: justPublished("v0.1.3-nightly.20261128.41") };
+  assert.equal(check("workflow_dispatch", head, shipped), "ready=false\n");
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Already published as v0\.1\.3-nightly\.20261128\.41/,
+  );
 });
 
 test("both apps must carry this build's runner before a stable push or nightly upload", (t) => {

@@ -16,8 +16,14 @@ const manifestPath = join(root, "Cargo.toml");
 const changelogFile = "packages/docs/src/content/docs/changelog.md";
 const changelogPath = join(root, changelogFile);
 const rootChangelogPath = join(root, "CHANGELOG.md");
+const userFacing = [
+  "packages/docs/src/content/docs/docs",
+  "packages/mira/src",
+  "packages/mira/globals.d.ts",
+];
 const usage = `Usage:
   pnpm release changes
+  pnpm release nightly
   pnpm release publish <version> --notes <file> [--dry-run]
   pnpm release ci <version> --notes <file>`;
 
@@ -97,9 +103,12 @@ export function remoteFor(remotes: string, repository: Repository): string {
   throw new Error(`No git remote points at ${wanted}`);
 }
 
+const breaking = "Breaking changes";
 const added = "New";
 const fixed = "Bugfixes and improvements";
-const sections = [added, fixed];
+const sections = [breaking, added, fixed];
+const revertOf = /^(Revert|Reapply) "(.+)"(?: \(#\d+\))?$/;
+const pullRequest = / \(#\d+\)$/;
 const longest = 120;
 const ruffleUpdate = "- Ruffle is updated for better performance.";
 const wording: readonly (readonly [RegExp, string])[] = [
@@ -114,10 +123,14 @@ const guide = `
 Write the notes to a file, then check them:
   pnpm release publish <version> --notes <file> --dry-run
 
-Most commits get no note. Write one only for a change in what a player or script author does or
-sees: a feature to use, behavior that now works differently, or a fix for a problem that shows up in
-ordinary use. Leave out fixes for rare inputs and races, and anything nobody would notice. The
-release lists every commit under the notes, so nothing left out is lost.
+Notes say how this release differs from the last one. Most commits get no note. Write one only for
+a change in what a player or script author does or sees: a feature to use, behavior that now works
+differently, or a fix for a problem that shows up in ordinary use. Leave out fixes for rare inputs
+and races, and anything nobody would notice. The release lists every commit under the notes, so
+nothing left out is lost.
+
+### ${breaking}
+- One sentence on what stops working and what to use instead.
 
 ### ${added}
 - **Name of a feature that needs setup.** The shortest path to it, using the labels in the app.
@@ -126,13 +139,40 @@ release lists every commit under the notes, so nothing left out is lost.
 ### ${fixed}
 - One sentence on what a player or script author notices, most noticed first.
 
-When several commits make one change, write one note. Say what changed for the player, never how.
+A commit marked breaking, like feat!:, goes under ${breaking} when it breaks what the last release
+shipped.
+
+Commits often rework a change before it ships. Read the docs and script API diff above to see where
+each change ended up, and write one note for that. A commit that changes something added since the
+last release belongs in that feature's note, and a change that ends where it started gets none.
+Say what changed for the player, never how.
 A Ruffle update is always the note "${ruffleUpdate}"`;
 
 const afterPublish = `
 The Release workflow has started on the default branch. Follow it with gh run watch.
 If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
 that commit is the branch tip. If something merged after it, release the next patch version.`;
+
+export function withoutReverts(changes: readonly Change[]) {
+  const paired = new Set<Change>();
+  const reverted: { readonly original: Change; readonly revert: Change }[] = [];
+  for (const [index, revert] of changes.entries()) {
+    const [, verb, quoted] = revertOf.exec(revert.subject) ?? [];
+    if (quoted === undefined || paired.has(revert)) continue;
+    const subject = verb === "Reapply" ? `Revert "${quoted}"` : quoted;
+    const original = changes
+      .slice(index + 1)
+      .find(
+        (older) =>
+          !paired.has(older) &&
+          (older.subject === subject || older.subject.replace(pullRequest, "") === subject),
+      );
+    if (!original) continue;
+    paired.add(revert).add(original);
+    reverted.push({ original, revert });
+  }
+  return { kept: changes.filter((change) => !paired.has(change)), reverted };
+}
 
 export function checkNotes(notes: string): string {
   const lines = notes
@@ -159,6 +199,9 @@ export function checkNotes(notes: string): string {
     if (section < 0) throw new Error(`Start with a section heading, ${order}: ${line}`);
     if (!(line.startsWith("- **") ? led : plain).test(line)) {
       throw new Error(`Each note is "- One sentence." or "- **Lead.** One sentence.": ${line}`);
+    }
+    if (line.startsWith("- **") && sections[section] !== added) {
+      throw new Error(`Only ### ${added} notes lead with bold text: ${line}`);
     }
     if (line.length >= longest)
       throw new Error(`Keep each note under ${longest} characters: ${line}`);
@@ -337,19 +380,24 @@ function fetchCommit(remote: string, ref: string): string {
   return run("git", ["rev-parse", "FETCH_HEAD"]).trim();
 }
 
-function changesSince(remote: string, tip: string, tag: string | null): Change[] {
-  const range = [tip];
-  if (tag) range.unshift(`^${fetchCommit(remote, `refs/tags/${tag}`)}`);
+function changesSince(base: string | null, tip: string): Change[] {
+  const range = base ? [`^${base}`, tip] : [tip];
   return parseChanges(run("git", ["log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", ...range]));
 }
 
-async function context() {
+async function releaseTarget() {
   const repository = manifestRepository(await readFile(manifestPath, "utf8"));
   const slug = `${repository.owner}/${repository.name}`;
-  const remote = remoteFor(run("git", ["remote", "-v"]), repository);
   const branch = run("gh", ["api", `repos/${slug}`, "--jq", ".default_branch"]).trim();
+  return { repository, slug, branch };
+}
+
+async function context() {
+  const { repository, slug, branch } = await releaseTarget();
+  const remote = remoteFor(run("git", ["remote", "-v"]), repository);
   const tip = fetchCommit(remote, `refs/heads/${branch}`);
   const tag = latestTag(repository);
+  const base = tag ? fetchCommit(remote, `refs/tags/${tag}`) : null;
   return {
     manifest: run("git", ["show", `${tip}:Cargo.toml`]),
     head: run("git", ["log", "-1", "--format=%s", tip]).trim(),
@@ -358,17 +406,30 @@ async function context() {
     branch,
     tip,
     tag,
-    changes: changesSince(remote, tip, tag),
+    base,
+    changes: changesSince(base, tip),
   };
 }
 
 async function changes(): Promise<void> {
-  const { manifest, remote, branch, tag, changes } = await context();
+  const { manifest, remote, branch, tip, tag, base, changes } = await context();
   const version = formatVersion(manifestVersion(manifest));
   console.log(`Mira ${version} on ${remote}/${branch}, last release ${tag ?? "none"}`);
-  for (const change of changes) {
+  const { kept, reverted } = withoutReverts(changes);
+  for (const change of kept) {
     console.log(`\n${change.sha.slice(0, 8)} ${change.subject}`);
     if (change.body) console.log(change.body.replace(/^/gm, "  "));
+  }
+  if (reverted.length > 0) console.log("\nReverted before this release, so no note:");
+  for (const { original, revert } of reverted) {
+    const by = revert.sha.slice(0, 8);
+    console.log(`  ${original.sha.slice(0, 8)} ${original.subject}, reverted by ${by}`);
+  }
+  if (base) {
+    const range = [base, tip, "--", ...userFacing];
+    const stat = run("git", ["diff", "--stat", ...range]).trimEnd();
+    console.log(`\nDocs and script API changes since ${tag}:\n${stat || " None"}`);
+    if (stat) console.log(`Read the diff with: git diff ${range.join(" ")}`);
   }
   console.log(guide);
 }
@@ -394,29 +455,25 @@ async function prepare(versionText: string, notesPath: string) {
   return { ...current, version, name, step, existing, notes, body };
 }
 
+function dispatch(slug: string, branch: string, ...inputs: string[]) {
+  const fields = inputs.flatMap((input) => ["-f", input]);
+  run("gh", ["workflow", "run", "release.yml", "--repo", slug, "--ref", branch, ...fields], true);
+}
+
+async function nightly(): Promise<void> {
+  const { slug, branch } = await releaseTarget();
+  dispatch(slug, branch, "channel=nightly");
+  console.log(`Requested a nightly of ${slug} on ${branch}, skipping the six-hour cooldown.
+Follow it with gh run watch. If push CI is still running, retry after it passes.`);
+}
+
 async function publish(versionText: string, notesPath: string, dryRun: boolean): Promise<void> {
   const { slug, branch, version, notes } = await prepare(versionText, notesPath);
   if (dryRun) {
     console.log("\nThe notes pass. Run the same command without --dry-run to start the release.");
     return;
   }
-  run(
-    "gh",
-    [
-      "workflow",
-      "run",
-      "release.yml",
-      "--repo",
-      slug,
-      "--ref",
-      branch,
-      "-f",
-      `version=${formatVersion(version)}`,
-      "-f",
-      `notes=${notes}`,
-    ],
-    true,
-  );
+  dispatch(slug, branch, "channel=stable", `version=${formatVersion(version)}`, `notes=${notes}`);
   console.log(afterPublish);
 }
 
@@ -576,6 +633,14 @@ async function main(): Promise<void> {
   });
   const [command, version, ...extra] = positionals;
   if (command === "changes" && version === undefined) return changes();
+  if (
+    command === "nightly" &&
+    version === undefined &&
+    values.notes === undefined &&
+    !values["dry-run"]
+  ) {
+    return nightly();
+  }
   if (version !== undefined && extra.length === 0 && values.notes) {
     if (command === "publish") return publish(version, values.notes, values["dry-run"]);
     if (command === "ci" && !values["dry-run"]) return ci(version, values.notes);
