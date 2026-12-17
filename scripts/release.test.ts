@@ -443,17 +443,39 @@ esac
   );
 });
 
-test("both apps must carry this build's runner before a stable push or nightly upload", (t) => {
+test("stable and nightly releases require matching runners and publish only verified deltas", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(join(repo, "scripts"));
   copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
   const command = (name: string, body: string) =>
     writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
-  for (const name of ["scripts/package-app", "codesign", "ditto", "hdiutil"]) {
+  for (const name of ["scripts/package-app", "codesign", "hdiutil"]) {
     command(name, "exit 0");
   }
-  command("plutil", 'echo "$VERSION"');
+  command("plutil", 'case "$*" in */previous/*) echo "$BASE" ;; *) echo "$VERSION" ;; esac');
+  command(
+    "ditto",
+    `
+    /bin/mkdir -p "$4/Mira.app/Contents/MacOS"
+    case "$4:$STALE" in
+      */previous:missing) exit 0 ;;
+      */previous:different) echo older > "$4/Mira.app/Contents/MacOS/BinaryDelta"; exit 0 ;;
+    esac
+    /bin/cp BinaryDelta "$4/Mira.app/Contents/MacOS/"
+  `,
+  );
+  command(
+    "BinaryDelta",
+    `
+    case "$1" in
+      create) echo patch > "$5" ;;
+      apply) test "$STALE" != patch ;;
+      *) exit 1 ;;
+    esac
+  `,
+  );
+  command("diff", "exit 0");
   command(
     "scripts/smoke-skua",
     `case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
@@ -463,7 +485,11 @@ test("both apps must carry this build's runner before a stable push or nightly u
   const actions = join(repo, "actions");
   for (const kind of ["stable", "nightly"]) {
     const version = kind === "stable" ? "0.6.0" : "0.6.0-nightly.20261211.1";
-    function publish(stale: string) {
+    const base = kind === "stable" ? "0.5.5" : "0.5.6-nightly.20261210.99";
+    const out = join(repo, "target/releases", version);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "Mira.zip"), "full archive");
+    function publish(stale: string, existing: { draft: boolean; assets: string[] } | null = null) {
       writeFileSync(actions, "");
       return spawnSync(
         process.execPath,
@@ -472,11 +498,16 @@ test("both apps must carry this build's runner before a stable push or nightly u
           "-e",
           `
         import { publishAssets } from "./scripts/release.ts";
-        await publishAssets("owner/mira", "abc", process.env.VERSION, "notes", null,
-          { kind: "${kind}", remote: "origin", branch: "main" });
+        await publishAssets("owner/mira", "abc", process.env.VERSION, "notes",
+          ${JSON.stringify(existing && { ...existing, target: "abc", prerelease: kind === "nightly" })},
+          { kind: "${kind}", remote: "origin", branch: "main", previous: "v" + process.env.BASE });
       `,
         ],
-        { cwd: repo, encoding: "utf8", env: { PATH: repo, VERSION: version, STALE: stale } },
+        {
+          cwd: repo,
+          encoding: "utf8",
+          env: { PATH: repo, VERSION: version, BASE: base, STALE: stale },
+        },
       );
     }
     for (const asset of ["mira-zip-", "mira-dmg-"]) {
@@ -485,10 +516,29 @@ test("both apps must carry this build's runner before a stable push or nightly u
       assert.match(result.stderr, /Wrong Skua build/);
       assert.equal(readFileSync(actions, "utf8"), "");
     }
+    for (const problem of ["missing", "different", "patch"]) {
+      const fallback = publish(problem);
+      assert.equal(fallback.status, 0, fallback.stderr);
+      assert.match(readFileSync(actions, "utf8"), /release create .*Mira\.dmg .*Mira\.zip\n$/);
+    }
     const result = publish("no stale runner");
     assert.equal(result.status, 0, result.stderr);
     const log = readFileSync(actions, "utf8");
-    assert.equal(log.startsWith("push "), kind === "stable");
-    assert.match(log, /release create .*Mira\.dmg .*Mira\.zip\n$/);
+    assert.ok(log.startsWith(`release download v${base} `));
+    assert.equal(log.includes("\npush "), kind === "stable");
+    const delta = `Mira-from-${base}.delta`;
+    assert.ok(log.endsWith(`/${delta}\n`));
+
+    const retry = publish("patch", { draft: true, assets: ["Mira.zip", delta] });
+    assert.equal(retry.status, 0, retry.stderr);
+    const actionsAfterRetry = readFileSync(actions, "utf8");
+    assert.match(actionsAfterRetry, /release upload .*Mira\.dmg .*Mira\.zip\n/);
+    assert.ok(actionsAfterRetry.includes(`release delete-asset v${version} ${delta} `));
+    assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+
+    const repair = publish("none", { draft: false, assets: ["Mira.dmg", delta] });
+    assert.equal(repair.status, 1);
+    assert.match(repair.stderr, /Cannot rebuild Mira.zip/);
+    assert.equal(readFileSync(actions, "utf8"), "");
   }
 });
