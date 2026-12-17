@@ -1,5 +1,5 @@
 import { AbortController, AbortSignal, reportListenerErrors } from "./abort.ts";
-import { connect, takePending, type Native } from "./native.ts";
+import { connect, deliver, type Native } from "./native.ts";
 import { inputs } from "./inputs.ts";
 
 type Level = "debug" | "info" | "warn" | "error";
@@ -137,7 +137,7 @@ export function install(host: Host) {
     },
   });
   return {
-    takePending,
+    deliver,
     nextTimer: (): number => {
       const at = nextDeadline();
       return at === Infinity ? -1 : Math.max(0, at - host.now());
