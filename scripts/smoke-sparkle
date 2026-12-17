@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+old="$work/Mira.app"
+new="$work/New.app"
+patched="$work/Patched.app"
+tool=Contents/MacOS/BinaryDelta
+
+cp /usr/bin/true "$work/mira"
+scripts/bundle-app "$work/mira" "$old" 0.6.0
+scripts/bundle-sparkle "$work"
+test "$(lipo -archs "$old/$tool")" = arm64
+codesign --force --deep --sign - "$old"
+ditto "$old" "$new"
+plutil -replace MiraReleaseVersion -string 0.6.1 "$new/Contents/Info.plist"
+codesign --force --deep --sign - "$new"
+
+"$new/$tool" create --version=4 "$old" "$new" "$work/update.delta"
+"$old/$tool" apply "$old" "$patched" "$work/update.delta"
+diff -qr "$new" "$patched"
+codesign --verify --deep --strict "$patched"
