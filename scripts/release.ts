@@ -23,6 +23,7 @@ const userFacing = [
 ];
 const usage = `Usage:
   pnpm release changes
+  pnpm release nightly
   pnpm release publish <version> --notes <file> [--dry-run]
   pnpm release ci <version> --notes <file>`;
 
@@ -384,11 +385,16 @@ function changesSince(base: string | null, tip: string): Change[] {
   return parseChanges(run("git", ["log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", ...range]));
 }
 
-async function context() {
+async function releaseTarget() {
   const repository = manifestRepository(await readFile(manifestPath, "utf8"));
   const slug = `${repository.owner}/${repository.name}`;
-  const remote = remoteFor(run("git", ["remote", "-v"]), repository);
   const branch = run("gh", ["api", `repos/${slug}`, "--jq", ".default_branch"]).trim();
+  return { repository, slug, branch };
+}
+
+async function context() {
+  const { repository, slug, branch } = await releaseTarget();
+  const remote = remoteFor(run("git", ["remote", "-v"]), repository);
   const tip = fetchCommit(remote, `refs/heads/${branch}`);
   const tag = latestTag(repository);
   const base = tag ? fetchCommit(remote, `refs/tags/${tag}`) : null;
@@ -449,29 +455,25 @@ async function prepare(versionText: string, notesPath: string) {
   return { ...current, version, name, step, existing, notes, body };
 }
 
+function dispatch(slug: string, branch: string, ...inputs: string[]) {
+  const fields = inputs.flatMap((input) => ["-f", input]);
+  run("gh", ["workflow", "run", "release.yml", "--repo", slug, "--ref", branch, ...fields], true);
+}
+
+async function nightly(): Promise<void> {
+  const { slug, branch } = await releaseTarget();
+  dispatch(slug, branch, "channel=nightly");
+  console.log(`Requested a nightly of ${slug} on ${branch}, skipping the six-hour cooldown.
+Follow it with gh run watch. If push CI is still running, retry after it passes.`);
+}
+
 async function publish(versionText: string, notesPath: string, dryRun: boolean): Promise<void> {
   const { slug, branch, version, notes } = await prepare(versionText, notesPath);
   if (dryRun) {
     console.log("\nThe notes pass. Run the same command without --dry-run to start the release.");
     return;
   }
-  run(
-    "gh",
-    [
-      "workflow",
-      "run",
-      "release.yml",
-      "--repo",
-      slug,
-      "--ref",
-      branch,
-      "-f",
-      `version=${formatVersion(version)}`,
-      "-f",
-      `notes=${notes}`,
-    ],
-    true,
-  );
+  dispatch(slug, branch, "channel=stable", `version=${formatVersion(version)}`, `notes=${notes}`);
   console.log(afterPublish);
 }
 
@@ -576,6 +578,14 @@ async function main(): Promise<void> {
   });
   const [command, version, ...extra] = positionals;
   if (command === "changes" && version === undefined) return changes();
+  if (
+    command === "nightly" &&
+    version === undefined &&
+    values.notes === undefined &&
+    !values["dry-run"]
+  ) {
+    return nightly();
+  }
   if (version !== undefined && extra.length === 0 && values.notes) {
     if (command === "publish") return publish(version, values.notes, values["dry-run"]);
     if (command === "ci" && !values["dry-run"]) return ci(version, values.notes);
