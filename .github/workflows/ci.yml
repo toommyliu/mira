@@ -28,7 +28,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
-            scripts/build-app scripts/bundle-app scripts/install-app scripts/run-dev scripts/package-app \
+            scripts/build-app scripts/bundle-app scripts/bundle-sparkle scripts/install-app scripts/run-dev scripts/package-app \
             scripts/package_mira.py scripts/test_package_app.py .github/workflows/release.yml \
             Cargo.toml Cargo.lock rust-toolchain.toml ':(exclude)skua/README.md'; then
             echo "check=true" >> "$GITHUB_OUTPUT"
