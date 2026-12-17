@@ -50,17 +50,19 @@ export function history(releases: readonly Release[], sha: string): History {
   return found;
 }
 
+export function cooldown({ nightly, stable }: History, now: number): string | undefined {
+  const next = publishedAt(nightly) + sixHours;
+  if (now < next && publishedAt(stable) <= publishedAt(nightly)) {
+    return `Nightly cooldown until ${new Date(next).toISOString()}.`;
+  }
+}
+
 export function planNightly(
   base: Version,
   createdAt: string,
   runNumber: string,
   { nightly, stable, draft }: History,
-  now: number,
-): { skip: string } | { version: string; previous: string | undefined } {
-  const next = publishedAt(nightly) + sixHours;
-  if (now < next && publishedAt(stable) <= publishedAt(nightly)) {
-    return { skip: `Nightly cooldown until ${new Date(next).toISOString()}.` };
-  }
+) {
   return {
     version: draft?.tag_name.slice(1) ?? nightlyVersion(base, createdAt, runNumber),
     previous: (nightly ?? stable)?.tag_name,
@@ -94,7 +96,7 @@ function testedCommit(sha: string): string {
   return run("git", ["rev-parse", `${sha}^`]).trim();
 }
 
-async function prepare(slug: string, sha: string) {
+async function prepare(slug: string, sha: string, forced: boolean) {
   const branch = process.env["GITHUB_REF_NAME"]!;
   const [tip] = run("git", ["ls-remote", "origin", `refs/heads/${branch}`]).split("\t");
   if (tip !== sha) return { skip: `${branch} no longer points to this commit.` };
@@ -135,15 +137,36 @@ async function prepare(slug: string, sha: string) {
     "--jq",
     ".created_at",
   ]).trim();
-  const plan = planNightly(
+  const found = releases(slug, sha);
+  if (!forced) {
+    const wait = cooldown(found, Date.now());
+    if (wait) return { skip: wait };
+    const manual: { status: string }[] = JSON.parse(
+      run("gh", [
+        "run",
+        "list",
+        "--repo",
+        slug,
+        "--workflow",
+        "release.yml",
+        "--event",
+        "workflow_dispatch",
+        "--limit",
+        "5",
+        "--json",
+        "status",
+      ]),
+    );
+    if (manual.some(({ status }) => status !== "completed")) {
+      return { skip: "A manual release is queued or running." };
+    }
+  }
+  const { version, previous } = planNightly(
     base,
     created,
     process.env["GITHUB_RUN_NUMBER"]!,
-    releases(slug, sha),
-    Date.now(),
+    found,
   );
-  if ("skip" in plan) return plan;
-  const { version, previous } = plan;
   // A rerun can pick up a release published after this checkout fetched its tags.
   if (previous) {
     run("git", ["fetch", "--quiet", "origin", `refs/tags/${previous}:refs/tags/${previous}`]);
@@ -151,13 +174,13 @@ async function prepare(slug: string, sha: string) {
     if (ancestor !== run("git", ["rev-parse", `${previous}^{commit}`]).trim()) {
       return { skip: `${previous} is outside the history of ${branch}.` };
     }
-    if (ancestor === sha) return { skip: `Already published as ${previous}.` };
+    if (ancestor === sha) return { current: `Already published as ${previous}.` };
   }
   const range = previous ? `${previous}..${sha}` : sha;
   const changes = parseChanges(
     run("git", ["log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", range]),
   );
-  if (!changes.length) return { skip: "No changes to release." };
+  if (!changes.length) return { current: "No changes to release." };
   const body = `Nightly build of ${branch} at ${sha.slice(0, 8)}.\n\n${changelog(changes)}`;
   return { version, manifest, body, licenseRun: tested === sha ? ci.databaseId : "" };
 }
@@ -168,15 +191,21 @@ async function main() {
   const slug = process.env["GITHUB_REPOSITORY"];
   const sha = process.env["NIGHTLY_SHA"];
   const event = process.env["GITHUB_EVENT_NAME"];
-  if (!slug || !sha || (event !== "schedule" && event !== "workflow_run")) {
-    throw new Error("Nightlies require a scheduled or CI workflow run");
+  if (!slug || !sha || !["schedule", "workflow_run", "workflow_dispatch"].includes(event ?? "")) {
+    throw new Error("Nightlies require a scheduled, CI or manual workflow run");
   }
-  const plan = await prepare(slug, sha);
-  if ("skip" in plan) {
-    await appendFile(
-      process.env["GITHUB_STEP_SUMMARY"]!,
-      `Skipped nightly for \`${sha.slice(0, 8)}\`. ${plan.skip}\n`,
-    );
+  const forced = event === "workflow_dispatch";
+  const plan = await prepare(slug, sha, forced);
+  if ("skip" in plan || "current" in plan) {
+    const reason = "skip" in plan ? plan.skip : plan.current;
+    const skipped = `Skipped nightly for \`${sha.slice(0, 8)}\`. ${reason}`;
+    await appendFile(process.env["GITHUB_STEP_SUMMARY"]!, `${skipped}\n`);
+    if (forced && "skip" in plan) {
+      console.log(`::error::${skipped}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (forced) console.log(`::notice::${skipped}`);
     if (mode === "check") await appendFile(process.env["GITHUB_OUTPUT"]!, "ready=false\n");
     return;
   }

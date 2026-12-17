@@ -9,12 +9,15 @@ on:
     - cron: "8,38 * * * *"
   workflow_dispatch:
     inputs:
+      channel:
+        description: A stable release, or a nightly of the branch tip that skips the six-hour wait
+        type: choice
+        options: [stable, nightly]
+        default: stable
       version:
-        description: Version to release, like 0.2.0
-        required: true
+        description: Stable version to release, like 0.2.0
       notes:
-        description: Release notes, "- " bullets under "### Breaking changes", "### New" then "### Bugfixes and improvements"
-        required: true
+        description: Stable release notes, "- " bullets under "### Breaking changes", "### New" then "### Bugfixes and improvements"
 
 permissions:
   contents: read
@@ -27,6 +30,8 @@ jobs:
   plan:
     if: |
       github.event_name == 'schedule' || (
+        inputs.channel == 'nightly' && github.ref_name == github.event.repository.default_branch
+      ) || (
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository
@@ -59,7 +64,7 @@ jobs:
   release:
     needs: plan
     concurrency:
-      group: release-${{ github.event_name == 'workflow_run' && 'schedule' || github.event_name }}
+      group: release-${{ inputs.channel || 'nightly' }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -67,15 +72,20 @@ jobs:
     name: Release
     if: |
       !cancelled() && (
-        (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+        (inputs.channel == 'stable' && github.ref_name == github.event.repository.default_branch) ||
         (needs.plan.result == 'success' && needs.plan.outputs.ready == 'true')
       )
     runs-on: macos-26
     timeout-minutes: 90
     steps:
+      - name: Check the stable release inputs
+        if: inputs.channel == 'stable' && (inputs.version == '' || inputs.notes == '')
+        run: |
+          echo "::error::A stable release needs a version and notes"
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || env.NIGHTLY_SHA }}
+          ref: ${{ inputs.channel == 'stable' && github.ref || env.NIGHTLY_SHA }}
           fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -103,17 +113,17 @@ jobs:
       - run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - if: github.event_name != 'workflow_dispatch'
+      - if: inputs.channel != 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts publish
       - name: Rebuild the docs changelog with this nightly
-        if: github.event_name != 'workflow_dispatch'
+        if: inputs.channel != 'stable'
         continue-on-error: true
         env:
           DOCS_DEPLOY_HOOK: ${{ secrets.DOCS_DEPLOY_HOOK }}
         run: curl -fsS -X POST -o /dev/null "$DOCS_DEPLOY_HOOK"
-      - if: github.event_name == 'workflow_dispatch'
+      - if: inputs.channel == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}

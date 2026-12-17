@@ -23,6 +23,7 @@ const userFacing = [
 ];
 const usage = `Usage:
   pnpm release changes
+  pnpm release nightly
   pnpm release publish <version> --notes <file> [--dry-run]
   pnpm release ci <version> --notes <file>`;
 
@@ -151,6 +152,11 @@ const afterPublish = `
 The Release workflow has started on the default branch. Follow it with gh run watch.
 If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
 that commit is the branch tip. If something merged after it, release the next patch version.`;
+
+const afterNightly = `
+The Release workflow has started a nightly of the default branch's tip. Follow it with gh run watch.
+It fails without publishing while push CI on that commit hasn't passed. Wait for CI, then run this
+again.`;
 
 export function withoutReverts(changes: readonly Change[]) {
   const paired = new Set<Change>();
@@ -466,6 +472,8 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
       "--ref",
       branch,
       "-f",
+      "channel=stable",
+      "-f",
       `version=${formatVersion(version)}`,
       "-f",
       `notes=${notes}`,
@@ -473,6 +481,18 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
     true,
   );
   console.log(afterPublish);
+}
+
+async function nightly(): Promise<void> {
+  const { owner, name } = manifestRepository(await readFile(manifestPath, "utf8"));
+  const slug = `${owner}/${name}`;
+  const branch = run("gh", ["api", `repos/${slug}`, "--jq", ".default_branch"]).trim();
+  run(
+    "gh",
+    ["workflow", "run", "release.yml", "--repo", slug, "--ref", branch, "-f", "channel=nightly"],
+    true,
+  );
+  console.log(afterNightly);
 }
 
 async function ci(versionText: string, notesPath: string): Promise<void> {
@@ -576,6 +596,9 @@ async function main(): Promise<void> {
   });
   const [command, version, ...extra] = positionals;
   if (command === "changes" && version === undefined) return changes();
+  if (command === "nightly" && version === undefined && !values.notes && !values["dry-run"]) {
+    return nightly();
+  }
   if (version !== undefined && extra.length === 0 && values.notes) {
     if (command === "publish") return publish(version, values.notes, values["dry-run"]);
     if (command === "ci" && !values["dry-run"]) return ci(version, values.notes);

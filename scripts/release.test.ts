@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { history, planNightly } from "./nightly.ts";
+import { cooldown, history, planNightly } from "./nightly.ts";
 
 import {
   checkNotes,
@@ -281,23 +281,29 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
     target_commitish,
   });
   const plan = (releases: Parameters<typeof history>[0], run = "42") =>
-    planNightly(base, created, run, history(releases, "abc"), now);
+    planNightly(base, created, run, history(releases, "abc"));
+  const wait = (releases: Parameters<typeof history>[0]) => cooldown(history(releases, "abc"), now);
   const version = "0.2.10-nightly.20261128.42";
   const stable = release("v0.2.9", 30);
   const latest = release("v0.2.10-nightly.20261127.40", 6);
   const older = release("v0.2.10-nightly.20261126.30", 20);
 
   assert.deepEqual(plan([stable]), { version, previous: "v0.2.9" });
+  assert.equal(wait([stable]), undefined);
   assert.deepEqual(plan([older, latest, stable]), { version, previous: latest.tag_name });
-  assert.deepEqual(plan([release(latest.tag_name, 5), stable]), {
-    skip: "Nightly cooldown until 2026-11-28T08:30:00.000Z.",
-  });
+  assert.equal(wait([older, latest, stable]), undefined);
+  assert.equal(
+    wait([release(latest.tag_name, 5), stable]),
+    "Nightly cooldown until 2026-11-28T08:30:00.000Z.",
+  );
 
   const cut = release("v0.2.9-nightly.20261127.40", 3);
   assert.deepEqual(plan([release("v0.2.9", 1), cut]), { version, previous: cut.tag_name });
-  assert.deepEqual(plan([release("v0.2.9", 3), cut]), {
-    skip: "Nightly cooldown until 2026-11-28T10:30:00.000Z.",
-  });
+  assert.equal(wait([release("v0.2.9", 1), cut]), undefined);
+  assert.equal(
+    wait([release("v0.2.9", 3), cut]),
+    "Nightly cooldown until 2026-11-28T10:30:00.000Z.",
+  );
 
   const draft = release("v0.2.10-nightly.20261128.41", null);
   assert.deepEqual(plan([draft, stable], "43"), {
@@ -311,7 +317,7 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
   assert.throws(() => plan([], "042"));
 });
 
-test("nightlies reuse notices only from CI on the selected main commit", (t) => {
+test("nightlies reuse notices only from CI on the selected main commit, and manual ones skip the wait", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-nightly-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(join(repo, "scripts"));
@@ -336,6 +342,8 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
     ).trim();
   git("init", "--quiet", "-b", "main");
   git("remote", "add", "origin", ".");
+  git("commit", "--quiet", "--allow-empty", "-m", "chore: start");
+  git("tag", "v0.1.3-nightly.20261127.40");
   writeFileSync(join(repo, "Cargo.toml"), manifest);
   git("add", "Cargo.toml");
   git("commit", "--quiet", "-m", "feat: add updates");
@@ -344,9 +352,10 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
     join(repo, "gh"),
     `#!/bin/sh
 case "$*" in
+  "run list "*"--workflow release.yml "*) echo "$MANUAL_RUNS" ;;
   "run list "*"--commit $GREEN_SHA "*) echo '[{"databaseId":17,"conclusion":"success","status":"completed"}]' ;;
   "run list "*) echo '[]' ;;
-  "api "*/releases?page=*) echo '[]' ;;
+  "api "*/releases?page=*) echo "$RELEASES" ;;
   "api "*/actions/runs/*) echo '2026-11-28T00:00:00Z' ;;
   *) exit 1 ;;
 esac
@@ -355,7 +364,7 @@ esac
   );
   const output = join(repo, "output");
   const summary = join(repo, "summary");
-  function check(event: string, sha: string) {
+  function check(event: string, sha: string, env: Record<string, string> = {}) {
     writeFileSync(output, "");
     writeFileSync(summary, "");
     execFileSync(process.execPath, ["scripts/nightly.ts", "check"], {
@@ -373,6 +382,9 @@ esac
         GITHUB_RUN_NUMBER: "42",
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
+        RELEASES: "[]",
+        MANUAL_RUNS: "[]",
+        ...env,
       },
     });
     return readFileSync(output, "utf8");
@@ -386,5 +398,34 @@ esac
     readFileSync(summary, "utf8"),
     new RegExp(`${green.slice(0, 8)}.*main no longer points to this commit`),
   );
-  assert.equal(check("schedule", git("rev-parse", "HEAD")), "ready=true\nlicense_run=\n");
+  const head = git("rev-parse", "HEAD");
+  assert.equal(check("schedule", head), "ready=true\nlicense_run=\n");
+  assert.throws(
+    () => check("workflow_dispatch", green),
+    (error: { status: number; stdout: Buffer }) =>
+      error.status === 1 &&
+      String(error.stdout).startsWith(`::error::Skipped nightly for \`${green.slice(0, 8)}\``),
+  );
+
+  const justPublished = (tag: string) =>
+    JSON.stringify([
+      { tag_name: tag, draft: false, prerelease: true, published_at: new Date().toISOString() },
+    ]);
+  const recent = { RELEASES: justPublished("v0.1.3-nightly.20261127.40") };
+  assert.equal(check("schedule", head, recent), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /Nightly cooldown until/);
+  assert.equal(check("workflow_dispatch", head, recent), "ready=true\nlicense_run=\n");
+
+  const manual = { MANUAL_RUNS: '[{"status":"queued"}]' };
+  assert.equal(check("schedule", head, manual), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /A manual release is queued or running/);
+  assert.equal(check("workflow_dispatch", head, manual), "ready=true\nlicense_run=\n");
+
+  git("tag", "v0.1.3-nightly.20261128.41");
+  const shipped = { RELEASES: justPublished("v0.1.3-nightly.20261128.41") };
+  assert.equal(check("workflow_dispatch", head, shipped), "ready=false\n");
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Already published as v0\.1\.3-nightly\.20261128\.41/,
+  );
 });
