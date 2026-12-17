@@ -560,7 +560,7 @@ async function deltaAsset(slug: string, tag: string, zip: string, out: string) {
 async function packageApp(version: string, sha: string, slug: string, previous: string | null) {
   run("scripts/package-app", [], true);
   const out = join(root, "target/releases", version);
-  const zip = await mkdtemp(join(tmpdir(), "mira-zip-"));
+  const zip = await mkdtemp(join(out, ".mira-zip-"));
   const dmg = await mkdtemp(join(tmpdir(), "mira-dmg-"));
   try {
     run("ditto", ["-x", "-k", join(out, "Mira.zip"), zip]);
