@@ -1,7 +1,7 @@
 ---
 import { ArrowRight, ChevronDown, Download } from "lucide-static";
 
-import icon from "../../../../assets/icon.png";
+import logo from "../favicon.svg?raw";
 import Layout from "../layouts/Layout.astro";
 import { home } from "../nav.ts";
 
@@ -30,7 +30,7 @@ const questions = [
     <section class="landing-top">
       <div class="landing-hero">
         <h1>
-          <img src={icon.src} alt="" width="44" height="44" />
+          <span class="logo" aria-hidden="true" set:html={logo} />
           Mira
         </h1>
         <p class="landing-intro">An automation client for AdventureQuest Worlds on Apple silicon Macs.</p>

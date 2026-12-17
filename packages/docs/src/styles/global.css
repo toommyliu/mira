@@ -142,6 +142,24 @@ a {
   text-decoration: none;
 }
 
+.logo {
+  display: flex;
+}
+
+.logo svg {
+  width: 20px;
+  height: 20px;
+}
+
+.logo .tile,
+.logo .eyes {
+  fill: light-dark(#f2f1ec, #101012);
+}
+
+.logo .body {
+  fill: light-dark(#18181b, #f2f1ec);
+}
+
 .site {
   display: flex;
   gap: 8px;
@@ -1743,6 +1761,11 @@ kbd {
   line-height: 48px;
   letter-spacing: -0.02em;
   text-wrap: balance;
+}
+
+.landing h1 .logo svg {
+  width: 44px;
+  height: 44px;
 }
 
 .landing-intro {
