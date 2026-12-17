@@ -142,6 +142,17 @@ class PackageAppTest(unittest.TestCase):
                     self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
         self.assertEqual(Path("target/Resources/skua/Mira.Skua").read_text(), "local\n")
 
+    def test_preview_package_only_contains_the_temporary_app_archive(self):
+        version = "0.6.0-preview.422.1.421"
+        env = dict(self.env, CARGO_PKG_VERSION=version, LABEL=version)
+        subprocess.run(["scripts/package-app"], env=env, check=True)
+        out = Path("target/releases") / version
+        self.assertEqual([p.name for p in out.iterdir()], ["Mira.zip"])
+        with ZipFile(out / "Mira.zip") as bundle:
+            info = plistlib.loads(bundle.read("Mira.app/Contents/Info.plist"))
+            self.assertEqual(info["MiraReleaseVersion"], version)
+            self.assertEqual(info["CFBundleIdentifier"], "com.mira.app.preview")
+
     def test_successful_build_steps_cannot_leave_writers_in_the_package(self):
         with Path("bin/uvx").open("a") as mock:
             mock.write('(sleep 0.5; printf late >&3) 3>>"$2" &\n')

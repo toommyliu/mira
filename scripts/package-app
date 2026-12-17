@@ -23,6 +23,9 @@ def package(work):
     run(["codesign", "--verify", "--deep", "--strict", app])
     smoke(resources / "skua", version)
     run(["ditto", "-c", "-k", "--norsrc", "--keepParent", app, staged / "Mira.zip"])
+    if "-preview." in version:
+        publish(staged, work.parent / version)
+        return
     run(["swift", "scripts/dmg-background.swift", work])
     dmg = staged / "Mira.dmg"
     for attempt in range(1, 6):

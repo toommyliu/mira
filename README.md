@@ -30,6 +30,26 @@ then go to System Settings > Privacy & Security and click Open Anyway.
 
 After that, Mira can update itself without macOS blocking it again.
 
+## Try a fix
+
+Open the preview link from a maintainer or choose **Help → Try a Fix** in
+Mira and enter the code. Review the build, then choose **Download and open**.
+Mira Preview runs alongside your installed app. It copies your settings and
+Mira-managed scripts into a temporary folder. Other script folders stay
+shared. Sign in again if needed. Saved accounts and schedules stay in Mira.
+
+Repeat the steps from the issue. Choose a result in the feedback window to
+copy a reply and open the issue on GitHub. Paste, edit and post it there.
+You can reopen the window from **Help → Share Preview Feedback** in Mira Preview.
+
+Quit Mira Preview to remove the app and its temporary files. If a crash
+leaves files behind, Mira removes them on its next launch.
+
+Maintainers can run `pnpm preview <pr> <issue>` from the reviewed, pushed
+head of an open PR in this repository. The Preview workflow publishes a
+GitHub prerelease and prints the link and code in its summary. To retire a
+code, run `gh release delete preview-<code> --cleanup-tag` in this repository.
+
 ## Scripts
 
 A script is a TypeScript generator function.

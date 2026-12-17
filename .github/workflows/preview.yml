@@ -1,0 +1,95 @@
+name: Preview
+run-name: Preview PR ${{ inputs.pr }} for issue ${{ inputs.issue }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      sha:
+        description: Full reviewed commit SHA
+        required: true
+      issue:
+        description: Issue number for feedback
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+env:
+  PR: ${{ inputs.pr }}
+  ISSUE: ${{ inputs.issue }}
+  SHA: ${{ inputs.sha }}
+
+jobs:
+  build:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check the reviewed revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$ISSUE" =~ ^[1-9][0-9]*$ && "$SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e '.state == "open" and .head.repo.full_name == env.GITHUB_REPOSITORY and .head.sha == env.SHA'
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" | jq -e '.pull_request == null'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 10.0.x
+          skip-lts-prepass: true
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-about@0.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo fetch --locked
+      - name: Build and verify preview
+        run: |
+          node scripts/preview.ts package "$PR" "$GITHUB_RUN_NUMBER" "$ISSUE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview
+          path: target/preview/Mira.zip
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    steps:
+      - name: Publish a separate prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          code="$PR-$GITHUB_RUN_NUMBER"
+          link="https://usemira.pages.dev/try/?code=$code"
+          title=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.title')
+          gh run download "$GITHUB_RUN_ID" --name preview --dir build
+          gh release create "preview-$code" build/Mira.zip --prerelease --latest=false --target "$SHA" \
+            --title "Mira Preview $code" --notes "$title
+
+          [$code]($link) tests #$PR at $SHA. Please share the result on #$ISSUE."
+          printf '[Try fix %s in Mira](%s) or enter `%s` in Help → Try a Fix.\n' "$code" "$link" "$code" >> "$GITHUB_STEP_SUMMARY"

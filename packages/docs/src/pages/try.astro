@@ -1,0 +1,36 @@
+---
+import icon from "../../../../assets/icon.png";
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="Try a fix" bare>
+  <div class="landing">
+    <section class="landing-top">
+      <div class="landing-hero">
+        <h1><img src={icon.src} alt="" width="44" height="44" />Try a fix</h1>
+        <p class="landing-intro" id="preview-help">Ask the maintainer for a preview code, then enter it in Mira under Help → Try a Fix.</p>
+        <div id="preview-details" hidden>
+          <div class="landing-actions">
+            <a class="landing-download" id="open-preview" data-astro-reload>Open in Mira</a>
+          </div>
+          <p class="landing-note">You can review the preview in Mira before downloading. Quit the preview to remove it.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script is:inline data-astro-rerun>
+    {
+      const code = new URLSearchParams(location.search).get("code");
+      if (code && /^[1-9]\d{0,9}-[1-9]\d{0,9}$/.test(code)) {
+        const link = document.getElementById("open-preview");
+        link.href = "mira://try/" + code;
+        link.textContent = "Open preview " + code + " in Mira";
+        document.getElementById("preview-help").textContent =
+          "If Mira doesn’t open, choose Help → Try a Fix and enter " + code + ".";
+        document.getElementById("preview-details").hidden = false;
+        location.href = link.href;
+      }
+    }
+  </script>
+</Layout>
