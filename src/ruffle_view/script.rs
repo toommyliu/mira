@@ -1155,10 +1155,8 @@ export default function* () {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    #[gpui::test]
-    #[ignore = "needs scripts/build-skua"]
-    fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
-        use std::{env, fs, process::Command, thread};
+    fn in_skua_test_process() -> bool {
+        use std::{env, process::Command, thread};
 
         // Skua keeps one home and cache for the process. This fixture deletes both.
         const CHILD: &str = "MIRA_SKUA_LAUNCH_TEST";
@@ -1170,19 +1168,34 @@ export default function* () {
                 .status()
                 .unwrap();
             assert!(status.success());
-            return;
+            return false;
         }
+        true
+    }
 
-        let (tab, folder, cx) = running_tab(cx);
+    fn skua_scripts(folder: &Path) -> PathBuf {
         let scripts = folder.join("Scripts");
-        fs::create_dir_all(&scripts).unwrap();
-        let resources = env::current_dir().unwrap().join("target/Resources");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let resources = std::env::current_dir().unwrap().join("target/Resources");
         scripting::init_skua_runner(
             Some(resources),
-            folder.clone(),
+            folder.to_owned(),
             folder.join("packages"),
             folder.join("cache"),
         );
+        scripts
+    }
+
+    #[gpui::test]
+    #[ignore = "needs scripts/build-skua"]
+    fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
+        use std::fs;
+
+        if !in_skua_test_process() {
+            return;
+        }
+        let (tab, folder, cx) = running_tab(cx);
+        let scripts = skua_scripts(&folder);
         let entry = scripts.join("Hunt.cs");
         let helper = scripts.join("Settings.cs");
         let reads = folder.join("reads");
@@ -2467,6 +2480,41 @@ export default function* () {
         drop(home);
         cx.run_until_parked();
         assert!(!cx.windows().contains(&game.into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "needs scripts/build-skua"]
+    async fn the_dashboard_checks_a_skua_script_before_reading_its_options(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if !in_skua_test_process() {
+            return;
+        }
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let scripts = skua_scripts(&folder);
+        let hunt = scripts.join("Hunt.cs");
+        let reads = folder.join("reads");
+        let source = format!(
+            r#"public class Hunt {{
+    public Hunt() {{ File.AppendAllText(@"{}", "x"); }}
+    public void ScriptMain(IScriptInterface bot) {{}}
+}}"#,
+            reads.display()
+        );
+        std::fs::write(&hunt, "").unwrap();
+        let sent = cx.update(|cx| {
+            let sent = crate::remote::send(&tab, "run", Some(&hunt), cx);
+            std::fs::write(&hunt, source).unwrap();
+            sent
+        });
+        assert_eq!(answered(sent, cx), Err("Script".into()));
+        assert!(!reads.exists());
+        let sent = cx.update(|cx| crate::remote::send(&tab, "run", Some(&hunt), cx));
+        assert_eq!(answered(sent, cx), Ok(()));
+        assert!(reads.exists());
+        tab.update(cx, |tab, cx| tab.stop_script(cx));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
