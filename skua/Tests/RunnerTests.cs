@@ -11,6 +11,54 @@ public class RunnerTests
     [ModuleInitializer]
     internal static void ContainFaults() => RunContext.ContainFaults();
 
+    [Theory]
+    [InlineData("void SkuaVersionChecker(string version)", "SkuaVersionChecker(\"1.3\")")]
+    [InlineData("async Task SkuaVersionCheckerAsync()", "SkuaVersionCheckerAsync().GetAwaiter().GetResult()")]
+    public void CoreBots_can_read_the_version_without_running_its_update_check(string checker, string call)
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "CoreBots.cs"), $$"""
+                public class CoreBots
+                {
+                    public void SetOptions(IScriptInterface bot)
+                    {
+                        {{call}};
+                        bot.Log(bot.Version.ToString());
+                    }
+
+                    private {{checker}} => throw new InvalidOperationException("Outdated Skua");
+                    private void AprilFools() { }
+                    private void UserSpecificMessages() { }
+                    private void CollectData() { }
+                    private void AutoReport() { }
+                }
+                """);
+            File.WriteAllText(Path.Combine(scripts, "Daily.cs"), """
+                //cs_include Scripts/CoreBots.cs
+                public class Daily
+                {
+                    public void ScriptMain(IScriptInterface bot) => new CoreBots().SetOptions(bot);
+                }
+                """);
+
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Daily.cs");
+
+            var game = new Offline();
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), compiled["core"]!.ToString(), compiled["class"]!.ToString(), "Daily.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("completed", outcome.Kind);
+            Assert.Contains(("info", "0.0.0.0"), game.Logs);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void A_script_starts_after_its_game_events_are_subscribed()
     {
