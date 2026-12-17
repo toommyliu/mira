@@ -438,8 +438,14 @@ impl Updates {
         }
         InFlight::begin(manual, cx);
         let channel = crate::settings::update_channel(cx);
-        let task = cx
-            .background_spawn(async move { block_on(release::latest(&github, &CURRENT, channel)) });
+        let task = cx.background_spawn(async move {
+            block_on(release::latest(
+                &github,
+                &CURRENT,
+                channel,
+                bundle::packaged().as_deref(),
+            ))
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             let executor = cx.background_executor().clone();
@@ -491,15 +497,22 @@ impl Updates {
             progress: 0.0,
         });
         let (report, progress) = async_channel::unbounded();
-        let fetching = update.clone();
+        let mut fetching = update.clone();
         let task = cx.background_spawn(async move {
             let mut shown = 0.0;
-            block_on(fetch(github?, fetching, move |fraction| {
-                if fraction - shown >= 0.01 || fraction >= 1.0 {
+            let progress = move |fraction: f32| {
+                if fraction == 0.0 || fraction - shown >= 0.01 || fraction >= 1.0 {
                     shown = fraction;
                     let _ = report.try_send(fraction);
                 }
-            }))
+            };
+            let result = block_on(async {
+                let target = bundle::locate().map_err(|reason| {
+                    anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
+                })?;
+                fetching.stage(&github?, &target, progress).await
+            });
+            (fetching, result)
         });
         cx.spawn(async move |cx| {
             while let Ok(progress) = progress.recv().await {
@@ -513,7 +526,7 @@ impl Updates {
                     })
                 });
             }
-            let result = task.await;
+            let (update, result) = task.await;
             cx.update(|cx| {
                 if cx.global::<ChannelGeneration>().0 != generation {
                     if let Ok(staged) = result {
@@ -564,23 +577,6 @@ impl Updates {
         })
         .detach();
     }
-}
-
-async fn fetch(github: GitHub, update: Update, progress: impl FnMut(f32)) -> Result<Staged> {
-    let target = bundle::locate().map_err(|reason| {
-        anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
-    })?;
-    let dir = Staged::workspace(&target)?;
-    let zip = dir.join(release::ZIP);
-    let staged = async {
-        release::download(&github, &update, &zip, progress).await?;
-        Staged::unpack(target, dir.clone(), &zip, update.version)
-    }
-    .await;
-    if staged.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    staged
 }
 
 #[cfg(test)]

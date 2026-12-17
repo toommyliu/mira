@@ -10,13 +10,18 @@ from package_mira import build_app, handle_interrupts, publish, run, smoke, work
 
 def package(work):
     version = build_app(work, release=True)
+    run(["scripts/bundle-sparkle", work])
     app = work / "Mira.app"
     resources = app / "Contents/Resources"
+    notices = resources / "THIRD_PARTY_LICENSES.md"
     if licenses := os.environ.get("MIRA_LICENSE_DIR"):
-        name = "THIRD_PARTY_LICENSES.md"
-        shutil.copyfile(Path(licenses) / name, resources / name)
+        shutil.copyfile(Path(licenses) / notices.name, notices)
     else:
-        run(["node", "scripts/licenses.ts", resources / "THIRD_PARTY_LICENSES.md"])
+        run(["node", "scripts/licenses.ts", notices])
+    with notices.open("a") as output:
+        output.write("\n## Sparkle and its dependencies\n\n- BinaryDelta\n\n```\n")
+        output.write((work / "LICENSE").read_text())
+        output.write("```\n")
     staged = work / "assets"
     staged.mkdir()
     run(["codesign", "--force", "--deep", "--sign", "-", app])
