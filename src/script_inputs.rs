@@ -206,6 +206,37 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
+pub(crate) fn copy_for_preview(home: &Path, preview: &Path) -> io::Result<()> {
+    let inputs = home.join("inputs");
+    if !inputs.try_exists()? {
+        return Ok(());
+    }
+    let target = preview.join("inputs");
+    fs::create_dir(&target)?;
+    let roots = ["scripts", "packages", "skua"]
+        .map(|name| (canonical(&home.join(name)), canonical(&preview.join(name))));
+    for entry in fs::read_dir(inputs)? {
+        let entry = entry?;
+        let source = entry.path();
+        if source.extension().is_none_or(|ext| ext != "json") || !entry.file_type()?.is_file() {
+            continue;
+        }
+        // Loose scripts include their absolute path in both the file and its name.
+        if let Ok(mut file) = File::read(&source)
+            && let Identity::Loose { path } = &mut file.script
+            && let Some(new) = roots
+                .iter()
+                .find_map(|(from, to)| path.strip_prefix(from).ok().map(|suffix| to.join(suffix)))
+        {
+            *path = new;
+            data_file::write_json(&target.join(file.script.filename()?), &file)?;
+        } else {
+            fs::copy(&source, target.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> io::Result<()> {
     if folder.try_exists()? {
         return Ok(());
@@ -649,6 +680,45 @@ mod tests {
 
     fn values(value: serde_json::Value) -> Values {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn preview_preserves_settings_for_copied_and_external_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Mira");
+        let preview = temp.path().join("preview");
+        let external = temp.path().join("external.ts");
+        let selected = Uuid::new_v4();
+        for folder in [&home, &preview] {
+            fs::create_dir_all(folder.join("scripts")).unwrap();
+            fs::write(folder.join("scripts/farm.ts"), "").unwrap();
+        }
+        fs::write(&external, "").unwrap();
+        let inputs = home.join("inputs");
+        fs::create_dir(&inputs).unwrap();
+        for path in [&home.join("scripts/farm.ts"), &external] {
+            let script = Identity::Loose {
+                path: canonical(path),
+            };
+            data_file::write_json(
+                &inputs.join(script.filename().unwrap()),
+                &json!({
+                    "version": 1, "script": script, "current": {"quantity": 500},
+                    "selectedPresetId": selected,
+                    "presets": [{"id": selected, "name": "Daily", "values": {"quantity": 500}}]
+                }),
+            )
+            .unwrap();
+        }
+        copy_for_preview(&home, &preview).unwrap();
+        for folder in [&home, &preview] {
+            let store = Store::open(folder.join("legacy"), folder.join("inputs"));
+            for path in [&folder.join("scripts/farm.ts"), &external] {
+                let inputs = store.for_launch(path).unwrap();
+                assert_eq!(inputs.current["quantity"], 500);
+                assert_eq!(inputs.selected().unwrap().name, "Daily");
+            }
+        }
     }
 
     #[test]

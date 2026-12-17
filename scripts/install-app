@@ -11,6 +11,10 @@ if pgrep -qf "^$app/Contents/MacOS/mira"; then
     exit 1
 fi
 scripts/build-app --release
+if [ "$(plutil -extract CFBundleIdentifier raw -o - target/Mira.app/Contents/Info.plist)" != com.mira.app ]; then
+    echo "Only Stable and Nightly builds can be installed." >&2
+    exit 1
+fi
 codesign --force --deep --sign - target/Mira.app
 codesign --verify --deep --strict target/Mira.app
 scripts/smoke-skua target/Mira.app/Contents/Resources/skua

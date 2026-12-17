@@ -349,6 +349,16 @@ impl GitHub {
         .await
     }
 
+    pub(crate) async fn tagged_release<T: serde::de::DeserializeOwned>(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> Result<T, GitHubError> {
+        self.json(&["repos", owner, repo, "releases", "tags", tag], None)
+            .await
+    }
+
     pub(crate) async fn latest_release<T: serde::de::DeserializeOwned>(
         &self,
         owner: &str,

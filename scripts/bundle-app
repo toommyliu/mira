@@ -18,10 +18,19 @@ mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 contents=$(cd "$2/Contents" && pwd)
 version=$3
 short_version=${version%%-*}
+links=
 case $version in
+    *-preview.*) name='Mira Preview'; identifier=com.mira.app.preview; build=${GITHUB_RUN_NUMBER:-1} ;;
     *-nightly.*) build=${version##*.} ;;
     *) build=${GITHUB_RUN_NUMBER:-$short_version} ;;
 esac
+if [ "$identifier" = com.mira.app ]; then
+    links='<key>CFBundleURLTypes</key><array><dict>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>CFBundleURLName</key><string>com.mira.app</string>
+        <key>CFBundleURLSchemes</key><array><string>mira</string></array>
+    </dict></array>'
+fi
 cp -c "$1" "$contents/MacOS/mira"
 if [ ! -e "$contents/Resources/Assets.car" ] || [ -n "$(find "$source" "$0" -newer "$contents/Resources/Assets.car")" ]; then
     icon_plist=$(mktemp)
@@ -39,6 +48,7 @@ cat > "$contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
     <key>CFBundleName</key><string>$name</string>
     <key>CFBundleIdentifier</key><string>$identifier</string>
+    $links
     <key>CFBundleExecutable</key><string>mira</string>
     <key>CFBundleIconFile</key><string>$icon</string>
     <key>CFBundleIconName</key><string>$icon</string>

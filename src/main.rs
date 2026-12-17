@@ -40,30 +40,48 @@ use std::{iter, path::PathBuf};
 
 use gpui::AppContext as _;
 
+fn data_dir() -> anyhow::Result<PathBuf> {
+    Ok(dirs::data_dir()
+        .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
+        .join("Mira"))
+}
+
+fn files_dir() -> anyhow::Result<PathBuf> {
+    Ok(dirs::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("No home directory"))?
+        .join("Mira"))
+}
+
 #[cfg_attr(feature = "storyboard", allow(unreachable_code))]
 fn main() -> anyhow::Result<()> {
     #[cfg(feature = "storyboard")]
     return storyboard::run();
-    let logging = logging::init();
-    let data = dirs::data_dir()
-        .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
-        .join("Mira");
+    let session = updates::preview::session()?;
+    let preview = session.is_some();
+    let logging = logging::init(session.as_deref());
+    let (data, files) = match &session {
+        Some(root) => (root.join("profile"), root.join("files")),
+        None => (data_dir()?, files_dir()?),
+    };
     std::fs::create_dir_all(&data)?;
     let device = net::device_id(&data.join("device-id"))?;
-    let files = dirs::home_dir()
-        .ok_or_else(|| anyhow::anyhow!("No home directory"))?
-        .join("Mira");
     let armies = army::Armies::new(files.join("armies"));
     let scripts = files.join("scripts");
     let types = data.join("types");
     let installed_packages = files.join("packages");
     let app = mira_platform::application();
+    let links = updates::preview::listen(&app);
     app.on_reopen(|cx| ruffle_view::open_launch_window(cx).detach());
     app.with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
             // AppKit termination does not unwind main's stack.
-            worker::on_quit(cx, move || drop(logging));
+            worker::on_quit(cx, move || {
+                drop(logging);
+                if let Some(dir) = session {
+                    updates::preview::cleanup(&dir);
+                }
+            });
             let folder = data.clone();
             cx.background_spawn(async move { data_file::sweep(&folder) })
                 .detach();
@@ -72,7 +90,7 @@ fn main() -> anyhow::Result<()> {
             quit::init(cx);
             updates::init(cx);
             cx.spawn(async move |cx| {
-                if updates::offer_move(cx) {
+                if !preview && updates::offer_move(cx) {
                     cx.update(|cx| cx.quit());
                     return;
                 }
@@ -95,11 +113,16 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     scripting::init_files(files.join("data"));
+                    let skua_cache = if preview {
+                        data.join("skua-cache")
+                    } else {
+                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua")
+                    };
                     scripting::init_skua_runner(
                         packages::resources(),
                         files.join("skua"),
                         installed_packages.clone(),
-                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                        skua_cache,
                     );
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
@@ -113,7 +136,10 @@ fn main() -> anyhow::Result<()> {
                     })
                     .detach();
                     packages::start(cx);
-                    updates::start(cx);
+                    updates::preview::init(links, cx);
+                    if !preview {
+                        updates::start(cx);
+                    }
                     let installed = types.clone();
                     let folders: Vec<_> = iter::once(scripts.clone())
                         .chain(settings::script_folders(cx).iter().cloned())

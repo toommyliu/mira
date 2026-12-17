@@ -118,6 +118,32 @@ impl Release {
     }
 }
 
+pub(super) async fn preview(
+    github: &GitHub,
+    code: super::preview::Code,
+) -> Result<(String, Download)> {
+    let tag = format!("preview-{code}");
+    let release: Release = github
+        .tagged_release(REPOSITORY.0, REPOSITORY.1, &tag)
+        .await
+        .map_err(|error| match error {
+            GitHubError::NotFound => {
+                anyhow::anyhow!("No preview for {code}. Check the code or ask for a new build.")
+            }
+            other => other.into(),
+        })?;
+    ensure!(
+        !release.draft && release.prerelease && release.tag_name == tag,
+        "This isn’t a published preview for {code}."
+    );
+    let title = release
+        .body
+        .as_deref()
+        .and_then(|body| body.lines().next())
+        .unwrap_or_default();
+    Ok((title.chars().take(120).collect(), release.zip()?))
+}
+
 pub(super) async fn latest(
     github: &GitHub,
     current: &Version,
@@ -257,6 +283,7 @@ mod tests {
             &format!("{path}?page=2"),
             Reply::json(
                 json!([
+                    release("preview-422-1", true, false),
                     release("v0.2.1-nightly.20261127.41", true, false),
                     release("v0.2.1", false, false),
                     release("v0.2.2-nightly.20261128.44", true, false),

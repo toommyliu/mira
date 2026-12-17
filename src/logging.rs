@@ -35,11 +35,13 @@ const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 
 pub(crate) struct Logging(Vec<Arc<Mutex<Output>>>);
 
-pub(crate) fn init() -> Logging {
+pub(crate) fn init(preview: Option<&Path>) -> Logging {
     let console = output(Box::new(io::stdout()));
     let console_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(CONSOLE_FILTER));
-    let (opened, file) = match log_file() {
+    let (opened, file) = match preview.map_or_else(log_file, |path| {
+        LogFile::open(path.join("logs"), MAX_LOG_BYTES)
+    }) {
         Ok(file) => (Ok(()), Some(output(Box::new(file)))),
         Err(error) => (Err(error), None),
     };
@@ -49,6 +51,7 @@ pub(crate) fn init() -> Logging {
     subscriber(console, console_filter, file).init();
     panic::set_hook(Box::new(log_panic));
     match opened {
+        Ok(()) if preview.is_some() => tracing::info!("writing a temporary preview log"),
         Ok(()) => tracing::info!("writing the log file to {LOG_FILE}"),
         Err(error) => tracing::warn!(%error, "couldn't open the log file"),
     }

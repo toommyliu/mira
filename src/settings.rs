@@ -495,7 +495,6 @@ impl Settings {
         }
     }
 
-    #[cfg(test)]
     fn load(path: &Path) -> io::Result<Self> {
         Ok(data_file::read_json(path)?.unwrap_or_default())
     }
@@ -600,6 +599,15 @@ const SETTINGS_WIDTH: f32 = 720.0;
 const SETTINGS_HEIGHT: f32 = 600.0;
 const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
+
+pub(crate) fn copy_for_preview(from: &Path, to: &Path) -> io::Result<()> {
+    let settings = Settings {
+        remote_access: false,
+        skip_update_checks: true,
+        ..Settings::load(from)?
+    };
+    data_file::write_json(to, &settings)
+}
 
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
     cx.set_global(Store::open(path, on_change));

@@ -10,6 +10,7 @@ use crate::{
     quit::Quit,
     ruffle_view::{self as game, OpenTool, Tool},
     settings,
+    updates::preview,
 };
 
 actions!(
@@ -74,21 +75,29 @@ pub(crate) fn set_menus(cx: &mut App) {
 }
 
 fn menus(cx: &App) -> Vec<Menu> {
+    let preview = preview::running().is_some();
+    let name = if preview { "Mira Preview" } else { "Mira" };
+    let mut app = vec![MenuItem::action(format!("About {name}"), About)];
+    if !preview {
+        app.push(MenuItem::action(
+            "Check for Updates…",
+            crate::updates::CheckForUpdates,
+        ));
+    }
+    app.extend([
+        MenuItem::separator(),
+        MenuItem::action("Settings…", settings::OpenSettings),
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action(format!("Hide {name}"), Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action(format!("Quit {name}"), Quit),
+    ]);
     vec![
-        Menu::new("Mira").items([
-            MenuItem::action("About Mira", About),
-            MenuItem::action("Check for Updates…", crate::updates::CheckForUpdates),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", settings::OpenSettings),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Hide Mira", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action("Quit Mira", Quit),
-        ]),
+        Menu::new(name).items(app),
         Menu::new("File").items([MenuItem::action("Close Window", game::CloseSession)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", text_field::Undo, OsAction::Undo),
@@ -122,6 +131,14 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]),
+        Menu::new("Help").items([MenuItem::action(
+            if preview {
+                "Share Preview Feedback…"
+            } else {
+                "Try a Fix…"
+            },
+            preview::TryFix,
+        )]),
     ]
 }
 

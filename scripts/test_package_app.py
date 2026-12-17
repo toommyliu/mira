@@ -1,4 +1,5 @@
 import os
+import plistlib
 import select
 import shutil
 import signal
@@ -109,6 +110,22 @@ class PackageAppTest(unittest.TestCase):
         local = Path("other/target/Resources/skua")
         subprocess.run(["scripts/build-skua", local], env=self.env, check=True)
         self.assertTrue(link.samefile(local))
+
+    def test_preview_is_a_distinct_app_and_only_installed_mira_handles_links(self):
+        for version, identifier in [
+            ("0.6.0", "com.mira.app"),
+            ("0.6.0-nightly.20261211.123", "com.mira.app"),
+            ("0.6.0-preview.422.1.421", "com.mira.app.preview"),
+        ]:
+            app = Path("target") / version / "Mira.app"
+            subprocess.run(["scripts/bundle-app", "target/release/mira", app, version], env=self.env, check=True)
+            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], identifier)
+            if identifier == "com.mira.app":
+                self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["mira"])
+            else:
+                self.assertEqual(info["CFBundleName"], "Mira Preview")
+                self.assertNotIn("CFBundleURLTypes", info)
 
     def test_packages_embed_a_fresh_runner_for_both_channels(self):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)

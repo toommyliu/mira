@@ -1,4 +1,5 @@
 mod bundle;
+pub(crate) mod preview;
 mod release;
 mod relocate;
 mod view;
@@ -85,7 +86,10 @@ fn nightly_parts(version: &Version) -> Option<(&str, &str)> {
 fn version_label(version: &Version) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| match nightly_parts(version) {
         Some((_, run)) => write!(f, "Nightly #{run}"),
-        None => write!(f, "{version}"),
+        None => match preview::Preview::parse(version) {
+            Some(build) => write!(f, "Preview {}", build.code),
+            None => write!(f, "{version}"),
+        },
     })
 }
 
@@ -167,6 +171,12 @@ impl InFlight {
 }
 
 pub(crate) fn init(cx: &mut App) {
+    if preview::running().is_some() {
+        cx.set_global(Updates::Unavailable(Some(
+            "Previews don’t install updates.".into(),
+        )));
+        return;
+    }
     cx.on_action(|_: &CheckForUpdates, cx| {
         crate::packages::packages(cx)
             .update(cx, |packages, cx| packages.check_when_idle(false, cx));

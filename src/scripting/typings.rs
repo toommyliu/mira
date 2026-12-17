@@ -105,6 +105,10 @@ fn map_packages(types: &Path, packages: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn link_types<'a>(folders: impl IntoIterator<Item = &'a Path>, types: &Path) {
+    // External script folders outlive a preview's temporary types directory.
+    if crate::updates::preview::running().is_some() {
+        return;
+    }
     for folder in folders {
         if let Err(error) = link(folder, types) {
             warn!(%error, path = %folder.display(), "couldn't add a tsconfig.json");
