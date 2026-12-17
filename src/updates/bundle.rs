@@ -91,14 +91,7 @@ impl Staged {
             target,
             dir,
         };
-        run(Command::new("/usr/bin/ditto")
-            .arg("-x")
-            .arg("-k")
-            .arg(zip)
-            .arg(&staged.dir))
-        .context("Couldn’t unpack the update")?;
-        fs::remove_file(zip)?;
-        let app = staged.dir.join(APP);
+        let app = extract(&staged.dir, zip)?;
         ensure!(
             app.join("Contents/MacOS/mira").is_file()
                 && info(&app, "CFBundleIdentifier")? == info(&staged.target, "CFBundleIdentifier")?
@@ -134,6 +127,18 @@ impl Staged {
             dir: PathBuf::new(),
         }
     }
+}
+
+pub(super) fn extract(dir: &Path, zip: &Path) -> Result<PathBuf> {
+    run(Command::new("/usr/bin/ditto")
+        .arg("-x")
+        .arg("-k")
+        .arg(zip)
+        .arg(dir))
+    .context("Couldn’t unpack the update")?;
+    fs::remove_file(zip)?;
+    let app = dir.join(APP);
+    Ok(app)
 }
 
 pub(super) fn replace(target: &Path, with: &Path) -> Result<()> {

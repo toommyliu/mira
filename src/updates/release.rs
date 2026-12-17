@@ -40,14 +40,19 @@ pub(crate) struct Update {
     pub(crate) version: Version,
     pub(crate) notes: Option<String>,
     pub(crate) page: String,
+    pub(super) zip: Download,
+}
+
+#[derive(Clone)]
+pub(super) struct Download {
     id: u64,
-    size: u64,
+    pub(super) size: u64,
     sha256: String,
 }
 
 impl Update {
     pub(crate) fn size(&self) -> u64 {
-        self.size
+        self.zip.size
     }
 
     #[cfg(test)]
@@ -62,9 +67,7 @@ impl Update {
                 env!("CARGO_PKG_REPOSITORY")
             ),
             version,
-            id: 0,
-            size: 18_000_000,
-            sha256: String::new(),
+            zip: Download { id: 0, size: 18_000_000, sha256: String::new() },
         }
     }
 }
@@ -79,25 +82,9 @@ impl Release {
     }
 
     fn update(self, version: Version) -> Result<Update> {
-        let asset = self
-            .assets
-            .into_iter()
-            .find(|a| a.name == ZIP)
-            .with_context(|| {
-                format!("Mira {} has no {ZIP} to download", version_label(&version))
-            })?;
-        let sha256 = asset
-            .digest
-            .as_deref()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            .context("GitHub didn’t provide a checksum for the download")?
-            .to_ascii_lowercase();
-        ensure!(
-            asset.size > 0,
-            "The download for Mira {} is empty",
-            version_label(&version)
-        );
+        let zip = self
+            .zip()
+            .with_context(|| format!("Couldn’t get Mira {}", version_label(&version)))?;
         Ok(Update {
             version,
             notes: self
@@ -105,6 +92,25 @@ impl Release {
                 .map(|b| b.trim().to_owned())
                 .filter(|b| !b.is_empty()),
             page: self.html_url,
+            zip,
+        })
+    }
+
+    fn zip(&self) -> Result<Download> {
+        let asset = self
+            .assets
+            .iter()
+            .find(|a| a.name == ZIP)
+            .context("No Mira.zip to download")?;
+        let sha256 = asset
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .context("GitHub didn’t provide a checksum for the download")?
+            .to_ascii_lowercase();
+        ensure!(asset.size > 0, "The download is empty");
+        Ok(Download {
             id: asset.id,
             size: asset.size,
             sha256,
@@ -149,7 +155,7 @@ async fn newest_nightly(github: &GitHub) -> Result<Option<(Version, Release)>, G
 
 pub(super) async fn download(
     github: &GitHub,
-    update: &Update,
+    update: &Download,
     to: &Path,
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
@@ -163,7 +169,7 @@ pub(super) async fn download(
             |bytes| progress(bytes as f32 / update.size as f32),
         )
         .await
-        .with_context(|| format!("Couldn’t download Mira {}", version_label(&update.version)))?;
+        .context("Couldn’t download Mira")?;
     let mut hash = Sha256::new();
     let size = io::copy(&mut File::open(to)?, &mut hash)?;
     ensure!(
@@ -199,7 +205,7 @@ mod tests {
         let version = release("v0.1.2").version(Channel::Stable).unwrap();
         let update = release("v0.1.2").update(version.clone()).unwrap();
         assert_eq!(update.version, Version::new(0, 1, 2));
-        assert_eq!(update.sha256, "ab".repeat(32));
+        assert_eq!(update.zip.sha256, "ab".repeat(32));
         for tag in ["v0.1.0", "v0.1.1", "v0.1.2-beta.1", "0.1.2", "unversioned"] {
             assert!(
                 release(tag)

@@ -573,7 +573,7 @@ async fn fetch(github: GitHub, update: Update, progress: impl FnMut(f32)) -> Res
     let dir = Staged::workspace(&target)?;
     let zip = dir.join(release::ZIP);
     let staged = async {
-        release::download(&github, &update, &zip, progress).await?;
+        release::download(&github, &update.zip, &zip, progress).await?;
         Staged::unpack(target, dir.clone(), &zip, update.version)
     }
     .await;
