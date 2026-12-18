@@ -579,8 +579,12 @@ impl InputsForm {
     }
 
     pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut Context<Self>) {
-        let recovered =
-            unfinished.saved.is_none() && self.saved.as_ref().is_some_and(Values::is_empty);
+        let recovered = unfinished.saved.is_none()
+            && self.saved.as_ref().is_some_and(Values::is_empty)
+            && self
+                .source
+                .script()
+                .is_some_and(|script| script_inputs::started_fresh(script, cx));
         if let FormState::Fields {
             definition,
             drafts,
