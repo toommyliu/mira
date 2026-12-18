@@ -2779,6 +2779,20 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert_warlord_farm_never_starts(&scheduled, cx);
     assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
 
+    struct RecoveryAlert;
+    impl gpui::Render for RecoveryAlert {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            gpui::div().children(crate::ruffle_view::inputs_form::global_alert(cx))
+        }
+    }
+    let (_, recovery) = cx.add_window_view(|_, _| RecoveryAlert);
+    recovery.simulate_accessibility_activation();
+    recovery.run_until_parked();
+    let alert = accessibility_tree(recovery).to_string();
+    assert!(alert.contains("Start fresh"));
+    assert!(alert.contains("replace active work"));
+
     let (_manager, cx) = cx.add_window_view(|_, cx| {
         Manager::new(
             scheduled.dir.join("accounts.json"),
@@ -2799,6 +2813,7 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     };
     let screen = accessibility_tree(cx).to_string();
     assert!(screen.contains("Schedules paused"));
+    assert!(screen.contains("View → Client, then View → Scripts"));
     assert!(screen.contains("Overdue runs"));
     assert_eq!(
         card(cx)[1],
@@ -4030,6 +4045,25 @@ fn a_new_schedule_starts_at_the_reset_on_every_day_and_saves_what_was_entered(
         })
     );
     assert!(manager.read_with(cx, |manager, _| !manager.dialog_open()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn first_reset_schedule_warns_when_inputs_are_unavailable(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-first-paused", None, cx);
+    let legacy = dir.join("script-inputs.json");
+    std::fs::write(&legacy, "{").unwrap();
+    manager.update(cx, |manager, cx| {
+        crate::script_inputs::init(legacy, cx);
+        manager.edit_schedule(manager.id_of("Daily"), cx);
+    });
+    let hint = schedule_form(&manager, cx, |form, cx| {
+        form.next_reset(crate::clock::Hours::Twelve, cx)
+    });
+    assert_eq!(
+        hint.as_deref(),
+        Some("Schedules paused until saved inputs are available.")
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

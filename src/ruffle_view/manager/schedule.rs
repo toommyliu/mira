@@ -83,7 +83,11 @@ impl ScheduleForm {
 
     pub(super) fn next_reset(&self, hours: Hours, cx: &App) -> Option<String> {
         let days = Days::of(self.days).filter(|_| self.kind == Kind::Reset)?;
-        if schedules::paused_by(cx).is_some() {
+        if cx
+            .global::<crate::script_inputs::Store>()
+            .open_error()
+            .is_some()
+        {
             return Some("Schedules paused until saved inputs are available.".into());
         }
         let next = schedules::next(Trigger::Reset { days }, cx)?;

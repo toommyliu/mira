@@ -255,9 +255,11 @@ pub(crate) struct Planned {
     pub(crate) next: Option<NextRun>,
 }
 
+pub(crate) const RECOVERY_WARNING: &str = "Overdue runs may immediately replace active work.";
+
 pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::Problem> {
     let problem = cx.try_global::<script_inputs::Store>()?.open_error()?;
-    (!cx.global::<Scheduler>().store.schedules.is_empty()).then_some(problem)
+    (!cx.try_global::<Scheduler>()?.store.schedules.is_empty()).then_some(problem)
 }
 
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {

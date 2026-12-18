@@ -729,7 +729,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
     let recovery = script_inputs::Recovery::shown(shown, cx);
     use script_inputs::Problem;
     use std::io::ErrorKind;
-    let (title, message, button) = match recovery.problem() {
+    let (title, mut message, button) = match recovery.problem() {
         Problem::Unsupported => {
             return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
                 .body("Update Mira to read these inputs.");
@@ -760,6 +760,13 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             Button::new("inputs-start-fresh", "Start fresh"),
         ),
     };
+    if crate::schedules::paused_by(cx).is_some() {
+        if !message.ends_with(['.', '!', '?']) {
+            message.push('.');
+        }
+        message.push(' ');
+        message.push_str(crate::schedules::RECOVERY_WARNING);
+    }
     Alert::new("inputs-unreadable", Tone::Warning, title)
         .body(message)
         .action(

@@ -2673,15 +2673,19 @@ impl Render for Manager {
             .child(crate::quit::Overlay)
             .child(title_bar)
             .children(schedules::paused_by(cx).map(|problem| {
-                let message = match problem {
-                    script_inputs::Problem::Unsupported => "Update Mira to read saved inputs. Overdue runs may start immediately afterward.",
-                    _ => "Recover saved inputs in Scripts to resume schedules. Overdue runs may start immediately.",
+                let recovery = match problem {
+                    script_inputs::Problem::Unsupported => "Update Mira to read saved inputs.",
+                    _ => "Open View → Client, then View → Scripts to recover saved inputs.",
                 };
+                let message = format!("{recovery} {}", schedules::RECOVERY_WARNING);
                 div()
                     .flex_none()
                     .px(layout.space(3.0))
                     .pb(layout.space(2.0))
-                    .child(Alert::new("paused-schedules", Tone::Warning, "Schedules paused").body(message))
+                    .child(
+                        Alert::new("paused-schedules", Tone::Warning, "Schedules paused")
+                            .body(message),
+                    )
             }))
             .children(schedules::unsaved(cx).map(|warning| {
                 div()

@@ -138,12 +138,16 @@ fn problem_state(problem: &Problem) -> State {
         Problem::Record(_) => "Damaged migration record",
         Problem::Io(_) | Problem::Adoption(_, _) => "Saved script inputs unavailable",
     };
+    let recovery = match problem {
+        Problem::Unsupported => "Update Mira to read saved inputs.",
+        _ => "Retry or open Scripts from Client to recover.",
+    };
     State::Failed {
         title: title.into(),
-        message: match problem {
-            Problem::Unsupported => "Schedules are paused. Update Mira to read saved inputs.",
-            _ => "Schedules are paused. Retry now or recover inputs later in Scripts.",
-        }
+        message: format!(
+            "Schedules are paused. {recovery} {}",
+            crate::schedules::RECOVERY_WARNING
+        )
         .into(),
         details: problem.to_string().into(),
     }
