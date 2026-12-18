@@ -6,6 +6,14 @@ struct Receipt {
     source: [u8; 32],
     scripts: BTreeMap<PathBuf, Imported>,
     conflicts: BTreeMap<PathBuf, [u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<PathBuf, Values>,
+}
+
+impl Receipt {
+    fn save(&self, path: &Path, replace: bool) -> io::Result<()> {
+        publish(path, &serde_json::to_vec(self)?, replace)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,6 +84,7 @@ impl Store {
                 source: [0; 32],
                 scripts: BTreeMap::new(),
                 conflicts: BTreeMap::new(),
+                pending: BTreeMap::new(),
             },
             Some(bytes) => match recovery::decode::<Receipt>(bytes) {
                 Ok(receipt) if receipt.version == 1 => receipt,
@@ -88,8 +97,13 @@ impl Store {
             |hash: &[u8; 32]| legacy.with_extension(format!("conflict-{}.json", hex::encode(hash)));
         if let Some(bytes) = read_optional(&self.legacy)? {
             let digest = Sha256::digest(&bytes).into();
-            if digest != receipt.source {
+            if digest != receipt.source || !receipt.pending.is_empty() {
                 let old = recovery::decode(&bytes)?;
+                self.prepare_import(&mut receipt, &old, digest)?;
+                if !receipt.pending.is_empty() {
+                    receipt.save(&record, true)?;
+                    receipt.pending.clear();
+                }
                 self.import(&mut receipt, old, digest, progress)?;
                 if receipt.conflicts.values().any(|hash| *hash == digest) {
                     let path = backup(&digest);
@@ -105,17 +119,63 @@ impl Store {
                     .into());
                 }
                 fs::File::open(&self.folder)?.sync_all()?;
-                publish(
-                    &record,
-                    &serde_json::to_vec(&receipt).map_err(io::Error::other)?,
-                    prior.is_some(),
-                )?;
+                receipt.save(&record, prior.is_some())?;
             }
         }
         for (key, hash) in receipt.conflicts {
             let path = backup(&hash);
             if path.try_exists()? {
                 self.conflicts.insert(key, path);
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_import(
+        &self,
+        receipt: &mut Receipt,
+        old: &BTreeMap<PathBuf, Values>,
+        digest: [u8; 32],
+    ) -> Result<(), Problem> {
+        let mut interrupted = std::mem::take(&mut receipt.pending);
+        for (path, previous) in &mut receipt.scripts {
+            let incoming = old.get(path);
+            if incoming.is_none() && !interrupted.contains_key(path) {
+                continue;
+            }
+            if let Identity::Loose { path } = &previous.script
+                && !self.files.contains_key(&previous.script.filename()?)
+                && let package @ Identity::Package { .. } = self.packages.identify(path)
+            {
+                previous.script = package;
+            }
+            let key = previous.script.filename()?;
+            let Some(file) = self.files.get(&key) else {
+                continue;
+            };
+            let current = &file.inputs.current;
+            if let Some(pending) = interrupted.remove(path) {
+                for (name, value) in pending {
+                    if current.get(&name) == Some(&value) {
+                        previous.values.insert(name, value);
+                    } else if current.get(&name) != previous.values.get(&name)
+                        && let Some(latest) = incoming.and_then(|values| values.get(&name))
+                        && current.get(&name) != Some(latest)
+                    {
+                        receipt.conflicts.insert(key.clone(), digest);
+                    }
+                }
+            }
+            let Some(incoming) = incoming else { continue };
+            for (name, value) in incoming {
+                let before = previous.values.get(name);
+                if before != Some(value) && current.get(name) == before {
+                    receipt
+                        .pending
+                        .entry(path.clone())
+                        .or_default()
+                        .insert(name.clone(), value.clone());
+                }
             }
         }
         Ok(())
@@ -141,13 +201,7 @@ impl Store {
         while let Some((path, current)) = old.pop_first() {
             let before = receipt.scripts.remove(&path);
             let seen = before.is_some();
-            let mut imported = if let Some(mut previous) = before {
-                if let Identity::Loose { path } = &previous.script
-                    && !self.files.contains_key(&previous.script.filename()?)
-                    && let package @ Identity::Package { .. } = self.packages.identify(path)
-                {
-                    previous.script = package;
-                }
+            let mut imported = if let Some(previous) = before {
                 previous
             } else {
                 let script = self.packages.identify(&path);
@@ -264,5 +318,57 @@ mod tests {
         }
         assert_eq!(fs::read(&backup).unwrap(), b"{");
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn retry_reconciles_a_reverted_source_after_partial_or_complete_publication() {
+        for interrupt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let folder = legacy.with_extension("d");
+            let open = || Store::open(legacy.clone(), folder.clone());
+            let first = dir.path().join("a.ts");
+            let last = dir.path().join("b.ts");
+            let write = |count| {
+                let values = json!({"count": count, "local": count, "edited": count});
+                data_file::write_json(
+                    &legacy,
+                    &BTreeMap::from([(&first, &values), (&last, &values)]),
+                )
+                .unwrap();
+            };
+            write(1);
+            let original = fs::read(&legacy).unwrap();
+            let store = open();
+            let key = &store.key(&first).unwrap().filename;
+            let path = folder.join(key);
+            let mut local = File::read(&path).unwrap();
+            local.inputs.current.insert("local".into(), json!(2));
+            data_file::write_json(&path, &local).unwrap();
+            let last_path = folder.join(&store.key(&last).unwrap().filename);
+            write(2);
+            let blocked = interrupt.then(|| data_file::block_replacement(&last_path));
+            let failed =
+                Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+                    let revert_at = if interrupt { 1 } else { total };
+                    if done == revert_at {
+                        let mut published = File::read(&path).unwrap();
+                        assert_eq!(published.inputs.current["count"], 2);
+                        published.inputs.current.insert("edited".into(), json!(9));
+                        data_file::write_json(&path, &published).unwrap();
+                        fs::write(&legacy, &original).unwrap();
+                    }
+                });
+            assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+            drop(blocked);
+
+            local.inputs.current.insert("edited".into(), json!(9));
+            for _ in 0..2 {
+                let retry = open();
+                assert_eq!(retry.inputs(&first).unwrap(), &local.inputs);
+                assert_eq!(fs::read(&retry.conflicts[key]).unwrap(), original);
+                assert_eq!(retry.inputs(&last).unwrap().current["count"], 1);
+            }
+        }
     }
 }
