@@ -165,7 +165,15 @@ impl Render for Demo {
                     .p(theme.space(4.0))
                     .gap(theme.space(2.0))
                     .child(icon(Icon::CircleCheck, theme.primary))
-                    .child(div().flex_1().text_title(theme.typography).child(result))
+                    .child(
+                        div()
+                            .id("migration-result")
+                            .role(gpui::Role::Status)
+                            .aria_label(result)
+                            .flex_1()
+                            .text_title(theme.typography)
+                            .child(result),
+                    )
                     .child(Button::new("replay", "Replay").on_click(cx.listener(
                         |demo, _, window, cx| {
                             window.focus(&demo.view.read(cx).focus.clone(), cx);
@@ -207,12 +215,14 @@ mod tests {
         let first = cx.update(|cx| open(&state, cx)).await.unwrap();
         let mut window = VisualTestContext::from_window(first.into(), cx);
         window.simulate_accessibility_activation();
-        assert!(!screen(&mut window).contains("Continue"));
+        let blocked = screen(&mut window);
+        assert!(!blocked.contains("Continue"));
+        assert!(blocked.contains("Permission denied (os error 13)"));
         press(&mut window, "enter");
         assert_eq!(choices.try_recv(), Ok(Choice::Retry));
 
         state.write(cx, inputs(17));
-        assert!(screen(&mut window).contains("17 of 24"));
+        assert!(screen(&mut window).contains("Updating saved script inputs, 17 of 24"));
         press(&mut window, "enter");
         assert!(choices.try_recv().is_err());
         window.dispatch_action(CloseSession);
@@ -250,10 +260,12 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(3));
         assert!(screen(cx).contains("Verifying saved script inputs"));
         cx.executor().advance_clock(Duration::from_secs(2));
+        assert!(screen(cx).contains("Saved script inputs verified"));
         assert!(screen(cx).contains("Replay"));
         press(cx, "tab space");
         assert!(screen(cx).contains("Continue"));
         press(cx, "tab tab space");
+        assert!(screen(cx).contains("Continuing with the original inputs"));
         assert!(screen(cx).contains("Replay"));
     }
 }

@@ -135,17 +135,18 @@ impl MigrationWindow {
                 let body = body.justify_center();
                 if let Some(Counts { completed, total }) = counts {
                     let count = format!("{completed} of {total}");
+                    let label = format!("{step}, {count}");
                     body.child(
                         row.child(
                             div()
                                 .flex_none()
                                 .text_color(theme.muted_foreground)
                                 .font_features(tabular())
-                                .child(count.clone()),
+                                .child(count),
                         ),
                     )
                     .child(
-                        SegmentedProgress::new("migration-progress", count, *total)
+                        SegmentedProgress::new("migration-progress", label, *total)
                             .part(*completed, Tone::Success),
                     )
                 } else {
@@ -182,6 +183,9 @@ impl MigrationWindow {
                             )
                             .child(
                                 div()
+                                    .id("migration-details")
+                                    .role(gpui::Role::Label)
+                                    .aria_label(details.clone())
                                     .text_caption(theme.typography)
                                     .font_family(theme.mono_family.clone())
                                     .text_color(theme.muted_foreground)
