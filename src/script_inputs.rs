@@ -943,6 +943,81 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    fn package(root: &Path, repository: u64) -> packages::Installed {
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join("hunt.ts"), "").unwrap();
+        let receipt: packages::Receipt = serde_json::from_value(json!({
+            "repository":repository,"owner":"owner","repo":"scripts","path":"dailies","branch":"main",
+            "commit":"1".repeat(40),"tree":"2".repeat(40),"files":{}
+        })).unwrap();
+        data_file::write_json(&root.join(packages::RECEIPT), &receipt).unwrap();
+        packages::Installed {
+            root: canonical(root),
+            name: "Dailies".into(),
+            repository,
+            path: receipt.path,
+        }
+    }
+
+    fn legacy_count(legacy: &Path, script: &Path, count: u32) {
+        data_file::write_json(
+            legacy,
+            &json!({(script.display().to_string()): {"count":count}}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn legacy_changes_at_a_reused_path_leave_the_previous_package_alone() {
+        for replacement in [None, Some(8)] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let root = package(&dir.path().join("packages/dailies"), 7).root;
+            let script = root.join("hunt.ts");
+            legacy_count(&legacy, &script, 7);
+            assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+            fs::remove_file(root.join(packages::RECEIPT)).unwrap();
+            if let Some(repository) = replacement {
+                package(&root, repository);
+            }
+            legacy_count(&legacy, &script, 8);
+            assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 8);
+            fs::remove_dir_all(&root).unwrap();
+            let original = package(&dir.path().join("packages/original"), 7);
+            assert_eq!(
+                open(&legacy)
+                    .inputs(&original.root.join("hunt.ts"))
+                    .unwrap()
+                    .current["count"],
+                7
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_changes_after_a_package_rename_reach_the_installed_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = package(&dir.path().join("packages/dailies"), 7).root;
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+        let renamed = root.with_file_name("renamed");
+        fs::rename(&root, &renamed).unwrap();
+        let new = renamed.join("hunt.ts");
+        data_file::write_json(
+            &legacy,
+            &json!({
+                (script.display().to_string()): {"count":7},
+                (new.display().to_string()): {"count":8},
+            }),
+        )
+        .unwrap();
+        assert_eq!(open(&legacy).inputs(&new).unwrap().current["count"], 8);
+        legacy_count(&legacy, &new, 9);
+        assert_eq!(open(&legacy).inputs(&new).unwrap().current["count"], 9);
+    }
+
     #[gpui::test]
     fn package_inputs_follow_the_repository_but_never_a_copy(cx: &mut gpui::TestAppContext) {
         let dir = scratch();

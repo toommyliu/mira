@@ -227,31 +227,45 @@ impl Store {
         }
         progress(0, total);
         let reset = reset_keys(&self.folder)?;
-        let mut assigned = HashSet::new();
-        for imported in receipt.scripts.values() {
-            assigned.insert(imported.script.filename()?);
+        let mut assigned = HashMap::new();
+        for (path, imported) in &receipt.scripts {
+            assigned.insert(imported.script.filename()?, path.clone());
         }
-        while let Some((path, current)) = old.pop_first() {
-            let before = receipt.scripts.remove(&path);
-            let seen = before.is_some();
-            let mut imported = if let Some(previous) = before {
-                previous
-            } else {
-                let script = self.packages.identify(&path);
-                let script = if matches!(&script, Identity::Loose { path } if old.contains_key(path))
-                    || assigned.contains(&script.filename()?)
-                {
-                    Identity::Loose { path: path.clone() }
-                } else {
-                    script
-                };
-                Imported {
-                    script,
-                    values: Values::new(),
+        while let Some((path, mut current)) = old.pop_first() {
+            let before = receipt.scripts.get(&path);
+            if let Some(previous) = before {
+                current.retain(|name, value| previous.values.get(name) != Some(value));
+                if current.is_empty() {
+                    progress(total - old.len(), total);
+                    continue;
                 }
+            }
+            let mut script = self.packages.identify(&path);
+            if let Identity::Loose { path: target } = &script {
+                if let Some(previous) =
+                    before.filter(|p| matches!(p.script, Identity::Loose { .. }))
+                {
+                    script = previous.script.clone();
+                } else if old.contains_key(target) || assigned.contains_key(&script.filename()?) {
+                    script = Identity::Loose { path: path.clone() };
+                }
+            }
+            let key = script.filename()?;
+            let owner = assigned.insert(key.clone(), path.clone());
+            let mut prior = before.filter(|p| p.script == script);
+            if prior.is_none()
+                && matches!(script, Identity::Package { .. })
+                && let Some(owner) = &owner
+                && !owner.try_exists()?
+            {
+                prior = receipt.scripts.get(owner).filter(|p| p.script == script);
+            }
+            let seen = prior.is_some();
+            let mut imported = Imported {
+                script,
+                values: prior.map_or_else(Values::new, |p| p.values.clone()),
             };
-            let key = imported.script.filename()?;
-            let collision = !assigned.insert(key.clone()) && !seen;
+            let collision = owner.is_some() && !seen;
             if collision
                 || (!seen && reset.contains(&key))
                 || self.merge(&key, &imported, seen, &current)?
@@ -259,6 +273,9 @@ impl Store {
                 receipt.conflicts.insert(key, digest);
             }
             // Keep previously seen fields even if an older client omits them on save.
+            if let Some(previous) = before.filter(|_| !seen) {
+                imported.values = previous.values.clone();
+            }
             imported.values.extend(current);
             receipt.scripts.insert(path, imported);
             progress(total - old.len(), total);
