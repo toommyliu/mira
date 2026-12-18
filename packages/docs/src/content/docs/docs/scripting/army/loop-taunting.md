@@ -3,11 +3,11 @@ title: Loop taunting
 order: 9
 ---
 
-Players take turns casting Scroll of Enrage to keep a monster taunted.
+[`Army.loopTaunt`](/reference/army/#loopTaunt) rotates Scroll of Enrage casts across army members to keep monsters taunted.
 
 ## Start a rotation
 
-Equip the scroll on each taunter. Every [army member](/docs/scripting/army/coordinate/) must see the same targets and call [`Army.loopTaunt`](/reference/army/#loopTaunt) with the same plan.
+Equip Scroll of Enrage on each taunter and have every [army member](/docs/scripting/army/coordinate/) call [`Army.loopTaunt`](/reference/army/#loopTaunt) with the same plan from a cell where all targets are visible:
 
 ```ts
 import { Army, Combat } from "mira";
@@ -20,13 +20,11 @@ export default function* () {
 }
 ```
 
-Leaving the map or ending the script also stops the rotation.
+The rotation stops automatically if you leave the map or the script ends.
 
-## Choose targets and triggers
+## Targets and triggers
 
-Each inner list is a group. The army taunts the first group with living targets. Use each monster once per plan and each player once per group.
-
-In this four-player plan, two pairs taunt the adds as Focus wears off. When both adds die, everyone takes turns on the boss.
+A plan is a priority list of groups, and the army taunts whichever group first has living targets. Each monster can appear once per plan, and each player once per group. In this four-player setup, two pairs renew Focus on the adds until both die, then everyone rotates on the boss's telegraph:
 
 ```ts
 import type { LoopTauntPlan } from "mira";
@@ -40,6 +38,4 @@ const plan: LoopTauntPlan = [
 ];
 ```
 
-`includes` matches combat and server messages, ignoring case and extra spaces. Repeats within 1 second count once.
-
-Use `skipWhen` to pass a turn, for example `skipWhen: () => Player.hasAura("Stunned")`. Players who are dead, moving, or on cooldown pass automatically.
+Message triggers (`{ includes }`) match combat and server text regardless of case or extra whitespace. To skip a turn conditionally, add `skipWhen` (for example `skipWhen: () => Player.hasAura("Stunned")`); dead, moving, or on-cooldown players are skipped automatically.

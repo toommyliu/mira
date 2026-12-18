@@ -3,25 +3,21 @@ title: Setup
 order: 10
 ---
 
-Support for [Skua](https://github.com/auqw/Skua) scripts is experimental. [Unsupported calls](/docs/scripting/skua/unsupported/) stop the script.
+Mira has experimental support for running Skua scripts, though [unsupported calls](/docs/scripting/skua/unsupported/) will stop a script.
+
+Mira's Skua support builds on the work of the authors and maintainers of [Skua](https://github.com/auqw/Skua) and [auqw/Scripts](https://github.com/auqw/Scripts).
 
 ## Install the Skua package
 
-1. In **Scripts**, select **Install package**.
-2. Under **Recommended**, select **Install** beside **Skua**.
+1. In **Scripts**, click **Install package**.
+2. Under **Recommended**, click **Install** beside **Skua**.
 
-Mira installs the [Skua branch of auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) in `~/Mira/skua/Scripts`. Search by script name, description, or tag, and configure [CoreBots options](/docs/scripting/skua/core-bots/) per account.
-
-Skua follows the usual [package update process](/docs/scripting/packages/#update-a-package).
+This installs the [Skua branch of auqw/Scripts](https://github.com/auqw/Scripts/tree/Skua) into `~/Mira/skua/Scripts`, where you can search by name, description, or tag, configure [CoreBots options](/docs/scripting/skua/core-bots/) per account, and update it like any other [package](/docs/scripting/packages/#install-a-package).
 
 ## Run your own scripts
 
-Save `.cs` files in `~/Mira/scripts` or add their folder in **Scripts**. Each file must contain `ScriptMain(`.
-
-Mira resolves relative includes from the nearest folder containing `CoreBots.cs`, starting in the script's folder and checking each parent. If it finds no copy, it uses `~/Mira/skua/Scripts`.
+Save `.cs` files containing `ScriptMain(` in `~/Mira/scripts` or add their folder in **Scripts**. Relative includes resolve from the nearest parent folder containing `CoreBots.cs`, falling back to `~/Mira/skua/Scripts`.
 
 ## Options and cleanup
 
-Selecting a package script loads its [inputs](/docs/scripting/inputs/) automatically. For local or edited scripts, select **Load options** first. Compilation times out after 2 minutes.
-
-When the run ends, Mira restores your drop, quest, boost, and game settings.
+Package scripts load their [inputs](/docs/scripting/inputs/) automatically when selected; for local or edited scripts, click **Load options** first. When a Skua script finishes, Mira restores your previous drop, quest, boost, and game settings.

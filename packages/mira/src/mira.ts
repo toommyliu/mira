@@ -144,37 +144,37 @@ export const Auth = {
   getUsername: () => auth<string | null>("username"),
   getServer: () => auth<string | null>("server"),
   getServers: () => auth<readonly Server[]>("servers"),
-  /** Waits for a temporary kick to expire. */
+  /** Logs into the account, waiting out any temporary kick. */
   login: () => auth<boolean>("login"),
-  /** Server names are case-insensitive. */
+  /** Connects to a server by name (case-insensitive). */
   connect: (server: string) => auth<ConnectResult>("connect", { server }),
   logout: () => auth<void>("logout"),
 };
 
 export type AutoReloginSettings = {
   readonly enabled: boolean;
-  /** `null` logs back into the last server. */
+  /** Target server, or `null` to reconnect to the last server. */
   readonly server: string | null;
-  /** Up to 300. */
+  /** Delay before reconnecting, in seconds (0–300). */
   readonly delaySeconds: number;
-  /** Up to 10. */
+  /** Maximum reconnect attempts (0–10). */
   readonly retries: number;
-  /** From 1 to 600. */
+  /** Initial backoff delay in seconds (1–600). */
   readonly backoffSeconds: number;
-  /** From `backoffSeconds` to 600. */
+  /** Maximum backoff delay in seconds (`backoffSeconds`–600). */
   readonly backoffCapSeconds: number;
 };
 
 export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
-  /** Changes stay in this tab after the script ends. Returns normalized settings. */
+  /** Updates this tab's auto-relogin settings, persisting after the script ends. */
   update: (patch: Partial<AutoReloginSettings>) =>
     autoRelogin<AutoReloginSettings>("update", patch),
 };
 
 export type State = "dead" | "idle" | "combat";
 export type Position = { readonly x: number; readonly y: number };
-/** Names ignore case and surrounding spaces. */
+/** Faction name (case-insensitive) or ID. */
 export type FactionQuery = string | { readonly factionId: number };
 export type Faction = {
   readonly factionId: number;
@@ -185,20 +185,23 @@ export type Faction = {
 };
 export type Boost = "gold" | "xp" | "rep" | "classPoints";
 export type BoostConfig = {
-  /** Disabling boosts keeps your registrations. */
+  /** Turning this off keeps existing registrations. */
   readonly enabled: boolean;
 };
 export type TemporaryOptions = {
   /**
-   * Limit this change to the current run, even if the script fails or is forced to stop.
-   * Later edits in the app or without this option survive the run. Defaults to `false`.
+   * Reverts this change when the script ends.
+   * @defaultValue false
    */
   readonly temporary?: boolean;
 };
 export type CellOptions = { readonly cell?: string; readonly pad?: string };
 export type PadOptions = { readonly pad?: string };
 export type WalkOptions = { readonly speed?: number };
-export type RestOptions = { readonly untilFull?: boolean };
+export type RestOptions = {
+  /** Waits until HP and MP are full before returning. */
+  readonly untilFull?: boolean;
+};
 export type OutfitOptions = { readonly keepColors?: boolean };
 export type Aura = {
   readonly name: string;
@@ -207,16 +210,16 @@ export type Aura = {
   readonly category: string | null;
   readonly icon: string | null;
   readonly persistent: boolean;
-  /** Seconds, or `0` for untimed auras. */
+  /** Duration in seconds, or `0` for untimed auras. */
   readonly duration: number;
-  /** Expiration in Unix milliseconds, or `null` for untimed auras. */
+  /** Expiration timestamp in Unix milliseconds, or `null` for untimed auras. */
   readonly expiresAt: number | null;
 };
 
 const getFactionRank = (query: FactionQuery) => player<number>("factionRank", { query });
 
 export const Player = {
-  /** Requires a loaded world, character, and inventory. */
+  /** @returns `true` once the world, character, and inventory are loaded. */
   isReady: () => player<boolean>("ready"),
   getMap: () => player<string | null>("map"),
   getCell: () => player<string | null>("cell"),
@@ -245,13 +248,13 @@ export const Player = {
     player<boolean>("jumpToCell", { cell, ...options }),
   walkTo: (x: number, y: number, options: WalkOptions = {}) =>
     player<boolean>("walkTo", { x, y, ...options }),
-  /** Use `{ untilFull: true }` to wait for full HP and MP. */
   rest: (options: RestOptions = {}) => player<boolean>("rest", options),
-  /** The player must be on your server. Mira can join another tab's private room. */
+  /** Travels to a player on your server, including private rooms held by another Mira tab. */
   goToPlayer: (username: string) => player<boolean>("goToPlayer", { username }),
   /**
-   * Only other Mira tabs can be followed across servers.
-   * Returns before arrival and retries until stopped. `stop()` waits for pending moves.
+   * Follows a player in the background until stopped, including across servers if they are in
+   * another Mira tab.
+   * @returns A handle whose `stop()` ends following and waits for any pending move to finish.
    *
    * @example
    * ```ts
@@ -266,14 +269,12 @@ export const Player = {
    * ```
    */
   follow: (username: string): Effect.Effect<Following> => followPlayer(username),
-  /** Use registered boosts automatically. */
+  /** Automatic boost management. */
   boosts: {
     isActive: (kind: Boost) => player<boolean>("hasBoost", { kind }),
     /**
-     * Uses a registered item from the inventory whenever its kind of boost isn't active. Items of
-     * the same kind are used in the order they were registered. Registrations last for the
-     * session, or just this run with `{ temporary: true }`. Returns `void`. Use `unregister`
-     * or `unregisterAll` to remove entries from the session.
+     * Registers boost items to use from your inventory in registration order whenever that boost
+     * type is inactive.
      */
     register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
       boostRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
@@ -281,30 +282,27 @@ export const Player = {
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
     getConfig: () => boostRegistry<BoostConfig>("config"),
-    /**
-     * Changes the given fields for the session, or just this run with `{ temporary: true }`.
-     * Returns the full config in effect, including temporary changes.
-     */
+    /** Updates boost settings for the session, or for this run with `{ temporary: true }`. */
     configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
       boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
   },
   factions: {
     getAll: () => player<readonly Faction[]>("factions"),
     get: (query: FactionQuery) => player<Faction | null>("faction", { query }),
-    /** Returns `0` for an unlisted faction. */
+    /** @returns The faction rank, or `0` if unlisted. */
     getRank: getFactionRank,
-    /** Returns total reputation across ranks, or `0` for an unlisted faction. */
+    /** @returns Total reputation across ranks, or `0` if unlisted. */
     getRep: (query: FactionQuery) => player<number>("factionRep", { query }),
-    /** Checks for rank 1 or higher by default. */
+    /** Checks whether your rank in the faction is at least `rank` (defaults to `1`). */
     hasRank: (query: FactionQuery, rank = 1) =>
       Effect.map(getFactionRank(query), (current) => current > 0 && current >= rank),
   },
   outfits: {
     getNames: () => player<readonly string[]>("outfits"),
-    /** Withdraws banked items first. If any withdrawal fails, nothing is equipped. */
+    /** Equips an outfit, withdrawing banked pieces first and aborting if any withdrawal fails. */
     equip: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("equipOutfit", { name, ...options }),
-    /** Changes appearance only. */
+    /** Applies an outfit's appearance without changing equipped stats. */
     wear: (name: string, options: OutfitOptions = {}) =>
       player<boolean>("wearOutfit", { name, ...options }),
   },
@@ -343,10 +341,10 @@ export const World = {
   getCells: () => world<readonly string[]>("cells"),
   getCellPads: () => world<readonly string[]>("cellPads"),
   getMonsters: (options: MonsterOptions = {}) => world<readonly Monster[]>("monsters", options),
-  /** Prefers a match in your cell. */
+  /** Finds a monster by query, preferring one in your current cell. */
   getMonster: (query: MonsterQuery) => world<Monster | null>("monster", { query }),
   isMonsterAvailable: (query: MonsterQuery) => world<boolean>("monsterAvailable", { query }),
-  /** Only works for monsters in your cell. */
+  /** Lists drop data for a monster in your current cell. */
   getMonsterDrops: (query: MonsterQuery) =>
     world<readonly Drop[] | null>("monsterDrops", { query }),
   setSpawnPoint: (options: CellOptions = {}) => world<boolean>("setSpawnPoint", options),
@@ -380,7 +378,7 @@ export type SkillOptions = {
   readonly target?: MonsterQuery;
   /** Attempts the cast without approaching or requiring a live enemy. */
   readonly force?: boolean;
-  /** Waits for both the skill and global cooldowns. */
+  /** Waits for both the skill and global cooldowns before casting. */
   readonly waitUntilReady?: boolean;
 };
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
@@ -399,7 +397,7 @@ export type TimeUnit =
   | "days"
   | "week"
   | "weeks";
-/** Numbers are milliseconds. */
+/** Milliseconds as a number, or a string such as `"500 millis"` or `"2 minutes"`. */
 export type Duration = number | `${number} ${TimeUnit}`;
 export type Bound<T> =
   | { readonly atMost: T; readonly atLeast?: never }
@@ -411,55 +409,61 @@ export type Condition =
       readonly type: "aura";
       readonly on: "me" | "target";
       readonly name: string;
-      /** Defaults to `"stacks"`. A missing aura counts as zero. */
+      /**
+       * A missing aura counts as `0`.
+       * @defaultValue "stacks"
+       */
       readonly measure?: "stacks" | "value";
     } & Bound<number>);
 export type Trigger = {
-  /**
-   * Matches combat or server text regardless of case or extra spaces.
-   * The skill can fire once within 3 seconds of the latest match.
-   */
+  /** Substring matched against combat and server messages, ignoring case and extra spaces. */
   readonly includes: string;
   readonly skill: Skill;
 };
 export type PriorityStep = {
   readonly skill: Skill;
-  /** Every condition must hold. */
+  /** Conditions that must all pass before casting. */
   readonly when?: readonly Condition[];
-  /** Pauses priority and rotation skills, but allows triggers. */
+  /** Pauses priority and rotation skills after casting without blocking triggers. */
   readonly pauseAfter?: Duration;
 };
 export type Step = PriorityStep & { readonly onCooldown?: "skip" | "wait" };
 export type Profile = {
-  /** `"wait"` holds the current step until its cooldown ends. */
+  /** Whether to skip a step on cooldown or wait for it to come up. */
   readonly onCooldown: "skip" | "wait";
-  /** Triggers take precedence over priority skills. */
+  /** Checked before priority skills and rotation steps. */
   readonly triggers?: readonly Trigger[];
-  /** The first ready match takes precedence over the rotation. */
+  /** Checked in order before the rotation; the first ready match casts. */
   readonly priority?: readonly PriorityStep[];
   readonly steps: readonly Step[];
 };
 
 export type KillOptions = {
-  /** Defaults to 200 ms. Minimum 50 ms. */
+  /**
+   * Delay between skill attempts (minimum 50 ms).
+   * @defaultValue 200 millis
+   */
   readonly skillInterval?: Duration;
-  /** These targets take priority, but the fight ends when the original target dies. */
+  /** Preferred targets to switch to while waiting for the original target to die. */
   readonly targetPriority?: readonly MonsterQuery[];
 } & (
   | {
-      /** Defaults to `[1, 2, 3, 4]`. Skips skills on cooldown. */
+      /**
+       * Skills to cycle through, skipping any on cooldown.
+       * @defaultValue [1, 2, 3, 4]
+       */
       readonly skills?: readonly Skill[];
       readonly profile?: never;
     }
   | {
-      /** Changes to a named profile apply mid-fight. */
+      /** Saved profile name or inline rotation; edits to a saved profile apply mid-fight. */
       readonly profile: string | Profile;
       readonly skills?: never;
     }
 );
 
 export type HuntOptions = {
-  /** Prefers the cell with the most live matches. Your cell wins ties. */
+  /** Prefers the cell with the most live matches, breaking ties in favor of your current cell. */
   readonly preferMostMatches?: boolean;
 };
 
@@ -467,11 +471,11 @@ export type FarmOptions = KillOptions &
   (
     | {
         readonly stayInCell?: false;
-        /** Prefers the cell with the most live matches. Your cell wins ties. */
+        /** Prefers the cell with the most live matches, breaking ties in favor of your current cell. */
         readonly preferMostMatches?: boolean;
       }
     | {
-        /** Returns to the starting cell after respawn. */
+        /** Stays in the starting cell, returning to it after respawning. */
         readonly stayInCell: true;
         readonly preferMostMatches?: never;
       }
@@ -485,19 +489,25 @@ export const Players = {
 
 export const Combat = {
   getTarget: () => combat<Target | null>("target"),
-  /** Only living enemies count, including hostile players in PvP. */
+  /** @returns `true` if a living enemy (including a hostile PvP player) is targeted. */
   hasTarget: () => combat<boolean>("hasTarget"),
   attack: (query: MonsterQuery) => combat<boolean>("attack", { query }),
   useSkill: (skill: Skill, options: SkillOptions = {}) =>
     combat<boolean>("useSkill", { skill, ...options }),
   canUseSkill: (skill: Skill) => combat<boolean>("canUseSkill", { skill }),
-  /** Milliseconds remaining, including the global cooldown. */
+  /** @returns Remaining cooldown in milliseconds, including the global cooldown. */
   getSkillCooldown: (skill: Skill) => combat<number>("skillCooldown", { skill }),
   cancelTarget: () => combat<void>("cancelTarget"),
   cancelAutoAttack: () => combat<void>("cancelAutoAttack"),
-  /** May change cells. Gives up after 10 seconds. */
+  /**
+   * Leaves combat, changing cells if needed.
+   * @returns `false` if still in combat after 10 seconds.
+   */
   exit: () => combat<boolean>("exit"),
-  /** Waits for respawns. Returns `false` if interrupted or your cell has no match. */
+  /**
+   * Fights a matching monster in your current cell, waiting for respawns if needed.
+   * @returns `false` if interrupted or no matching monster exists in the cell.
+   */
   kill: (query: MonsterQuery, { skillInterval, profile, ...options }: KillOptions = {}) =>
     combat<boolean>("kill", {
       query,
@@ -506,8 +516,8 @@ export const Combat = {
       profile: typeof profile === "object" ? wireProfile(profile) : profile,
     }),
   /**
-   * Moves to a match on this map without attacking. Waits if all matches are dead.
-   * Returns `null` if no match exists or you can't reach it.
+   * Moves to a matching monster on this map without attacking, waiting if all matches are dead.
+   * @returns The matching monster, or `null` if none exists or can't be reached.
    *
    * @example
    * ```ts
@@ -522,7 +532,8 @@ export const Combat = {
   hunt: (query: MonsterQuery, options: HuntOptions = {}) =>
     combat<Monster | null>("hunt", { query, ...options }),
   /**
-   * Withdraws banked items and farms the remaining quantity across the map.
+   * Withdraws banked copies of `item` and farms the remaining quantity across the map.
+   * @returns `true` once you hold the requested quantity.
    *
    * @example
    * ```ts
@@ -576,8 +587,9 @@ const itemName = (query: ItemQuery) => (typeof query === "string" ? query : `Ite
 
 export type ItemQuery = string | { readonly itemId: number };
 /**
- * Accepts quest and shop requirements. `itemId` takes precedence over `name`.
- * Quantity defaults to 1. An explicit argument overrides `quantity`.
+ * An item name or object (including quest and shop requirements), defaulting to quantity `1`.
+ * When both are present, `itemId` takes precedence over `name`, and an explicit quantity argument
+ * overrides `quantity`.
  */
 export type ItemAmount =
   | string
@@ -677,9 +689,10 @@ export type HelmPair =
   | { readonly enhancement: "pneuma" | "anima"; readonly special: "clairvoyance" }
   | { readonly enhancement: "grimskull"; readonly special: "hearty" };
 /**
- * Use the labels shown in your inventory. Unique traits such as `"vim"` or `"valiance"` work on
- * their own, so `{ enhancement: "valiance" }` and `{ enhancement: "forge", special: "valiance" }`
- * select the same special. Plain `"forge"` has no special.
+ * Matches the enhancement labels shown in your inventory. Unique Forge traits such as `"vim"` or
+ * `"valiance"` can be passed on their own (`{ enhancement: "valiance" }` and
+ * `{ enhancement: "forge", special: "valiance" }` are equivalent), while plain `"forge"` selects
+ * a Forge enhancement with no special.
  */
 export type EnhancementSelector =
   | {
@@ -735,14 +748,14 @@ export const Inventory = {
   contains: (item: ItemAmount, quantity?: number) =>
     inventory<boolean>("contains", itemAmount(item, quantity)),
   isEquipped: (query: ItemQuery) => inventory<boolean>("equipped", { query }),
-  /** Capacity per inventory pool. */
+  /** Capacity of each inventory pool. */
   getSlots: () => inventory<number>("slots"),
   getUsedSlots: (pool: InventoryPool = "bag") => inventory<number>("usedSlots", { pool }),
   getAvailableSlots: (pool: InventoryPool = "bag") => inventory<number>("availableSlots", { pool }),
   equip: (query: ItemQuery, options: EquipOptions = {}) =>
     inventory<boolean>("equip", { query, ...options }),
   /**
-   * Equips the highest-level match in your inventory. With `"forge"`, specify a `slot` or `special`.
+   * Equips the highest-level matching item in your inventory.
    *
    * @example
    * ```ts
@@ -783,7 +796,7 @@ export const Bank = {
   getQuantity: (query: ItemQuery) => bank<number>("quantity", { query }),
   contains: (item: ItemAmount, quantity?: number) =>
     bank<boolean>("contains", itemAmount(item, quantity)),
-  /** AC items don't take bank slots. */
+  /** Bank slot capacity (AC items don't count toward it). */
   getSlots: () => bank<number>("slots"),
   getUsedSlots: () => bank<number>("usedSlots"),
   getAvailableSlots: () => bank<number>("availableSlots"),
@@ -791,9 +804,9 @@ export const Bank = {
   open: () => bank<boolean>("open"),
   deposit: (query: ItemQuery) => bank<boolean>("deposit", { query }),
   withdraw: (query: ItemQuery) => bank<boolean>("withdraw", { query }),
-  /** Returns one result per item in order, even after a failure. */
+  /** @returns One boolean per query in order, continuing past individual failures. */
   depositBatch: (queries: readonly ItemQuery[]) => moveEach("deposit", queries),
-  /** Returns one result per item in order, even after a failure. */
+  /** @returns One boolean per query in order, continuing past individual failures. */
   withdrawBatch: (queries: readonly ItemQuery[]) => moveEach("withdraw", queries),
   swap: (inventoryQuery: ItemQuery, bankQuery: ItemQuery) =>
     bank<boolean>("swap", { inventoryQuery, bankQuery }),
@@ -810,12 +823,15 @@ export const House = {
   getAvailableSlots: () => house<number>("availableSlots"),
 };
 
-/** Includes inventory, temporary items, house inventory, and bank. */
+/** Checks across inventory, temporary inventory, house inventory, and bank. */
 export const Items = {
-  /** Checks for one stack of the requested size or larger. */
+  /** @returns `true` if any storage holds a stack of at least the requested quantity. */
   contains: (item: ItemAmount, quantity?: number) =>
     items<boolean>("contains", itemAmount(item, quantity)),
-  /** Withdraws the banked stack. Returns `false` if you still need more. */
+  /**
+   * Withdraws the item from the bank if needed to meet the requested quantity.
+   * @returns `true` once you hold enough in your inventory.
+   */
   ensure: (item: ItemAmount, quantity?: number) => {
     const amount = itemAmount(item, quantity);
     return Effect.map(items<"held" | "missing" | "stuck">("ensure", amount), (outcome) => {
@@ -836,12 +852,12 @@ export type ItemCount = {
   readonly name: string;
   readonly quantity: number;
 };
-/** A `choice` requires `rewardItemId`. A `random` group gives one reward. */
+/** `choice` rewards require `rewardItemId` on turn-in, while `random` rewards grant one item from the group. */
 export type QuestRewardKind = "guaranteed" | "choice" | "roll" | "random";
 export type QuestReward = ItemCount & {
   readonly maxStack: number;
   readonly kind: QuestRewardKind;
-  /** Percentage. */
+  /** Drop chance as a percentage. */
   readonly dropChance: number;
 };
 export type Quest = {
@@ -855,20 +871,19 @@ export type Quest = {
   readonly requirements: readonly ItemCount[];
   readonly rewards: readonly QuestReward[];
 };
-/**
- * Use `silent: true` to keep the quest log closed.
- * Only `get`, `hasCompleted`, and `isOnCooldown` default to silent.
- */
-export type QuestLoadOptions = { readonly silent?: boolean };
+export type QuestLoadOptions = {
+  /** Keeps the quest log closed while loading. Defaults to `true` for `get`, `hasCompleted`, and `isOnCooldown`. */
+  readonly silent?: boolean;
+};
 export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
   | { readonly questId: number; readonly rewardItemId?: number };
 export type RegisteredQuest = { readonly questId: number; readonly rewardItemId: number | null };
 export type QuestConfig = {
-  /** Disabling quest automation keeps your registrations. */
+  /** Turning this off keeps existing registrations. */
   readonly enabled: boolean;
-  /** Picks up rewards from registered quests. */
+  /** Picks up rewards dropped by registered quests. */
   readonly acceptRewards: boolean;
   /** Picks up items required by registered quests. */
   readonly acceptRequirements: boolean;
@@ -882,25 +897,25 @@ const questHistory = (questId: number, options: QuestLoadOptions) =>
 export const Quests = {
   get: (questId: number, options: QuestLoadOptions = {}) =>
     quests<Quest | null>("get", { questId, ...options }),
-  /** Results follow the order of `questIds`. */
+  /** @returns One boolean per quest ID, in order. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("loadBatch", { questIds, ...options }),
   getAccepted: () => quests<readonly Quest[]>("accepted"),
   isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
-  /** Returns `false` for unloaded quests. Load with {@link Quests.get} first. */
+  /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
   canComplete: (questId: number) => quests<boolean>("canComplete", { questId }),
   /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.7.0. */
   getMaxTurnIns: (questId: number) => quests<number>("maxTurnIns", { questId }),
-  /** Returns `true` for quests already in progress. */
+  /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
     quests<boolean>("accept", { questId, ...options }),
-  /** Results follow the order of `questIds`. */
+  /** @returns One boolean per quest ID, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
     quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
   /**
-   * Defaults to the maximum. Set `turnIns` for an exact count.
-   * Item rewards may need pickup through {@link Drops.accept}.
+   * Turns in the quest as many times as your items allow, or `options.turnIns` times when set.
+   * Dropped item rewards may still need {@link Drops.accept}.
    *
    * @example
    * ```ts
@@ -916,22 +931,19 @@ export const Quests = {
   complete: (questId: number, options: CompleteOptions = {}) =>
     quests<boolean>("complete", { questId, ...options }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
-  /** Returns `false` for quests without a `slot`. */
+  /** @returns `true` if the quest is marked complete, or `false` for quests without a `slot`. */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
-  /** Checks if a recurring quest is waiting for its next reset. */
+  /** @returns `true` if a recurring quest is waiting for its next reset. */
   isOnCooldown: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
-  /** Only affects this client. Requires a quest with a `slot`. */
+  /** Marks a slotted quest complete locally without contacting the server. */
   fakeComplete: (questId: number, options: QuestLoadOptions = {}) =>
     quests<boolean>("fakeComplete", { questId, ...options }),
   /**
-   * Accepts each quest whenever it's available and completes it with as many turn-ins as the items
-   * allow. Registering a quest again replaces its `rewardItemId`. Pass just the quest ID to
-   * clear the choice. A quest with `choice` rewards isn't completed without one.
-   * Registrations last for the session, or just this run with `{ temporary: true }`.
-   * Returns `void`. Use `unregister` with quest IDs or `unregisterAll` to remove entries
-   * from the session.
+   * Automatically accepts registered quests when available and turns them in when ready.
+   * Quests with `choice` rewards need a `rewardItemId`; re-registering a quest updates or clears
+   * that choice.
    */
   register: (quests: readonly QuestRegistration[], options?: TemporaryOptions) =>
     questRegistry<null>("register", {
@@ -942,10 +954,7 @@ export const Quests = {
   unregisterAll: () => questRegistry<void>("unregisterAll"),
   getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
   getConfig: () => questRegistry<QuestConfig>("config"),
-  /**
-   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
-   * Returns the full config in effect, including temporary changes.
-   */
+  /** Updates quest automation settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
     questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
@@ -956,15 +965,15 @@ Object.defineProperty(Quests, "load", {
     Effect.map(Quests.loadBatch([questId], options), ([loaded]) => loaded ?? false),
 });
 
-/** Acceptance rules apply to unregistered drops. */
+/** Rules for unregistered drops. */
 export type DropConfig = {
-  /** Disabling pickup and rejection keeps your registrations. */
+  /** Turning this off keeps existing registrations. */
   readonly enabled: boolean;
   readonly acceptAc: boolean;
   readonly acceptAcMemberOnly: boolean;
   readonly acceptNonAc: boolean;
   readonly acceptNonAcMemberOnly: boolean;
-  /** Rejects unregistered drops that match no acceptance rule. */
+  /** Rejects unregistered drops that don't match any accept rule. */
   readonly rejectOthers: boolean;
 };
 
@@ -973,29 +982,22 @@ export const Drops = {
   getItem: (query: ItemQuery) => drops<Item | null>("item", { query }),
   contains: (item: ItemAmount, quantity?: number) =>
     drops<boolean>("contains", itemAmount(item, quantity)),
-  /** Can claim a hidden drop if the client has already seen the item. */
+  /** Picks up a drop, including hidden drops the client has already seen. */
   accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
   reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
-  /**
-   * Accepts these items whenever they're in the drop list. Registrations last for the session,
-   * or just this run with `{ temporary: true }`. Returns `void`. Use `unregister` or
-   * `unregisterAll` to remove entries from the session.
-   */
+  /** Automatically picks up the given items whenever they drop. */
   register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
     dropRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
   unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
   getConfig: () => dropRegistry<DropConfig>("config"),
-  /**
-   * Changes the given fields for the session, or just this run with `{ temporary: true }`.
-   * Returns the full config in effect, including temporary changes.
-   */
+  /** Updates drop settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
     dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
 };
 
-/** Pass a {@link ShopItem} to distinguish listings that share an `itemId`. */
+/** Item query or `{ shopItemId }` to distinguish listings that share an `itemId`. */
 export type ShopItemQuery = ItemQuery | { readonly shopItemId: number };
 export type ShopItem = {
   readonly shopItemId: number;
@@ -1003,7 +1005,7 @@ export type ShopItem = {
   readonly name: string;
   readonly description: string;
   readonly category: string;
-  /** Number of items per purchase. */
+  /** Items received per purchase. */
   readonly quantity: number;
   readonly maxStack: number;
   readonly cost: number;
@@ -1011,7 +1013,7 @@ export type ShopItem = {
   readonly coins: boolean;
   readonly member: boolean;
   readonly level: number;
-  /** Required reputation in total points. */
+  /** Required faction reputation in total points. */
   readonly faction: { readonly id: number; readonly name: string; readonly rep: number } | null;
   /** Items consumed per merge. */
   readonly requirements: readonly ItemCount[];
@@ -1046,15 +1048,15 @@ export const Shops = {
     shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
   getMaxBuyQuantity: (query: ShopItemQuery) =>
     shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
-  /** `quantity` counts items and defaults to 1. */
+  /** Buys one item by default, or `options.quantity` items when set. */
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
     shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
-  /** Sells the whole stack unless `quantity` is given. */
+  /** Sells the entire stack unless `options.quantity` is set. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
     shops<boolean>("sell", { query: wireItemQuery(query), ...options }),
   /**
-   * Applies the highest level you can buy. May move you to `/forge` or `/museum`.
-   * Returns `true` if the item already has the best available level.
+   * Applies the highest enhancement level you can buy, traveling to `/forge` or `/museum` if needed.
+   * @returns `true` if enhanced or already at the highest available level.
    *
    * @example
    * ```ts
@@ -1069,10 +1071,7 @@ export const Shops = {
     shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
 };
 
-/**
- * `"interface-only"` hides the world. `"minimal"` hides the whole game, caps it at 2 FPS,
- * and skips cutscenes without changing `skipCutscenes`. Scripts continue in both modes.
- */
+/** `"interface-only"` hides the world; `"minimal"` hides the whole game, caps it at 2 FPS, and skips cutscenes. */
 export type RenderingMode = "full" | "interface-only" | "minimal";
 
 export type GameSettings = {
@@ -1084,29 +1083,23 @@ export type GameSettings = {
   readonly rendering: RenderingMode;
   readonly animations: boolean;
   readonly collisions: boolean;
-  /** Controls the death screen ad and automatic news carousel. */
+  /** Shows or hides the death screen ad and news carousel. */
   readonly ads: boolean;
-  /** Accepts 1–99. The game's default is 8. */
+  /** Walk speed from 1 to 99 (game default is 8). */
   readonly walkSpeed: number;
-  /**
-   * The game's current frame rate, from 1 to 60, or `null` before the game loads.
-   * Setting 30, 48, 60 or the game's own rate also changes its Max FPS option unless
-   * you pass `{ temporary: true }`. Other rates last until the game or Mira changes them.
-   * Minimal rendering ignores ordinary frame rate changes and caps even temporary rates
-   * at 2 FPS once the world is ready.
-   */
+  /** Frame rate from 1 to 60, or `null` before the game loads. Capped at 2 FPS in `"minimal"` rendering. */
   readonly frameRate: number | null;
-  /** Visible only to you. `null` restores your name. */
+  /** Local display name override, or `null` for your real name. */
   readonly customName: string | null;
-  /** Visible only to you. `null` restores your guild. */
+  /** Local guild override, or `null` for your real guild. */
   readonly customGuild: string | null;
-  /** Avoids countering monsters and pauses skills during Sun's Heat. Enabled by default. */
+  /** Pauses attacks during monster counterattacks and Sun's Heat (on by default). */
   readonly antiCounter: boolean;
-  /** Clears AFK after 1–1.5 seconds. */
+  /** Clears AFK status automatically. */
   readonly antiAfk: boolean;
   /**
-   * Moves you to the safe zone in `ledgermayne`, `moreskulls`, `ultradage`, `darkcarnax`,
-   * `astralshrine`, `queeniona`, and `magnumopus`.
+   * Automatically walks into safe zones on supported boss maps (`ledgermayne`, `moreskulls`,
+   * `ultradage`, `darkcarnax`, `astralshrine`, `queeniona`, and `magnumopus`).
    */
   readonly autoZone: boolean;
 };
@@ -1117,11 +1110,7 @@ export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
 
 export const Settings = {
   get: () => settings<GameSettings>("get"),
-  /**
-   * Changes only the given fields. Changes outlast the script unless you pass
-   * `{ temporary: true }` to limit them to this run. Returns all settings in effect,
-   * including temporary changes. Mira rounds fractions and clamps out-of-range values.
-   */
+  /** Updates game settings, persisting after the script ends unless `{ temporary: true }` is passed. */
   update: (patch: SettingsPatch, options?: TemporaryOptions) =>
     settings<GameSettings>("update", { ...patch, temporary: options?.temporary }),
 };
@@ -1187,8 +1176,10 @@ export type InputValue<F> = F extends { readonly type: "number" }
 
 export type InputValues<D extends Inputs> = { readonly [K in keyof D]: InputValue<D[K]> };
 
-/** The title defaults to the script's name. */
-export type DialogOptions = { readonly title?: string };
+export type DialogOptions = {
+  /** Dialog title; defaults to the script's name. */
+  readonly title?: string;
+};
 export type ConfirmOptions = DialogOptions & {
   readonly confirm?: string;
   readonly cancel?: string;
@@ -1198,37 +1189,37 @@ export type PromptOptions = DialogOptions & {
   readonly placeholder?: string;
 };
 
-/** A room number in the map name, such as `"battleon-1234"`, overrides this setting. */
+/** Overridden when a map name already includes a room number such as `"battleon-1234"`. */
 export type Rooms =
   | { readonly kind: "public" }
   | {
       readonly kind: "private";
-      /** Use 1,001–99,999 or `null` for a random private room. */
+      /** Room number from 1,001 to 99,999, or `null` for a random private room. */
       readonly room: number | null;
     };
 
-/** Without login details, `"relogin"` falls back to `"restart"`. */
+/** `"relogin"` falls back to `"restart"` if no login details are saved. */
 export type WatchdogAction = "restart" | "relogin";
 
 export type WatchdogRule = {
-  /** Set to `null` to disable the rule. */
+  /** Action to take when triggered, or `null` to disable the rule. */
   readonly action: WatchdogAction | null;
-  /** 1 to 1,440, rounded to whole minutes. */
+  /** Threshold in whole minutes (1–1,440). */
   readonly minutes: number;
 };
 
-/** Saved per character in the Scripts window. */
+/** Per-character script options from the Scripts window. */
 export type ScriptOptions = {
-  /** Tries to return home when the script starts or stops. */
+  /** Returns home when a script starts or stops. */
   readonly safeStartStop: boolean;
   readonly restartAfterReconnect: boolean;
   readonly rooms: Rooms;
-  /** Time without kills, drops, quest activity, or map changes. */
+  /** Triggers after this long without kills, drops, quest activity, or map changes. */
   readonly stalled: WatchdogRule;
   readonly every: WatchdogRule;
 };
 
-/** Omitted fields keep their values, including those inside watchdog rules. */
+/** Partial update; nested watchdog fields can also be updated individually. */
 export type ScriptOptionsPatch = {
   readonly [K in keyof ScriptOptions]?: ScriptOptions[K] extends WatchdogRule
     ? Partial<WatchdogRule>
@@ -1238,21 +1229,22 @@ export type ScriptOptionsPatch = {
 export const Script = {
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
-    /** Saves the given fields for the logged-in character and returns the stored options. */
+    /** Saves script options for the logged-in character. */
     update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
   },
   alert: (message: string, { title }: DialogOptions = {}) =>
     ask<null>({ op: "alert", message, title }).pipe(Effect.asVoid),
   confirm: (message: string, { title, confirm, cancel }: ConfirmOptions = {}) =>
     ask<boolean>({ op: "confirm", message, title, confirm, cancel }),
-  /** Cancel returns `null`. Submitting an empty field returns `""`. */
+  /** @returns The entered text (including `""` if submitted empty), or `null` if canceled. */
   prompt: (message: string, { title, default: initial, placeholder }: PromptOptions = {}) =>
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
-  /** Shown in Mira and on paired dashboards. `null` clears it. */
+  /** Sets the live status shown in Mira and on paired dashboards, or clears it when `null`. */
   status: (message: string | null) => Effect.sync(() => publishStatus(message)),
   beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
   /**
-   * Call without `yield*`. Pass the exported `inputs` to infer the return type.
+   * Reads the script's validated input values. Pass the exported `inputs` object to infer their
+   * types.
    *
    * @example
    * ```ts
@@ -1271,9 +1263,9 @@ export const Script = {
   inputs: <const D extends Inputs = Inputs>(_definition?: D): InputValues<D> =>
     inputs.values as InputValues<D>,
   sleep: (duration: Duration) => Effect.sleep(duration),
-  /** Aborts when the run ends. On stop or {@link Script.exit}, it fires before cleanup. */
+  /** Aborts when the run ends, firing before cleanup on stop or {@link Script.exit}. */
   signal: stopping.signal,
-  /** Ends the entire run, even from a handler. Cleanup precedes logout and tab closure. */
+  /** Stops the script from anywhere, running cleanup before any requested logout or tab close. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
     Effect.withFiber((fiber) => {
       if (!stopping.signal.aborted) {
@@ -1287,9 +1279,9 @@ export const Script = {
 };
 
 export type Subscription<A> = {
-  /** Closing the subscription fails pending and future calls. */
+  /** Waits for the next value; fails if the subscription is closed. */
   readonly take: () => Effect.Effect<A>;
-  /** Subscriptions close automatically when the script ends. */
+  /** Closes the subscription early; otherwise it closes when the script ends. */
   readonly close: () => Effect.Effect<void>;
 };
 
@@ -1298,7 +1290,7 @@ export type Work<A, RunScope extends Scope.Scope = Scope.Scope> =
   | Generator<Effect.Effect<unknown, unknown, RunScope>, A, never>;
 
 export type Listener = {
-  /** Interrupts the current handler and waits for cleanup. */
+  /** Stops listening, interrupting any running handler and waiting for its cleanup. */
   readonly stop: () => Effect.Effect<void>;
 };
 
@@ -1307,7 +1299,7 @@ export type Handler<A> = (value: A, listener: Listener) => Work<unknown>;
 export type ClientPacket = {
   readonly from: "client";
   readonly cmd: string;
-  /** Excludes the room ID. */
+  /** Packet arguments after the room ID. */
   readonly args: readonly string[];
 };
 export type ServerPacket =
@@ -1321,12 +1313,12 @@ export type ServerPacket =
       readonly from: "server";
       readonly format: "str";
       readonly cmd: string;
-      /** Excludes the room ID. */
+      /** Packet arguments after the room ID. */
       readonly args: readonly string[];
     };
 export type Packet = ClientPacket | ServerPacket;
 
-/** Omitted fields match every packet. */
+/** Matches packets against any specified fields. */
 export type PacketFilter = {
   readonly from?: "client" | "server";
   readonly cmd?: string | readonly string[];
@@ -1458,9 +1450,9 @@ const listen = <A>(
   });
 
 export type ForOptions = {
-  /** Starts after `trigger` finishes. No timeout by default. */
+  /** Maximum wait time after `trigger` finishes; waits indefinitely when omitted. */
   readonly timeout?: Duration;
-  /** Runs once Mira is listening. Return `false` to cancel the wait. */
+  /** Action to run once Mira starts listening; returning `false` cancels the wait. */
   readonly trigger?: Body<boolean>;
 };
 
@@ -1531,7 +1523,7 @@ const openPackets = <F extends PacketFilter>(filter: F) => {
 };
 
 export const Packets = {
-  /** For a single reply, use {@link Wait.forPacket}. */
+  /** Streams matching packets. For a single reply, use {@link Wait.forPacket}. */
   subscribe: <const F extends PacketFilter>(
     filter: F = {} as F,
   ): Effect.Effect<Subscription<PacketFor<F>>, never, Scope.Scope> =>
@@ -1558,9 +1550,9 @@ export const Packets = {
     Effect.flatMap(Packets.subscribe(filter), ({ take, close }) =>
       listen(take(), handler, close()),
     ),
-  /** Requires a full `%xt%zm%cmd%room%...%` packet. */
+  /** Sends a raw `%xt%zm%cmd%room%...%` packet to the server. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
-  /** The game treats `data` as a JSON packet from the server. */
+  /** Injects a JSON packet into the client as if it came from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
     packets<boolean>("sendToClient", { data }),
 };
@@ -1568,7 +1560,7 @@ export const Packets = {
 /** @group Events */
 export type GameEvent =
   | { readonly type: "monsterDeath"; readonly monMapId: number }
-  /** The item is awaiting pickup. */
+  /** An item dropped and is waiting to be accepted or rejected. */
   | {
       readonly type: "itemDrop";
       readonly itemId: number;
@@ -1581,7 +1573,7 @@ export type GameEvent =
       readonly self: boolean;
       readonly afk: boolean;
     }
-  /** `""` is the map's default zone. */
+  /** Zone change; `""` is the map's default zone. */
   | { readonly type: "zone"; readonly zone: string }
   | { readonly type: "mapJoined"; readonly map: string }
   | {
@@ -1594,7 +1586,7 @@ export type GameEvent =
   | { readonly type: "playerJoined"; readonly username: string; readonly self: boolean }
   | { readonly type: "playerLeft"; readonly username: string; readonly self: boolean }
   | { readonly type: "logout" }
-  /** `"idle"` can mean the player respawned or left combat. */
+  /** `"idle"` covers both respawning and leaving combat. */
   | {
       readonly type: "playerState";
       readonly username: string;
@@ -1608,10 +1600,10 @@ export type GameEvent =
       readonly type: "auraAdded";
       readonly name: string;
       readonly targetType: "monster" | "player";
-      /** A monster's `monMapId` or a player's `userId`. */
+      /** Monster `monMapId` or player `userId`. */
       readonly targetId: number;
       readonly self: boolean;
-      /** Seconds. */
+      /** Duration in seconds. */
       readonly duration: number | null;
       readonly icon: string | null;
     }
@@ -1619,13 +1611,13 @@ export type GameEvent =
       readonly type: "auraRemoved";
       readonly name: string;
       readonly targetType: "monster" | "player";
-      /** A monster's `monMapId` or a player's `userId`. */
+      /** Monster `monMapId` or player `userId`. */
       readonly targetId: number;
       readonly self: boolean;
     }
-  /** A monster spoke or the server sent a message. */
+  /** Combat or server message; `monMapId` is set when a monster speaks. */
   | { readonly type: "message"; readonly text: string; readonly monMapId: number | null }
-  /** The item went directly into your inventory. */
+  /** An item went directly into your inventory or temporary inventory. */
   | {
       readonly type: "itemAdded";
       readonly itemId: number;
@@ -1633,14 +1625,13 @@ export type GameEvent =
       readonly quantity: number;
       readonly temp: boolean;
     }
-  /** The server accepted a manual or scripted turn-in. */
   | { readonly type: "questCompleted"; readonly questId: number; readonly name: string };
 /** @group Events */
 export type EventType = GameEvent["type"];
 /** @group Events */
 export type EventOf<T extends EventType> = Extract<GameEvent, { readonly type: T }>;
 /**
- * All specified fields must match exactly.
+ * Matches events whose fields equal every specified value.
  *
  * @group Events
  */
@@ -1665,7 +1656,7 @@ const openEvents = <T extends EventType>(filter: EventFilter<T>) =>
 
 export const Events = {
   /**
-   * For a single event, use {@link Wait.forEvent}.
+   * Streams matching events. For a single event, use {@link Wait.forEvent}.
    *
    * @example
    * ```ts
@@ -1685,7 +1676,7 @@ export const Events = {
   ): Effect.Effect<Subscription<EventOf<T>>, never, Scope.Scope> =>
     Effect.map(openEvents(filter), skipLost),
   /**
-   * Handles matching events one at a time in the background. Uncaught errors stop the script.
+   * Handles matching events sequentially in the background; uncaught errors stop the script.
    *
    * @example
    * ```ts
@@ -1707,9 +1698,12 @@ export const Events = {
 };
 
 export type UntilOptions = {
-  /** Defaults to 100 ms. */
+  /**
+   * Delay between checks.
+   * @defaultValue 100 millis
+   */
   readonly interval?: Duration;
-  /** Waits forever when omitted. */
+  /** Maximum wait time; waits indefinitely when omitted. */
   readonly timeout?: Duration;
 };
 
@@ -1724,7 +1718,8 @@ const poll = <RunScope extends Scope.Scope>(
 
 export const Wait = {
   /**
-   * Checks immediately and returns `false` on timeout.
+   * Polls `condition` immediately and at `interval` until it returns `true`.
+   * @returns `true` once the condition holds, or `false` on timeout.
    *
    * @example
    * ```ts
@@ -1744,7 +1739,8 @@ export const Wait = {
       ? poll(condition, interval)
       : poll(condition, interval).pipe(Effect.timeoutOption(timeout), Effect.map(Option.isSome)),
   /**
-   * Returns `null` on timeout, disconnect, or a `false` trigger result.
+   * Waits for the next packet matching `filter`.
+   * @returns The matching packet, or `null` on timeout, disconnect, or if `trigger` returns `false`.
    *
    * @example
    * ```ts
@@ -1766,8 +1762,8 @@ export const Wait = {
     options: ForOptions = {},
   ): Effect.Effect<PacketFor<F> | null> => waitFor(openPackets(filter), options),
   /**
-   * Returns `null` on timeout, disconnect, or a `false` trigger result.
-   * Waiting for `logout` returns the disconnect event.
+   * Waits for the next event matching `filter`.
+   * @returns The matching event (including `logout` on disconnect), or `null` on timeout, disconnect, or if `trigger` returns `false`.
    *
    * @example
    * ```ts
@@ -1793,7 +1789,7 @@ export type SessionPlace = {
   readonly server: string;
   readonly map: string;
   readonly room: number | null;
-  /** House owner. Use {@link Player.goToPlayer} to visit. */
+  /** House owner's username when in a house; use {@link Player.goToPlayer} to visit. */
   readonly house: string | null;
   readonly cell: string;
   readonly pad: string;
@@ -1803,7 +1799,7 @@ export type SessionStatus = {
   readonly username: string;
   /** `true` for the tab running this script. */
   readonly self: boolean;
-  /** `null` while the tab is offline or outside a map. */
+  /** Current location, or `null` while offline or outside a map. */
   readonly place: SessionPlace | null;
   readonly script: string | null;
 };
@@ -1835,12 +1831,12 @@ const subscribeSession = (username: string): Subscription<SessionStatus | null> 
 };
 
 export const Session = {
-  /** Includes the current tab. */
+  /** Lists every open tab, including the current one. */
   getAll: () => session<readonly SessionStatus[]>("all"),
   get: (username: string) => session<SessionStatus | null>("get", { username }),
   /**
-   * The first `take()` returns the current status. Later calls skip intermediate changes.
-   * `null` means no tab is open for this character.
+   * Watches a character's tab status. The first `take()` yields the current status, and later
+   * calls yield the latest state (`null` when no tab is open for that character).
    *
    * @example
    * ```ts
@@ -1858,10 +1854,7 @@ export const Session = {
    */
   subscribe: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
     Effect.sync(() => subscribeSession(username)),
-  /**
-   * Receives the current status, then the latest change since the last call.
-   * Call `yield* listener.stop()` to stop watching before the script ends.
-   */
+  /** Calls `handler` with the character's current status and again whenever it changes. */
   on: (
     username: string,
     handler: Handler<SessionStatus | null>,
@@ -1870,7 +1863,8 @@ export const Session = {
 };
 
 /**
- * Paths start at the game object. Display objects and circular references throw.
+ * Direct access to Flash game state, starting from the game root object. Display objects and
+ * circular references cannot be serialized and throw.
  *
  * @example
  * ```ts
@@ -1883,13 +1877,10 @@ export const Session = {
  * ```
  */
 export const Flash = {
-  /**
-   * A missing final key on a dynamic object or array returns `null`.
-   * Missing intermediate keys, undeclared class members, and invalid Vector indices throw.
-   */
+  /** @returns The value at `path`, or `null` if unset. */
   get: <A = Json>(path: string) => flash<A | null>("get", { path }),
   getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
-  /** Returns `true` if any part of the path is null or missing. */
+  /** @returns `true` if any segment along `path` is null or missing. */
   isNull: (path: string) => flash<boolean>("isNull", { path }),
   set: (path: string, value: Json) => flash<void>("set", { path, value }),
   call: <A = Json>(path: string, ...args: readonly Json[]) =>
@@ -1906,7 +1897,7 @@ export type Json =
 
 export type ArmyInfo = {
   readonly name: string;
-  /** Your player number starts at 1 and follows config order. */
+  /** 1-based player number in config order. */
   readonly number: number;
   readonly size: number;
   readonly room: number;
@@ -1914,12 +1905,15 @@ export type ArmyInfo = {
 };
 
 export type ArmyStepOptions = {
-  /** A timeout ends the army. Omit to wait indefinitely. */
+  /** Ends the army if exceeded; waits indefinitely when omitted. */
   readonly timeout?: Duration | undefined;
 };
 
 export type ArmyUntilOptions = ArmyStepOptions & {
-  /** Minimum interval between rounds. Defaults to 500 ms. */
+  /**
+   * Minimum time between rounds.
+   * @defaultValue 500 millis
+   */
   readonly interval?: Duration;
 };
 
@@ -1932,6 +1926,7 @@ export type ArmyUntil<RunScope extends Scope.Scope = Scope.Scope> = {
 
 export type ArmyTurns<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly players: readonly number[];
+  /** Called on your turn; return `true` when you act, or `false` / `void` to pass. */
   readonly turn: Body<boolean | void, RunScope>;
 };
 
@@ -1941,18 +1936,15 @@ export type LoopTauntTarget<RunScope extends Scope.Scope = Scope.Scope> = {
   readonly target: MonsterQuery;
   /** Player numbers in turn order. */
   readonly players: readonly number[];
-  /**
-   * Use `"focus"` to renew Focus or `{ includes }` to match a combat or server message.
-   * Repeated matches within 1 second count once.
-   */
+  /** `"focus"` to renew Focus as it wears off, or `{ includes }` to match a combat or server message. */
   readonly on: "focus" | { readonly includes: string };
-  /** Passes your turn if you return `true` or take longer than 1 second. */
+  /** Skips your turn when this returns `true`. */
   readonly skipWhen?: Body<boolean, RunScope>;
 };
 
 /**
- * Only the first group with living targets gets taunted.
- * Use each monster once per plan and each player once per group.
+ * Priority-ordered groups of taunt targets; the army taunts the first group that still has living
+ * targets. Each monster can appear once per plan and each player once per group.
  */
 export type LoopTauntPlan<RunScope extends Scope.Scope = Scope.Scope> =
   readonly (readonly LoopTauntTarget<RunScope>[])[];
@@ -2181,16 +2173,22 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
     return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
   });
 
-/** All players must reach shared steps in the same order. */
+/** Coordinates multiple accounts running the same script; every member must reach shared steps in the same order. */
 export const Army = {
-  /** Waits for all players in `~/Mira/armies/<name>.yaml`. Returns `null` on timeout. */
+  /**
+   * Joins the army defined in `~/Mira/armies/<name>.yaml` and waits for all players.
+   * @returns Army info, or `null` if `timeout` elapses first.
+   */
   start,
-  /** Waits for every player to reach the same label. */
+  /** Waits until every player reaches the same `label`. */
   sync,
-  /** Every player receives the same list in config order. */
+  /**
+   * Waits for every player at `label` and exchanges a value from each.
+   * @returns Everyone's values in config order.
+   */
   gather,
   /**
-   * Players keep running `work` until `done` is true for everyone.
+   * Runs `work` repeatedly until `done` returns `true` for every player.
    *
    * @example
    * ```ts
@@ -2209,19 +2207,22 @@ export const Army = {
    * ```
    */
   until,
-  /** Uses the configured room. Everyone gets `false` if any player fails to arrive. */
-  joinMap,
-  /** Everyone gets `false` if any player fails to equip their set. */
-  equipSet,
   /**
-   * Runs in the background in player order. Return `true` if you acted.
-   * Returning `false` or omitting the return value counts as a pass.
-   * Call `stop()` to leave the rotation early.
+   * Moves the army into the configured room of `map`.
+   * @returns `true` only if every player arrives.
    */
+  joinMap,
+  /**
+   * Equips the named gear set from the army config (swapping through `safeClass`/`safePot` before
+   * `class` and gear, consuming `pots` in order, and equipping `scroll` last).
+   * @returns `true` only if every player equips their set.
+   */
+  equipSet,
+  /** Runs a background turn rotation across the listed players in order. */
   takeTurns,
   /**
-   * Every player must see the same targets and submit the same plan.
-   * Listed players need Scroll of Enrage equipped. Leaving the map stops your rotation.
+   * Runs a Scroll of Enrage taunt rotation in the background until stopped or you leave the map.
+   * Every army member must see the same targets and pass the same plan.
    *
    * @example
    * ```ts

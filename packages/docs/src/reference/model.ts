@@ -39,7 +39,7 @@ export type Declaration = {
   readonly comment: Comment | undefined;
   readonly typeParameters: readonly J.TypeParameterReflection[];
   readonly body:
-    | { readonly kind: "alias"; readonly type: TypeNode }
+    | { readonly kind: "alias"; readonly type: TypeNode; readonly properties: readonly Member[] }
     | {
         readonly kind: "variants";
         readonly type: J.UnionType;
@@ -161,6 +161,20 @@ function callSignatures(
   return undefined;
 }
 
+function mergeComments(
+  primary: Comment | undefined,
+  secondary: Comment | undefined,
+): Comment | undefined {
+  if (primary === undefined) return secondary;
+  if (secondary === undefined) return primary;
+  const summary = primary.summary.length > 0 ? primary.summary : secondary.summary;
+  const blockTags = [...(primary.blockTags ?? []), ...(secondary.blockTags ?? [])];
+  return {
+    summary,
+    ...(blockTags.length > 0 ? { blockTags } : {}),
+  };
+}
+
 function members(children: readonly J.DeclarationReflection[], prefix: string): Member[] {
   return children
     .filter((child) => !child.flags.isExternal && child.kind !== ReflectionKind.Constructor)
@@ -173,7 +187,7 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
             id: child.id,
             anchor,
             path: anchor,
-            comment: child.comment ?? signatures[0]?.comment,
+            comment: mergeComments(child.comment, signatures[0]?.comment),
             body: { kind: "call", signatures: signatures.map(signature) },
           },
         ];
@@ -208,10 +222,32 @@ function tagged(objects: readonly J.ReflectionType[], key: string) {
   return pairs.length === objects.length && distinct ? pairs : undefined;
 }
 
+function documentedFields(type: TypeNode): Member[] {
+  const seen = new Set<string>();
+  const collected: Member[] = [];
+  const walk = (node: TypeNode) => {
+    if (node.type === "reflection") {
+      for (const member of members(node.declaration.children ?? [], "")) {
+        if (member.comment === undefined || seen.has(member.path)) continue;
+        seen.add(member.path);
+        collected.push(member);
+      }
+      return;
+    }
+    if (node.type === "intersection" || node.type === "union") {
+      for (const member of node.types) walk(member);
+    }
+  };
+  walk(type);
+  return collected;
+}
+
 function aliasBody(type: TypeNode, owner: string): Declaration["body"] {
-  if (type.type !== "union") return { kind: "alias", type };
+  if (type.type !== "union") return { kind: "alias", type, properties: documentedFields(type) };
   const objects = type.types.filter((member) => member.type === "reflection");
-  if (objects.length !== type.types.length) return { kind: "alias", type };
+  if (objects.length !== type.types.length) {
+    return { kind: "alias", type, properties: documentedFields(type) };
+  }
   for (const { name: key } of objects[0]?.declaration.children ?? []) {
     const pairs = tagged(objects, key);
     if (pairs === undefined) continue;
@@ -233,7 +269,7 @@ function aliasBody(type: TypeNode, owner: string): Declaration["body"] {
       }),
     };
   }
-  return { kind: "alias", type };
+  return { kind: "alias", type, properties: documentedFields(type) };
 }
 
 function declaration(child: J.DeclarationReflection): Declaration {
@@ -380,9 +416,14 @@ export function reference(project: J.ProjectReflection, modules: readonly Module
       const owner = owned.get(id);
       const slug = owner === undefined ? moduleSlug : namespaceSlug(owner);
       links.set(id, href(slug, type.anchor));
-      if (type.body.kind !== "shape") continue;
-      for (const member of [...type.body.properties, ...type.body.methods]) {
-        links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
+      if (type.body.kind === "shape") {
+        for (const member of [...type.body.properties, ...type.body.methods]) {
+          links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
+        }
+      } else if (type.body.kind === "alias") {
+        for (const member of type.body.properties) {
+          links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
+        }
       }
     }
   }

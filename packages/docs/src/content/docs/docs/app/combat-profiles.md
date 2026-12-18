@@ -3,21 +3,35 @@ title: Combat profiles
 order: 3
 ---
 
-A combat profile sets the skill order for **Auto attack** and scripts.
+A combat profile defines the skill rotation used by **Auto attack** and scripts.
 
 ## Create a profile
 
 1. Open **Auto attack** on the game bar and select **Edit profiles…**.
-2. Open the profile menu in the title bar and select **New profile**.
-3. Name the profile, choose skills, and select **Save**.
+2. Open the profile menu in the title bar and choose **New profile**.
+3. Name the profile, add your skills, and save it.
 
-Use the profile menu to switch profiles. **Revert** undoes unsaved changes. **Discard** removes a new, unsaved profile.
+## Skill order
+
+Skills are evaluated in three tiers, from highest to lowest priority:
+
+1. **Triggers** fire on matching combat or server messages, even during `pauseAfter`.
+2. **Priority** casts the first ready skill whose conditions pass.
+3. **Steps** loop in order, either skipping skills on cooldown (`"skip"`) or holding the step until ready (`"wait"`). Individual steps can override the profile's `onCooldown` setting.
+
+## Conditions
+
+Every condition in `when` must pass, using either `atMost` or `atLeast` for the threshold:
+
+| Type   | Target                           | Bound                                         |
+| ------ | -------------------------------- | --------------------------------------------- |
+| `hp`   | `me` or `anyAlly`                | Whole points or percentage (`"0%"`–`"100%"`)  |
+| `mp`   | Your character                   | Whole points or percentage (`"0%"`–`"100%"`)  |
+| `aura` | A named aura on `me` or `target` | `stacks` (default) or `value`; missing is `0` |
 
 ## Use a profile in a script
 
-[`Combat.kill`](/reference/combat/#kill) and [`Combat.farm`](/reference/combat/#farm) accept a saved name like `{ profile: "Generic" }`. Saved changes apply mid-fight.
-
-To keep a rotation in the script, pass a [`Profile`](/reference/combat/#Profile) directly.
+Pass a saved profile's name to [`Combat.kill`](/reference/combat/#kill) or [`Combat.farm`](/reference/combat/#farm) (such as `{ profile: "Generic" }`); edits saved in the app apply mid-fight. You can also pass a [`Profile`](/reference/combat/#Profile) object inline:
 
 ```ts
 import { Combat, type Profile } from "mira";
@@ -33,25 +47,3 @@ export default function* () {
   yield* Combat.kill("*", { profile: boss });
 }
 ```
-
-## Choose skills
-
-1. **Triggers** respond to combat or server messages, even during `pauseAfter`. A match allows one cast within 3 seconds. A new match resets the timer.
-2. **Priority** picks the first ready skill whose conditions match.
-3. **Steps** repeat in order. On cooldown, `"skip"` advances and `"wait"` holds the current step.
-
-A step can override the profile's `onCooldown`. In the example, skill 4 waits for its cooldown, then pauses priority and rotation skills for 500 ms.
-
-## Add conditions
-
-Every condition in `when` must pass. Choose `atMost` or `atLeast` for each bound.
-
-| Type   | Target                           | Bound                         |
-| ------ | -------------------------------- | ----------------------------- |
-| `hp`   | `me` or `anyAlly`                | Points or a percentage        |
-| `mp`   | Your character                   | Points or a percentage        |
-| `aura` | A named aura on `me` or `target` | `stacks` (default) or `value` |
-
-For HP and MP, use whole points from 0 to 4,294,967,295 or a whole percentage from `"0%"` to `"100%"`. For example, `atMost: 500` checks for 500 points or less, and `atMost: "30%"` checks for 30% of the maximum or less.
-
-A missing aura counts as zero.

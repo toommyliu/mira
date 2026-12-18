@@ -3,7 +3,7 @@ title: Unsupported calls
 order: 13
 ---
 
-An unsupported Skua call stops the script. The error names the call.
+Calling any of these Skua APIs stops the script with an error naming the call.
 
 - `Bot.Auto`, `Bot.Stats`, `Bot.AuraMonitor`, and `Bot.GameProxy`
 - `Bot.SellJunk`

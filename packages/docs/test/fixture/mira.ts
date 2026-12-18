@@ -10,7 +10,10 @@ export type Aura = {
   readonly label: string;
 };
 export type Target = { readonly name: string; readonly auras: readonly Aura[] };
-export type KillOptions = { readonly retries?: number };
+export type KillOptions = {
+  /** @defaultValue 3 */
+  readonly retries?: number;
+};
 export type KillError = { readonly reason: "fled" | "timeout" };
 /** @group World */
 export type Signal =
@@ -35,6 +38,10 @@ declare const surrender: {
 
 export const Combat = {
   getTarget: () => run<Target | null>(),
+  /**
+   * Fights a matching monster until it dies.
+   * @returns `false` if interrupted.
+   */
   kill: (query: Query, { retries }: KillOptions = {}) => run<boolean, KillError>(retries === 0),
   waitFor: (type: SignalType) => run<Signal>(type),
   retreat,
