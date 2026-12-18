@@ -1037,6 +1037,43 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn retry_preserves_an_unpublished_alias_edit_separately_from_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path());
+        let legacy = root.join("inputs.json");
+        let original = root.join("farm.ts");
+        let alias = root.join("active.ts");
+        fs::write(&original, "").unwrap();
+        std::os::unix::fs::symlink(&original, &alias).unwrap();
+        let write = |count| {
+            data_file::write_json(
+                &legacy,
+                &BTreeMap::from([
+                    (&alias, json!({"count":count})),
+                    (&original, json!({"count":2})),
+                ]),
+            )
+            .unwrap();
+        };
+        write(1);
+        let store = open(&legacy);
+        let key = Identity::Loose {
+            path: alias.clone(),
+        }
+        .filename()
+        .unwrap();
+        write(3);
+        let blocked = data_file::block_replacement(store.folder.join(key));
+        assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+        drop(blocked);
+        let retry = open(&legacy);
+        fs::remove_file(&alias).unwrap();
+        assert_eq!(retry.inputs(&alias).unwrap().current["count"], 3);
+        assert_eq!(retry.inputs(&original).unwrap().current["count"], 2);
+        assert!(retry.conflicts.is_empty());
+    }
+
     #[gpui::test]
     fn a_retargeted_link_loads_and_edits_only_its_new_target(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::symlink;

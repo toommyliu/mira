@@ -327,10 +327,30 @@ impl Store {
         Ok(())
     }
 
+    fn legacy_identity(
+        &self,
+        path: &Path,
+        previous: Option<&Imported>,
+        old: &BTreeMap<PathBuf, Values>,
+        owners: &HashMap<Identity, PathBuf>,
+    ) -> Identity {
+        let script = self.packages.identify(path);
+        if let Identity::Loose { path: target } = &script
+            && previous.is_none_or(|entry| entry.script != script)
+            && (old.contains_key(target) || owners.contains_key(&script))
+        {
+            return Identity::Loose {
+                path: path.to_owned(),
+            };
+        }
+        script
+    }
+
     fn reconcile_pending(
         &self,
         receipt: &mut Receipt,
         old: &BTreeMap<PathBuf, Values>,
+        owners: &mut HashMap<Identity, PathBuf>,
         digest: [u8; 32],
     ) -> Result<(), Problem> {
         let mut edited = HashMap::new();
@@ -339,7 +359,7 @@ impl Store {
                 continue;
             };
             let key = previous.script.filename()?;
-            let moved = self.packages.identify(&path) != previous.script;
+            let moved = self.legacy_identity(&path, Some(previous), old, owners) != previous.script;
             let observed = moved.then(|| pending.clone());
             if let Some(file) = self.files.get(&key) {
                 let baseline = Baseline {
@@ -364,13 +384,16 @@ impl Store {
             if let Some(observed) = observed {
                 // Only confirmed writes advance the package baseline, but every
                 // pending field was already present at the old legacy path.
+                if owners.get(&previous.script) == Some(&path) {
+                    owners.remove(&previous.script);
+                }
                 receipt.retire(&path)?;
                 receipt.history.entry(path).or_default().extend(observed);
             }
         }
         if !edited.is_empty() {
             for (path, incoming) in old {
-                let script = self.packages.identify(path);
+                let script = self.legacy_identity(path, receipt.scripts.get(path), old, owners);
                 if let Some(fields) = edited.get(&script)
                     && fields.iter().any(|(name, current)| {
                         incoming
@@ -392,17 +415,17 @@ impl Store {
         digest: [u8; 32],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<(), Problem> {
-        self.reconcile_pending(receipt, &old, digest)?;
+        let mut owners = HashMap::new();
+        for (path, imported) in &receipt.scripts {
+            owners.insert(imported.script.clone(), path.clone());
+        }
+        self.reconcile_pending(receipt, &old, &mut owners, digest)?;
         let total = old.len();
         if total == 0 {
             return Ok(());
         }
         progress(0, total);
         let reset = reset_keys(&self.folder)?;
-        let mut owners = HashMap::new();
-        for (path, imported) in &receipt.scripts {
-            owners.insert(imported.script.clone(), path.clone());
-        }
         let mut plan: Vec<Import> = Vec::new();
         let mut destinations: HashMap<PathBuf, usize> = HashMap::new();
         let mut done = 0;
@@ -422,13 +445,7 @@ impl Store {
                     continue;
                 }
             }
-            let mut script = self.packages.identify(&path);
-            if let Identity::Loose { path: target } = &script
-                && before.is_none_or(|previous| previous.script != script)
-                && (old.contains_key(target) || owners.contains_key(&script))
-            {
-                script = Identity::Loose { path: path.clone() };
-            }
+            let script = self.legacy_identity(&path, before, &old, &owners);
             if let Some(previous) = before
                 && previous.script != script
             {
