@@ -199,18 +199,25 @@ impl Packages {
             (self.mira.clone(), locator)
         };
         let (cancel, cancelled) = oneshot::channel();
-        let work = self.start(Activity::Installing, cx, async move |github| {
-            tokio::select! {
-                biased;
-                Ok(()) = cancelled => Err(Failure::Cancelled),
-                result = service::install(&github, &store, &locator) => result,
-            }
-        });
+        let work = self.start_with(
+            Activity::Installing,
+            cx,
+            async move |github| {
+                tokio::select! {
+                    biased;
+                    Ok(()) = cancelled => Err(Failure::Cancelled),
+                    result = service::install(&github, &store, &locator) => result.map(|installed| {
+                        let root = crate::script_inputs::canonical(&installed.root);
+                        (installed, root)
+                    }),
+                }
+            },
+            |(installed, root), cx| crate::script_inputs::installed(installed, root.clone(), cx),
+        );
         let task = cx.spawn(async move |this, cx| {
-            let installed = work.await?;
+            let (installed, _) = work.await?;
             let _ = this.update(cx, |this, cx| {
                 this.status.remove(&installed.root);
-                crate::script_inputs::installed(&installed, cx);
                 cx.emit(Changed);
             });
             Ok(installed)
@@ -363,6 +370,22 @@ impl Packages {
         F: FnOnce(GitHub) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, E>>,
     {
+        self.start_with(activity, cx, work, |_, _| Task::ready(()))
+    }
+
+    fn start_with<T, E, F, Fut>(
+        &mut self,
+        activity: Activity,
+        cx: &mut Context<Self>,
+        work: F,
+        complete: impl FnOnce(&T, &mut Context<Self>) -> Task<()> + 'static,
+    ) -> Task<Result<T, E>>
+    where
+        T: Send + 'static,
+        E: From<String> + Send + 'static,
+        F: FnOnce(GitHub) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, E>>,
+    {
         if self.activity.is_some() {
             return Task::ready(Err(E::from(BUSY.to_owned())));
         }
@@ -383,6 +406,11 @@ impl Packages {
         });
         cx.spawn(async move |this, cx| {
             let (finish, result) = work.await;
+            if let Ok(value) = &result
+                && let Ok(task) = this.update(cx, |_, cx| complete(value, cx))
+            {
+                task.await;
+            }
             let _ = this.update(cx, |this, cx| this.finish(cx));
             let _ = finish.send(result);
         })
