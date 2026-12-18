@@ -1418,6 +1418,63 @@ mod tests {
     }
 
     #[test]
+    fn package_baseline_survives_retiring_multiple_adopted_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let a = packages.join("a/hunt.ts");
+        let b = packages.join("b/hunt.ts");
+        let c = packages.join("c/hunt.ts");
+        let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+        data_file::write_json(&legacy, &old).unwrap();
+        open(&legacy);
+        package(a.parent().unwrap(), 7);
+        package(b.parent().unwrap(), 7);
+        let store = open(&legacy);
+        let file = store.folder.join(&store.key(&a).unwrap().filename);
+        old.insert(&b, json!({"count":8}));
+        data_file::write_json(&legacy, &old).unwrap();
+        let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+                fs::remove_dir_all(a.parent().unwrap()).unwrap();
+                fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
+                legacy_count(&legacy, &c, 7);
+            }
+        });
+        assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+        let retry = open(&legacy);
+        assert_eq!(retry.inputs(&c).unwrap().current["count"], 7);
+        assert!(retry.conflicts.is_empty());
+    }
+
+    #[test]
+    fn package_baseline_respects_a_local_deletion_after_one_alias_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let a = packages.join("a/hunt.ts");
+        let b = packages.join("b/hunt.ts");
+        let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+        data_file::write_json(&legacy, &old).unwrap();
+        open(&legacy);
+        package(a.parent().unwrap(), 7);
+        package(b.parent().unwrap(), 7);
+        open(&legacy);
+        old.insert(&b, json!({"count":7,"mode":"x"}));
+        data_file::write_json(&legacy, &old).unwrap();
+        let store = open(&legacy);
+        let file = store.folder.join(&store.key(&a).unwrap().filename);
+        let mut saved = File::read(&file).unwrap();
+        assert_eq!(saved.inputs.current.remove("mode"), Some(json!("x")));
+        data_file::write_json(&file, &saved).unwrap();
+        fs::remove_dir_all(b.parent().unwrap()).unwrap();
+        old.insert(&a, json!({"count":7,"mode":"x"}));
+        data_file::write_json(&legacy, &old).unwrap();
+        assert_eq!(open(&legacy).inputs(&a).unwrap(), &saved.inputs);
+    }
+
+    #[test]
     fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
         for count in [7, 9] {
             let dir = tempfile::tempdir().unwrap();

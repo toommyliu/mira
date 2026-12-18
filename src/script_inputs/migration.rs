@@ -31,8 +31,7 @@ impl Receipt {
             if matches!(previous.script, Identity::Package { .. }) {
                 self.package_baselines
                     .entry(previous.script.filename()?)
-                    .or_default()
-                    .extend(previous.values.clone());
+                    .or_insert_with(|| previous.values.clone());
             }
             self.history
                 .entry(path.to_owned())
@@ -53,11 +52,12 @@ impl Receipt {
             .values
     }
 
-    fn baseline(&self, path: &Path, key: &Path) -> Baseline<'_> {
-        Baseline {
-            here: self.scripts.get(path).map(|entry| &entry.values),
-            inherited: self.package_baselines.get(key),
-        }
+    // Path values tell us which legacy fields changed. The package baseline
+    // follows confirmed writes across all paths, regardless of retirement order.
+    fn baseline(&self, path: &Path, key: &Path) -> Option<&Values> {
+        self.package_baselines
+            .get(key)
+            .or_else(|| self.scripts.get(path).map(|entry| &entry.values))
     }
 
     fn save(&self, path: &Path, replace: bool) -> io::Result<()> {
@@ -101,23 +101,6 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
 struct Imported {
     script: Identity,
     values: Values,
-}
-
-struct Baseline<'a> {
-    here: Option<&'a Values>,
-    inherited: Option<&'a Values>,
-}
-
-impl Baseline<'_> {
-    fn seen(&self) -> bool {
-        self.here.is_some() || self.inherited.is_some()
-    }
-
-    fn get(&self, name: &str) -> Option<&serde_json::Value> {
-        self.here
-            .and_then(|values| values.get(name))
-            .or_else(|| self.inherited?.get(name))
-    }
 }
 
 struct Import {
@@ -248,7 +231,7 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
         match item.publish(folder) {
             Ok(Publication::Published(bytes)) => {
                 archive.push(&item.old);
-                targets.insert(&item.loose.script, &item.file.script);
+                targets.insert(&item.loose.script, item);
                 if let Some(hash) = receipt.conflicts.remove(&item.old) {
                     receipt.conflicts.insert(item.key.clone(), hash);
                     changed = true;
@@ -284,8 +267,14 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
         }
     }
     for imported in receipt.scripts.values_mut() {
-        if let Some(&script) = targets.get(&imported.script) {
-            imported.script = script.clone();
+        if let Some(item) = targets.get(&imported.script) {
+            if item.file.inputs == item.loose.inputs {
+                receipt
+                    .package_baselines
+                    .entry(item.key.clone())
+                    .or_insert_with(|| imported.values.clone());
+            }
+            imported.script = item.file.script.clone();
             changed = true;
         }
     }
@@ -371,10 +360,10 @@ impl Store {
             let moved = self.legacy_identity(&path, Some(previous), old, owners) != previous.script;
             let observed = moved.then(|| pending.clone());
             if let Some(file) = self.files.get(&key) {
-                let baseline = Baseline {
-                    here: Some(&previous.values),
-                    inherited: receipt.package_baselines.get(&key),
-                };
+                let baseline = receipt
+                    .package_baselines
+                    .get(&key)
+                    .unwrap_or(&previous.values);
                 let current = &file.inputs.current;
                 pending.retain(|name, value| {
                     if current.get(name) == Some(value) {
@@ -388,6 +377,13 @@ impl Store {
                     }
                     false
                 });
+                if matches!(previous.script, Identity::Package { .. }) {
+                    receipt
+                        .package_baselines
+                        .entry(key)
+                        .or_insert_with(|| previous.values.clone())
+                        .extend(pending.clone());
+                }
                 previous.values.extend(pending);
             }
             if let Some(observed) = observed {
@@ -462,13 +458,13 @@ impl Store {
             }
             let key = script.filename()?;
             let tracked = receipt.scripts.contains_key(&path);
-            if !tracked
-                && matches!(script, Identity::Package { .. })
+            if matches!(script, Identity::Package { .. })
                 && let Some(paths) = owners.get(&script)
             {
                 let mut retired = Vec::new();
                 for owner in paths {
-                    if receipt.scripts.contains_key(owner)
+                    if owner != &path
+                        && receipt.scripts.contains_key(owner)
                         && (!owner.try_exists()? || self.packages.identify(owner) != script)
                     {
                         retired.push(owner.clone());
@@ -485,10 +481,10 @@ impl Store {
             let baseline = receipt.baseline(&path, &key);
             let values = incoming.clone();
             let (mut file, mut conflict) =
-                if collision || (!baseline.seen() && reset.contains(&key)) {
+                if collision || (baseline.is_none() && reset.contains(&key)) {
                     (None, true)
                 } else {
-                    self.merge(&key, &script, &baseline, &mut incoming)?
+                    self.merge(&key, &script, baseline, &mut incoming)?
                 };
             // Two adopted paths can share a package file. Both merges read the
             // same original, so publishing a second result would undo the first.
@@ -499,8 +495,8 @@ impl Store {
                     file = None;
                 }
             }
-            if baseline.seen() && file.is_some() {
-                if baseline.here.is_none() {
+            if baseline.is_some() && file.is_some() {
+                if !tracked {
                     receipt.track(path.clone(), script.clone());
                 }
                 receipt.pending.insert(path.clone(), incoming);
@@ -527,9 +523,19 @@ impl Store {
                 self.files.insert(key.clone(), Arc::new(file));
             }
             if import.conflict {
-                receipt.conflicts.insert(key, digest);
+                receipt.conflicts.insert(key.clone(), digest);
             }
             if let Some(script) = import.script {
+                if matches!(script, Identity::Package { .. })
+                    && let Some(saved) = self.files.get(&key)
+                {
+                    let baseline = receipt.package_baselines.entry(key).or_default();
+                    for (name, value) in &import.values {
+                        if saved.inputs.current.get(name) == Some(value) {
+                            baseline.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
                 receipt.track(import.path, script).extend(import.values);
             } else {
                 receipt
@@ -548,7 +554,7 @@ impl Store {
         &self,
         key: &Path,
         script: &Identity,
-        baseline: &Baseline<'_>,
+        baseline: Option<&Values>,
         incoming: &mut Values,
     ) -> Result<(Option<File>, bool), Problem> {
         if let Some(problem) = self.damaged.get(key) {
@@ -558,7 +564,7 @@ impl Store {
             return Ok((None, true));
         }
         let Some(existing) = self.files.get(key) else {
-            if baseline.seen() {
+            if baseline.is_some() {
                 return Ok((None, true));
             }
             let file = File {
@@ -578,7 +584,7 @@ impl Store {
         let current = &mut file.inputs.current;
         let mut conflict = false;
         incoming.retain(|name, value| {
-            let previous = baseline.get(name);
+            let previous = baseline.and_then(|values| values.get(name));
             if previous == Some(value) || current.get(name) == Some(value) {
                 return false;
             }
