@@ -73,7 +73,11 @@ impl Recovery {
         let folder = store.folder.clone();
         let problem = self.problem.clone();
         let loose = match &*problem {
-            Problem::Adoption(old, _) => Some((old.clone(), store.files.get(old).cloned())),
+            Problem::Adoption(old, _) => Some((
+                old.clone(),
+                store.files.get(old).cloned(),
+                store.has_local_edits(old),
+            )),
             _ => None,
         };
         let job = cx.background_spawn(async move {
@@ -99,7 +103,7 @@ impl Recovery {
                 let file = read_optional(&path)?
                     .map(|bytes| File::parse(&path, &bytes))
                     .transpose()?;
-                if let Some((old, expected)) = loose {
+                if let Some((old, expected, unsaved)) = loose {
                     let expected = expected.ok_or_else(|| {
                         io::Error::other("Saved package inputs moved. Reopen Mira.")
                     })?;
@@ -109,6 +113,7 @@ impl Recovery {
                         key.filename.clone(),
                         key.script.clone(),
                         file.map(Arc::new),
+                        unsaved,
                     );
                     let result = migration::adopt(&legacy, &folder, std::slice::from_ref(&item))?;
                     Reload::Adopted(item, result)

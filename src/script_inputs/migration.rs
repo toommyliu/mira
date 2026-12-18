@@ -207,6 +207,14 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
                 }
             }
             Ok(Publication::AlreadyAdopted(file)) => {
+                if item.unsaved && item.loose.inputs != file.inputs {
+                    let bytes =
+                        serde_json::to_vec_pretty(&*item.loose).map_err(io::Error::other)?;
+                    let hash = Sha256::digest(&bytes).into();
+                    backup(legacy, &hash, &bytes)?;
+                    receipt.conflicts.insert(item.key.clone(), hash);
+                    changed = true;
+                }
                 adopted.completed.insert(item.key.clone(), file);
             }
             Err(error) => {

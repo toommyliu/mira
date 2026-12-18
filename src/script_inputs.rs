@@ -290,6 +290,7 @@ fn save_if_unchanged(
 }
 
 struct Adoption {
+    unsaved: bool,
     old: PathBuf,
     loose: Arc<File>,
     key: PathBuf,
@@ -308,6 +309,7 @@ impl Adoption {
         key: PathBuf,
         script: Identity,
         existing: Option<Arc<File>>,
+        unsaved: bool,
     ) -> Self {
         let file = existing.unwrap_or_else(|| {
             Arc::new(File {
@@ -316,6 +318,7 @@ impl Adoption {
             })
         });
         Self {
+            unsaved,
             old,
             loose,
             key,
@@ -443,6 +446,10 @@ impl Store {
         Ok(store)
     }
 
+    fn has_local_edits(&self, key: &Path) -> bool {
+        self.failed.contains_key(key) || self.writes.borrow().contains_key(key)
+    }
+
     fn adoptions(&self, installed: Option<(&packages::Installed, &Path)>) -> Vec<Adoption> {
         let mut moves: Vec<_> = self
             .files
@@ -477,6 +484,7 @@ impl Store {
                     key,
                     script,
                     existing,
+                    self.has_local_edits(old),
                 ))
             })
             .collect();
@@ -1266,6 +1274,39 @@ mod tests {
             cx.run_until_parked();
             cx.read(|cx| assert_eq!(inputs(&script, cx), Some(&file.inputs)));
             assert_eq!(File::read(&target).unwrap(), file);
+        }
+    }
+
+    #[gpui::test]
+    fn concurrent_adoption_preserves_a_local_preset_that_could_not_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for pending in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let root = canonical(dir.path()).join("packages/dailies");
+            let script = root.join("hunt.ts");
+            legacy_count(&legacy, &script, 7);
+            cx.update(|cx| init(legacy.clone(), cx));
+            let package = package(&root, 7);
+            let other = open(&legacy);
+            let key = other.key(&script).unwrap();
+            let target = other.folder.join(&key.filename);
+            let original = fs::read(&target).unwrap();
+
+            cx.update(|cx| edit(&script, cx, |i| i.create("Daily", i.current.clone())));
+            if !pending {
+                cx.run_until_parked();
+                assert!(cx.read(|cx| unsaved(&script, cx)));
+            }
+            cx.update(|cx| installed(&package, root, cx).detach());
+            cx.run_until_parked();
+
+            let path = cx.read(|cx| conflict(&script, cx).unwrap().to_owned());
+            let backup: File = data_file::read_json(&path).unwrap().unwrap();
+            assert_eq!(backup.inputs.selected().unwrap().name, "Daily");
+            assert_eq!(fs::read(target).unwrap(), original);
+            assert_eq!(open(&legacy).conflicts[&key.filename], path);
         }
     }
 
