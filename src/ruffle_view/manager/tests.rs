@@ -2768,6 +2768,31 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
     open_with_schedules(name, setups, cx)
 }
 
+#[gpui::test]
+fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_due_schedules("input-recovery", cx);
+    let before = std::fs::read(&scheduled.schedules).unwrap();
+    let legacy = scheduled.dir.join("script-inputs.json");
+    std::fs::write(&legacy, "{").unwrap();
+    cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
+
+    std::fs::write(&legacy, "{}").unwrap();
+    cx.update(|cx| {
+        crate::script_inputs::Recovery::shown(&scheduled.warlord, cx).run(&scheduled.warlord, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        scheduled.saved(scheduled.farm, "last"),
+        serde_json::json!({
+            "at": "2026-12-10T05:02:00Z", "result": "started"
+        })
+    );
+    std::fs::remove_dir_all(&scheduled.dir).unwrap();
+}
+
 #[test]
 fn customized_schedules_keep_the_reason_a_member_could_not_start() {
     for (source, reason) in [
@@ -2790,9 +2815,23 @@ fn customized_schedules_keep_the_reason_a_member_could_not_start() {
             })
             .unwrap();
         if reason == "inputsUnreadable" {
-            let damaged = scheduled.dir.join("damaged.json");
-            std::fs::write(&damaged, "{").unwrap();
-            cx.update(|cx| crate::script_inputs::init(damaged, cx));
+            let legacy = scheduled.dir.join("script-inputs.json");
+            let folder = legacy.with_extension("d");
+            let script = scheduled.dir.join("override.ts");
+            std::fs::write(
+                &legacy,
+                serde_json::json!({(script.to_str().unwrap()): {"kills": 5}}).to_string(),
+            )
+            .unwrap();
+            cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+            let file = std::fs::read_dir(folder)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            std::fs::write(file, "{").unwrap();
+            cx.update(|cx| crate::script_inputs::init(legacy, cx));
         }
         assert_warlord_farm_never_starts(&scheduled, &mut cx);
         assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], reason);

@@ -185,6 +185,18 @@ pub(crate) fn init(
         retry: None,
     });
     cx.spawn(async move |cx| {
+        while let Some(_recovery) = cx.update(|cx| {
+            cx.try_global::<script_inputs::Store>()?.open_error()?;
+            Some(cx.observe_global::<script_inputs::Store>(|cx| {
+                if cx.global::<script_inputs::Store>().open_error().is_none() {
+                    let _ = cx.global::<Scheduler>().wake.try_send(());
+                }
+            }))
+        }) {
+            if woken.recv().await.is_err() {
+                return;
+            }
+        }
         loop {
             let wait = cx.update(evaluate);
             let timer = async {
