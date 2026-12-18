@@ -575,6 +575,11 @@ impl Store {
         Some(key)
     }
 
+    #[cfg(any(test, feature = "storyboard"))]
+    pub(crate) fn fixture_values(&self, script: &Path) -> Option<&Values> {
+        self.inputs(script).map(|inputs| &inputs.current)
+    }
+
     fn inputs(&self, script: &Path) -> Option<&Inputs> {
         let key = self.key(script)?;
         self.lookup(&key)
