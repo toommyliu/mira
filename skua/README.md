@@ -10,8 +10,10 @@ The runner contains assemblies derived from [auqw/Skua](https://github.com/auqw/
 
 ## Packaging
 
-`scripts/build-app --release`, `scripts/install-app` and `scripts/package-app` build a fresh runner with its own .NET runtime and notices in `Mira.app/Contents/Resources/skua`. Both `Mira.zip` and `Mira.dmg` contain the complete app. Users need no SDK or system runtime.
+`scripts/package-app` builds the C# runner and Roslyn in `Mira.app/Contents/Resources/skua`. Stable and nightly releases publish the Apple silicon .NET runtime archive alongside `Mira.zip` and `Mira.dmg`. Mira downloads it from the matching GitHub release on first use, verifies its size and SHA-512, and installs it under `~/Library/Application Support/Mira/dotnet/<version>`. App updates can fetch a new runtime while the current version is still in use.
 
-Run `scripts/smoke-skua <runner-directory>` on a trusted local build to repeat the offline checks. It starts `Mira.Skua` with an empty search path and unavailable .NET roots, compiles fixtures, discovers options and exercises completion and cancellation over a Unix socket. Run `python3 -m unittest discover -s scripts -p 'test_package_*.py'` for packaging and interruption tests without an SDK.
+The build tools cache the verified archive in `target/`. They try the latest stable release and then Microsoft. Debug builds, `scripts/build-app --release` and `scripts/install-app` can use this local archive before a release exists.
 
-For each release, review the [supported .NET 10 patch](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and set `RuntimeFrameworkVersion` in [the host project](Host/Mira.Skua.csproj). Rebuild and check the runtime, apphost and dependency notices together. System .NET updates cannot service the bundled runtime.
+Run `scripts/smoke-skua <runner-directory> [runtime-archive]` on a trusted local build. It extracts the runtime into a temporary directory, runs the compiler and worker with an empty search path, and checks option discovery, completion and cancellation. Run `python3 -m unittest discover -s scripts -p 'test_package_*.py'` for packaging and interruption tests without an SDK.
+
+To update .NET, set the version, byte count and SHA-512 in [runtime.json](runtime.json) for the macOS Arm64 runtime tarball in [Microsoft’s .NET 10 releases](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json). Run `scripts/build-skua` to check the new patch. System .NET updates do not service this copy.
