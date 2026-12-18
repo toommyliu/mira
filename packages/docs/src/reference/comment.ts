@@ -19,8 +19,12 @@ function inline(markdown: string): string {
   return fenced?.[1] === undefined ? markdown : `\`${fenced[1]}\``;
 }
 
+function tag(comment: Comment | undefined, ...names: readonly string[]) {
+  return comment?.blockTags?.find((entry) => names.includes(entry.tag))?.content;
+}
+
 function deprecation(comment: Comment | undefined) {
-  return comment?.blockTags?.find((tag) => tag.tag === "@deprecated")?.content;
+  return tag(comment, "@deprecated");
 }
 
 export function isDeprecated(comment: Comment | undefined): boolean {
@@ -32,10 +36,38 @@ export function deprecationMarkdown(comment: Comment | undefined, links: Links):
   return notice === undefined ? "" : `**Deprecated** ${text(notice, links)}`.trimEnd();
 }
 
+export function summaryMarkdown(comment: Comment | undefined, links: Links): string {
+  return comment === undefined ? "" : text(comment.summary, links).trim();
+}
+
+export function defaultMarkdown(comment: Comment | undefined, links: Links): string {
+  const value = tag(comment, "@defaultValue", "@default");
+  return value === undefined ? "" : inline(text(value, links)).trim();
+}
+
+export function returnsMarkdown(comment: Comment | undefined, links: Links): string {
+  const value = tag(comment, "@returns", "@return");
+  return value === undefined ? "" : text(value, links).trim();
+}
+
+export function examplesMarkdown(comment: Comment | undefined, links: Links): string {
+  return (comment?.blockTags ?? [])
+    .filter((entry) => entry.tag === "@example")
+    .map((entry) => text(entry.content, links).trim())
+    .filter((block) => block !== "")
+    .join("\n\n");
+}
+
 export function commentText(comment: Comment | undefined): string {
   if (comment === undefined) return "";
   const notice = deprecation(comment);
-  return [notice && `Deprecated ${text(notice)}`, text(comment.summary)]
+  const returns = tag(comment, "@returns", "@return");
+  return [
+    notice && `Deprecated ${text(notice)}`,
+    text(comment.summary),
+    returns && `Returns ${text(returns)}`,
+  ]
+    .filter(Boolean)
     .join(" ")
     .replaceAll("`", "")
     .replace(/\s+/g, " ")
@@ -43,12 +75,16 @@ export function commentText(comment: Comment | undefined): string {
 }
 
 export function commentMarkdown(comment: Comment, links: Links): string {
-  const blocks = [text(comment.summary, links)];
-  for (const tag of comment.blockTags ?? []) {
-    const content = text(tag.content, links);
-    if (tag.tag === "@example") blocks.push(content);
-    if (tag.tag === "@defaultValue" || tag.tag === "@default")
-      blocks.push(`Default: ${inline(content)}`);
-  }
-  return blocks.filter((block) => block.trim() !== "").join("\n\n");
+  const summary = summaryMarkdown(comment, links);
+  const value = defaultMarkdown(comment, links);
+  const returns = returnsMarkdown(comment, links);
+  const examples = examplesMarkdown(comment, links);
+  return [
+    summary,
+    value === "" ? "" : `Default: ${value}`,
+    returns === "" ? "" : `Returns: ${returns}`,
+    examples,
+  ]
+    .filter((block) => block !== "")
+    .join("\n\n");
 }

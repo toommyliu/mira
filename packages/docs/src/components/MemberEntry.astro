@@ -1,7 +1,7 @@
 ---
 import { isDeprecated } from "../reference/comment.ts";
 import { failure, type Member } from "../reference/model.ts";
-import { signatureTokens, typeTokens, valueTokens } from "../reference/tokens.ts";
+import { signatureTokens, valueTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
 import Comment from "./Comment.astro";
 
@@ -31,12 +31,5 @@ const error = body.kind === "call" ? failure(body.signatures) : undefined;
       <Code tokens={valueTokens({ ...member, path, body }, links)} />
     )
   }
-  <Comment comment={member.comment} links={links} />
-  {
-    error !== undefined && (
-      <p class="fails">
-        Fails with <Code inline tokens={typeTokens(error, links)} />.
-      </p>
-    )
-  }
+  <Comment comment={member.comment} fails={error} links={links} />
 </section>
