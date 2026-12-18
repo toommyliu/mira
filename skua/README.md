@@ -4,16 +4,19 @@ The runner contains assemblies derived from [auqw/Skua](https://github.com/auqw/
 
 ## Development
 
-`cargo run` and `scripts/build-app --debug` work without .NET. To enable C# locally, run `scripts/build-skua` on an Apple silicon Mac with Cargo, Python 3, the .NET 10 SDK and NuGet access for restore. Repeat after changing C# sources. The command builds and tests the runner before replacing `target/Resources/skua`. Pass a directory to write a separate copy.
+Run `scripts/build-skua` to enable C# locally and after changing C# sources. It requires Cargo, Python 3, the .NET 10 SDK and NuGet access.
 
-`cargo run` links the default directory into the development app. A debug app build copies it if present. Neither command installs or rebuilds the runner.
+`cargo run` links `target/Resources/skua`. `scripts/build-app --debug` copies it if present. Both work without .NET.
 
 ## Packaging
 
-`scripts/package-app` builds the C# runner and Roslyn in `Mira.app/Contents/Resources/skua`. Stable and nightly releases publish the Apple silicon .NET runtime archive alongside `Mira.zip` and `Mira.dmg`. Mira downloads it from the matching GitHub release on first use, verifies its size and SHA-512, and installs it under `~/Library/Application Support/Mira/dotnet/<version>`. App updates can fetch a new runtime while the current version is still in use.
+Mira bundles the runner and Roslyn. Each release ships .NET separately. Mira verifies and installs it in `~/Library/Application Support/Mira/dotnet/<version>` on first use.
 
-The build tools cache the verified archive in `target/`. They try the latest stable release and then Microsoft. Debug builds, `scripts/build-app --release` and `scripts/install-app` can use this local archive before a release exists.
+To update .NET, edit [runtime.json](runtime.json) with the [macOS Arm64 runtime version and SHA-512](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json) and the archive’s byte count. Verify with `scripts/build-skua`.
 
-Run `scripts/smoke-skua <runner-directory> [runtime-archive]` on a trusted local build. It extracts the runtime into a temporary directory, runs the compiler and worker with an empty search path, and checks option discovery, completion and cancellation. Run `python3 -m unittest discover -s scripts -p 'test_package_*.py'` for packaging and interruption tests without an SDK.
+## Tests
 
-To update .NET, set the version, byte count and SHA-512 in [runtime.json](runtime.json) for the macOS Arm64 runtime tarball in [Microsoft’s .NET 10 releases](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json). Run `scripts/build-skua` to check the new patch. System .NET updates do not service this copy.
+```sh
+scripts/smoke-skua target/Resources/skua
+python3 -m unittest discover -s scripts -p 'test_package_*.py'
+```
