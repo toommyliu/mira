@@ -4809,6 +4809,10 @@ mod tests {
         owner.simulate_keystrokes("f6 escape");
         cx.run_until_parked();
         assert!(!screen(&mut owner).contains("Retry"));
+        let mut scripts = gpui::VisualTestContext::from_window(scripts.into(), cx);
+        scripts.update(|window, _| window.activate_window());
+        scripts.simulate_accessibility_activation();
+        assert!(screen(&mut scripts).contains("Retry"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
