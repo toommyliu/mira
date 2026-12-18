@@ -750,12 +750,12 @@ mod tests {
         };
         let https_off = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":null}"#;
 
-        let cli = tailscale::tests::answering("retry", r#"{"BackendState":"Stopped"}"#, "{}");
+        let cli = tailscale::tests::answering(&folder, r#"{"BackendState":"Stopped"}"#, "{}");
         cx.update(|cx| keep_serving(move || Some(cli.clone()), cx));
         cx.run_until_parked();
         assert_eq!(problem(cx), Some(Problem::NotRunning.message()));
 
-        tailscale::tests::answering("retry", https_off, "{}");
+        std::fs::write(folder.join("status.json"), https_off).unwrap();
         cx.executor().advance_clock(RETRY);
         cx.run_until_parked();
         assert_eq!(problem(cx), Some(Problem::NoHttps.message()));
