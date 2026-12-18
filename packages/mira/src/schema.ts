@@ -10,16 +10,11 @@ export type LiteralValue = string | number | boolean | bigint;
 
 export type Issue = { readonly path: Path; readonly message: string };
 
-/** `issues` lists every problem, even when `message` is truncated. */
 export class ParseError extends Data.TaggedError("ParseError")<{
   readonly issues: readonly Issue[];
   readonly message: string;
 }> {}
 
-/**
- * Only object fields support `optional()` and `default()`.
- * Defaults apply to missing fields and explicit `undefined`.
- */
 export interface Field<N extends Native.Top> {
   readonly schema: N;
   readonly parse: (input: unknown) => Effect.Effect<N["Type"], ParseError, N["DecodingServices"]>;
@@ -29,6 +24,7 @@ export interface Field<N extends Native.Top> {
 interface Methods<N extends Native.Top, Self> extends Field<N> {
   optional(): Field<Native.optional<N>>;
   nullable(): Schema<Native.NullOr<N>>;
+  /** Used on object fields; applies when a property is missing or `undefined`. */
   default(value: N["Type"]): Field<Native.withDecodingDefaultType<N>>;
   refine(predicate: (value: N["Type"]) => boolean, message?: string): Self;
 }
@@ -70,7 +66,7 @@ export type Fields<F extends Readonly<Record<string, AnySchema>>> = {
 
 export type Members<M extends readonly Value[]> = { readonly [K in keyof M]: M[K]["schema"] };
 
-/** `type Levels = Schema.Infer<typeof Levels>` */
+/** Extracts the parsed TypeScript type from a schema, such as `Schema.Infer<typeof MySchema>`. */
 export type Infer<T extends AnySchema> = T["schema"]["Type"];
 
 const formatter = SchemaIssue.makeFormatterStandardSchemaV1();
@@ -161,7 +157,7 @@ const arrayFrom = <E extends Native.Top>(schema: Native.$Array<E>): ArraySchema<
 
 export const string = (): StringSchema => stringFrom(Native.String);
 
-/** Finite numbers only. */
+/** Matches finite numbers, excluding `NaN` and `Infinity`. */
 export const number = (): NumberSchema => numberFrom(Native.Finite);
 
 export const boolean = (): Schema<Native.Boolean> => plain(Native.Boolean);
@@ -173,7 +169,7 @@ export const literal = <const L extends readonly [LiteralValue, ...LiteralValue[
 ): Schema<Native.Literals<L>> => plain(Native.Literals(values));
 
 /**
- * `parse()` drops keys outside the schema.
+ * Matches an object with the given fields; `parse()` strips extra keys.
  *
  * @example
  * ```ts
@@ -211,7 +207,7 @@ export const record = <V extends Value>(
   plain(Native.Record(Native.String, value.schema));
 
 /**
- * The first matching schema wins.
+ * Matches the first member schema that succeeds.
  *
  * @example
  * ```ts

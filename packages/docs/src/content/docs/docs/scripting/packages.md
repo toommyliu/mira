@@ -3,44 +3,61 @@ title: Script packages
 order: 3
 ---
 
-Install scripts and shared code from GitHub.
+A script package is a GitHub repository (or a folder inside one) containing at least one runnable Mira script under `scripts/`, along with optional shared TypeScript/JavaScript helpers.
 
 ## Install a package
 
-1. In **Scripts**, select **Install package**.
-2. Paste a repository or folder URL into **GitHub link**.
-3. Select **Install**.
+1. In **Scripts**, click **Install package**.
+2. Paste a GitHub repository or folder URL into **GitHub link** (use a branch URL like `github.com/owner/repo/tree/dev` to install from a non-default branch).
+3. Click **Install**.
 
-A repository URL installs from its default branch. To install from another branch, switch to it on GitHub and paste that URL, such as `github.com/owner/repo/tree/dev`. To change an installed package's branch, uninstall it first.
-
-Find installed packages under **Packages** in **Scripts**. Mira stores them in `~/Mira/packages`, except for Skua, which lives in `~/Mira/skua/Scripts`.
-
-## Update a package
-
-Mira checks for package updates alongside app updates. It asks before overwriting local edits.
+Installed packages live in `~/Mira/packages` (except Skua, which lives in `~/Mira/skua/Scripts`) and are checked for updates alongside Mira itself. Mira will ask before overwriting any local edits.
 
 ## Recommended packages
 
-Choose a package under **Recommended**.
+You can install built-in recommendations directly from **Recommended**:
 
 - [`@mira/dailies`](/reference/packages/dailies/) runs Elders' Blood and Wheel of Doom.
-- [Skua](/docs/scripting/skua/setup/) runs C# scripts.
+- [Skua](/docs/scripting/skua/setup/) adds C# script support.
 
-## Create a package
+## Package structure
 
-Put scripts in `scripts/`. Add a `package.json` with a `name` and a `mira` object. Set `mira.requires` if the package needs a minimum Mira version.
+Mira recognizes a repository or folder as a package by its `package.json`. A typical layout looks like this:
+
+```text
+my-scripts/
+  package.json
+  index.ts        # optional entry point for shared helpers ("main")
+  scripts/        # runnable scripts shown in Scripts
+    farm.ts
+```
+
+Any `.ts`, `.mts`, `.js`, or `.mjs` file inside `scripts/` appears as a runnable script in **Scripts**. Supporting modules can live anywhere inside the package folder and be imported relatively, or exported through `main` for other scripts to use.
+
+### `package.json`
+
+Include a `name` and a `mira` object (even if empty) so Mira treats the folder as a script package:
 
 ```json
 {
   "name": "my-scripts",
+  "version": "1.0.0",
+  "description": "Shared farming helpers and scripts.",
   "main": "index.ts",
   "mira": { "requires": "0.2.0" }
 }
 ```
 
-## Share code from a package
+| Field           | Required | Purpose                                                            |
+| --------------- | -------- | ------------------------------------------------------------------ |
+| `name`          | Yes      | Display name and import specifier for the package.                 |
+| `mira`          | Yes      | Marks the folder as a Mira package.                                |
+| `mira.requires` | No       | Minimum Mira version (such as `"0.2.0"`).                          |
+| `version`       | No       | Package version string.                                            |
+| `description`   | No       | Short description shown in **Scripts**.                            |
+| `main`          | No       | Entry file inside the package exported to other scripts by `name`. |
 
-Point `main` to the file that exports your helpers. For example, export `hunt` from `index.ts`. Once installed, any script can import it by package name.
+Once a package with `main` is installed, any script can import from it by package name:
 
 ```ts
 import { hunt } from "my-scripts";

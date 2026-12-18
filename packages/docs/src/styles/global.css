@@ -979,10 +979,36 @@ dt > code.deprecated {
   text-decoration-line: underline line-through;
 }
 
-.prose .fails {
-  margin: 12px 0 0;
-  color: var(--muted-foreground);
+.prose .comment-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  align-items: baseline;
+  margin: 0 0 16px;
   font-size: 14px;
+}
+
+.comment-meta > div {
+  display: contents;
+}
+
+.comment-meta dt {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.comment-meta dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.comment-meta dd > p {
+  margin: 0;
+}
+
+.comment-meta dd > p + p {
+  margin-top: 6px;
 }
 
 code.type {
@@ -1007,7 +1033,7 @@ code.type {
   line-height: 16px;
 }
 
-.shape dl {
+.shape > dl {
   margin: 0;
 }
 
@@ -1019,30 +1045,43 @@ code.type {
   border-top: 1px solid var(--border);
 }
 
-.shape-row dt {
+.shape-row > dt {
   display: flex;
   gap: 12px;
   align-items: baseline;
 }
 
-.shape-row dt > code:first-child {
+.shape-row > dt > code:first-child {
   flex: none;
   font: 500 13px/20px var(--font-mono);
 }
 
-.shape-row dt > code.type {
+.shape-row > dt > code.type {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.shape-row dd {
+.shape-row > dd {
   margin: 4px 0 0;
   color: var(--muted-foreground);
   font-size: 14px;
 }
 
-.shape-row dd:empty {
+.shape-row > dd:empty {
   display: none;
+}
+
+.shape-row .comment > p:not(:last-child) {
+  margin-bottom: 4px;
+}
+
+.shape-row .comment-meta {
+  gap: 2px 10px;
+  margin: 4px 0 0;
+}
+
+.shape-row .comment-meta:first-child {
+  margin-top: 0;
 }
 
 .shape-row > pre.code {

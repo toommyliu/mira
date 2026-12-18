@@ -14,14 +14,14 @@ export type Options = {
   readonly method?: Method;
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * Includes redirects and the response download.
+   * Total request timeout, including redirects and downloading the response.
    * @defaultValue 20 seconds
    */
   readonly timeout?: Duration;
 } & (
   | { readonly body?: string; readonly json?: never }
   | {
-      /** Defaults `Content-Type` to `application/json`. */
+      /** JSON body to serialize; sets `Content-Type: application/json` unless already provided. */
       readonly json: unknown;
       readonly body?: never;
     }
@@ -33,9 +33,9 @@ export type Response = {
   readonly ok: boolean;
   /** Final URL after redirects. */
   readonly url: string;
-  /** Lowercase names. Repeated values are joined with `", "`. */
+  /** Lowercase header names, with repeated values joined by `", "`. */
   readonly headers: Readonly<Record<string, string>>;
-  /** UTF-8 text. Bodies over 8 MiB fail with `tooLarge`. */
+  /** Response body as UTF-8 text (up to 8 MiB). */
   readonly text: string;
 };
 
@@ -82,7 +82,8 @@ const send = (url: string, options: Options): object => {
 };
 
 /**
- * Returns a response even for 4xx and 5xx status codes.
+ * Sends an HTTP request.
+ * @returns The response, including 4xx and 5xx status codes.
  *
  * @example
  * ```ts
@@ -119,7 +120,7 @@ export const request = (
   );
 
 /**
- * Requires a 2xx response with a valid JSON body.
+ * Parses a 2xx response body as JSON.
  *
  * @example
  * ```ts

@@ -3,7 +3,7 @@ title: Basics
 order: 1
 ---
 
-A Mira script controls one game tab. Save this example as `~/Mira/scripts/map.ts`.
+A Mira script is a TypeScript or JavaScript module whose default export is a generator function controlling a single game tab. Save this example as `~/Mira/scripts/map.ts`:
 
 ```ts
 import { Player } from "mira";
@@ -14,23 +14,15 @@ export default function* () {
 }
 ```
 
-Export a generator function as the default. Use `yield*` to wait for a call and get its result. Synchronous calls like [`Script.inputs`](/reference/script/#inputs) return directly.
+Use `yield*` to wait for game calls and get their results. Synchronous helpers like [`Script.inputs`](/reference/script/#inputs) return directly without `yield*`.
 
 ## Run the script
 
-Log in, open **Scripts**, select `map.ts`, and click **Run**. Use **Add to queue** to run it later.
-
-Mira lists ES modules with the extensions `.ts`, `.mts`, `.js`, and `.mjs`.
-
-## Read script output
-
-Open **Log** in **Scripts** to see the map name. The log shows output, errors, and run times for the selected tab.
+Log in, open **Scripts**, select `map.ts`, and click **Run** (or **Add to queue** to run it after the current script finishes). Mira picks up `.ts`, `.mts`, `.js`, and `.mjs` files in your script folders, and prints `console` output and errors in the **Log** view for the selected tab.
 
 ## Set up your editor
 
-Mira adds a `tsconfig.json` to each script folder and installed package. Open the folder in your editor for autocomplete and type checking.
-
-If you already have a `tsconfig.json`, Mira leaves it alone. Add this setting and replace `you` with your macOS username.
+Mira writes a `tsconfig.json` into each script folder and installed package so editors get autocomplete and type checking automatically. If a folder already has a `tsconfig.json`, Mira won't overwrite it; add `extends` manually (replacing `you` with your macOS username):
 
 ```json
 {
@@ -40,7 +32,7 @@ If you already have a `tsconfig.json`, Mira leaves it alone. Add this setting an
 
 ## Name the script
 
-Export `meta` to replace the file name in Mira and add a description in **Scripts**. Both values must be string literals.
+Export a `meta` object with string literals to set a display name and description in **Scripts**:
 
 ```ts
 import type { Meta } from "mira";
@@ -53,8 +45,8 @@ export const meta = {
 
 ## Next steps
 
-- [Look up a call](/reference/).
-- [Add inputs](/docs/scripting/inputs/).
-- [Share scripts in a package](/docs/scripting/packages/).
-- [Run Skua scripts](/docs/scripting/skua/setup/).
-- [Check runtime limits and cleanup rules](/docs/scripting/writing-scripts/advanced/).
+- [Browse the API reference](/reference/)
+- [Add configurable inputs](/docs/scripting/inputs/)
+- [Share scripts in a package](/docs/scripting/packages/)
+- [Run Skua C# scripts](/docs/scripting/skua/setup/)
+- [Read about cleanup, globals, and runtime limits](/docs/scripting/writing-scripts/advanced/)
