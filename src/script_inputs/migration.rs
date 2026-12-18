@@ -335,6 +335,7 @@ impl Store {
             owners.insert(imported.script.clone(), path.clone());
         }
         let mut plan = Vec::new();
+        let mut destinations = HashSet::new();
         let mut done = 0;
         while let Some((path, mut incoming)) = old.pop_first() {
             let before = receipt.scripts.get(&path);
@@ -385,6 +386,13 @@ impl Store {
                 (None, true)
             } else {
                 self.merge(&key, &script, prior, &mut incoming)?
+            };
+            // Two adopted paths can share a package file. Both merges read the
+            // same original, so publishing a second result would undo the first.
+            let (file, conflict) = if file.is_some() && !destinations.insert(key.clone()) {
+                (None, true)
+            } else {
+                (file, conflict)
             };
             if prior.is_some() && file.is_some() {
                 receipt.pending.insert(path.clone(), incoming);

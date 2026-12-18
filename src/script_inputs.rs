@@ -1311,6 +1311,40 @@ mod tests {
     }
 
     #[test]
+    fn adopted_paths_cannot_silently_overwrite_each_others_legacy_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let first = packages.join("a/hunt.ts");
+        let second = packages.join("b/hunt.ts");
+        let write = |count, mode: &str| {
+            let entries = BTreeMap::from([
+                (&first, json!({"count":count, "mode":"x"})),
+                (&second, json!({"count":7, "mode":mode})),
+            ]);
+            data_file::write_json(&legacy, &entries).unwrap();
+            open(&legacy)
+        };
+        write(7, "x");
+        package(first.parent().unwrap(), 7);
+        package(second.parent().unwrap(), 7);
+        let adopted = open(&legacy);
+        assert_eq!(
+            adopted.key(&first).unwrap().filename,
+            adopted.key(&second).unwrap().filename
+        );
+        let store = write(8, "y");
+        let current = &store.inputs(&first).unwrap().current;
+        assert_eq!(current, &values(json!({"count":8, "mode":"x"})));
+        let key = &store.key(&first).unwrap().filename;
+        let backup = &store.conflicts[key];
+        assert_eq!(fs::read(backup).unwrap(), fs::read(&legacy).unwrap());
+        let reopened = open(&legacy);
+        assert_eq!(reopened.conflicts.get(key), Some(backup));
+        assert_eq!(&reopened.inputs(&second).unwrap().current, current);
+    }
+
+    #[test]
     fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
         for count in [7, 9] {
             let dir = tempfile::tempdir().unwrap();
