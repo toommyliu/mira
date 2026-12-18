@@ -242,19 +242,43 @@ pub(crate) fn wake_on_system_changes(cx: &App) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NextRun {
+    At(DateTime<Utc>),
+    Paused,
+    Overdue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Planned {
     pub(crate) trigger: Trigger,
     pub(crate) last: Option<Outcome>,
-    pub(crate) next: Option<DateTime<Utc>>,
+    pub(crate) next: Option<NextRun>,
+}
+
+pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::Problem> {
+    let problem = cx.try_global::<script_inputs::Store>()?.open_error()?;
+    (!cx.global::<Scheduler>().store.schedules.is_empty()).then_some(problem)
 }
 
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     let scheduler = cx.global::<Scheduler>();
     let schedule = scheduler.store.schedules.get(&setup)?;
+    let now = (scheduler.now)();
+    let next = if paused_by(cx).is_some() {
+        after(schedule.trigger, schedule.through).map(|at| {
+            if at <= now {
+                NextRun::Overdue
+            } else {
+                NextRun::Paused
+            }
+        })
+    } else {
+        after(schedule.trigger, schedule.through.max(now)).map(NextRun::At)
+    };
     Some(Planned {
         trigger: schedule.trigger,
         last: schedule.last,
-        next: after(schedule.trigger, schedule.through.max((scheduler.now)())),
+        next,
     })
 }
 

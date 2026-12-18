@@ -2672,6 +2672,17 @@ impl Render for Manager {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::quit::Overlay)
             .child(title_bar)
+            .children(schedules::paused_by(cx).map(|problem| {
+                let message = match problem {
+                    script_inputs::Problem::Unsupported => "Update Mira to read saved inputs. Overdue runs may start immediately afterward.",
+                    _ => "Recover saved inputs in Scripts to resume schedules. Overdue runs may start immediately.",
+                };
+                div()
+                    .flex_none()
+                    .px(layout.space(3.0))
+                    .pb(layout.space(2.0))
+                    .child(Alert::new("paused-schedules", Tone::Warning, "Schedules paused").body(message))
+            }))
             .children(schedules::unsaved(cx).map(|warning| {
                 div()
                     .flex_none()

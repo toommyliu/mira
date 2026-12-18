@@ -2779,11 +2779,43 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert_warlord_farm_never_starts(&scheduled, cx);
     assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
 
+    let (_manager, cx) = cx.add_window_view(|_, cx| {
+        Manager::new(
+            scheduled.dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            cx,
+        )
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let card = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            super::schedule::card_rows(
+                &crate::schedules::planned(scheduled.farm, cx).unwrap(),
+                crate::schedules::now(cx),
+                crate::clock::Hours::TwentyFour,
+            )
+        })
+    };
+    let screen = accessibility_tree(cx).to_string();
+    assert!(screen.contains("Schedules paused"));
+    assert!(screen.contains("Overdue runs"));
+    assert_eq!(
+        card(cx)[1],
+        ("Next run", "Overdue · After recovery".into(), Tone::Warning)
+    );
+
     std::fs::write(&legacy, "{}").unwrap();
-    cx.update(|cx| {
+    cx.update(|_, cx| {
         crate::script_inputs::Recovery::shown(&scheduled.warlord, cx).run(&scheduled.warlord, cx);
     });
     cx.run_until_parked();
+    assert!(
+        !accessibility_tree(cx)
+            .to_string()
+            .contains("Schedules paused")
+    );
+    assert_eq!(card(cx)[1].2, Tone::Neutral);
     assert_eq!(
         scheduled.saved(scheduled.farm, "last"),
         serde_json::json!({
@@ -4960,6 +4992,27 @@ fn snapshot_scheduling_a_setup() {
         },
     );
     shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
+}
+
+#[test]
+fn snapshot_paused_schedules() {
+    let name = "manager-schedule-paused";
+    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
+    std::fs::write(
+        dir.join("schedules.json"),
+        serde_json::json!({ "setups": { "2": after_reset() } }).to_string(),
+    )
+    .unwrap();
+    shoot_with(
+        name,
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some("Warlord farm"),
+        hover_at(100.0, 225.0),
+        |_, _, _| {},
+    );
 }
 
 fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
