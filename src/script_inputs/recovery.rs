@@ -1,0 +1,146 @@
+use super::*;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Problem {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("Invalid saved inputs")]
+    Corrupt([u8; 32]),
+    #[error("These inputs require a newer version of Mira")]
+    Unsupported,
+}
+
+impl Problem {
+    pub(super) fn corrupt(bytes: &[u8]) -> Self {
+        Self::Corrupt(Sha256::digest(bytes).into())
+    }
+}
+
+pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
+    let json: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| Problem::corrupt(bytes))?;
+    if json.get("version").is_some_and(|v| v.is_number() && v != 1) {
+        return Err(Problem::Unsupported);
+    }
+    serde_json::from_value(json).map_err(|_| Problem::corrupt(bytes))
+}
+
+pub(crate) struct Recovery {
+    key: Option<Arc<Key>>,
+    problem: Arc<Problem>,
+}
+
+impl Store {
+    fn problem(&self, key: Option<&Key>) -> Option<&Arc<Problem>> {
+        self.unavailable
+            .as_ref()
+            .or_else(|| self.damaged.get(&key?.filename))
+    }
+}
+
+impl Recovery {
+    pub(crate) fn shown(script: &Path, cx: &App) -> Self {
+        let store = cx.global::<Store>();
+        let key = store.key(script);
+        let problem = store
+            .problem(key.as_deref())
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Problem::Io(io::Error::other("Couldn't identify script"))));
+        Self { key, problem }
+    }
+
+    pub(crate) fn problem(&self) -> &Problem {
+        &self.problem
+    }
+
+    pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
+        let store = cx.global_mut::<Store>();
+        let key = store.refresh_key(entry);
+        if key.as_ref().map(|k| &k.script) != self.key.as_ref().map(|k| &k.script)
+            || !store
+                .problem(key.as_deref())
+                .is_some_and(|p| Arc::ptr_eq(p, &self.problem))
+        {
+            return;
+        }
+        let legacy = store.legacy.clone();
+        let folder = store.folder.clone();
+        let problem = self.problem.clone();
+        let job = cx.background_spawn(async move {
+            let _lock = lock(&folder)?;
+            let path = key
+                .as_ref()
+                .map_or_else(|| legacy.clone(), |key| folder.join(&key.filename));
+            let mut fresh = false;
+            if let Problem::Corrupt(expected) = &*problem
+                && let Some(bytes) = read_optional(&path)?
+                && &<[u8; 32]>::from(Sha256::digest(&bytes)) == expected
+            {
+                data_file::move_aside(&path)?;
+                fs::File::open(path.parent().unwrap())?.sync_all()?;
+                fresh = true;
+            }
+            let result = if key.is_some() {
+                Reload::Single(
+                    read_optional(&path)?
+                        .map(|bytes| File::parse(&path, &bytes))
+                        .transpose()?,
+                )
+            } else {
+                Reload::All(Store::load(legacy, folder)?)
+            };
+            Ok::<_, Problem>((result, fresh))
+        });
+        let key = self.key.clone();
+        let problem = self.problem.clone();
+        cx.spawn(async move |cx| {
+            let result = job.await;
+            cx.update(|cx| {
+                let store = cx.global_mut::<Store>();
+                if !store
+                    .problem(key.as_deref())
+                    .is_some_and(|p| Arc::ptr_eq(p, &problem))
+                {
+                    return;
+                }
+                match result {
+                    Ok((Reload::All(new), fresh)) => {
+                        *store = new;
+                        store.fresh = fresh;
+                    }
+                    Ok((Reload::Single(file), fresh)) => {
+                        let name = &key.unwrap().filename;
+                        store.damaged.remove(name);
+                        if let Some(file) = file {
+                            store.files.insert(name.clone(), Arc::new(file));
+                        } else if fresh {
+                            store.reset.insert(name.clone());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "couldn't recover saved inputs");
+                        if let Some(key) = key {
+                            store.damaged.insert(key.filename.clone(), Arc::new(error));
+                        } else {
+                            store.unavailable = Some(Arc::new(error));
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+enum Reload {
+    All(Store),
+    Single(Option<File>),
+}
+
+pub(crate) fn started_fresh(script: &Path, cx: &App) -> bool {
+    let store = cx.global::<Store>();
+    store.key(script).is_some_and(|key| {
+        !store.files.contains_key(&key.filename)
+            && (store.fresh || store.reset.contains(&key.filename))
+    })
+}

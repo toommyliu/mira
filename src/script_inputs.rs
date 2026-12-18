@@ -1,3 +1,7 @@
+mod recovery;
+
+pub(crate) use recovery::{Problem, Recovery, started_fresh};
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -144,8 +148,12 @@ struct File {
 }
 
 impl File {
-    fn read(path: &Path) -> io::Result<Self> {
-        let mut file: Self = serde_json::from_slice(&fs::read(path)?)?;
+    fn read(path: &Path) -> Result<Self, Problem> {
+        Self::parse(path, &fs::read(path)?)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Problem> {
+        let mut file: Self = recovery::decode(bytes)?;
         let mut ids = HashSet::new();
         if file.version != 1
             || path.file_name() != file.script.filename()?.file_name()
@@ -155,7 +163,7 @@ impl File {
                 .iter()
                 .all(|p| ids.insert(p.id) && !p.name.trim().is_empty())
         {
-            return Err(io::Error::other("invalid script input file"));
+            return Err(Problem::corrupt(bytes));
         }
         file.inputs.shorten_preset_names();
         file.inputs.selected_preset_id =
@@ -206,14 +214,33 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> io::Result<()> {
+fn lock(folder: &Path) -> io::Result<fs::File> {
+    let home = folder.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(home)?;
+    let lock = fs::File::open(home)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> Result<(), Problem> {
     if folder.try_exists()? {
         return Ok(());
     }
-    let mut old = data_file::read_json::<BTreeMap<PathBuf, Values>>(legacy)?.unwrap_or_default();
+    let mut old: BTreeMap<PathBuf, Values> = read_optional(legacy)?
+        .as_deref()
+        .map(recovery::decode)
+        .transpose()?
+        .unwrap_or_default();
     let staging = folder.with_file_name(format!(".inputs-{}", Uuid::new_v4()));
     fs::create_dir_all(&staging)?;
-    let mut publish = || {
+    let mut publish = || -> Result<(), Problem> {
         while let Some((path, current)) = old.pop_first() {
             let mut script = packages.identify(&path);
             // Prefer the original file's entry over an alias that now points to it.
@@ -241,10 +268,10 @@ fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> io::Result<()> 
             }
             data_file::write_json(&target, &file)?;
             if File::read(&target)? != file {
-                return Err(io::Error::other("couldn't verify migrated inputs"));
+                return Err(io::Error::other("couldn't verify migrated inputs").into());
             }
         }
-        fs::rename(&staging, folder)
+        Ok(fs::rename(&staging, folder)?)
     };
     let result = publish();
     if result.is_err() {
@@ -253,7 +280,18 @@ fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> io::Result<()> 
     result
 }
 
-type Write = Shared<Task<bool>>;
+type Write = Shared<Task<Option<Arc<File>>>>;
+
+fn save_if_unchanged(path: &Path, expected: Option<&File>, file: &File) -> Result<(), Problem> {
+    let _lock = lock(path.parent().unwrap())?;
+    let saved = read_optional(path)?
+        .map(|bytes| File::parse(path, &bytes))
+        .transpose()?;
+    if saved.as_ref() != expected {
+        return Err(io::Error::other("Saved inputs changed in another window").into());
+    }
+    Ok(data_file::write_json(path, file)?)
+}
 
 struct Key {
     filename: PathBuf,
@@ -266,9 +304,11 @@ pub(crate) struct Store {
     packages: Packages,
     keys: RefCell<HashMap<PathBuf, Arc<Key>>>,
     files: HashMap<PathBuf, Arc<File>>,
-    damaged: HashSet<PathBuf>,
-    failed: HashSet<PathBuf>,
-    unavailable: bool,
+    damaged: HashMap<PathBuf, Arc<Problem>>,
+    failed: HashMap<PathBuf, Option<Arc<File>>>,
+    unavailable: Option<Arc<Problem>>,
+    fresh: bool,
+    reset: HashSet<PathBuf>,
     writes: RefCell<HashMap<PathBuf, Write>>,
 }
 
@@ -276,28 +316,39 @@ impl Global for Store {}
 
 impl Store {
     pub(crate) fn open(legacy: PathBuf, folder: PathBuf) -> Self {
-        let packages = Packages::read(folder.parent().unwrap_or(Path::new(".")));
-        let mut store = Self {
-            legacy,
-            folder,
-            packages,
-            keys: RefCell::default(),
-            files: HashMap::new(),
-            damaged: HashSet::new(),
-            failed: HashSet::new(),
-            unavailable: false,
-            writes: RefCell::default(),
-        };
-        if let Err(error) = store.load() {
+        let result = lock(&folder)
+            .map_err(Problem::from)
+            .and_then(|_lock| Self::load(legacy.clone(), folder.clone()));
+        result.unwrap_or_else(|error| {
             tracing::error!(%error, "couldn't open script inputs");
-            store.unavailable = true;
-        }
-        store
+            Self {
+                unavailable: Some(Arc::new(error)),
+                ..Self::empty(legacy, folder)
+            }
+        })
     }
 
-    fn load(&mut self) -> io::Result<()> {
-        migrate(&self.legacy, &self.folder, &self.packages)?;
-        for entry in fs::read_dir(&self.folder)? {
+    fn empty(legacy: PathBuf, folder: PathBuf) -> Self {
+        Self {
+            legacy,
+            folder,
+            packages: Packages::default(),
+            keys: RefCell::default(),
+            files: HashMap::new(),
+            damaged: HashMap::new(),
+            failed: HashMap::new(),
+            unavailable: None,
+            fresh: false,
+            reset: HashSet::new(),
+            writes: RefCell::default(),
+        }
+    }
+
+    fn load(legacy: PathBuf, folder: PathBuf) -> Result<Self, Problem> {
+        let mut store = Self::empty(legacy, folder);
+        store.packages = Packages::read(store.folder.parent().unwrap_or(Path::new(".")));
+        migrate(&store.legacy, &store.folder, &store.packages)?;
+        for entry in fs::read_dir(&store.folder)? {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
@@ -305,16 +356,16 @@ impl Store {
             let key = PathBuf::from(path.file_name().unwrap());
             match File::read(&path) {
                 Ok(file) => {
-                    self.files.insert(key, Arc::new(file));
+                    store.files.insert(key, Arc::new(file));
                 }
                 Err(error) => {
                     tracing::error!(%error, path = %path.display(), "couldn't read script inputs");
-                    self.damaged.insert(key);
+                    store.damaged.insert(key, Arc::new(error));
                 }
             }
         }
-        self.adopt(None);
-        Ok(())
+        store.adopt(None);
+        Ok(store)
     }
 
     fn adopt(&mut self, root: Option<&Path>) {
@@ -333,7 +384,7 @@ impl Store {
         }
         for (old, script) in moved {
             let Ok(key) = script.filename() else { continue };
-            if self.files.contains_key(&key) || self.damaged.contains(&key) {
+            if self.files.contains_key(&key) || self.damaged.contains_key(&key) {
                 tracing::warn!(?old, ?key, "kept conflicting loose script inputs");
                 continue;
             }
@@ -341,7 +392,7 @@ impl Store {
             file.script = script;
             if let Err(error) = data_file::write_json(&self.folder.join(&key), &file) {
                 tracing::error!(%error, "couldn't move saved package inputs");
-                self.damaged.insert(key);
+                self.damaged.insert(key, Arc::new(error.into()));
                 continue;
             }
             self.files.insert(key, Arc::new(file));
@@ -351,7 +402,7 @@ impl Store {
     }
 
     fn key(&self, script: &Path) -> Option<Arc<Key>> {
-        if self.unavailable {
+        if self.unavailable.is_some() {
             return None;
         }
         if let Some(key) = self.keys.borrow().get(script) {
@@ -382,7 +433,7 @@ impl Store {
     }
 
     fn lookup(&self, key: &Key) -> Option<&Inputs> {
-        if self.damaged.contains(&key.filename) {
+        if self.damaged.contains_key(&key.filename) {
             return None;
         }
         static EMPTY: std::sync::LazyLock<Inputs> = std::sync::LazyLock::new(Inputs::default);
@@ -407,25 +458,6 @@ impl Store {
             .map_or(Supplied::StoreUnreadable, |i| {
                 Supplied::Values(i.current.clone())
             })
-    }
-
-    fn start_fresh(&mut self, script: &Path, shown: Option<&Key>) -> io::Result<()> {
-        if self.unavailable {
-            if self.folder.try_exists()? {
-                return Err(io::Error::other("couldn't read inputs directory"));
-            }
-            data_file::move_aside(&self.legacy)?;
-            self.load()?;
-            self.unavailable = false;
-        } else if let Some(shown) = shown
-            && let Some(key) = self.refresh_key(script)
-            && shown.script == key.script
-            && self.damaged.contains(&key.filename)
-        {
-            data_file::move_aside(&self.folder.join(&key.filename))?;
-            self.damaged.remove(&key.filename);
-        }
-        Ok(())
     }
 }
 
@@ -543,7 +575,7 @@ pub(crate) fn unsaved(script: &Path, cx: &App) -> bool {
     let store = cx.global::<Store>();
     store
         .key(script)
-        .is_some_and(|key| store.failed.contains(&key.filename))
+        .is_some_and(|key| store.failed.contains_key(&key.filename))
 }
 
 pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)) {
@@ -554,7 +586,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
     };
     let mut inputs = old.clone();
     change(&mut inputs);
-    if &inputs == old && !store.failed.contains(&key.filename) {
+    if &inputs == old && !store.failed.contains_key(&key.filename) {
         return;
     }
     let file = Arc::new(File {
@@ -564,19 +596,25 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
     });
     let key = key.filename.clone();
     let path = store.folder.join(&key);
+    let expected = store
+        .failed
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| store.files.get(&key).cloned());
     let previous = store.writes.borrow().get(&key).cloned();
     let write = cx
         .background_spawn({
             let file = file.clone();
             async move {
-                if let Some(previous) = previous {
-                    previous.await;
-                }
-                if let Err(error) = data_file::write_json(&path, &*file) {
+                let expected = match previous {
+                    Some(previous) => previous.await,
+                    None => expected,
+                };
+                if let Err(error) = save_if_unchanged(&path, expected.as_deref(), &file) {
                     tracing::error!(%error, path = %path.display(), "couldn't save inputs");
-                    return false;
+                    return expected;
                 }
-                true
+                Some(file)
             }
         })
         .shared();
@@ -595,10 +633,13 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
                 return;
             }
             store.writes.borrow_mut().remove(&key);
-            if written && store.failed.contains(&key) {
+            if !written
+                .as_ref()
+                .is_some_and(|saved| Arc::ptr_eq(saved, &file))
+            {
+                cx.global_mut::<Store>().failed.insert(key, written);
+            } else if store.failed.contains_key(&key) {
                 cx.global_mut::<Store>().failed.remove(&key);
-            } else if !written {
-                cx.global_mut::<Store>().failed.insert(key);
             }
         });
     })
@@ -607,23 +648,6 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
 
 pub(crate) fn save(script: &Path, values: Values, cx: &mut App) {
     edit(script, cx, |inputs| inputs.current = values);
-}
-
-pub(crate) struct Recovery(Option<Arc<Key>>);
-
-impl Recovery {
-    pub(crate) fn shown(script: &Path, cx: &App) -> Self {
-        Self(cx.global::<Store>().key(script))
-    }
-
-    pub(crate) fn start_fresh(&self, entry: &Path, cx: &mut App) {
-        if let Err(error) = cx
-            .global_mut::<Store>()
-            .start_fresh(entry, self.0.as_deref())
-        {
-            tracing::error!(%error, "couldn't move unreadable script inputs aside");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -718,13 +742,15 @@ mod tests {
         assert_eq!(data_file::read_json(&legacy).unwrap(), Some(old));
         let file = reopened.folder.join(&reopened.key(&farm).unwrap().filename);
         fs::write(&file, "{").unwrap();
-        let mut broken = open(&legacy);
+        let broken = open(&legacy);
         assert_eq!(broken.saved(&farm), Supplied::StoreUnreadable);
         assert_eq!(broken.saved(&missing), reopened.saved(&missing));
-        broken
-            .start_fresh(&farm, broken.key(&farm).as_deref())
-            .unwrap();
-        assert!(data_file::backed_up(&broken.folder, "{"));
+        cx.update(|cx| {
+            cx.set_global(broken);
+            Recovery::shown(&farm, cx).run(&farm, cx);
+        });
+        cx.run_until_parked();
+        assert!(data_file::backed_up(&legacy.with_extension("d"), "{"));
         assert!(open(&legacy).inputs(&farm).unwrap().current.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -867,19 +893,26 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn an_unreadable_file_is_kept_until_the_user_starts_fresh() {
+    #[gpui::test]
+    fn an_unreadable_file_is_kept_until_the_user_starts_fresh(cx: &mut gpui::TestAppContext) {
         let folder = scratch();
         let path = folder.join("script-inputs.json");
         let hunt = folder.join("hunt.ts");
         fs::write(&path, "{ \"oops\": ").unwrap();
-        let mut store = open(&path);
+        let store = open(&path);
         assert_eq!(store.saved(&hunt), Supplied::StoreUnreadable);
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"oops\": ");
 
-        store.start_fresh(&folder.join("hunt.ts"), None).unwrap();
-        assert_eq!(store.saved(&hunt), Supplied::Values(Values::new()));
+        cx.update(|cx| {
+            cx.set_global(store);
+            Recovery::shown(&hunt, cx).run(&hunt, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| saved(&hunt, cx)),
+            Supplied::Values(Values::new())
+        );
         assert!(!path.exists());
         let backups: Vec<String> = fs::read_dir(&folder)
             .unwrap()
@@ -896,25 +929,115 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
-    #[test]
-    fn a_failed_backup_leaves_the_unreadable_file_alone() {
+    #[gpui::test]
+    fn a_failed_backup_leaves_the_unreadable_file_alone(cx: &mut gpui::TestAppContext) {
         let folder = scratch();
         let path = folder.join("script-inputs.json");
         fs::write(&path, "[]").unwrap();
-        let mut store = open(&path);
+        let store = open(&path);
         let writable = fs::metadata(&folder).unwrap().permissions();
         let mut locked = writable.clone();
         locked.set_readonly(true);
         fs::set_permissions(&folder, locked).unwrap();
 
-        assert!(store.start_fresh(&folder.join("hunt.ts"), None).is_err());
-        assert_eq!(
-            store.saved(&folder.join("hunt.ts")),
-            Supplied::StoreUnreadable
-        );
+        let hunt = folder.join("hunt.ts");
+        cx.update(|cx| {
+            cx.set_global(store);
+            Recovery::shown(&hunt, cx).run(&hunt, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| matches!(Recovery::shown(&hunt, cx).problem(), Problem::Io(_))));
+        assert_eq!(cx.read(|cx| saved(&hunt, cx)), Supplied::StoreUnreadable);
         assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
 
         fs::set_permissions(&folder, writable).unwrap();
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn retry_reads_repaired_inputs_without_resetting_other_edits(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let a = dir.path().join("hunt.ts");
+        let b = dir.path().join("daily.ts");
+        let store = open(&legacy);
+        let key = store.key(&a).unwrap();
+        let file = store.folder.join(&key.filename);
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            assert_eq!(saved(&a, cx), Supplied::StoreUnreadable);
+            let recovery = Recovery::shown(&a, cx);
+            assert!(matches!(recovery.problem(), Problem::Io(_)));
+            fs::remove_dir(&file).unwrap();
+            data_file::write_json(
+                &file,
+                &json!({"version":1, "script":key.script, "current":{"count":3}}),
+            )
+            .unwrap();
+            recovery.run(&a, cx);
+            save(&b, values(json!({"count":4})), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(inputs(&a, cx).unwrap().current["count"], 3);
+            assert_eq!(inputs(&b, cx).unwrap().current["count"], 4);
+        });
+    }
+
+    #[gpui::test]
+    fn recovery_rechecks_a_damaged_file_and_preserves_newer_schemas(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        let store = open(&legacy);
+        let key = store.key(&script).unwrap();
+        let path = store.folder.join(&key.filename);
+        for replacement in [
+            json!({"version": 1, "script": key.script, "current":{"count":12}}),
+            json!({"version": 2, "new": []}),
+        ] {
+            fs::write(&path, "{").unwrap();
+            cx.update(|cx| {
+                init(legacy.clone(), cx);
+                let stale = Recovery::shown(&script, cx);
+                assert!(matches!(stale.problem(), Problem::Corrupt(_)));
+                data_file::write_json(&path, &replacement).unwrap();
+                stale.run(&script, cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                if replacement["version"] == 1 {
+                    assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+                } else {
+                    assert!(matches!(
+                        Recovery::shown(&script, cx).problem(),
+                        Problem::Unsupported
+                    ));
+                }
+            });
+            assert_eq!(data_file::read_json(&path).unwrap(), Some(replacement));
+        }
+    }
+
+    #[gpui::test]
+    fn a_stale_writer_cannot_replace_another_copys_inputs(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        let stale = open(&legacy);
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            save(&script, values(json!({"count":10})), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            cx.set_global(stale);
+            save(&script, values(json!({"count":11})), cx);
+            save(&script, values(json!({"count":12})), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| unsaved(&script, cx)));
+        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 10);
     }
 }

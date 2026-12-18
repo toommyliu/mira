@@ -8485,7 +8485,8 @@ fi"#,
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::Recovery::shown(&hunt, cx).start_fresh(&hunt, cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&hunt, cx).run(&hunt, cx));
+        cx.run_until_parked();
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };

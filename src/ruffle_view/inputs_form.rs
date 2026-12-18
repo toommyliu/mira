@@ -643,7 +643,7 @@ impl InputsForm {
             return;
         };
         let own = values(definition, shown);
-        if !readable_before && saved.is_empty() {
+        if !readable_before && saved.is_empty() && script_inputs::started_fresh(script, cx) {
             if let Some(own) = own {
                 script_inputs::save(script, own, cx);
             }
@@ -704,17 +704,32 @@ fn show_drafts(
 
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
     let recovery = script_inputs::Recovery::shown(shown, cx);
-    Alert::new(
+    use script_inputs::Problem;
+    let alert = Alert::new(
         "inputs-unreadable",
         Tone::Warning,
         "Saved inputs couldn't be read",
-    )
-    .body("Start fresh to back up the file and use default values.")
-    .action(
-        Button::new("inputs-start-fresh", "Start fresh")
-            .size(Size::Small)
-            .on_click(move |_, _, cx| recovery.start_fresh(&entry, cx)),
-    )
+    );
+    let button = match recovery.problem() {
+        Problem::Unsupported => return alert.body("Update Mira to read these inputs."),
+        Problem::Io(error) => {
+            return alert
+                .body(format!("Check access to your Mira folder. {error}"))
+                .action(
+                    Button::new("inputs-retry", "Retry")
+                        .size(Size::Small)
+                        .on_click(move |_, _, cx| recovery.run(&entry, cx)),
+                );
+        }
+        Problem::Corrupt(_) => Button::new("inputs-start-fresh", "Start fresh"),
+    };
+    alert
+        .body("Start fresh to back up the damaged file and use defaults.")
+        .action(
+            button
+                .size(Size::Small)
+                .on_click(move |_, _, cx| recovery.run(&entry, cx)),
+        )
 }
 
 pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Vec<AnyElement> {

@@ -819,7 +819,7 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (true, vec![]));
 
-        cx.update(|_, cx| script_inputs::Recovery::shown(&script, cx).start_fresh(&script, cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&script, cx).run(&script, cx));
         cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
