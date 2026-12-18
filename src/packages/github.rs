@@ -28,7 +28,6 @@ pub(crate) static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
 const API: &str = "https://api.github.com";
 const USER_AGENT: &str = concat!("Mira/", env!("CARGO_PKG_VERSION"));
 const JSON: &str = "application/vnd.github+json";
-const ASSET: &str = "application/octet-stream";
 const RAW: &str = "application/vnd.github.raw";
 const SECONDARY_WAIT: Duration = Duration::from_secs(60);
 
@@ -513,7 +512,7 @@ impl GitHub {
         self.send(
             &["repos", owner, repo, "releases", "assets", &id.to_string()],
             None,
-            ASSET,
+            "application/octet-stream",
         )
         .await
     }
@@ -589,9 +588,9 @@ impl GitHub {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|location| response.url().join(location).ok())
                 .ok_or(GitHubError::Unexpected)?;
-            // A renamed private repository still needs API headers. Once we
-            // leave the API or follow an asset link, keep all later hops public.
-            if url.origin() != self.api.origin() || matches!(api, Some((ASSET, _))) {
+            // Renamed repositories still need the API headers, including the
+            // asset media type. Once we leave the API, keep all later hops public.
+            if url.origin() != self.api.origin() {
                 api = None;
             }
         }
