@@ -430,6 +430,23 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 }
 
 #[test]
+fn snapshot_dotnet_failure() {
+    use crate::ruffle_view::dotnet::{Notice, Runtime, Setup};
+    shoot_with(
+        "manager-dotnet-failed",
+        size(px(720.), px(420.)),
+        Scene::NotStarted,
+        None,
+        Notice::measure,
+        |manager, window, cx| {
+            let setup = Setup::demo(true, cx);
+            cx.set_global(Runtime(setup));
+            manager.dotnet = Notice::watch(window, cx, |manager| &mut manager.dotnet);
+        },
+    );
+}
+
+#[test]
 fn snapshot_a_setup_before_during_and_after_a_run() {
     shoot_with(
         "manager-not-started",

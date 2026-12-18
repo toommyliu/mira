@@ -2687,6 +2687,7 @@ impl Render for Manager {
                     .children(sidebar)
                     .child(content),
             )
+            .children(self.dotnet.as_ref().map(|notice| notice.layer(window, cx)))
             .children(form)
             .children(schedule)
             .children(confirmation)

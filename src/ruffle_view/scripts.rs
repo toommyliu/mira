@@ -731,6 +731,7 @@ pub(super) struct ScriptsWindow {
     core_bots: Entity<CoreBotsPage>,
     log: Entity<LogPage>,
     toasts: Entity<Toaster>,
+    dotnet: Option<Entity<super::dotnet::Setup>>,
     _view_changes: Option<Vec<Subscription>>,
     _subscriptions: [Subscription; 13],
 }
@@ -1026,6 +1027,7 @@ impl ScriptsWindow {
             core_bots,
             log: cx.new(LogPage::new),
             toasts,
+            dotnet: super::dotnet::Setup::current(cx),
             _view_changes: None,
             _subscriptions: subscriptions,
         };
@@ -2292,6 +2294,12 @@ impl ScriptsWindow {
             let recheck = recheck.clone();
             async move |this, cx| {
                 let mut result = read.await;
+                if let Err(scripting::SkuaHalt::Runtime(reason)) = &mut result
+                    && let Some(progress) = scripting::skua_runtime_progress()
+                    && matches!(*progress.borrow(), scripting::RuntimeState::Failed(_))
+                {
+                    *reason = "Load options again to review this script’s inputs.".into();
+                }
                 while recheck.replace(false)
                     && let Ok(options) = &result
                 {
@@ -3629,6 +3637,7 @@ impl Render for ScriptsWindow {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .children(self.dotnet.clone())
                             .children(source_header)
                             .child(body)
                             .children(footer),
@@ -4059,6 +4068,26 @@ pub(crate) fn board() -> crate::storyboard::Board {
         min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
         stories: vec![
             Story {
+                name: ".NET setup",
+                build: |window, cx| {
+                    sources_story("dotnet-setup", 0, 0, Sources::Dotnet, EXPANDED, window, cx)
+                },
+            },
+            Story {
+                name: ".NET setup failed",
+                build: |window, cx| {
+                    sources_story(
+                        "dotnet-failed",
+                        0,
+                        0,
+                        Sources::DotnetFailed,
+                        EXPANDED,
+                        window,
+                        cx,
+                    )
+                },
+            },
+            Story {
                 name: "A few sources",
                 build: |window, cx| {
                     sources_story(
@@ -4165,6 +4194,8 @@ const EXPANDED: CollapsedSources = CollapsedSources {
 #[cfg(any(test, feature = "storyboard"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sources {
+    Dotnet,
+    DotnetFailed,
     Healthy,
     UpdateWaiting,
     Broken,
@@ -4220,7 +4251,13 @@ fn sources_story(
         root
     };
     let theme = cx.theme().clone();
-    script(&folder.join("scripts"));
+    let dotnet = matches!(sources, Sources::Dotnet | Sources::DotnetFailed);
+    if dotnet {
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        fs::write(folder.join("scripts/Daily.cs"), "// ScriptMain(").unwrap();
+    } else {
+        script(&folder.join("scripts"));
+    }
     for added in settings::script_folders(cx).to_vec() {
         settings::remove_script_folder(&added, cx);
     }
@@ -4269,14 +4306,21 @@ fn sources_story(
     cx.set_global(theme);
     let client = Client::empty_for_tests(&folder, cx);
     cx.new(|cx| {
-        ScriptsWindow::new(
+        let mut scripts = ScriptsWindow::new(
             client,
             folder.join("scripts"),
             folder.join("types"),
             Target::Selected,
             window,
             cx,
-        )
+        );
+        if dotnet {
+            scripts.dotnet = Some(super::dotnet::Setup::demo(
+                sources == Sources::DotnetFailed,
+                cx,
+            ));
+        }
+        scripts
     })
     .into()
 }
@@ -6937,6 +6981,34 @@ Cells visited: Enter, r1, r2, r3, r4.";
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dotnet_retry_restores_setup_without_loading_or_running_c_sharp(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::dotnet::{Runtime, Setup};
+        cx.update(|cx| {
+            let setup = Setup::demo(true, cx);
+            cx.set_global(Runtime(setup));
+        });
+        let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
+        assert!(enabled("Retry", cx));
+        tab_to(&scripts, "Retry", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("11.0 of 33.0 MB · 33%"));
+        cx.executor().advance_clock(Duration::from_millis(4500));
+        assert!(tree(cx).to_string().contains("Verifying .NET"));
+        cx.executor().advance_clock(Duration::from_secs(3));
+        let screen = tree(cx).to_string();
+        assert!(!screen.contains(".NET"));
+        assert!(enabled("Load options", cx));
+        assert!(enabled("Run", cx));
+        assert!(!screen.contains("Couldn't load Skua options"));
+        tab_to(&scripts, "Replay", cx);
+        press_enter(cx);
+        assert!(enabled("Retry", cx));
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[gpui::test]

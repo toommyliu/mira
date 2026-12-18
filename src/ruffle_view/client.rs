@@ -102,6 +102,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub struct Client {
+    dotnet: Option<super::dotnet::Notice>,
     data: PathBuf,
     accounts: PathBuf,
     device: reqwest::header::HeaderValue,
@@ -756,6 +757,7 @@ pub(crate) fn init(
     cx: &mut App,
 ) {
     super::script_names::init(cx);
+    super::dotnet::init(cx);
     cx.set_global(Game {
         shared: Shared {
             extras: Rc::new(extras::Store::new(settings::extras(cx))),
@@ -1177,6 +1179,7 @@ impl Client {
             cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
                 .detach();
             Client {
+                dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
                 extras,
                 data,
                 accounts,
@@ -1250,6 +1253,7 @@ impl Client {
             cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
                 .detach();
             Client {
+                dotnet: None,
                 extras: Rc::new(extras::Store::new(Default::default())),
                 data: folder.to_path_buf(),
                 accounts: folder.join("accounts.json"),
@@ -3095,6 +3099,7 @@ impl Client {
                     .children(status),
             )
             .child(self.bar_start(unsettled, window, cx))
+            .children(self.dotnet.as_ref().map(|notice| notice.layer(window, cx)))
             .children(self.close_dialog(cx))
             .children(self.replace_dialog(cx))
             .children(self.tabs_dialog(cx))
@@ -4842,6 +4847,27 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("hotkey-status").is_none());
+    }
+
+    #[test]
+    fn snapshot_dotnet_download() {
+        use crate::ruffle_view::dotnet::{Notice, Runtime, Setup};
+        let folder = crate::storyboard::scratch("client-dotnet");
+        mira_ui::snapshot_with(
+            "client-dotnet",
+            size(px(920.), px(566.)),
+            |window, cx| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                let setup = Setup::demo(false, cx);
+                cx.set_global(Runtime(setup));
+                let client = Client::empty_for_tests(&folder, cx);
+                client.update(cx, |client, cx| {
+                    client.dotnet = Notice::watch(window, cx, |client| &mut client.dotnet);
+                });
+                client
+            },
+            Notice::measure,
+        );
     }
 
     #[test]
