@@ -366,6 +366,7 @@ impl Worker {
         let worker = Arc::new(Self {
             runner: Runner {
                 bundle: std::path::Path::new(""),
+                dotnet: std::path::Path::new(""),
                 identity: Default::default(),
                 home: std::path::Path::new(""),
             },

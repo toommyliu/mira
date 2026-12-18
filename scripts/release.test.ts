@@ -443,11 +443,13 @@ esac
   );
 });
 
-test("stable and nightly releases require matching runners and publish only verified deltas", (t) => {
+test("stable and nightly releases ship the pinned runtime, matching runners and verified deltas", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(join(repo, "scripts"));
   copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  mkdirSync(join(repo, "skua"));
+  writeFileSync(join(repo, "skua/runtime.json"), JSON.stringify({ version: "10.0.16" }));
   const command = (name: string, body: string) =>
     writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
   for (const name of ["scripts/package-app", "codesign", "hdiutil"]) {
@@ -478,7 +480,8 @@ test("stable and nightly releases require matching runners and publish only veri
   command("diff", "exit 0");
   command(
     "scripts/smoke-skua",
-    `case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
+    `test "$2" = "$PWD/target/releases/$VERSION/dotnet-runtime-10.0.16-osx-arm64.tar.gz"
+case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
   );
   command("git", 'echo "$*" >> actions');
   command("gh", 'echo "$*" >> actions');
@@ -519,7 +522,10 @@ test("stable and nightly releases require matching runners and publish only veri
     for (const problem of ["missing", "different", "patch"]) {
       const fallback = publish(problem);
       assert.equal(fallback.status, 0, fallback.stderr);
-      assert.match(readFileSync(actions, "utf8"), /release create .*Mira\.dmg .*Mira\.zip\n$/);
+      assert.match(
+        readFileSync(actions, "utf8"),
+        /release create .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n$/,
+      );
     }
     const result = publish("no stale runner");
     assert.equal(result.status, 0, result.stderr);
@@ -532,7 +538,10 @@ test("stable and nightly releases require matching runners and publish only veri
     const retry = publish("patch", { draft: true, assets: ["Mira.zip", delta] });
     assert.equal(retry.status, 0, retry.stderr);
     const actionsAfterRetry = readFileSync(actions, "utf8");
-    assert.match(actionsAfterRetry, /release upload .*Mira\.dmg .*Mira\.zip\n/);
+    assert.match(
+      actionsAfterRetry,
+      /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n/,
+    );
     assert.ok(actionsAfterRetry.includes(`release delete-asset v${version} ${delta} `));
     assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
 

@@ -989,11 +989,13 @@ async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
 fn free_daily_boost_runs_through_the_real_worker() {
     let home = PathBuf::from(std::env::var("MIRA_SKUA_TEST_HOME").unwrap());
     let resources = env::current_dir().unwrap().join("target/Resources");
+    let runtimes = tempfile::tempdir().unwrap();
     init(
         Some(resources),
         home.clone(),
         home.join("../packages"),
         home.join("../cache"),
+        runtimes.path().to_owned(),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
@@ -1087,8 +1089,16 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
     for name in REQUIRED {
         fs::write(bundle.join(name), "fixture").unwrap();
     }
-    let host = bundle.join(HOST);
-    fs::write(&host, script).unwrap();
+    fs::write(bundle.join(HOST), script).unwrap();
+    let dir = resources
+        .parent()
+        .unwrap()
+        .join("private")
+        .join(dotnet::PIN.version.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
+    let host = dir.join("dotnet");
+    fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
     fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -1137,6 +1147,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         home.clone(),
         root.join("packages"),
         root.join("cache"),
+        root.join("private"),
     );
     fs::create_dir_all(&package).unwrap();
     let entry = root.join("Example.cs");
@@ -1180,7 +1191,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
 }
 
 #[test]
-fn bundled_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
+fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     use std::os::unix::fs::PermissionsExt as _;
 
     const CHILD: &str = "MIRA_TEST_BUNDLED";
@@ -1210,12 +1221,12 @@ fn bundled_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
     let entry = root.join("Example.cs");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
-    fs::write(bundle.join("Mira.Skua.dll"), "runner").unwrap();
     init(
         Some(resources.clone()),
         root.clone(),
         root.join("packages"),
         root.join("cache"),
+        root.join("private"),
     );
     let check =
         || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);
@@ -1224,9 +1235,14 @@ fn bundled_launch_recovers_and_keeps_running_jobs_on_their_compiler_version() {
             if message.contains("Reinstall Mira") && message.contains("scripts/build-skua")));
     };
     unavailable();
-    for status in [0, 147, 150] {
+    for status in [0, 147] {
         fake_runner(&resources, &format!("#!/bin/sh\nexit {status}\n"));
         unavailable();
+    }
+    for status in [131, 135, 150] {
+        fake_runner(&resources, &format!("#!/bin/sh\nexit {status}\n"));
+        assert!(matches!(check(), Err(Halt::Failed(message))
+            if message.contains(&format!("Mira/dotnet/{}", dotnet::PIN.version))));
     }
     fake_runner(
         &resources,
@@ -1242,7 +1258,7 @@ esac
 "#,
     );
     assert_eq!(check(), Ok(Described::Inputs(None)));
-    let library = bundle.join("libhostfxr.dylib");
+    let library = bundle.join("Microsoft.CodeAnalysis.CSharp.dll");
     fs::remove_file(&library).unwrap();
     unavailable();
     fs::write(&library, "runtime").unwrap();
@@ -1260,7 +1276,7 @@ esac
     };
     let (runner, a, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
     let old = attach(runner.clone(), 1).unwrap();
-    fs::write(bundle.join("Mira.Skua.dll"), "updated").unwrap();
+    fs::write(bundle.join("Mira.Skua.Bot.dll"), "updated").unwrap();
     assert!(matches!(attach(runner, 4), Err(Halt::Failed(_))));
     let (runner, b, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
     assert_ne!(a.assembly, b.assembly);
@@ -1274,7 +1290,7 @@ esac
     let workers = fs::read_to_string(root.join("workers")).unwrap();
     assert_eq!(
         workers.lines().map(PathBuf::from).collect::<Vec<_>>(),
-        [bundle.join("Mira.Skua"), bundle.join("Mira.Skua")]
+        [bundle.join(HOST), bundle.join(HOST)]
     );
     for (id, worker) in [(2, new), (1, old), (3, sibling)] {
         worker

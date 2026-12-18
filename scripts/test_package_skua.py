@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import runpy
 import select
@@ -98,6 +100,12 @@ class PackageSkuaTest(unittest.TestCase):
         Path("skua/vendor/Skua").mkdir(parents=True, exist_ok=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")
         shutil.copy(PACKAGE.parent.parent / "skua/runner-notice.txt", "skua")
+        archive = b"private runtime"
+        Path("skua/runtime.json").write_text(json.dumps({
+            "version": "10.0.16", "size": len(archive), "sha512": hashlib.sha512(archive).hexdigest(),
+        }))
+        Path("target").mkdir(exist_ok=True)
+        Path("target/dotnet-runtime-10.0.16-osx-arm64.tar.gz").write_bytes(archive)
         popen = subprocess.Popen
 
         def start(command, **options):
@@ -105,7 +113,6 @@ class PackageSkuaTest(unittest.TestCase):
                 runner = command[command.index("-o") + 1]
                 (runner / "notices").mkdir(parents=True)
                 (runner / "Mira.Skua.dll").touch()
-                (runner / "createdump").touch()
                 (runner / "Mira.Skua.deps.json").write_text('{"libraries":{}}')
                 project = command[command.index("--artifacts-path") + 1] / "obj/Mira.Skua"
                 project.mkdir(parents=True)
