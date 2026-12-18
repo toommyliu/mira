@@ -5,12 +5,25 @@ struct Receipt {
     version: u32,
     source: [u8; 32],
     scripts: BTreeMap<PathBuf, Imported>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    history: BTreeMap<PathBuf, Values>,
     conflicts: BTreeMap<PathBuf, [u8; 32]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pending: BTreeMap<PathBuf, Values>,
 }
 
 impl Receipt {
+    // Old clients keep fields from previous occupants of a path. Only a later
+    // edit to one of those fields belongs to the new script.
+    fn retire(&mut self, path: &Path) {
+        if let Some(previous) = self.scripts.remove(path) {
+            self.history
+                .entry(path.to_owned())
+                .or_default()
+                .extend(previous.values);
+        }
+    }
+
     fn save(&self, path: &Path, replace: bool) -> io::Result<()> {
         publish(path, &serde_json::to_vec(self)?, replace)
     }
@@ -48,13 +61,27 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
     .detach();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Imported {
     script: Identity,
     values: Values,
 }
 
+struct Import {
+    path: PathBuf,
+    key: PathBuf,
+    script: Option<Identity>,
+    values: Values,
+    file: Option<File>,
+    conflict: bool,
+}
+
 fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    persist(path, bytes, replace)?;
+    fs::File::open(path.parent().unwrap())?.sync_all()
+}
+
+fn persist(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     let staged = data_file::stage(path, bytes, 0o600)?;
     staged.as_file().sync_all()?;
     if fs::read(staged.path())? != bytes {
@@ -65,7 +92,7 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     } else {
         staged.persist_noclobber(path)?;
     }
-    fs::File::open(path.parent().unwrap())?.sync_all()
+    Ok(())
 }
 
 pub(super) fn publish_file(path: &Path, file: &File, expected: Option<&File>) -> io::Result<()> {
@@ -78,19 +105,21 @@ pub(super) fn publish_file(path: &Path, file: &File, expected: Option<&File>) ->
     {
         return Err(io::Error::other("Saved inputs changed during migration"));
     }
-    publish(path, &bytes, expected.is_some())
+    persist(path, &bytes, expected.is_some())
 }
 
 fn reset_keys(folder: &Path) -> io::Result<HashSet<PathBuf>> {
     let mut keys = HashSet::new();
     for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let Some(mut stem) = name
             .to_str()
             .and_then(|name| name.strip_suffix(".json.bad"))
         else {
             continue;
         };
+        let bytes = fs::read(entry.path()).ok();
         // move_aside appends a timestamp and an optional collision counter.
         for _ in 0..2 {
             let Some((key, suffix)) = stem.rsplit_once('-') else {
@@ -99,7 +128,15 @@ fn reset_keys(folder: &Path) -> io::Result<HashSet<PathBuf>> {
             if suffix.parse::<u64>().is_err() {
                 break;
             }
-            keys.insert(PathBuf::from(format!("{key}.json")));
+            let original = PathBuf::from(format!("{key}.json"));
+            // Adoption also archives loose inputs, but only Start Fresh archives corrupt ones.
+            if bytes
+                .as_ref()
+                .is_some_and(|bytes| File::parse(&original, bytes).is_ok())
+            {
+                break;
+            }
+            keys.insert(original);
             stem = key;
         }
     }
@@ -113,6 +150,7 @@ impl Receipt {
                 version: 1,
                 source: [0; 32],
                 scripts: BTreeMap::new(),
+                history: BTreeMap::new(),
                 conflicts: BTreeMap::new(),
                 pending: BTreeMap::new(),
             },
@@ -141,6 +179,7 @@ fn backup(legacy: &Path, hash: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
 pub(super) struct Adopted {
     pub(super) conflicts: HashMap<PathBuf, PathBuf>,
     pub(super) errors: HashMap<PathBuf, io::Error>,
+    pub(super) completed: HashMap<PathBuf, File>,
 }
 
 pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<Adopted, Problem> {
@@ -150,25 +189,31 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
     let mut adopted = Adopted::default();
     let mut changed = false;
     let mut targets = HashMap::new();
+    let mut archive = Vec::new();
     for item in moves {
-        let bytes = match item.publish(folder) {
-            Ok(bytes) => bytes,
+        match item.publish(folder) {
+            Ok(Publication::Published(bytes)) => {
+                archive.push(&item.old);
+                targets.insert(&item.loose.script, &item.file.script);
+                if let Some(hash) = receipt.conflicts.remove(&item.old) {
+                    receipt.conflicts.insert(item.key.clone(), hash);
+                    changed = true;
+                }
+                if item.file.inputs != item.loose.inputs {
+                    let hash = Sha256::digest(&bytes).into();
+                    backup(legacy, &hash, &bytes)?;
+                    receipt.conflicts.insert(item.key.clone(), hash);
+                    changed = true;
+                }
+            }
+            Ok(Publication::AlreadyAdopted(file)) => {
+                adopted.completed.insert(item.key.clone(), file);
+            }
             Err(error) => {
                 tracing::error!(%error, "couldn't move saved package inputs");
                 adopted.errors.insert(item.old.clone(), error);
                 continue;
             }
-        };
-        targets.insert(&item.loose.script, &item.file.script);
-        if let Some(hash) = receipt.conflicts.remove(&item.old) {
-            receipt.conflicts.insert(item.key.clone(), hash);
-            changed = true;
-        }
-        if item.file.inputs != item.loose.inputs {
-            let hash = Sha256::digest(&bytes).into();
-            backup(legacy, &hash, &bytes)?;
-            receipt.conflicts.insert(item.key.clone(), hash);
-            changed = true;
         }
         if let Some(hash) = receipt.conflicts.get(&item.key) {
             adopted
@@ -182,13 +227,14 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
             changed = true;
         }
     }
+    if !archive.is_empty() {
+        fs::File::open(folder)?.sync_all()?;
+    }
     if changed {
         receipt.save(&record, prior.is_some())?;
     }
-    for item in moves {
-        if !adopted.errors.contains_key(&item.old)
-            && let Err(error) = data_file::move_aside(&folder.join(&item.old))
-        {
+    for old in archive {
+        if let Err(error) = data_file::move_aside(&folder.join(old)) {
             tracing::warn!(%error, "couldn't archive loose script inputs");
         }
     }
@@ -204,11 +250,6 @@ impl Store {
             let digest = Sha256::digest(&bytes).into();
             if digest != receipt.source || !receipt.pending.is_empty() {
                 let old = recovery::decode(&bytes)?;
-                self.prepare_import(&mut receipt, &old, digest)?;
-                if !receipt.pending.is_empty() {
-                    receipt.save(&record, true)?;
-                    receipt.pending.clear();
-                }
                 self.import(&mut receipt, old, digest, progress)?;
                 if receipt.conflicts.values().any(|hash| *hash == digest) {
                     backup(&self.legacy, &digest, &bytes)?;
@@ -233,21 +274,17 @@ impl Store {
         Ok(())
     }
 
-    fn prepare_import(
+    fn reconcile_pending(
         &self,
         receipt: &mut Receipt,
         old: &BTreeMap<PathBuf, Values>,
         digest: [u8; 32],
     ) -> Result<(), Problem> {
-        let mut interrupted = std::mem::take(&mut receipt.pending);
-        for (path, previous) in &mut receipt.scripts {
-            let incoming = old.get(path);
-            if incoming.is_none() && !interrupted.contains_key(path) {
+        for (path, pending) in std::mem::take(&mut receipt.pending) {
+            let Some(previous) = receipt.scripts.get_mut(&path) else {
                 continue;
-            }
-            // Adoption updates receipt identities before preparing the import.
-            // A replacement at the same path must not inherit a pending write.
-            if self.packages.identify(path) != previous.script {
+            };
+            if self.packages.identify(&path) != previous.script {
                 continue;
             }
             let key = previous.script.filename()?;
@@ -255,30 +292,19 @@ impl Store {
                 continue;
             };
             let current = &file.inputs.current;
-            if let Some(pending) = interrupted.remove(path) {
-                for (name, value) in pending {
-                    if current.get(&name) == Some(&value) {
-                        previous.values.insert(name, value);
-                    } else if current.get(&name) != previous.values.get(&name)
-                        && let Some(latest) = incoming.and_then(|values| values.get(&name))
-                        && current.get(&name) != Some(latest)
-                    {
-                        receipt.conflicts.insert(key.clone(), digest);
-                    }
-                }
-            }
-            let Some(incoming) = incoming else { continue };
-            for (name, value) in incoming {
-                let before = previous.values.get(name);
-                if before != Some(value) && current.get(name) == before {
-                    receipt
-                        .pending
-                        .entry(path.clone())
-                        .or_default()
-                        .insert(name.clone(), value.clone());
+            let incoming = old.get(&path);
+            for (name, value) in pending {
+                if current.get(&name) == Some(&value) {
+                    previous.values.insert(name, value);
+                } else if current.get(&name) != previous.values.get(&name)
+                    && let Some(latest) = incoming.and_then(|values| values.get(&name))
+                    && current.get(&name) != Some(latest)
+                {
+                    receipt.conflicts.insert(key.clone(), digest);
                 }
             }
         }
+
         Ok(())
     }
 
@@ -289,116 +315,164 @@ impl Store {
         digest: [u8; 32],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<(), Problem> {
+        self.reconcile_pending(receipt, &old, digest)?;
         let total = old.len();
         if total == 0 {
             return Ok(());
         }
         progress(0, total);
         let reset = reset_keys(&self.folder)?;
-        let mut assigned = HashMap::new();
+        let mut owners = HashMap::new();
         for (path, imported) in &receipt.scripts {
-            assigned.insert(imported.script.filename()?, path.clone());
+            owners.insert(imported.script.clone(), path.clone());
         }
-        while let Some((path, mut current)) = old.pop_first() {
+        let mut plan = Vec::new();
+        let mut done = 0;
+        while let Some((path, mut incoming)) = old.pop_first() {
             let before = receipt.scripts.get(&path);
-            if let Some(previous) = before {
-                current.retain(|name, value| previous.values.get(name) != Some(value));
-                if current.is_empty() {
-                    progress(total - old.len(), total);
+            let history = receipt.history.get(&path);
+            if before.is_some() || history.is_some() {
+                incoming.retain(|name, value| {
+                    before
+                        .and_then(|p| p.values.get(name))
+                        .or_else(|| history?.get(name))
+                        != Some(value)
+                });
+                if incoming.is_empty() {
+                    done += 1;
+                    progress(done, total);
                     continue;
                 }
             }
             let mut script = self.packages.identify(&path);
-            if let Identity::Loose { path: target } = &script {
-                if let Some(previous) =
-                    before.filter(|p| matches!(p.script, Identity::Loose { .. }))
-                {
-                    script = previous.script.clone();
-                } else if old.contains_key(target) || assigned.contains_key(&script.filename()?) {
-                    script = Identity::Loose { path: path.clone() };
-                }
+            if let Identity::Loose { path: target } = &script
+                && before.is_none_or(|previous| previous.script != script)
+                && (old.contains_key(target) || owners.contains_key(&script))
+            {
+                script = Identity::Loose { path: path.clone() };
+            }
+            if before.is_some_and(|previous| previous.script != script) {
+                receipt.retire(&path);
             }
             let key = script.filename()?;
-            let owner = assigned.insert(key.clone(), path.clone());
-            let mut prior = before.filter(|p| p.script == script);
-            if prior.is_none()
+            let owner = owners.get(&script);
+            if let Some(owner) = owner
+                && *owner != path
                 && matches!(script, Identity::Package { .. })
-                && let Some(owner) = &owner
                 && !owner.try_exists()?
+                && let Some(previous) = receipt.scripts.get(owner)
+                && previous.script == script
             {
-                prior = receipt.scripts.get(owner).filter(|p| p.script == script);
+                let renamed = previous.clone();
+                receipt.retire(owner);
+                receipt.scripts.insert(path.clone(), renamed);
             }
-            let seen = prior.is_some();
-            let mut imported = Imported {
-                script,
-                values: prior.map_or_else(Values::new, |p| p.values.clone()),
+            let prior = receipt.scripts.get(&path);
+            let collision = owner.is_some() && prior.is_none();
+            if !collision {
+                owners.insert(script.clone(), path.clone());
+            }
+            let values = incoming.clone();
+            let (file, conflict) = if collision || (prior.is_none() && reset.contains(&key)) {
+                (None, true)
+            } else {
+                self.merge(&key, &script, prior, &mut incoming)?
             };
-            let collision = owner.is_some() && !seen;
-            if collision
-                || (!seen && reset.contains(&key))
-                || self.merge(&key, &imported, seen, &current)?
-            {
+            if prior.is_some() && file.is_some() {
+                receipt.pending.insert(path.clone(), incoming);
+            }
+            plan.push(Import {
+                path,
+                key,
+                script: (!collision).then_some(script),
+                values,
+                file,
+                conflict,
+            });
+        }
+
+        if !receipt.pending.is_empty() {
+            receipt.save(&self.legacy.with_extension("migration.json"), true)?;
+            receipt.pending.clear();
+        }
+        for import in plan {
+            let key = import.key;
+            if let Some(file) = import.file {
+                let saved = self.files.get(&key).map(Arc::as_ref);
+                publish_file(&self.folder.join(&key), &file, saved)?;
+                self.files.insert(key.clone(), Arc::new(file));
+            }
+            if import.conflict {
                 receipt.conflicts.insert(key, digest);
             }
-            // Keep previously seen fields even if an older client omits them on save.
-            if let Some(previous) = before.filter(|_| !seen) {
-                imported.values = previous.values.clone();
+            if let Some(script) = import.script {
+                let imported = receipt
+                    .scripts
+                    .entry(import.path)
+                    .or_insert_with(|| Imported {
+                        script,
+                        values: Values::new(),
+                    });
+                imported.values.extend(import.values);
+            } else {
+                receipt
+                    .history
+                    .entry(import.path)
+                    .or_default()
+                    .extend(import.values);
             }
-            imported.values.extend(current);
-            receipt.scripts.insert(path, imported);
-            progress(total - old.len(), total);
+            done += 1;
+            progress(done, total);
         }
         Ok(())
     }
 
     fn merge(
-        &mut self,
+        &self,
         key: &Path,
-        prior: &Imported,
-        seen: bool,
-        incoming: &Values,
-    ) -> Result<bool, Problem> {
-        if seen
-            && incoming
-                .iter()
-                .all(|(name, value)| prior.values.get(name) == Some(value))
-        {
-            return Ok(false);
-        }
+        script: &Identity,
+        prior: Option<&Imported>,
+        incoming: &mut Values,
+    ) -> Result<(Option<File>, bool), Problem> {
         if let Some(problem) = self.damaged.get(key) {
             if let Problem::Io(error) | Problem::Adoption(_, error) = problem.as_ref() {
                 return Err(io::Error::new(error.kind(), error.to_string()).into());
             }
-            return Ok(true);
+            return Ok((None, true));
         }
-        let existing = self.files.get(key).map(Arc::as_ref);
-        if (seen && existing.is_none()) || existing.is_some_and(|file| file.script != prior.script)
-        {
-            return Ok(true);
+        let Some(existing) = self.files.get(key) else {
+            if prior.is_some() {
+                return Ok((None, true));
+            }
+            let file = File {
+                version: 1,
+                script: script.clone(),
+                inputs: Inputs {
+                    current: std::mem::take(incoming),
+                    ..Inputs::default()
+                },
+            };
+            return Ok((Some(file), false));
+        };
+        if existing.script != *script {
+            return Ok((None, true));
         }
-        let mut file = existing.cloned().unwrap_or_else(|| File {
-            version: 1,
-            script: prior.script.clone(),
-            inputs: Inputs::default(),
-        });
-        let mut conflict = false;
+        let mut file = (**existing).clone();
         let current = &mut file.inputs.current;
-        for (name, value) in incoming {
-            let previous = prior.values.get(name);
+        let mut conflict = false;
+        incoming.retain(|name, value| {
+            let previous = prior.and_then(|p| p.values.get(name));
             if previous == Some(value) || current.get(name) == Some(value) {
-                continue;
+                return false;
             }
-            if current.get(name) == previous {
-                current.insert(name.clone(), value.clone());
-            } else {
+            if current.get(name) != previous {
                 conflict = true;
+                return false;
             }
-        }
-        if existing != Some(&file) {
-            publish_file(&self.folder.join(key), &file, existing)?;
-            self.files.insert(key.to_owned(), Arc::new(file));
-        }
-        Ok(conflict)
+            current.insert(name.clone(), value.clone());
+            true
+        });
+        Ok(((!incoming.is_empty()).then_some(file), conflict))
     }
 }
 
