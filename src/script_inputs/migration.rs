@@ -17,6 +17,18 @@ struct Receipt {
 // Multiple loose paths can be adopted into one package file.
 type Owners = HashMap<Identity, Vec<PathBuf>>;
 
+// Remember the first observation even on conflict. Otherwise a later local
+// deletion looks like a field the older client is introducing for the first time.
+// Only a matching saved value can advance an existing field across aliases.
+fn observe_fields(baseline: &mut Values, observed: &Values, saved: Option<&Values>) {
+    for (name, value) in observed {
+        if !baseline.contains_key(name) || saved.and_then(|fields| fields.get(name)) == Some(value)
+        {
+            baseline.insert(name.clone(), value.clone());
+        }
+    }
+}
+
 impl Receipt {
     // Old clients keep fields from previous occupants of a path. Only a later
     // edit to one of those fields belongs to the new script.
@@ -29,9 +41,13 @@ impl Receipt {
                 }
             }
             if matches!(previous.script, Identity::Package { .. }) {
-                self.package_baselines
-                    .entry(previous.script.filename()?)
-                    .or_insert_with(|| previous.values.clone());
+                observe_fields(
+                    self.package_baselines
+                        .entry(previous.script.filename()?)
+                        .or_default(),
+                    &previous.values,
+                    None,
+                );
             }
             self.history
                 .entry(path.to_owned())
@@ -268,12 +284,14 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
     }
     for imported in receipt.scripts.values_mut() {
         if let Some(item) = targets.get(&imported.script) {
-            if item.file.inputs == item.loose.inputs {
+            observe_fields(
                 receipt
                     .package_baselines
                     .entry(item.key.clone())
-                    .or_insert_with(|| imported.values.clone());
-            }
+                    .or_default(),
+                &imported.values,
+                Some(&item.file.inputs.current),
+            );
             imported.script = item.file.script.clone();
             changed = true;
         }
@@ -526,15 +544,12 @@ impl Store {
                 receipt.conflicts.insert(key.clone(), digest);
             }
             if let Some(script) = import.script {
-                if matches!(script, Identity::Package { .. })
-                    && let Some(saved) = self.files.get(&key)
-                {
-                    let baseline = receipt.package_baselines.entry(key).or_default();
-                    for (name, value) in &import.values {
-                        if saved.inputs.current.get(name) == Some(value) {
-                            baseline.insert(name.clone(), value.clone());
-                        }
-                    }
+                if matches!(script, Identity::Package { .. }) {
+                    observe_fields(
+                        receipt.package_baselines.entry(key.clone()).or_default(),
+                        &import.values,
+                        self.files.get(&key).map(|saved| &saved.inputs.current),
+                    );
                 }
                 receipt.track(import.path, script).extend(import.values);
             } else {

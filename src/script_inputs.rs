@@ -1418,6 +1418,94 @@ mod tests {
     }
 
     #[test]
+    fn package_baseline_preserves_deletions_from_each_adopted_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let a = packages.join("a/hunt.ts");
+        let b = packages.join("b/hunt.ts");
+        let mut old = BTreeMap::from([
+            (&a, json!({"count":7})),
+            (&b, json!({"count":7,"mode":"x"})),
+        ]);
+        data_file::write_json(&legacy, &old).unwrap();
+        let loose = open(&legacy);
+        let file = loose.folder.join(&loose.key(&b).unwrap().filename);
+        let mut saved = File::read(&file).unwrap();
+        assert_eq!(saved.inputs.current.remove("mode"), Some(json!("x")));
+        data_file::write_json(&file, &saved).unwrap();
+        package(a.parent().unwrap(), 7);
+        package(b.parent().unwrap(), 7);
+        assert!(open(&legacy).conflicts.is_empty());
+
+        old.insert(&b, json!({"count":7,"mode":"y"}));
+        data_file::write_json(&legacy, &old).unwrap();
+        let reopened = open(&legacy);
+        assert_eq!(reopened.inputs(&b).unwrap(), &saved.inputs);
+        assert!(reopened.conflicts[&reopened.key(&b).unwrap().filename].is_file());
+    }
+
+    #[test]
+    fn package_baseline_prefers_the_alias_matching_the_saved_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let a = packages.join("a/hunt.ts");
+        let b = packages.join("b/hunt.ts");
+        let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":8}))]);
+        data_file::write_json(&legacy, &old).unwrap();
+        let loose = open(&legacy);
+        package(a.parent().unwrap(), 7);
+        package(b.parent().unwrap(), 7);
+        let id = Packages::read(dir.path()).identify(&b);
+        let file = loose.folder.join(id.filename().unwrap());
+        data_file::write_json(
+            &file,
+            &json!({"version":1,"script":id,"current":{"count":8}}),
+        )
+        .unwrap();
+        let adopted = open(&legacy);
+        assert_eq!(adopted.inputs(&b).unwrap().current["count"], 8);
+        assert_eq!(adopted.conflicts.len(), 1);
+
+        old.insert(&b, json!({"count":9}));
+        data_file::write_json(&legacy, &old).unwrap();
+        let reopened = open(&legacy);
+        assert_eq!(reopened.inputs(&b).unwrap().current["count"], 9);
+        assert_eq!(reopened.conflicts, adopted.conflicts);
+    }
+
+    #[test]
+    fn package_baseline_protects_deletions_after_an_initial_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = package(&dir.path().join("packages/foo"), 7)
+            .root
+            .join("hunt.ts");
+        let id = Packages::read(dir.path()).identify(&script);
+        let file = open(&legacy).folder.join(id.filename().unwrap());
+        data_file::write_json(
+            &file,
+            &json!({"version":1,"script":id,"current":{"count":20}}),
+        )
+        .unwrap();
+        legacy_count(&legacy, &script, 10);
+        let first = open(&legacy);
+        assert_eq!(first.conflicts.len(), 1);
+        let mut saved = File::read(&file).unwrap();
+        assert_eq!(saved.inputs.current.remove("count"), Some(json!(20)));
+        data_file::write_json(&file, &saved).unwrap();
+
+        legacy_count(&legacy, &script, 11);
+        let reopened = open(&legacy);
+        assert_eq!(reopened.inputs(&script).unwrap(), &saved.inputs);
+        assert_eq!(
+            fs::read(&reopened.conflicts[&id.filename().unwrap()]).unwrap(),
+            fs::read(&legacy).unwrap()
+        );
+    }
+
+    #[test]
     fn package_baseline_survives_retiring_multiple_adopted_paths() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");
