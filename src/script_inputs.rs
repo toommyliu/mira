@@ -1385,6 +1385,39 @@ mod tests {
     }
 
     #[test]
+    fn retiring_one_adopted_path_keeps_the_remaining_package_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let packages = canonical(dir.path()).join("packages");
+        let a = packages.join("a/hunt.ts");
+        let b = packages.join("b/hunt.ts");
+        let c = packages.join("c/hunt.ts");
+        let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+        data_file::write_json(&legacy, &old).unwrap();
+        open(&legacy);
+        package(a.parent().unwrap(), 7);
+        package(b.parent().unwrap(), 7);
+        let adopted = open(&legacy);
+        let key = &adopted.key(&a).unwrap().filename;
+        old.insert(&b, json!({"count":8}));
+        data_file::write_json(&legacy, &old).unwrap();
+        let blocked = data_file::block_replacement(adopted.folder.join(key));
+        assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+        drop(blocked);
+        fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
+        old.insert(&c, json!({"count":9}));
+        data_file::write_json(&legacy, &old).unwrap();
+        for _ in 0..2 {
+            let retry = open(&legacy);
+            assert_eq!(retry.inputs(&a).unwrap().current["count"], 7);
+            assert_eq!(
+                fs::read(&retry.conflicts[key]).unwrap(),
+                fs::read(&legacy).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
         for count in [7, 9] {
             let dir = tempfile::tempdir().unwrap();

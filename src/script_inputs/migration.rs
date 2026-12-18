@@ -14,11 +14,20 @@ struct Receipt {
     pending: BTreeMap<PathBuf, Values>,
 }
 
+// Multiple loose paths can be adopted into one package file.
+type Owners = HashMap<Identity, Vec<PathBuf>>;
+
 impl Receipt {
     // Old clients keep fields from previous occupants of a path. Only a later
     // edit to one of those fields belongs to the new script.
-    fn retire(&mut self, path: &Path) -> io::Result<()> {
+    fn retire(&mut self, path: &Path, owners: &mut Owners) -> io::Result<()> {
         if let Some(previous) = self.scripts.remove(path) {
+            if let Some(paths) = owners.get_mut(&previous.script) {
+                paths.retain(|owner| owner != path);
+                if paths.is_empty() {
+                    owners.remove(&previous.script);
+                }
+            }
             if matches!(previous.script, Identity::Package { .. }) {
                 self.package_baselines
                     .entry(previous.script.filename()?)
@@ -332,7 +341,7 @@ impl Store {
         path: &Path,
         previous: Option<&Imported>,
         old: &BTreeMap<PathBuf, Values>,
-        owners: &HashMap<Identity, PathBuf>,
+        owners: &Owners,
     ) -> Identity {
         let script = self.packages.identify(path);
         if let Identity::Loose { path: target } = &script
@@ -350,7 +359,7 @@ impl Store {
         &self,
         receipt: &mut Receipt,
         old: &BTreeMap<PathBuf, Values>,
-        owners: &mut HashMap<Identity, PathBuf>,
+        owners: &mut Owners,
         digest: [u8; 32],
     ) -> Result<(), Problem> {
         let mut edited = HashMap::new();
@@ -384,10 +393,7 @@ impl Store {
             if let Some(observed) = observed {
                 // Only confirmed writes advance the package baseline, but every
                 // pending field was already present at the old legacy path.
-                if owners.get(&previous.script) == Some(&path) {
-                    owners.remove(&previous.script);
-                }
-                receipt.retire(&path)?;
+                receipt.retire(&path, owners)?;
                 receipt.history.entry(path).or_default().extend(observed);
             }
         }
@@ -415,9 +421,12 @@ impl Store {
         digest: [u8; 32],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<(), Problem> {
-        let mut owners = HashMap::new();
+        let mut owners = Owners::new();
         for (path, imported) in &receipt.scripts {
-            owners.insert(imported.script.clone(), path.clone());
+            owners
+                .entry(imported.script.clone())
+                .or_default()
+                .push(path.clone());
         }
         self.reconcile_pending(receipt, &old, &mut owners, digest)?;
         let total = old.len();
@@ -449,24 +458,29 @@ impl Store {
             if let Some(previous) = before
                 && previous.script != script
             {
-                if owners.get(&previous.script) == Some(&path) {
-                    owners.remove(&previous.script);
-                }
-                receipt.retire(&path)?;
+                receipt.retire(&path, &mut owners)?;
             }
             let key = script.filename()?;
-            if let Some(owner) = owners.get(&script)
-                && *owner != path
+            let tracked = receipt.scripts.contains_key(&path);
+            if !tracked
                 && matches!(script, Identity::Package { .. })
-                && receipt.scripts.contains_key(owner)
-                && (!owner.try_exists()? || self.packages.identify(owner) != script)
+                && let Some(paths) = owners.get(&script)
             {
-                receipt.retire(owner)?;
-                owners.remove(&script);
+                let mut retired = Vec::new();
+                for owner in paths {
+                    if receipt.scripts.contains_key(owner)
+                        && (!owner.try_exists()? || self.packages.identify(owner) != script)
+                    {
+                        retired.push(owner.clone());
+                    }
+                }
+                for owner in retired {
+                    receipt.retire(&owner, &mut owners)?;
+                }
             }
-            let collision = owners.contains_key(&script) && !receipt.scripts.contains_key(&path);
-            if !collision {
-                owners.insert(script.clone(), path.clone());
+            let collision = !tracked && owners.contains_key(&script);
+            if !tracked && !collision {
+                owners.insert(script.clone(), vec![path.clone()]);
             }
             let baseline = receipt.baseline(&path, &key);
             let values = incoming.clone();
