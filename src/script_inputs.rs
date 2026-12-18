@@ -1317,15 +1317,15 @@ mod tests {
         let packages = canonical(dir.path()).join("packages");
         let first = packages.join("a/hunt.ts");
         let second = packages.join("b/hunt.ts");
-        let write = |count, mode: &str| {
+        let write = |count, other, mode: &str| {
             let entries = BTreeMap::from([
                 (&first, json!({"count":count, "mode":"x"})),
-                (&second, json!({"count":7, "mode":mode})),
+                (&second, json!({"count":other, "mode":mode})),
             ]);
             data_file::write_json(&legacy, &entries).unwrap();
             open(&legacy)
         };
-        write(7, "x");
+        write(7, 7, "x");
         package(first.parent().unwrap(), 7);
         package(second.parent().unwrap(), 7);
         let adopted = open(&legacy);
@@ -1333,9 +1333,12 @@ mod tests {
             adopted.key(&first).unwrap().filename,
             adopted.key(&second).unwrap().filename
         );
-        let store = write(8, "y");
+        let same = write(8, 8, "x");
+        assert_eq!(same.inputs(&first).unwrap().current["count"], 8);
+        assert!(same.conflicts.is_empty());
+        let store = write(9, 8, "y");
         let current = &store.inputs(&first).unwrap().current;
-        assert_eq!(current, &values(json!({"count":8, "mode":"x"})));
+        assert_eq!(current, &values(json!({"count":9, "mode":"x"})));
         let key = &store.key(&first).unwrap().filename;
         let backup = &store.conflicts[key];
         assert_eq!(fs::read(backup).unwrap(), fs::read(&legacy).unwrap());
@@ -2069,12 +2072,21 @@ mod tests {
                 published.inputs.current.insert("edited".into(), json!(9));
                 data_file::write_json(&target, &published).unwrap();
                 fs::rename(&root, &renamed).unwrap();
-                write(&new, 7);
+                package(&root, 8);
+                data_file::write_json(
+                    &legacy,
+                    &BTreeMap::from([
+                        (&script, json!({"count":8, "edited":8})),
+                        (&new, json!({"count":7, "edited":7})),
+                    ]),
+                )
+                .unwrap();
             }
         });
         assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
         for _ in 0..2 {
             let retry = open(&legacy);
+            assert!(retry.inputs(&script).unwrap().current.is_empty());
             assert_eq!(
                 retry.inputs(&new).unwrap().current,
                 values(json!({"count":7,"edited":9}))

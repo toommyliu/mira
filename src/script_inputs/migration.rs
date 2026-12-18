@@ -339,27 +339,34 @@ impl Store {
                 continue;
             };
             let key = previous.script.filename()?;
-            let Some(file) = self.files.get(&key) else {
-                continue;
-            };
-            let baseline = Baseline {
-                here: Some(&previous.values),
-                inherited: receipt.package_baselines.get(&key),
-            };
-            let current = &file.inputs.current;
-            pending.retain(|name, value| {
-                if current.get(name) == Some(value) {
-                    return true;
-                }
-                if current.get(name) != baseline.get(name) {
-                    edited
-                        .entry(&file.script)
-                        .or_insert_with(Vec::new)
-                        .push((name.clone(), current.get(name)));
-                }
-                false
-            });
-            previous.values.extend(pending);
+            let moved = self.packages.identify(&path) != previous.script;
+            let observed = moved.then(|| pending.clone());
+            if let Some(file) = self.files.get(&key) {
+                let baseline = Baseline {
+                    here: Some(&previous.values),
+                    inherited: receipt.package_baselines.get(&key),
+                };
+                let current = &file.inputs.current;
+                pending.retain(|name, value| {
+                    if current.get(name) == Some(value) {
+                        return true;
+                    }
+                    if current.get(name) != baseline.get(name) {
+                        edited
+                            .entry(&file.script)
+                            .or_insert_with(Vec::new)
+                            .push((name.clone(), current.get(name)));
+                    }
+                    false
+                });
+                previous.values.extend(pending);
+            }
+            if let Some(observed) = observed {
+                // Only confirmed writes advance the package baseline, but every
+                // pending field was already present at the old legacy path.
+                receipt.retire(&path)?;
+                receipt.history.entry(path).or_default().extend(observed);
+            }
         }
         if !edited.is_empty() {
             for (path, incoming) in old {
@@ -396,8 +403,8 @@ impl Store {
         for (path, imported) in &receipt.scripts {
             owners.insert(imported.script.clone(), path.clone());
         }
-        let mut plan = Vec::new();
-        let mut destinations = HashSet::new();
+        let mut plan: Vec<Import> = Vec::new();
+        let mut destinations: HashMap<PathBuf, usize> = HashMap::new();
         let mut done = 0;
         while let Some((path, mut incoming)) = old.pop_first() {
             let before = receipt.scripts.get(&path);
@@ -446,18 +453,21 @@ impl Store {
             }
             let baseline = receipt.baseline(&path, &key);
             let values = incoming.clone();
-            let (file, conflict) = if collision || (!baseline.seen() && reset.contains(&key)) {
-                (None, true)
-            } else {
-                self.merge(&key, &script, &baseline, &mut incoming)?
-            };
+            let (mut file, mut conflict) =
+                if collision || (!baseline.seen() && reset.contains(&key)) {
+                    (None, true)
+                } else {
+                    self.merge(&key, &script, &baseline, &mut incoming)?
+                };
             // Two adopted paths can share a package file. Both merges read the
             // same original, so publishing a second result would undo the first.
-            let (file, conflict) = if file.is_some() && !destinations.insert(key.clone()) {
-                (None, true)
-            } else {
-                (file, conflict)
-            };
+            if file.is_some() {
+                let first = *destinations.entry(key.clone()).or_insert(plan.len());
+                if let Some(planned) = plan.get(first) {
+                    conflict |= planned.file != file;
+                    file = None;
+                }
+            }
             if baseline.seen() && file.is_some() {
                 if baseline.here.is_none() {
                     receipt.track(path.clone(), script.clone());
