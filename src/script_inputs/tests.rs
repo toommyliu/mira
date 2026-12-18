@@ -88,13 +88,15 @@ fn migration_and_edits_preserve_unopened_scripts_and_selection(cx: &mut gpui::Te
     assert_eq!(data_file::read_json(&legacy).unwrap(), Some(old));
     let file = reopened.folder.join(&reopened.key(&farm).unwrap().filename);
     fs::write(&file, "{").unwrap();
-    let mut broken = open(&legacy);
+    let broken = open(&legacy);
     assert_eq!(broken.saved(&farm), Supplied::StoreUnreadable);
     assert_eq!(broken.saved(&missing), reopened.saved(&missing));
-    broken
-        .start_fresh(&farm, broken.key(&farm).as_deref())
-        .unwrap();
-    assert!(data_file::backed_up(&broken.folder, "{"));
+    cx.update(|cx| {
+        cx.set_global(broken);
+        Recovery::shown(&farm, cx).run(&farm, cx);
+    });
+    cx.run_until_parked();
+    assert!(data_file::backed_up(&legacy.with_extension("d"), "{"));
     assert!(open(&legacy).inputs(&farm).unwrap().current.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -121,6 +123,43 @@ fn migrating_an_alias_preserves_both_the_original_and_unrelated_scripts() {
     assert_eq!(store.inputs(&alias).unwrap().current, old[&alias]);
     assert_eq!(data_file::read_json(&legacy).unwrap(), Some(old));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn retry_preserves_an_unpublished_alias_edit_separately_from_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical(dir.path());
+    let legacy = root.join("inputs.json");
+    let original = root.join("farm.ts");
+    let alias = root.join("active.ts");
+    fs::write(&original, "").unwrap();
+    std::os::unix::fs::symlink(&original, &alias).unwrap();
+    let write = |count| {
+        data_file::write_json(
+            &legacy,
+            &BTreeMap::from([
+                (&alias, json!({"count":count})),
+                (&original, json!({"count":2})),
+            ]),
+        )
+        .unwrap();
+    };
+    write(1);
+    let store = open(&legacy);
+    let key = Identity::Loose {
+        path: alias.clone(),
+    }
+    .filename()
+    .unwrap();
+    write(3);
+    let blocked = data_file::block_replacement(store.folder.join(key));
+    assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+    drop(blocked);
+    let retry = open(&legacy);
+    fs::remove_file(&alias).unwrap();
+    assert_eq!(retry.inputs(&alias).unwrap().current["count"], 3);
+    assert_eq!(retry.inputs(&original).unwrap().current["count"], 2);
+    assert!(retry.conflicts.is_empty());
 }
 
 #[gpui::test]
@@ -181,6 +220,557 @@ fn a_failed_write_is_local_and_a_retry_persists_the_last_edit(cx: &mut gpui::Tes
     fs::remove_dir_all(dir).unwrap();
 }
 
+fn package(root: &Path, repository: u64) -> packages::Installed {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("hunt.ts"), "").unwrap();
+    let receipt: packages::Receipt = serde_json::from_value(json!({
+        "repository":repository,"owner":"owner","repo":"scripts","path":"dailies","branch":"main",
+        "commit":"1".repeat(40),"tree":"2".repeat(40),"files":{}
+    }))
+    .unwrap();
+    data_file::write_json(&root.join(packages::RECEIPT), &receipt).unwrap();
+    packages::Installed {
+        root: canonical(root),
+        name: "Dailies".into(),
+        repository,
+        path: receipt.path,
+    }
+}
+
+fn legacy_count(legacy: &Path, script: &Path, count: u32) {
+    data_file::write_json(
+        legacy,
+        &json!({(script.display().to_string()): {"count":count}}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn legacy_changes_at_a_reused_path_leave_the_previous_package_alone() {
+    for replacement in [None, Some(8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = package(&dir.path().join("packages/dailies"), 7).root;
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+        fs::remove_file(root.join(packages::RECEIPT)).unwrap();
+        if let Some(repository) = replacement {
+            package(&root, repository);
+        }
+        legacy_count(&legacy, &script, 8);
+        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 8);
+        fs::remove_dir_all(&root).unwrap();
+        let original = package(&dir.path().join("packages/original"), 7);
+        assert_eq!(
+            open(&legacy)
+                .inputs(&original.root.join("hunt.ts"))
+                .unwrap()
+                .current["count"],
+            7
+        );
+    }
+}
+
+#[test]
+fn a_replacement_package_only_inherits_fields_edited_after_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = package(&dir.path().join("packages/dailies"), 7).root;
+    let script = root.join("hunt.ts");
+    let write = |count, mode: &str| {
+        let fields = json!({"count":count,"mode":mode});
+        data_file::write_json(&legacy, &BTreeMap::from([(&script, fields)])).unwrap();
+        open(&legacy)
+    };
+    assert_eq!(write(7, "x").inputs(&script).unwrap().current["mode"], "x");
+    package(&root, 8);
+    for count in [8, 9] {
+        let store = write(count, "x");
+        assert_eq!(
+            store.inputs(&script).unwrap().current,
+            values(json!({"count":count}))
+        );
+    }
+    let store = write(9, "y");
+    assert_eq!(
+        store.inputs(&script).unwrap().current,
+        values(json!({"count":9,"mode":"y"}))
+    );
+    assert!(store.conflicts.is_empty());
+}
+
+#[test]
+fn legacy_changes_follow_successive_package_renames_with_old_paths_still_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let mut root = package(&dir.path().join("packages/z"), 7).root;
+    let mut scripts = BTreeMap::new();
+    for (name, count) in [("z", 7), ("a", 8), ("b", 7), ("b", 9)] {
+        let next = root.with_file_name(name);
+        if next != root {
+            fs::rename(&root, &next).unwrap();
+            root = next;
+        }
+        let script = root.join("hunt.ts");
+        scripts.insert(script.clone(), json!({"count":count}));
+        data_file::write_json(&legacy, &scripts).unwrap();
+        let store = open(&legacy);
+        assert_eq!(store.inputs(&script).unwrap().current["count"], count);
+        assert!(store.conflicts.is_empty());
+    }
+}
+
+#[test]
+fn retry_reconciles_a_reverted_edit_at_the_new_package_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = package(&dir.path().join("packages/dailies"), 7).root;
+    let script = root.join("hunt.ts");
+    legacy_count(&legacy, &script, 7);
+    let store = open(&legacy);
+    let target = store.folder.join(&store.key(&script).unwrap().filename);
+    let renamed = root.with_file_name("renamed");
+    fs::rename(root, &renamed).unwrap();
+    let new = renamed.join("hunt.ts");
+    legacy_count(&legacy, &new, 8);
+    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+        if done == total {
+            assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
+            legacy_count(&legacy, &new, 7);
+        }
+    });
+    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    let retry = open(&legacy);
+    assert_eq!(retry.inputs(&new).unwrap().current["count"], 7);
+    assert!(retry.conflicts.is_empty());
+}
+
+#[test]
+fn legacy_edits_to_a_replaced_link_leave_its_former_target_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let farm = canonical(dir.path()).join("farm.ts");
+    let active = farm.with_file_name("active.ts");
+    fs::write(&farm, "").unwrap();
+    std::os::unix::fs::symlink(&farm, &active).unwrap();
+    legacy_count(&legacy, &active, 7);
+    assert_eq!(open(&legacy).inputs(&farm).unwrap().current["count"], 7);
+    fs::remove_file(&active).unwrap();
+    fs::write(&active, "").unwrap();
+    legacy_count(&legacy, &active, 8);
+    let store = open(&legacy);
+    assert_eq!(store.inputs(&farm).unwrap().current["count"], 7);
+    assert_eq!(store.inputs(&active).unwrap().current["count"], 8);
+}
+
+#[test]
+fn adopted_inputs_do_not_block_loose_inputs_after_uninstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    legacy_count(&legacy, &script, 7);
+    assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+    package(&root, 7);
+    assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+    fs::remove_file(root.join(packages::RECEIPT)).unwrap();
+    legacy_count(&legacy, &script, 8);
+    let store = open(&legacy);
+    assert_eq!(store.inputs(&script).unwrap().current["count"], 8);
+    assert!(store.conflicts.is_empty());
+}
+
+#[gpui::test]
+fn live_install_recognizes_another_instances_completed_adoption(cx: &mut gpui::TestAppContext) {
+    for count in [7, 9] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        cx.update(|cx| init(legacy.clone(), cx));
+        let package = package(&root, 7);
+        let other = open(&legacy);
+        let target = other.folder.join(&other.key(&script).unwrap().filename);
+        let mut file = File::read(&target).unwrap();
+        file.inputs.current.insert("count".into(), json!(count));
+        data_file::write_json(&target, &file).unwrap();
+        cx.update(|cx| installed(&package, root, cx).detach());
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(inputs(&script, cx), Some(&file.inputs)));
+        assert_eq!(File::read(&target).unwrap(), file);
+    }
+}
+
+#[gpui::test]
+fn concurrent_adoption_preserves_a_local_preset_that_could_not_save(cx: &mut gpui::TestAppContext) {
+    for pending in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        cx.update(|cx| init(legacy.clone(), cx));
+        let package = package(&root, 7);
+        let other = open(&legacy);
+        let key = other.key(&script).unwrap();
+        let target = other.folder.join(&key.filename);
+        let original = fs::read(&target).unwrap();
+
+        cx.update(|cx| edit(&script, cx, |i| i.create("Daily", i.current.clone())));
+        if !pending {
+            cx.run_until_parked();
+            assert!(cx.read(|cx| unsaved(&script, cx)));
+        }
+        cx.update(|cx| installed(&package, root, cx).detach());
+        cx.run_until_parked();
+
+        let path = cx.read(|cx| conflict(&script, cx).unwrap().to_owned());
+        let backup: File = data_file::read_json(&path).unwrap().unwrap();
+        assert_eq!(backup.inputs.selected().unwrap().name, "Daily");
+        assert_eq!(fs::read(target).unwrap(), original);
+        assert_eq!(open(&legacy).conflicts[&key.filename], path);
+    }
+}
+
+#[test]
+fn adopted_paths_cannot_silently_overwrite_each_others_legacy_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let first = packages.join("a/hunt.ts");
+    let second = packages.join("b/hunt.ts");
+    let write = |count, other, mode: &str| {
+        let entries = BTreeMap::from([
+            (&first, json!({"count":count, "mode":"x"})),
+            (&second, json!({"count":other, "mode":mode})),
+        ]);
+        data_file::write_json(&legacy, &entries).unwrap();
+        open(&legacy)
+    };
+    write(7, 7, "x");
+    package(first.parent().unwrap(), 7);
+    package(second.parent().unwrap(), 7);
+    let adopted = open(&legacy);
+    assert_eq!(
+        adopted.key(&first).unwrap().filename,
+        adopted.key(&second).unwrap().filename
+    );
+    let same = write(8, 8, "x");
+    assert_eq!(same.inputs(&first).unwrap().current["count"], 8);
+    assert!(same.conflicts.is_empty());
+    let store = write(9, 8, "y");
+    let current = &store.inputs(&first).unwrap().current;
+    assert_eq!(current, &values(json!({"count":9, "mode":"x"})));
+    let key = &store.key(&first).unwrap().filename;
+    let backup = &store.conflicts[key];
+    assert_eq!(fs::read(backup).unwrap(), fs::read(&legacy).unwrap());
+    let reopened = open(&legacy);
+    assert_eq!(reopened.conflicts.get(key), Some(backup));
+    assert_eq!(&reopened.inputs(&second).unwrap().current, current);
+}
+
+#[test]
+fn retiring_one_adopted_path_keeps_the_remaining_package_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let a = packages.join("a/hunt.ts");
+    let b = packages.join("b/hunt.ts");
+    let c = packages.join("c/hunt.ts");
+    let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+    data_file::write_json(&legacy, &old).unwrap();
+    open(&legacy);
+    package(a.parent().unwrap(), 7);
+    package(b.parent().unwrap(), 7);
+    let adopted = open(&legacy);
+    let key = &adopted.key(&a).unwrap().filename;
+    old.insert(&b, json!({"count":8}));
+    data_file::write_json(&legacy, &old).unwrap();
+    let blocked = data_file::block_replacement(adopted.folder.join(key));
+    assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+    drop(blocked);
+    fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
+    old.insert(&c, json!({"count":9}));
+    data_file::write_json(&legacy, &old).unwrap();
+    for _ in 0..2 {
+        let retry = open(&legacy);
+        assert_eq!(retry.inputs(&a).unwrap().current["count"], 7);
+        assert_eq!(
+            fs::read(&retry.conflicts[key]).unwrap(),
+            fs::read(&legacy).unwrap()
+        );
+    }
+}
+
+#[test]
+fn package_baseline_preserves_deletions_from_each_adopted_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let a = packages.join("a/hunt.ts");
+    let b = packages.join("b/hunt.ts");
+    let mut old = BTreeMap::from([
+        (&a, json!({"count":7})),
+        (&b, json!({"count":7,"mode":"x"})),
+    ]);
+    data_file::write_json(&legacy, &old).unwrap();
+    let loose = open(&legacy);
+    let file = loose.folder.join(&loose.key(&b).unwrap().filename);
+    let mut saved = File::read(&file).unwrap();
+    assert_eq!(saved.inputs.current.remove("mode"), Some(json!("x")));
+    data_file::write_json(&file, &saved).unwrap();
+    package(a.parent().unwrap(), 7);
+    package(b.parent().unwrap(), 7);
+    assert!(open(&legacy).conflicts.is_empty());
+
+    old.insert(&b, json!({"count":7,"mode":"y"}));
+    data_file::write_json(&legacy, &old).unwrap();
+    let reopened = open(&legacy);
+    assert_eq!(reopened.inputs(&b).unwrap(), &saved.inputs);
+    assert!(reopened.conflicts[&reopened.key(&b).unwrap().filename].is_file());
+}
+
+#[test]
+fn matching_package_fields_survive_separate_edits_after_adoption() {
+    for interrupt in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = canonical(dir.path()).join("packages/daily/hunt.ts");
+        let write = |count, mode: &str| {
+            data_file::write_json(
+                &legacy,
+                &BTreeMap::from([(&script, json!({"count":count,"mode":mode}))]),
+            )
+            .unwrap();
+        };
+        write(7, "x");
+        let loose = open(&legacy);
+        package(script.parent().unwrap(), 7);
+        let id = Packages::read(dir.path()).identify(&script);
+        let file = loose.folder.join(id.filename().unwrap());
+        data_file::write_json(
+            &file,
+            &json!({"version":1,"script":id,"current":{"count":7,"mode":"x","local":true}}),
+        )
+        .unwrap();
+        let adopted = open(&legacy);
+        assert_eq!(adopted.conflicts.len(), 1);
+
+        write(8, "x");
+        let first = Store::open_with_progress(legacy.clone(), loose.folder, |done, total| {
+            if interrupt && done == total {
+                assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+                write(8, "y");
+            }
+        });
+        assert_eq!(first.open_error().is_some(), interrupt);
+        if !interrupt {
+            write(8, "y");
+        }
+        let reopened = open(&legacy);
+        assert_eq!(
+            reopened.inputs(&script).unwrap().current,
+            values(json!({"count":8,"mode":"y","local":true}))
+        );
+        assert_eq!(reopened.conflicts, adopted.conflicts);
+    }
+}
+
+#[test]
+fn package_baseline_prefers_the_alias_matching_the_saved_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let a = packages.join("a/hunt.ts");
+    let b = packages.join("b/hunt.ts");
+    let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":8}))]);
+    data_file::write_json(&legacy, &old).unwrap();
+    let loose = open(&legacy);
+    package(a.parent().unwrap(), 7);
+    package(b.parent().unwrap(), 7);
+    let id = Packages::read(dir.path()).identify(&b);
+    let file = loose.folder.join(id.filename().unwrap());
+    data_file::write_json(
+        &file,
+        &json!({"version":1,"script":id,"current":{"count":8}}),
+    )
+    .unwrap();
+    let adopted = open(&legacy);
+    assert_eq!(adopted.inputs(&b).unwrap().current["count"], 8);
+    assert_eq!(adopted.conflicts.len(), 1);
+
+    old.insert(&b, json!({"count":9}));
+    data_file::write_json(&legacy, &old).unwrap();
+    let reopened = open(&legacy);
+    assert_eq!(reopened.inputs(&b).unwrap().current["count"], 9);
+    assert_eq!(reopened.conflicts, adopted.conflicts);
+}
+
+#[test]
+fn rejected_legacy_values_never_authorize_overwriting_a_later_local_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = package(&dir.path().join("packages/foo"), 7)
+        .root
+        .join("hunt.ts");
+    let id = Packages::read(dir.path()).identify(&script);
+    let file = open(&legacy).folder.join(id.filename().unwrap());
+    data_file::write_json(
+        &file,
+        &json!({"version":1,"script":id,"current":{"count":20}}),
+    )
+    .unwrap();
+    for count in [10, 11] {
+        legacy_count(&legacy, &script, count);
+        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 20);
+    }
+    let mut saved = File::read(&file).unwrap();
+    saved.inputs.current.insert("count".into(), json!(10));
+    data_file::write_json(&file, &saved).unwrap();
+    legacy_count(&legacy, &script, 12);
+    let reopened = open(&legacy);
+    assert_eq!(reopened.inputs(&script).unwrap(), &saved.inputs);
+    assert_eq!(
+        fs::read(&reopened.conflicts[&id.filename().unwrap()]).unwrap(),
+        fs::read(&legacy).unwrap()
+    );
+}
+
+#[test]
+fn package_baseline_protects_deletions_after_an_initial_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = package(&dir.path().join("packages/foo"), 7)
+        .root
+        .join("hunt.ts");
+    let id = Packages::read(dir.path()).identify(&script);
+    let file = open(&legacy).folder.join(id.filename().unwrap());
+    data_file::write_json(
+        &file,
+        &json!({"version":1,"script":id,"current":{"count":20}}),
+    )
+    .unwrap();
+    legacy_count(&legacy, &script, 10);
+    let first = open(&legacy);
+    assert_eq!(first.conflicts.len(), 1);
+    let mut saved = File::read(&file).unwrap();
+    assert_eq!(saved.inputs.current.remove("count"), Some(json!(20)));
+    data_file::write_json(&file, &saved).unwrap();
+
+    legacy_count(&legacy, &script, 11);
+    let reopened = open(&legacy);
+    assert_eq!(reopened.inputs(&script).unwrap(), &saved.inputs);
+    assert_eq!(
+        fs::read(&reopened.conflicts[&id.filename().unwrap()]).unwrap(),
+        fs::read(&legacy).unwrap()
+    );
+}
+
+#[test]
+fn package_baseline_survives_retiring_multiple_adopted_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let a = packages.join("a/hunt.ts");
+    let b = packages.join("b/hunt.ts");
+    let c = packages.join("c/hunt.ts");
+    let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+    data_file::write_json(&legacy, &old).unwrap();
+    open(&legacy);
+    package(a.parent().unwrap(), 7);
+    package(b.parent().unwrap(), 7);
+    let store = open(&legacy);
+    let file = store.folder.join(&store.key(&a).unwrap().filename);
+    old.insert(&b, json!({"count":8}));
+    data_file::write_json(&legacy, &old).unwrap();
+    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+        if done == total {
+            assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+            fs::remove_dir_all(a.parent().unwrap()).unwrap();
+            fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
+            legacy_count(&legacy, &c, 7);
+        }
+    });
+    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    let retry = open(&legacy);
+    assert_eq!(retry.inputs(&c).unwrap().current["count"], 7);
+    assert!(retry.conflicts.is_empty());
+}
+
+#[test]
+fn package_baseline_respects_a_local_deletion_after_one_alias_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let packages = canonical(dir.path()).join("packages");
+    let a = packages.join("a/hunt.ts");
+    let b = packages.join("b/hunt.ts");
+    let mut old = BTreeMap::from([(&a, json!({"count":7})), (&b, json!({"count":7}))]);
+    data_file::write_json(&legacy, &old).unwrap();
+    open(&legacy);
+    package(a.parent().unwrap(), 7);
+    package(b.parent().unwrap(), 7);
+    open(&legacy);
+    old.insert(&b, json!({"count":7,"mode":"x"}));
+    data_file::write_json(&legacy, &old).unwrap();
+    let store = open(&legacy);
+    let file = store.folder.join(&store.key(&a).unwrap().filename);
+    let mut saved = File::read(&file).unwrap();
+    assert_eq!(saved.inputs.current.remove("mode"), Some(json!("x")));
+    data_file::write_json(&file, &saved).unwrap();
+    fs::remove_dir_all(b.parent().unwrap()).unwrap();
+    old.insert(&a, json!({"count":7,"mode":"x"}));
+    data_file::write_json(&legacy, &old).unwrap();
+    assert_eq!(open(&legacy).inputs(&a).unwrap(), &saved.inputs);
+}
+
+#[test]
+fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
+    for count in [7, 9] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        let loose = open(&legacy);
+        let source = loose.folder.join(&loose.key(&script).unwrap().filename);
+        package(&root, 7);
+        let script_id = Packages::read(dir.path()).identify(&script);
+        let target = loose.folder.join(script_id.filename().unwrap());
+        data_file::write_json(
+            &target,
+            &json!({"version":1,"script":script_id,"current":{"count":count}}),
+        )
+        .unwrap();
+        let installed = open(&legacy);
+        let key = installed.key(&script).unwrap();
+        assert_eq!(installed.inputs(&script).unwrap().current["count"], count);
+        if count == 7 {
+            assert!(!source.exists());
+            assert!(installed.conflicts.is_empty());
+        } else {
+            let backup: serde_json::Value =
+                data_file::read_json(&installed.conflicts[&key.filename])
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(backup["current"]["count"], 7);
+        }
+        legacy_count(&legacy, &script, 8);
+        let reopened = open(&legacy);
+        assert_eq!(
+            reopened.inputs(&script).unwrap().current["count"],
+            if count == 7 { 8 } else { 9 }
+        );
+        if count != 7 {
+            assert_eq!(
+                fs::read(&reopened.conflicts[&key.filename]).unwrap(),
+                fs::read(&legacy).unwrap()
+            );
+        }
+    }
+}
+
 #[gpui::test]
 fn package_inputs_follow_the_repository_but_never_a_copy(cx: &mut gpui::TestAppContext) {
     let dir = scratch();
@@ -208,8 +798,10 @@ fn package_inputs_follow_the_repository_but_never_a_copy(cx: &mut gpui::TestAppC
                 repository: receipt.repository,
                 path: receipt.path.clone(),
             },
+            canonical(&root),
             cx,
-        );
+        )
+        .detach();
         assert_eq!(inputs(&script, cx).unwrap().current["quantity"], 500);
         edit(&script, cx, |i| i.create("Daily", i.current.clone()));
     });
@@ -237,19 +829,26 @@ fn package_inputs_follow_the_repository_but_never_a_copy(cx: &mut gpui::TestAppC
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn an_unreadable_file_is_kept_until_the_user_starts_fresh() {
+#[gpui::test]
+fn an_unreadable_file_is_kept_until_the_user_starts_fresh(cx: &mut gpui::TestAppContext) {
     let folder = scratch();
     let path = folder.join("script-inputs.json");
     let hunt = folder.join("hunt.ts");
     fs::write(&path, "{ \"oops\": ").unwrap();
-    let mut store = open(&path);
+    let store = open(&path);
     assert_eq!(store.saved(&hunt), Supplied::StoreUnreadable);
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"oops\": ");
 
-    store.start_fresh(&folder.join("hunt.ts"), None).unwrap();
-    assert_eq!(store.saved(&hunt), Supplied::Values(Values::new()));
+    cx.update(|cx| {
+        cx.set_global(store);
+        Recovery::shown(&hunt, cx).run(&hunt, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| saved(&hunt, cx)),
+        Supplied::Values(Values::new())
+    );
     assert!(!path.exists());
     let backups: Vec<String> = fs::read_dir(&folder)
         .unwrap()
@@ -266,24 +865,835 @@ fn an_unreadable_file_is_kept_until_the_user_starts_fresh() {
     fs::remove_dir_all(folder).unwrap();
 }
 
-#[test]
-fn a_failed_backup_leaves_the_unreadable_file_alone() {
+#[gpui::test]
+fn a_failed_backup_leaves_the_unreadable_file_alone(cx: &mut gpui::TestAppContext) {
     let folder = scratch();
     let path = folder.join("script-inputs.json");
     fs::write(&path, "[]").unwrap();
-    let mut store = open(&path);
+    let store = open(&path);
     let writable = fs::metadata(&folder).unwrap().permissions();
     let mut locked = writable.clone();
     locked.set_readonly(true);
     fs::set_permissions(&folder, locked).unwrap();
 
-    assert!(store.start_fresh(&folder.join("hunt.ts"), None).is_err());
-    assert_eq!(
-        store.saved(&folder.join("hunt.ts")),
-        Supplied::StoreUnreadable
-    );
+    let hunt = folder.join("hunt.ts");
+    cx.update(|cx| {
+        cx.set_global(store);
+        Recovery::shown(&hunt, cx).run(&hunt, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| matches!(Recovery::shown(&hunt, cx).problem(), Problem::Io(_))));
+    assert_eq!(cx.read(|cx| saved(&hunt, cx)), Supplied::StoreUnreadable);
     assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
 
     fs::set_permissions(&folder, writable).unwrap();
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn retry_reads_repaired_inputs_without_resetting_other_edits(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let a = dir.path().join("hunt.ts");
+    let b = dir.path().join("daily.ts");
+    let store = open(&legacy);
+    let key = store.key(&a).unwrap();
+    let file = store.folder.join(&key.filename);
+    fs::create_dir(&file).unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        assert_eq!(saved(&a, cx), Supplied::StoreUnreadable);
+        let recovery = Recovery::shown(&a, cx);
+        assert!(matches!(recovery.problem(), Problem::Io(_)));
+        fs::remove_dir(&file).unwrap();
+        data_file::write_json(
+            &file,
+            &json!({"version":1, "script":key.script, "current":{"count":3}}),
+        )
+        .unwrap();
+        recovery.run(&a, cx);
+        save(&b, values(json!({"count":4})), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(inputs(&a, cx).unwrap().current["count"], 3);
+        assert_eq!(inputs(&b, cx).unwrap().current["count"], 4);
+    });
+}
+
+#[gpui::test]
+fn recovery_rechecks_a_damaged_file_and_preserves_newer_schemas(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    let store = open(&legacy);
+    let key = store.key(&script).unwrap();
+    let path = store.folder.join(&key.filename);
+    for replacement in [
+        json!({"version": 1, "script": key.script, "current":{"count":12}}),
+        json!({"version": 2, "new": []}),
+    ] {
+        fs::write(&path, "{").unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            let stale = Recovery::shown(&script, cx);
+            assert!(matches!(stale.problem(), Problem::Corrupt(_)));
+            data_file::write_json(&path, &replacement).unwrap();
+            stale.run(&script, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            if replacement["version"] == 1 {
+                assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+            } else {
+                assert!(matches!(
+                    Recovery::shown(&script, cx).problem(),
+                    Problem::Unsupported
+                ));
+            }
+        });
+        assert_eq!(data_file::read_json(&path).unwrap(), Some(replacement));
+    }
+}
+
+#[gpui::test]
+fn a_stale_writer_keeps_local_edits_until_reload_then_saves_again(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    let stale = open(&legacy);
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| {
+            i.create("Daily", values(json!({"count":9})))
+        });
+        save(&script, values(json!({"count":10})), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.set_global(stale);
+        save(&script, values(json!({"count":11})), cx);
+        save(&script, values(json!({"count":12})), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(unsaved(&script, cx));
+        assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+        edit(&script, cx, |i| {
+            i.create("Local", values(json!({"count":13})))
+        });
+    });
+    cx.run_until_parked();
+    let winner = open(&legacy).inputs(&script).unwrap().clone();
+    assert_eq!(winner.current["count"], 10);
+    assert_eq!(winner.selected().unwrap().name, "Daily");
+    cx.update(|cx| {
+        assert!(unsaved(&script, cx));
+        assert_eq!(
+            inputs(&script, cx).unwrap().selected().unwrap().name,
+            "Local"
+        );
+        reload(&script, cx);
+        save(&script, values(json!({"count":14})), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(unsaved(&script, cx));
+        assert_eq!(inputs(&script, cx).unwrap().current["count"], 14);
+        reload(&script, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!unsaved(&script, cx));
+        assert_eq!(inputs(&script, cx), Some(&winner));
+        save(&script, values(json!({"count":15})), cx);
+    });
+    cx.run_until_parked();
+    let reopened = open(&legacy);
+    let saved = reopened.inputs(&script).unwrap();
+    assert_eq!(saved.current["count"], 15);
+    assert_eq!(saved.selected(), winner.selected());
+}
+
+#[gpui::test]
+fn reload_keeps_local_inputs_on_read_errors_and_accepts_deletion(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| {
+            i.create("Daily", values(json!({"count":1})))
+        });
+    });
+    cx.run_until_parked();
+    let store = open(&legacy);
+    let path = store.folder.join(&store.key(&script).unwrap().filename);
+    fs::remove_file(&path).unwrap();
+    cx.update(|cx| save(&script, values(json!({"count":2})), cx));
+    cx.run_until_parked();
+    assert!(!path.exists());
+    for bytes in ["{", r#"{"version":2}"#] {
+        fs::write(&path, bytes).unwrap();
+        cx.update(|cx| reload(&script, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(unsaved(&script, cx));
+            let local = inputs(&script, cx).unwrap();
+            assert_eq!(local.current["count"], 2);
+            assert_eq!(local.selected().unwrap().name, "Daily");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    }
+    fs::remove_file(&path).unwrap();
+    cx.update(|cx| reload(&script, cx));
+    cx.run_until_parked();
+    assert!(!path.exists());
+    cx.update(|cx| {
+        assert!(!unsaved(&script, cx));
+        assert_eq!(inputs(&script, cx), Some(&Inputs::default()));
+        save(&script, values(json!({"count":3})), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(File::read(&path).unwrap().inputs.current["count"], 3);
+}
+
+#[gpui::test]
+fn switching_versions_merges_changes_without_reviving_deleted_values(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("script-inputs.json");
+    let hunt = dir.path().join("hunt.ts");
+    let missing = dir.path().join("missing.ts");
+    let new = dir.path().join("new.ts");
+    let write = |input| data_file::write_json(&legacy, &input).unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&hunt, cx, |i| {
+            i.create("Daily", values(json!({"count":20})))
+        });
+    });
+    cx.run_until_parked();
+    write(
+        json!({(hunt.display().to_string()): {"count":10,"mob":"A","keep":true}, (missing.display().to_string()):{"count":2}}),
+    );
+    let first = open(&legacy);
+    let saved = first.inputs(&hunt).unwrap();
+    assert_eq!(
+        saved.current,
+        values(json!({"count":20,"mob":"A","keep":true}))
+    );
+    let preset = saved.selected().unwrap().clone();
+    assert_eq!(first.inputs(&missing).unwrap().current["count"], 2);
+    fs::remove_file(
+        first
+            .folder
+            .join(first.key(&missing).unwrap().filename.clone()),
+    )
+    .unwrap();
+    cx.update(|cx| {
+        cx.set_global(first);
+        save(&hunt, values(json!({"count":30,"mob":"A"})), cx);
+    });
+    cx.run_until_parked();
+    write(
+        json!({(hunt.display().to_string()):{"count":11,"mob":"B","keep":false,"zone":1},(missing.display().to_string()):{"count":3},(new.display().to_string()):{"count":8}}),
+    );
+    let bytes = fs::read(&legacy).unwrap();
+    let second = open(&legacy);
+    let saved = second.inputs(&hunt).unwrap();
+    assert_eq!(
+        saved.current,
+        values(json!({"count":30,"mob":"B","zone":1}))
+    );
+    assert_eq!(saved.selected(), Some(&preset));
+    assert!(second.inputs(&missing).unwrap().current.is_empty());
+    assert_eq!(second.inputs(&new).unwrap().current["count"], 8);
+    assert_eq!(fs::read(&legacy).unwrap(), bytes);
+    let backup = second.conflicts[&second.key(&hunt).unwrap().filename].clone();
+    cx.update(|cx| {
+        cx.set_global(second);
+        dismiss_conflict(&hunt, &backup, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| conflict(&hunt, cx).is_none()));
+    let reopened = open(&legacy);
+    assert!(
+        !reopened
+            .conflicts
+            .contains_key(&reopened.key(&hunt).unwrap().filename)
+    );
+    assert_eq!(
+        reopened.conflicts[&reopened.key(&missing).unwrap().filename],
+        backup
+    );
+    assert_eq!(fs::read(&backup).unwrap(), bytes);
+    fs::remove_dir_all(&reopened.folder).unwrap();
+    assert!(open(&legacy).inputs(&hunt).unwrap().current.is_empty());
+}
+
+#[test]
+fn interrupted_import_retries_and_two_copies_only_publish_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let folder = legacy.with_extension("d");
+    let first = dir.path().join("a.ts");
+    let last = dir.path().join("b.ts");
+    let old = BTreeMap::from([
+        (first.clone(), values(json!({"count":1}))),
+        (last.clone(), values(json!({"count":2}))),
+    ]);
+    data_file::write_json(&legacy, &old).unwrap();
+    let mut events = Vec::new();
+    let failed = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+        events.push((done, total));
+        if done == 1 {
+            let mut permissions = fs::metadata(&folder).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(&folder, permissions).unwrap();
+        }
+    });
+    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    assert_eq!(failed.saved(&first), Supplied::StoreUnreadable);
+    assert_eq!(events, [(0, 2), (1, 2)]);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    fs::set_permissions(&folder, fs::metadata(dir.path()).unwrap().permissions()).unwrap();
+    let ready = std::sync::Barrier::new(2);
+    let launch = || {
+        let mut events = Vec::new();
+        ready.wait();
+        let store = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+            events.push((done, total))
+        });
+        assert_eq!(store.inputs(&first).unwrap().current, old[&first]);
+        assert_eq!(store.inputs(&last).unwrap().current, old[&last]);
+        events
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(launch);
+        let mut events = launch();
+        events.extend(other.join().unwrap());
+        assert_eq!(events, [(0, 2), (1, 2), (2, 2)]);
+    });
+    assert_eq!(data_file::read_json(&legacy).unwrap(), Some(old));
+}
+
+#[gpui::test]
+fn retry_rechecks_the_legacy_schema_after_a_read_error(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    fs::create_dir(&legacy).unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        let retry = Recovery::shown(&script, cx);
+        assert!(matches!(retry.problem(), Problem::Io(_)));
+        fs::remove_dir(&legacy).unwrap();
+        fs::write(&legacy, r#"{"version":7,"entries":[]}"#).unwrap();
+        retry.run(&script, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(matches!(
+            Recovery::shown(&script, cx).problem(),
+            Problem::Unsupported
+        ));
+        assert_eq!(saved(&script, cx), Supplied::StoreUnreadable);
+    });
+    assert_eq!(
+        fs::read_to_string(&legacy).unwrap(),
+        r#"{"version":7,"entries":[]}"#
+    );
+}
+
+#[test]
+fn a_legacy_edit_during_publication_is_seen_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    let write = |count| {
+        data_file::write_json(
+            &legacy,
+            &json!({(script.display().to_string()):{"count":count}}),
+        )
+        .unwrap()
+    };
+    write(3);
+    let store = Store::open_with_progress(legacy.clone(), legacy.with_extension("d"), |done, _| {
+        if done == 1 {
+            write(7);
+        }
+    });
+    assert!(matches!(store.open_error(), Some(Problem::Io(_))));
+    let retry = open(&legacy);
+    let file = &retry.key(&script).unwrap().filename;
+    assert_eq!(retry.inputs(&script).unwrap().current["count"], 3);
+    assert_eq!(
+        fs::read(&retry.conflicts[file]).unwrap(),
+        fs::read(&legacy).unwrap()
+    );
+}
+
+#[test]
+fn a_damaged_or_newer_record_cannot_replay_an_old_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    data_file::write_json(
+        &legacy,
+        &json!({(script.display().to_string()):{"count":3}}),
+    )
+    .unwrap();
+    let store = open(&legacy);
+    fs::remove_dir_all(&store.folder).unwrap();
+    let record = legacy.with_extension("migration.json");
+    for bytes in ["{", r#"{"version":2}"#] {
+        fs::write(&record, bytes).unwrap();
+        let store = open(&legacy);
+        assert!(matches!(
+            store.open_error(),
+            Some(Problem::Record(_) | Problem::Unsupported)
+        ));
+        assert_eq!(store.saved(&script), Supplied::StoreUnreadable);
+        assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+}
+
+#[gpui::test]
+fn retry_after_a_package_write_race_preserves_both_copies(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    legacy_count(&legacy, &script, 7);
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        let package = package(&root, 7);
+        let identity = Packages::read(dir.path()).identify(&script);
+        let target = legacy
+            .with_extension("d")
+            .join(identity.filename().unwrap());
+        data_file::write_json(
+            &target,
+            &json!({"version":1,"script":identity,"current":{"count":12}}),
+        )
+        .unwrap();
+        installed(&package, root.clone(), cx).detach();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(unreadable(&script, cx));
+        Recovery::shown(&script, cx).run(&script, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+        let backup: serde_json::Value = data_file::read_json(conflict(&script, cx).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(backup["current"]["count"], 7);
+    });
+}
+
+#[gpui::test]
+fn loose_aliases_of_one_installed_script_keep_both_values(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let library = canonical(dir.path()).join("library");
+    let packages = canonical(dir.path()).join("packages");
+    fs::create_dir(&library).unwrap();
+    std::os::unix::fs::symlink(&library, &packages).unwrap();
+    let root = packages.join("dailies");
+    let entry = root.join("hunt.ts");
+    let other = library.join("dailies/hunt.ts");
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        save(&entry, values(json!({"count":7})), cx);
+        save(&other, values(json!({"count":8})), cx);
+        let mut package = package(&root, 7);
+        package.root = root.clone();
+        installed(&package, canonical(&root), cx).detach();
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let backup: serde_json::Value = data_file::read_json(conflict(&entry, cx).unwrap())
+            .unwrap()
+            .unwrap();
+        let saved = inputs(&entry, cx).unwrap();
+        assert_eq!(Some(saved), inputs(&other, cx));
+        let mut counts = [
+            saved.current["count"].as_u64().unwrap(),
+            backup["current"]["count"].as_u64().unwrap(),
+        ];
+        counts.sort();
+        assert_eq!(counts, [7, 8]);
+    });
+}
+
+#[gpui::test]
+fn live_install_orders_pending_and_new_edits_around_adoption(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    legacy_count(&legacy, &script, 7);
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| i.create("Daily", i.current.clone()));
+        let package = package(&root, 7);
+        installed(&package, root.clone(), cx).detach();
+        assert_eq!(inputs(&script, cx).unwrap().current["count"], 7);
+        save(&script, values(json!({"count":8})), cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| unsaved(&script, cx)));
+    let store = open(&legacy);
+    let saved = store.inputs(&script).unwrap();
+    assert_eq!(saved.selected().unwrap().values["count"], 7);
+    assert_eq!(saved.current["count"], 8);
+    assert!(store.conflicts.is_empty());
+}
+
+#[gpui::test]
+fn loose_conflicts_follow_adoption_and_a_later_rename(cx: &mut gpui::TestAppContext) {
+    for live in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            save(&script, values(json!({"count":7})), cx);
+        });
+        cx.run_until_parked();
+        legacy_count(&legacy, &script, 8);
+        let store = open(&legacy);
+        let backup = store.conflicts[&store.key(&script).unwrap().filename].clone();
+        let package = package(&root, 7);
+        if live {
+            cx.update(|cx| {
+                cx.set_global(store);
+                installed(&package, root.clone(), cx).detach();
+            });
+            cx.run_until_parked();
+            cx.read(|cx| assert_eq!(conflict(&script, cx), Some(backup.as_path())));
+        } else {
+            assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+        }
+        let renamed = root.with_file_name("renamed");
+        fs::rename(root, &renamed).unwrap();
+        let reopened = open(&legacy);
+        let key = reopened.key(&renamed.join("hunt.ts")).unwrap();
+        assert_eq!(reopened.conflicts[&key.filename], backup);
+        assert_eq!(fs::read(backup).unwrap(), fs::read(legacy).unwrap());
+    }
+}
+
+#[test]
+fn returning_to_an_old_package_path_ignores_its_unchanged_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let mut root = package(&dir.path().join("packages/a"), 7).root;
+    let mut scripts = BTreeMap::new();
+    for (name, count, mode, expected) in [
+        ("a", 7, "x", "x"),
+        ("b", 8, "y", "y"),
+        ("a", 9, "x", "y"),
+        ("a", 10, "x", "y"),
+        ("a", 10, "z", "z"),
+    ] {
+        let next = root.with_file_name(name);
+        if next != root {
+            fs::rename(&root, &next).unwrap();
+            root = next;
+        }
+        let script = root.join("hunt.ts");
+        scripts.insert(script.clone(), json!({"count": count, "mode": mode}));
+        data_file::write_json(&legacy, &scripts).unwrap();
+        let store = open(&legacy);
+        assert_eq!(
+            store.inputs(&script).unwrap().current,
+            values(json!({"count": count, "mode": expected}))
+        );
+        assert!(store.conflicts.is_empty());
+    }
+}
+
+#[test]
+fn retry_distinguishes_unpublished_fields_from_local_deletions() {
+    for packaged in [false, true] {
+        for published in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let script = if packaged {
+                package(&dir.path().join("packages/foo"), 7)
+                    .root
+                    .join("hunt.ts")
+            } else {
+                canonical(dir.path()).join("hunt.ts")
+            };
+            legacy_count(&legacy, &script, 7);
+            let store = open(&legacy);
+            let key = store.key(&script).unwrap().filename.clone();
+            let target = store.folder.join(&key);
+            let original = fs::read(&target).unwrap();
+            let write = |mode: &str| {
+                data_file::write_json(
+                    &legacy,
+                    &BTreeMap::from([(&script, json!({"count":7,"mode":mode}))]),
+                )
+                .unwrap();
+            };
+            write("x");
+            let block = (!published).then(|| data_file::block_replacement(&target));
+            let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+                if published && done == total {
+                    assert_eq!(File::read(&target).unwrap().inputs.current["mode"], "x");
+                    fs::write(&legacy, "{}").unwrap();
+                }
+            });
+            assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+            drop(block);
+            if published {
+                data_file::write(&target, &original).unwrap();
+            }
+            for mode in ["x", "y"] {
+                write(mode);
+                let retry = open(&legacy);
+                let current = &retry.inputs(&script).unwrap().current;
+                if published {
+                    assert!(!current.contains_key("mode"));
+                    assert_eq!(
+                        fs::read(&retry.conflicts[&key]).unwrap(),
+                        fs::read(&legacy).unwrap()
+                    );
+                } else {
+                    assert_eq!(current["mode"], mode);
+                    assert!(retry.conflicts.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_import_follows_a_package_renamed_before_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = package(&dir.path().join("packages/z"), 7).root;
+    let script = root.join("hunt.ts");
+    let write = |path: &Path, count| {
+        let fields = json!({"count":count, "edited":count});
+        data_file::write_json(&legacy, &BTreeMap::from([(path, fields)])).unwrap();
+    };
+    write(&script, 7);
+    let store = open(&legacy);
+    let key = store.key(&script).unwrap().filename.clone();
+    let target = store.folder.join(&key);
+    write(&script, 8);
+    let renamed = root.with_file_name("a");
+    let new = renamed.join("hunt.ts");
+    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+        if done == total {
+            let mut published = File::read(&target).unwrap();
+            assert_eq!(published.inputs.current["count"], 8);
+            published.inputs.current.insert("edited".into(), json!(9));
+            data_file::write_json(&target, &published).unwrap();
+            fs::rename(&root, &renamed).unwrap();
+            package(&root, 8);
+            data_file::write_json(
+                &legacy,
+                &BTreeMap::from([
+                    (&script, json!({"count":8, "edited":8})),
+                    (&new, json!({"count":7, "edited":7})),
+                ]),
+            )
+            .unwrap();
+        }
+    });
+    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    for _ in 0..2 {
+        let retry = open(&legacy);
+        assert!(retry.inputs(&script).unwrap().current.is_empty());
+        assert_eq!(
+            retry.inputs(&new).unwrap().current,
+            values(json!({"count":7,"edited":9}))
+        );
+        assert_eq!(
+            fs::read(&retry.conflicts[&key]).unwrap(),
+            fs::read(&legacy).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_moved_package_and_its_replacement_merge_independently_in_either_order() {
+    for (from, to, separate) in [("a", "z", false), ("z", "a", false), ("a", "z", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = package(&dir.path().join("packages").join(from), 7).root;
+        let original = root.join("hunt.ts");
+        let mut scripts = BTreeMap::from([(original.clone(), json!({"count":7,"mode":"x"}))]);
+        data_file::write_json(&legacy, &scripts).unwrap();
+        assert_eq!(open(&legacy).inputs(&original).unwrap().current["count"], 7);
+        let moved = root.with_file_name(to);
+        fs::rename(&root, &moved).unwrap();
+        package(&root, 8);
+        let renamed = moved.join("hunt.ts");
+        if separate {
+            scripts.insert(original.clone(), json!({"count":17,"mode":"x"}));
+            data_file::write_json(&legacy, &scripts).unwrap();
+            assert_eq!(
+                open(&legacy).inputs(&original).unwrap().current,
+                values(json!({"count":17}))
+            );
+        }
+        for count in [8, 9] {
+            scripts.insert(original.clone(), json!({"count":count + 10,"mode":"x"}));
+            scripts.insert(renamed.clone(), json!({"count":count}));
+            data_file::write_json(&legacy, &scripts).unwrap();
+            let store = open(&legacy);
+            assert_eq!(
+                store.inputs(&original).unwrap().current,
+                values(json!({"count":count + 10}))
+            );
+            assert_eq!(
+                store.inputs(&renamed).unwrap().current,
+                values(json!({"count":count,"mode":"x"}))
+            );
+            assert!(store.conflicts.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rejected_loose_input_cannot_authorize_a_future_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    let store = open(&legacy);
+    let key = store.key(&script).unwrap();
+    let target = store.folder.join(&key.filename);
+    let local = |count| {
+        data_file::write_json(
+            &target,
+            &json!({"version":1,"script":key.script,"current":{"count":count}}),
+        )
+        .unwrap()
+    };
+    local(20);
+    legacy_count(&legacy, &script, 10);
+    assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 20);
+    local(10);
+    legacy_count(&legacy, &script, 11);
+    let retry = open(&legacy);
+    assert_eq!(retry.inputs(&script).unwrap().current["count"], 10);
+    assert_eq!(
+        fs::read(&retry.conflicts[&key.filename]).unwrap(),
+        fs::read(legacy).unwrap()
+    );
+}
+
+#[gpui::test]
+fn package_retry_persists_a_failed_loose_preset(cx: &mut gpui::TestAppContext) {
+    for existing in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        if existing {
+            legacy_count(&legacy, &script, 7);
+        }
+        cx.update(|cx| init(legacy.clone(), cx));
+        let folder = legacy.with_extension("d");
+        let writable = fs::metadata(&folder).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&folder, locked).unwrap();
+        cx.update(|cx| {
+            edit(&script, cx, |i| {
+                i.create("Daily", values(json!({"count":9})))
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| unsaved(&script, cx)));
+        let package = package(&root, 7);
+        cx.update(|cx| installed(&package, root, cx).detach());
+        cx.run_until_parked();
+        fs::set_permissions(&folder, writable).unwrap();
+        cx.update(|cx| {
+            assert!(unreadable(&script, cx));
+            Recovery::shown(&script, cx).run(&script, cx);
+        });
+        cx.run_until_parked();
+        let saved = cx.read(|cx| inputs(&script, cx).unwrap().clone());
+        assert_eq!(saved.selected().unwrap().name, "Daily");
+        assert_eq!(saved.current["count"], 9);
+        assert_eq!(open(&legacy).inputs(&script), Some(&saved));
+    }
+}
+
+#[test]
+fn retry_keeps_a_restored_pre_import_value() {
+    for packaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = if packaged {
+            package(&dir.path().join("packages/foo"), 7)
+                .root
+                .join("hunt.ts")
+        } else {
+            dir.path().join("hunt.ts")
+        };
+        legacy_count(&legacy, &script, 7);
+        let store = open(&legacy);
+        let key = store.key(&script).unwrap();
+        let target = store.folder.join(&key.filename);
+        let original = fs::read(&target).unwrap();
+        legacy_count(&legacy, &script, 8);
+        let mut blocked = None;
+        let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
+                blocked = Some(data_file::block_replacement(
+                    legacy.with_extension("migration.json"),
+                ));
+            }
+        });
+        assert!(failed.open_error().is_some());
+        drop(blocked);
+        data_file::write(&target, &original).unwrap();
+        for _ in 0..2 {
+            let retry = open(&legacy);
+            assert_eq!(retry.inputs(&script).unwrap().current["count"], 7);
+            assert!(retry.conflicts.contains_key(&key.filename));
+        }
+    }
+}
+
+#[test]
+fn retry_imports_an_unpublished_field_when_a_loose_script_becomes_packaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    legacy_count(&legacy, &script, 7);
+    let loose = open(&legacy);
+    let target = loose.folder.join(&loose.key(&script).unwrap().filename);
+    let block = data_file::block_replacement(&target);
+    data_file::write_json(
+        &legacy,
+        &BTreeMap::from([(&script, json!({"count":7,"mode":"x"}))]),
+    )
+    .unwrap();
+    assert!(open(&legacy).open_error().is_some());
+    drop(block);
+    package(&root, 7);
+    for _ in 0..2 {
+        let retry = open(&legacy);
+        assert_eq!(retry.inputs(&script).unwrap().current["mode"], "x");
+        assert!(retry.conflicts.is_empty());
+    }
 }
