@@ -2118,7 +2118,9 @@ fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestA
     let invoked = Rc::new(Cell::new(false));
     let action = invoked.clone();
     cx.update(|_, cx| {
-        let toast = Toast::new("Saved").action("Undo", move |_, _| action.set(true));
+        let toast = Toast::new("Saved")
+            .on_dismiss(|_, _| panic!("Undo was treated as a dismissal"))
+            .action("Undo", move |_, _| action.set(true));
         Toaster::push(&host.read(cx).stack.clone(), toast, cx);
     });
     cx.run_until_parked();

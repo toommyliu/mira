@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
@@ -32,7 +36,10 @@ pub(super) fn init(cx: &mut App) {
 enum Status {
     Hidden,
     Working(&'static str, Option<SharedString>),
-    Failed(SharedString),
+    Failed {
+        reason: SharedString,
+        dismissed: Rc<Cell<bool>>,
+    },
 }
 
 impl From<RuntimeState> for Status {
@@ -51,7 +58,10 @@ impl From<RuntimeState> for Status {
             }
             RuntimeState::Verifying => Self::Working("Verifying .NET for C# scripts…", None),
             RuntimeState::Extracting => Self::Working("Installing .NET for C# scripts…", None),
-            RuntimeState::Failed(reason) => Self::Failed(reason.into()),
+            RuntimeState::Failed(reason) => Self::Failed {
+                reason: reason.into(),
+                dismissed: Rc::default(),
+            },
         }
     }
 }
@@ -100,7 +110,7 @@ impl Setup {
                 }
                 let status = Status::from(state);
                 let _ = this.update(cx, |setup, cx| {
-                    if setup.status != status || matches!(status, Status::Failed(_)) {
+                    if setup.status != status || matches!(status, Status::Failed { .. }) {
                         setup.status = status;
                         cx.notify();
                     }
@@ -117,7 +127,7 @@ impl Setup {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Failed(_)) {
+        if !matches!(self.status, Status::Failed { .. }) {
             return;
         }
         self.status = Status::from(RuntimeState::Checking);
@@ -144,12 +154,17 @@ impl Setup {
                     None => toast,
                 })
             }
-            Status::Failed(reason) => {
+            Status::Failed { reason, dismissed } => {
+                if dismissed.get() {
+                    return None;
+                }
+                let dismissed = dismissed.clone();
                 let setup = setup.clone();
                 Some(
                     Toast::new(FAILED)
                         .body(reason.clone())
                         .tone(Tone::Danger)
+                        .on_dismiss(move |_, _| dismissed.set(true))
                         .action("Retry", move |_, cx| setup.update(cx, Setup::retry)),
                 )
             }
@@ -184,7 +199,7 @@ impl Render for Setup {
                     ),
             ),
             Status::Hidden => div(),
-            Status::Failed(reason) => row.child(
+            Status::Failed { reason, .. } => row.child(
                 Alert::new("runtime-failed", Tone::Danger, FAILED)
                     .body(reason.clone())
                     .action(
@@ -249,10 +264,7 @@ impl Notice {
         let activation = cx.observe_window_activation(window, {
             let setup = setup.clone();
             move |host, window, cx| {
-                if window.is_window_active()
-                    && let Some(notice) = slot(host)
-                    && notice.shown.is_none()
-                {
+                if let Some(notice) = slot(host) {
                     notice.refresh(&setup, window, cx);
                 }
             }
@@ -423,6 +435,15 @@ mod tests {
         second.simulate_accessibility_activation();
         assert!(screen(second).contains("Retry"));
         assert!(!screen(&mut first).contains("Retry"));
+
+        second.simulate_keystrokes("f6 escape");
+        first.update(|window, _| window.activate_window());
+        assert!(!screen(&mut first).contains("Retry"));
+        second.update(|window, _| window.activate_window());
+        assert!(!screen(second).contains("Retry"));
+        progress.send_replace(RuntimeState::Checking);
+        progress.send_replace(RuntimeState::Failed("Offline".into()));
+        assert!(screen(second).contains("Retry"));
 
         for key in ["f6", "tab", "enter"] {
             second.simulate_keystrokes(key);
