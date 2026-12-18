@@ -16,6 +16,8 @@ mod domain;
 mod file_panel;
 mod jitter;
 mod logging;
+#[cfg(test)]
+mod migrations;
 mod net;
 mod packages;
 mod quit;
