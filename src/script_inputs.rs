@@ -1476,6 +1476,36 @@ mod tests {
     }
 
     #[test]
+    fn rejected_legacy_values_never_authorize_overwriting_a_later_local_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = package(&dir.path().join("packages/foo"), 7)
+            .root
+            .join("hunt.ts");
+        let id = Packages::read(dir.path()).identify(&script);
+        let file = open(&legacy).folder.join(id.filename().unwrap());
+        data_file::write_json(
+            &file,
+            &json!({"version":1,"script":id,"current":{"count":20}}),
+        )
+        .unwrap();
+        for count in [10, 11] {
+            legacy_count(&legacy, &script, count);
+            assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 20);
+        }
+        let mut saved = File::read(&file).unwrap();
+        saved.inputs.current.insert("count".into(), json!(10));
+        data_file::write_json(&file, &saved).unwrap();
+        legacy_count(&legacy, &script, 12);
+        let reopened = open(&legacy);
+        assert_eq!(reopened.inputs(&script).unwrap(), &saved.inputs);
+        assert_eq!(
+            fs::read(&reopened.conflicts[&id.filename().unwrap()]).unwrap(),
+            fs::read(&legacy).unwrap()
+        );
+    }
+
+    #[test]
     fn package_baseline_protects_deletions_after_an_initial_conflict() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");

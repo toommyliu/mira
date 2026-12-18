@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
 #[derive(Serialize, Deserialize)]
@@ -8,7 +10,7 @@ struct Receipt {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     history: BTreeMap<PathBuf, Values>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    package_baselines: BTreeMap<PathBuf, Values>,
+    package_baselines: BTreeMap<PathBuf, PackageBaseline>,
     conflicts: BTreeMap<PathBuf, [u8; 32]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pending: BTreeMap<PathBuf, Values>,
@@ -17,14 +19,23 @@ struct Receipt {
 // Multiple loose paths can be adopted into one package file.
 type Owners = HashMap<Identity, Vec<PathBuf>>;
 
-// Remember the first observation even on conflict. Otherwise a later local
-// deletion looks like a field the older client is introducing for the first time.
-// Only a matching saved value can advance an existing field across aliases.
-fn observe_fields(baseline: &mut Values, observed: &Values, saved: Option<&Values>) {
-    for (name, value) in observed {
-        if !baseline.contains_key(name) || saved.and_then(|fields| fields.get(name)) == Some(value)
-        {
-            baseline.insert(name.clone(), value.clone());
+#[derive(Default, Serialize, Deserialize)]
+struct PackageBaseline {
+    confirmed: Values,
+    // A rejected field is not new, but its value cannot authorize an overwrite.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unconfirmed: BTreeSet<String>,
+}
+
+impl PackageBaseline {
+    fn observe(&mut self, observed: &Values, saved: Option<&Values>) {
+        for (name, value) in observed {
+            if saved.and_then(|fields| fields.get(name)) == Some(value) {
+                self.unconfirmed.remove(name);
+                self.confirmed.insert(name.clone(), value.clone());
+            } else if !self.confirmed.contains_key(name) {
+                self.unconfirmed.insert(name.clone());
+            }
         }
     }
 }
@@ -41,13 +52,10 @@ impl Receipt {
                 }
             }
             if matches!(previous.script, Identity::Package { .. }) {
-                observe_fields(
-                    self.package_baselines
-                        .entry(previous.script.filename()?)
-                        .or_default(),
-                    &previous.values,
-                    None,
-                );
+                self.package_baselines
+                    .entry(previous.script.filename()?)
+                    .or_default()
+                    .observe(&previous.values, None);
             }
             self.history
                 .entry(path.to_owned())
@@ -73,6 +81,7 @@ impl Receipt {
     fn baseline(&self, path: &Path, key: &Path) -> Option<&Values> {
         self.package_baselines
             .get(key)
+            .map(|baseline| &baseline.confirmed)
             .or_else(|| self.scripts.get(path).map(|entry| &entry.values))
     }
 
@@ -284,14 +293,11 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
     }
     for imported in receipt.scripts.values_mut() {
         if let Some(item) = targets.get(&imported.script) {
-            observe_fields(
-                receipt
-                    .package_baselines
-                    .entry(item.key.clone())
-                    .or_default(),
-                &imported.values,
-                Some(&item.file.inputs.current),
-            );
+            receipt
+                .package_baselines
+                .entry(item.key.clone())
+                .or_default()
+                .observe(&imported.values, Some(&item.file.inputs.current));
             imported.script = item.file.script.clone();
             changed = true;
         }
@@ -381,6 +387,7 @@ impl Store {
                 let baseline = receipt
                     .package_baselines
                     .get(&key)
+                    .map(|baseline| &baseline.confirmed)
                     .unwrap_or(&previous.values);
                 let current = &file.inputs.current;
                 pending.retain(|name, value| {
@@ -399,8 +406,8 @@ impl Store {
                     receipt
                         .package_baselines
                         .entry(key)
-                        .or_insert_with(|| previous.values.clone())
-                        .extend(pending.clone());
+                        .or_default()
+                        .observe(&pending, Some(current));
                 }
                 previous.values.extend(pending);
             }
@@ -502,7 +509,13 @@ impl Store {
                 if collision || (baseline.is_none() && reset.contains(&key)) {
                     (None, true)
                 } else {
-                    self.merge(&key, &script, baseline, &mut incoming)?
+                    self.merge(
+                        &key,
+                        &script,
+                        baseline,
+                        receipt.package_baselines.get(&key).map(|b| &b.unconfirmed),
+                        &mut incoming,
+                    )?
                 };
             // Two adopted paths can share a package file. Both merges read the
             // same original, so publishing a second result would undo the first.
@@ -545,11 +558,12 @@ impl Store {
             }
             if let Some(script) = import.script {
                 if matches!(script, Identity::Package { .. }) {
-                    observe_fields(
-                        receipt.package_baselines.entry(key.clone()).or_default(),
-                        &import.values,
-                        self.files.get(&key).map(|saved| &saved.inputs.current),
-                    );
+                    let saved = self.files.get(&key).map(|file| &file.inputs.current);
+                    receipt
+                        .package_baselines
+                        .entry(key)
+                        .or_default()
+                        .observe(&import.values, saved);
                 }
                 receipt.track(import.path, script).extend(import.values);
             } else {
@@ -570,6 +584,7 @@ impl Store {
         key: &Path,
         script: &Identity,
         baseline: Option<&Values>,
+        unconfirmed: Option<&BTreeSet<String>>,
         incoming: &mut Values,
     ) -> Result<(Option<File>, bool), Problem> {
         if let Some(problem) = self.damaged.get(key) {
@@ -603,7 +618,9 @@ impl Store {
             if previous == Some(value) || current.get(name) == Some(value) {
                 return false;
             }
-            if current.get(name) != previous {
+            if current.get(name) != previous
+                || unconfirmed.is_some_and(|fields| fields.contains(name))
+            {
                 conflict = true;
                 return false;
             }
