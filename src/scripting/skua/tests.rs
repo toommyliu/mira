@@ -1096,6 +1096,7 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join("private")
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
+    dotnet::fake_libraries(&dir, &dotnet::PIN.version);
     fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
     let host = dir.join("dotnet");
     fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
