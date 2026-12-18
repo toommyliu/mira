@@ -676,7 +676,11 @@ export type HelmPair =
   | { readonly enhancement: "vim" | "examen"; readonly special: "ether" }
   | { readonly enhancement: "pneuma" | "anima"; readonly special: "clairvoyance" }
   | { readonly enhancement: "grimskull"; readonly special: "hearty" };
-/** Use the labels shown in your inventory. Unique traits such as `"vim"` work on their own. */
+/**
+ * Use the labels shown in your inventory. Unique traits such as `"vim"` or `"valiance"` work on
+ * their own, so `{ enhancement: "valiance" }` and `{ enhancement: "forge", special: "valiance" }`
+ * select the same special. Plain `"forge"` has no special.
+ */
 export type EnhancementSelector =
   | {
       readonly enhancement: BasicEnhancement | "forge" | ForgeWeaponSpecial | ForgeHelm | ForgeCape;
@@ -1051,6 +1055,15 @@ export const Shops = {
   /**
    * Applies the highest level you can buy. May move you to `/forge` or `/museum`.
    * Returns `true` if the item already has the best available level.
+   *
+   * @example
+   * ```ts
+   * import { Shops } from "mira";
+   *
+   * export default function* () {
+   *   yield* Shops.enhanceItem("Blade", { enhancement: "lucky", special: "spiral carve" });
+   * }
+   * ```
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
     shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
