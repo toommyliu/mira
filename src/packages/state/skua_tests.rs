@@ -31,11 +31,9 @@ impl Fixture {
         let (_, trash) = Bin::new(&self.root);
         cx.new(|_| {
             Packages::new(
-                self.api.url(),
+                Account::against(self.api.url(), self.root.join("data/github-token")),
                 Store::new(self.root.join("packages"), trash.clone(), Kind::Mira),
                 Store::new(self.root.join("skua"), trash, Kind::Skua),
-                self.root.join("data/github-token"),
-                None,
             )
         })
     }
@@ -116,6 +114,9 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
     let fixture = Fixture::new();
     fixture.scripts();
     let packages = fixture.packages(cx);
+    packages.update(cx, |state, cx| {
+        state.set_token("fixture-token", cx).unwrap()
+    });
     let choices = packages
         .read_with(cx, |state, cx| state.recommended(cx))
         .await;
@@ -126,6 +127,13 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
         packages.update(cx, |state, cx| state.install(choice.locator.clone(), cx));
     drop(cancel);
     let installed = install.await.unwrap();
+    assert!(
+        fixture
+            .api
+            .requests()
+            .iter()
+            .all(|r| r.contains("authorization: Bearer fixture-token\r\n"))
+    );
     let root = fixture.root.join("skua/Scripts");
     assert_eq!(installed.root, root);
     assert_eq!(
