@@ -694,10 +694,10 @@ mod tests {
             &api,
             RELEASE,
             &PIN.version,
-            Reply::status(302).header("location", "/redirect"),
+            Reply::status(301).header("location", "/repositories/7/releases/assets/42"),
         );
         api.route(
-            "/redirect",
+            "/repositories/7/releases/assets/42",
             Reply::status(302).header("location", &format!("{}/runtime", cdn.url())),
         );
         let (first, second) = tokio::join!(runtime.ensure(true), runtime.ensure(true));
@@ -710,12 +710,13 @@ mod tests {
             panic!("unexpected requests: {requests:?}")
         };
         assert!(!public.contains("authorization:"));
-        for request in [tag, asset] {
+        for request in [tag, asset, redirect] {
             assert!(request.contains("authorization: Bearer retry-token\r\n"));
             assert_eq!(request.matches("retry-token").count(), 1);
         }
         assert!(asset.contains("accept: application/octet-stream\r\n"));
-        assert!(!redirect.contains("retry-token"));
+        assert!(redirect.contains("accept: application/octet-stream\r\n"));
+        assert!(redirect.contains("x-github-api-version: 2022-11-28\r\n"));
         assert_eq!(cdn.requests().len(), 1);
         assert!(!cdn.requests()[0].contains("retry-token"));
     }
