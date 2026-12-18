@@ -7,6 +7,8 @@ struct Receipt {
     scripts: BTreeMap<PathBuf, Imported>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     history: BTreeMap<PathBuf, Values>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    package_baselines: BTreeMap<PathBuf, Values>,
     conflicts: BTreeMap<PathBuf, [u8; 32]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pending: BTreeMap<PathBuf, Values>,
@@ -15,12 +17,37 @@ struct Receipt {
 impl Receipt {
     // Old clients keep fields from previous occupants of a path. Only a later
     // edit to one of those fields belongs to the new script.
-    fn retire(&mut self, path: &Path) {
+    fn retire(&mut self, path: &Path) -> io::Result<()> {
         if let Some(previous) = self.scripts.remove(path) {
+            if matches!(previous.script, Identity::Package { .. }) {
+                self.package_baselines
+                    .entry(previous.script.filename()?)
+                    .or_default()
+                    .extend(previous.values.clone());
+            }
             self.history
                 .entry(path.to_owned())
                 .or_default()
                 .extend(previous.values);
+        }
+        Ok(())
+    }
+
+    fn track(&mut self, path: PathBuf, script: Identity) -> &mut Values {
+        &mut self
+            .scripts
+            .entry(path)
+            .or_insert_with(|| Imported {
+                script,
+                values: Values::new(),
+            })
+            .values
+    }
+
+    fn baseline(&self, path: &Path, key: &Path) -> Baseline<'_> {
+        Baseline {
+            here: self.scripts.get(path).map(|entry| &entry.values),
+            inherited: self.package_baselines.get(key),
         }
     }
 
@@ -61,10 +88,27 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
     .detach();
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Imported {
     script: Identity,
     values: Values,
+}
+
+struct Baseline<'a> {
+    here: Option<&'a Values>,
+    inherited: Option<&'a Values>,
+}
+
+impl Baseline<'_> {
+    fn seen(&self) -> bool {
+        self.here.is_some() || self.inherited.is_some()
+    }
+
+    fn get(&self, name: &str) -> Option<&serde_json::Value> {
+        self.here
+            .and_then(|values| values.get(name))
+            .or_else(|| self.inherited?.get(name))
+    }
 }
 
 struct Import {
@@ -151,6 +195,7 @@ impl Receipt {
                 source: [0; 32],
                 scripts: BTreeMap::new(),
                 history: BTreeMap::new(),
+                package_baselines: BTreeMap::new(),
                 conflicts: BTreeMap::new(),
                 pending: BTreeMap::new(),
             },
@@ -288,31 +333,48 @@ impl Store {
         old: &BTreeMap<PathBuf, Values>,
         digest: [u8; 32],
     ) -> Result<(), Problem> {
-        for (path, pending) in std::mem::take(&mut receipt.pending) {
+        let mut edited = HashMap::new();
+        for (path, mut pending) in std::mem::take(&mut receipt.pending) {
             let Some(previous) = receipt.scripts.get_mut(&path) else {
                 continue;
             };
-            if self.packages.identify(&path) != previous.script {
-                continue;
-            }
             let key = previous.script.filename()?;
             let Some(file) = self.files.get(&key) else {
                 continue;
             };
+            let baseline = Baseline {
+                here: Some(&previous.values),
+                inherited: receipt.package_baselines.get(&key),
+            };
             let current = &file.inputs.current;
-            let incoming = old.get(&path);
-            for (name, value) in pending {
-                if current.get(&name) == Some(&value) {
-                    previous.values.insert(name, value);
-                } else if current.get(&name) != previous.values.get(&name)
-                    && let Some(latest) = incoming.and_then(|values| values.get(&name))
-                    && current.get(&name) != Some(latest)
+            pending.retain(|name, value| {
+                if current.get(name) == Some(value) {
+                    return true;
+                }
+                if current.get(name) != baseline.get(name) {
+                    edited
+                        .entry(&file.script)
+                        .or_insert_with(Vec::new)
+                        .push((name.clone(), current.get(name)));
+                }
+                false
+            });
+            previous.values.extend(pending);
+        }
+        if !edited.is_empty() {
+            for (path, incoming) in old {
+                let script = self.packages.identify(path);
+                if let Some(fields) = edited.get(&script)
+                    && fields.iter().any(|(name, current)| {
+                        incoming
+                            .get(name)
+                            .is_some_and(|value| Some(value) != *current)
+                    })
                 {
-                    receipt.conflicts.insert(key.clone(), digest);
+                    receipt.conflicts.insert(script.filename()?, digest);
                 }
             }
         }
-
         Ok(())
     }
 
@@ -360,32 +422,34 @@ impl Store {
             {
                 script = Identity::Loose { path: path.clone() };
             }
-            if before.is_some_and(|previous| previous.script != script) {
-                receipt.retire(&path);
+            if let Some(previous) = before
+                && previous.script != script
+            {
+                if owners.get(&previous.script) == Some(&path) {
+                    owners.remove(&previous.script);
+                }
+                receipt.retire(&path)?;
             }
             let key = script.filename()?;
-            let owner = owners.get(&script);
-            if let Some(owner) = owner
+            if let Some(owner) = owners.get(&script)
                 && *owner != path
                 && matches!(script, Identity::Package { .. })
-                && !owner.try_exists()?
-                && let Some(previous) = receipt.scripts.get(owner)
-                && previous.script == script
+                && receipt.scripts.contains_key(owner)
+                && (!owner.try_exists()? || self.packages.identify(owner) != script)
             {
-                let renamed = previous.clone();
-                receipt.retire(owner);
-                receipt.scripts.insert(path.clone(), renamed);
+                receipt.retire(owner)?;
+                owners.remove(&script);
             }
-            let prior = receipt.scripts.get(&path);
-            let collision = owner.is_some() && prior.is_none();
+            let collision = owners.contains_key(&script) && !receipt.scripts.contains_key(&path);
             if !collision {
                 owners.insert(script.clone(), path.clone());
             }
+            let baseline = receipt.baseline(&path, &key);
             let values = incoming.clone();
-            let (file, conflict) = if collision || (prior.is_none() && reset.contains(&key)) {
+            let (file, conflict) = if collision || (!baseline.seen() && reset.contains(&key)) {
                 (None, true)
             } else {
-                self.merge(&key, &script, prior, &mut incoming)?
+                self.merge(&key, &script, &baseline, &mut incoming)?
             };
             // Two adopted paths can share a package file. Both merges read the
             // same original, so publishing a second result would undo the first.
@@ -394,7 +458,10 @@ impl Store {
             } else {
                 (file, conflict)
             };
-            if prior.is_some() && file.is_some() {
+            if baseline.seen() && file.is_some() {
+                if baseline.here.is_none() {
+                    receipt.track(path.clone(), script.clone());
+                }
                 receipt.pending.insert(path.clone(), incoming);
             }
             plan.push(Import {
@@ -422,14 +489,7 @@ impl Store {
                 receipt.conflicts.insert(key, digest);
             }
             if let Some(script) = import.script {
-                let imported = receipt
-                    .scripts
-                    .entry(import.path)
-                    .or_insert_with(|| Imported {
-                        script,
-                        values: Values::new(),
-                    });
-                imported.values.extend(import.values);
+                receipt.track(import.path, script).extend(import.values);
             } else {
                 receipt
                     .history
@@ -447,7 +507,7 @@ impl Store {
         &self,
         key: &Path,
         script: &Identity,
-        prior: Option<&Imported>,
+        baseline: &Baseline<'_>,
         incoming: &mut Values,
     ) -> Result<(Option<File>, bool), Problem> {
         if let Some(problem) = self.damaged.get(key) {
@@ -457,7 +517,7 @@ impl Store {
             return Ok((None, true));
         }
         let Some(existing) = self.files.get(key) else {
-            if prior.is_some() {
+            if baseline.seen() {
                 return Ok((None, true));
             }
             let file = File {
@@ -477,7 +537,7 @@ impl Store {
         let current = &mut file.inputs.current;
         let mut conflict = false;
         incoming.retain(|name, value| {
-            let previous = prior.and_then(|p| p.values.get(name));
+            let previous = baseline.get(name);
             if previous == Some(value) || current.get(name) == Some(value) {
                 return false;
             }

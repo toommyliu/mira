@@ -2014,4 +2014,115 @@ mod tests {
             assert_eq!(fs::read(backup).unwrap(), fs::read(legacy).unwrap());
         }
     }
+
+    #[test]
+    fn returning_to_an_old_package_path_ignores_its_unchanged_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let mut root = package(&dir.path().join("packages/a"), 7).root;
+        let mut scripts = BTreeMap::new();
+        for (name, count, mode, expected) in [
+            ("a", 7, "x", "x"),
+            ("b", 8, "y", "y"),
+            ("a", 9, "x", "y"),
+            ("a", 10, "x", "y"),
+            ("a", 10, "z", "z"),
+        ] {
+            let next = root.with_file_name(name);
+            if next != root {
+                fs::rename(&root, &next).unwrap();
+                root = next;
+            }
+            let script = root.join("hunt.ts");
+            scripts.insert(script.clone(), json!({"count": count, "mode": mode}));
+            data_file::write_json(&legacy, &scripts).unwrap();
+            let store = open(&legacy);
+            assert_eq!(
+                store.inputs(&script).unwrap().current,
+                values(json!({"count": count, "mode": expected}))
+            );
+            assert!(store.conflicts.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_import_follows_a_package_renamed_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = package(&dir.path().join("packages/z"), 7).root;
+        let script = root.join("hunt.ts");
+        let write = |path: &Path, count| {
+            let fields = json!({"count":count, "edited":count});
+            data_file::write_json(&legacy, &BTreeMap::from([(path, fields)])).unwrap();
+        };
+        write(&script, 7);
+        let store = open(&legacy);
+        let key = store.key(&script).unwrap().filename.clone();
+        let target = store.folder.join(&key);
+        write(&script, 8);
+        let renamed = root.with_file_name("a");
+        let new = renamed.join("hunt.ts");
+        let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                let mut published = File::read(&target).unwrap();
+                assert_eq!(published.inputs.current["count"], 8);
+                published.inputs.current.insert("edited".into(), json!(9));
+                data_file::write_json(&target, &published).unwrap();
+                fs::rename(&root, &renamed).unwrap();
+                write(&new, 7);
+            }
+        });
+        assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+        for _ in 0..2 {
+            let retry = open(&legacy);
+            assert_eq!(
+                retry.inputs(&new).unwrap().current,
+                values(json!({"count":7,"edited":9}))
+            );
+            assert_eq!(
+                fs::read(&retry.conflicts[&key]).unwrap(),
+                fs::read(&legacy).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_package_and_its_replacement_merge_independently_in_either_order() {
+        for (from, to, separate) in [("a", "z", false), ("z", "a", false), ("a", "z", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let root = package(&dir.path().join("packages").join(from), 7).root;
+            let original = root.join("hunt.ts");
+            let mut scripts = BTreeMap::from([(original.clone(), json!({"count":7,"mode":"x"}))]);
+            data_file::write_json(&legacy, &scripts).unwrap();
+            assert_eq!(open(&legacy).inputs(&original).unwrap().current["count"], 7);
+            let moved = root.with_file_name(to);
+            fs::rename(&root, &moved).unwrap();
+            package(&root, 8);
+            let renamed = moved.join("hunt.ts");
+            if separate {
+                scripts.insert(original.clone(), json!({"count":17,"mode":"x"}));
+                data_file::write_json(&legacy, &scripts).unwrap();
+                assert_eq!(
+                    open(&legacy).inputs(&original).unwrap().current,
+                    values(json!({"count":17}))
+                );
+            }
+            for count in [8, 9] {
+                scripts.insert(original.clone(), json!({"count":count + 10,"mode":"x"}));
+                scripts.insert(renamed.clone(), json!({"count":count}));
+                data_file::write_json(&legacy, &scripts).unwrap();
+                let store = open(&legacy);
+                assert_eq!(
+                    store.inputs(&original).unwrap().current,
+                    values(json!({"count":count + 10}))
+                );
+                assert_eq!(
+                    store.inputs(&renamed).unwrap().current,
+                    values(json!({"count":count,"mode":"x"}))
+                );
+                assert!(store.conflicts.is_empty());
+            }
+        }
+    }
 }
