@@ -52,6 +52,41 @@ pub(crate) struct Recovery {
 }
 
 impl Store {
+    pub(crate) fn recovering(&self) -> bool {
+        self.retry != RetryState::Idle
+    }
+
+    pub(crate) fn begin_retry(cx: &mut App) -> Option<(PathBuf, PathBuf)> {
+        let store = cx.global::<Self>();
+        if store.recovering() || store.open_error().is_none() {
+            return None;
+        }
+        let store = cx.global_mut::<Self>();
+        store.retry = RetryState::Reading;
+        Some((store.legacy.clone(), store.folder.clone()))
+    }
+
+    pub(crate) fn finish_retry(loaded: Self, cx: &mut App) {
+        // An install or removal can finish after the worker scanned package receipts.
+        // Keep schedules paused until a single read covers the current identities.
+        if cx.global::<Self>().retry == RetryState::PackagesChanged && loaded.open_error().is_none()
+        {
+            cx.global_mut::<Self>().retry = RetryState::Reading;
+            let job = cx.background_spawn(async move {
+                let mut updated = Self::open(loaded.legacy, loaded.folder);
+                updated.fresh = loaded.fresh;
+                updated
+            });
+            cx.spawn(async move |cx| {
+                let updated = job.await;
+                cx.update(|cx| Self::finish_retry(updated, cx));
+            })
+            .detach();
+        } else {
+            cx.set_global(loaded);
+        }
+    }
+
     fn problem(&self, key: Option<&Key>) -> Option<&Arc<Problem>> {
         self.unavailable
             .as_ref()
@@ -86,8 +121,6 @@ impl Recovery {
         let entry = entry.to_owned();
         let target = entry.clone();
         let packages = store.packages.clone();
-        let legacy = store.legacy.clone();
-        let folder = store.folder.clone();
         let problem = self.problem.clone();
         let loose = problem.adoption().map(|old| {
             (
@@ -96,6 +129,13 @@ impl Recovery {
                 store.failed.get(old).cloned(),
             )
         });
+        let (legacy, folder) = if key.is_some() {
+            (store.legacy.clone(), store.folder.clone())
+        } else if let Some(paths) = Store::begin_retry(cx) {
+            paths
+        } else {
+            return;
+        };
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
             if let Some(key) = &key
@@ -151,9 +191,9 @@ impl Recovery {
                     Ok((Reload::Retargeted, _)) => {
                         store.keys.get_mut().remove(&entry);
                     }
-                    Ok((Reload::All(new), fresh)) => {
-                        *store = *new;
-                        store.fresh = fresh;
+                    Ok((Reload::All(mut new), fresh)) => {
+                        new.fresh = fresh;
+                        Store::finish_retry(*new, cx);
                     }
                     Ok((Reload::Adopted(item, result), _)) => {
                         store.damaged.remove(&item.key);
@@ -187,6 +227,7 @@ impl Recovery {
                             };
                             store.damaged.insert(key.filename.clone(), Arc::new(error));
                         } else {
+                            store.retry = RetryState::Idle;
                             store.unavailable = Some(Arc::new(error));
                         }
                     }
