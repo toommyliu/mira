@@ -82,9 +82,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "8", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
 
-[features]
-storyboard = []
-
 [lints]
 workspace = true
 

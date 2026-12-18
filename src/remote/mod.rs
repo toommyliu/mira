@@ -659,7 +659,7 @@ mod tests {
 
     #[gpui::test]
     fn a_revocation_that_cannot_be_saved_says_so_until_it_is_saved(cx: &mut gpui::TestAppContext) {
-        let folder = crate::storyboard::scratch("remote-unsaved-revocation");
+        let folder = crate::test_support::scratch("remote-unsaved-revocation");
         cx.update(|cx| fake(&folder, &[("Safari on Mac", LOOPBACK, 0)], None, None, cx));
         cx.update(|cx| devices(cx).unwrap().persist().unwrap());
         let writable = |on: bool| {
@@ -696,7 +696,7 @@ mod tests {
 
     #[gpui::test]
     fn a_tailscale_link_stops_working_when_its_route_stops(cx: &mut gpui::TestAppContext) {
-        let folder = crate::storyboard::scratch("remote-route-stopped");
+        let folder = crate::test_support::scratch("remote-route-stopped");
         let origin = "https://studio.example.ts.net:8443";
         let reach = |reach: Reach, cx: &mut gpui::TestAppContext| {
             cx.update(|cx| cx.global_mut::<Remote>().running.as_mut().unwrap().reach = reach);
@@ -720,7 +720,7 @@ mod tests {
     fn a_pairing_link_stops_waiting_when_it_expires_and_not_when_the_link_it_replaced_does(
         cx: &mut gpui::TestAppContext,
     ) {
-        let folder = crate::storyboard::scratch("remote-link-expires");
+        let folder = crate::test_support::scratch("remote-link-expires");
         cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
 
@@ -742,7 +742,7 @@ mod tests {
 
     #[gpui::test]
     fn mira_asks_tailscale_again_on_its_own_after_a_failure(cx: &mut gpui::TestAppContext) {
-        let folder = crate::storyboard::scratch("remote-tailscale-retry");
+        let folder = crate::test_support::scratch("remote-tailscale-retry");
         cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
         let problem = |cx: &mut gpui::TestAppContext| match cx.update(|cx| reach(cx)) {
             Some(Reach::Failed(problem)) => Some(problem.to_string()),

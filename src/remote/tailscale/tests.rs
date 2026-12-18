@@ -10,7 +10,7 @@ const TARGET: &str = "http://127.0.0.1:47613";
 const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":["studio.example.ts.net"]}"#;
 
 fn scratch(name: &str) -> PathBuf {
-    let folder = crate::storyboard::scratch(&format!("tailscale-{name}"));
+    let folder = crate::test_support::scratch(&format!("tailscale-{name}"));
     fs::create_dir_all(&folder).unwrap();
     folder
 }

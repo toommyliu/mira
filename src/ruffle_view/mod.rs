@@ -112,8 +112,6 @@ pub(crate) use profiles::{
 pub(crate) use script::{Unready, ready_to_run};
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use script_names::{Names as ScriptNames, name as script_name};
-#[cfg(any(test, feature = "storyboard"))]
-pub(crate) use scripts::board as scripts_board;
 pub(crate) use scripts::{LoadScript, runnable_scripts};
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};
