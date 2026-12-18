@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt as _};
 
 use super::*;
 
@@ -13,7 +13,33 @@ struct Receipt {
     package_baselines: BTreeMap<PathBuf, PackageBaseline>,
     conflicts: BTreeMap<PathBuf, [u8; 32]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pending: BTreeMap<PathBuf, Values>,
+    pending: BTreeMap<PathBuf, Pending>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    before: Revision,
+    values: Values,
+}
+
+// A failed write and a later deletion can leave identical contents. Mira
+// replaces files atomically, so keep the original file identity as well.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Revision {
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+}
+
+impl Revision {
+    fn read(path: &Path) -> io::Result<Self> {
+        let file = fs::metadata(path)?;
+        Ok(Self {
+            device: file.dev(),
+            inode: file.ino(),
+            modified: (file.mtime(), file.mtime_nsec()),
+        })
+    }
 }
 
 // Multiple loose paths can be adopted into one package file.
@@ -376,40 +402,44 @@ impl Store {
         digest: [u8; 32],
     ) -> Result<(), Problem> {
         let mut edited = HashMap::new();
-        for (path, mut pending) in std::mem::take(&mut receipt.pending) {
+        for (path, pending) in std::mem::take(&mut receipt.pending) {
             let Some(previous) = receipt.scripts.get_mut(&path) else {
                 continue;
             };
             let key = previous.script.filename()?;
             let moved = self.legacy_identity(&path, Some(previous), old, owners) != previous.script;
-            let observed = moved.then(|| pending.clone());
+            let observed = moved.then(|| pending.values.clone());
             if let Some(file) = self.files.get(&key) {
+                let changed = Revision::read(&self.folder.join(&key))? != pending.before;
+                let mut observed_fields = pending.values;
                 let baseline = receipt
                     .package_baselines
                     .get(&key)
                     .map(|baseline| &baseline.confirmed)
                     .unwrap_or(&previous.values);
                 let current = &file.inputs.current;
-                pending.retain(|name, value| {
+                observed_fields.retain(|name, value| {
                     if current.get(name) == Some(value) {
                         return true;
                     }
-                    if current.get(name) != baseline.get(name) {
+                    let deleted = changed && !current.contains_key(name);
+                    if deleted || current.get(name) != baseline.get(name) {
                         edited
                             .entry(&file.script)
                             .or_insert_with(Vec::new)
                             .push((name.clone(), current.get(name)));
                     }
-                    false
+                    // Remember a deletion without confirming the pending value.
+                    deleted
                 });
                 if matches!(previous.script, Identity::Package { .. }) {
                     receipt
                         .package_baselines
                         .entry(key)
                         .or_default()
-                        .observe(&pending, Some(current));
+                        .observe(&observed_fields, Some(current));
                 }
-                previous.values.extend(pending);
+                previous.values.extend(observed_fields);
             }
             if let Some(observed) = observed {
                 // Only confirmed writes advance the package baseline, but every
@@ -530,7 +560,14 @@ impl Store {
                 if !tracked {
                     receipt.track(path.clone(), script.clone());
                 }
-                receipt.pending.insert(path.clone(), incoming);
+                let before = Revision::read(&self.folder.join(&key))?;
+                receipt.pending.insert(
+                    path.clone(),
+                    Pending {
+                        before,
+                        values: incoming,
+                    },
+                );
             }
             plan.push(Import {
                 path,

@@ -2340,6 +2340,64 @@ mod tests {
     }
 
     #[test]
+    fn retry_distinguishes_unpublished_fields_from_local_deletions() {
+        for packaged in [false, true] {
+            for published in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let legacy = dir.path().join("inputs.json");
+                let script = if packaged {
+                    package(&dir.path().join("packages/foo"), 7)
+                        .root
+                        .join("hunt.ts")
+                } else {
+                    canonical(dir.path()).join("hunt.ts")
+                };
+                legacy_count(&legacy, &script, 7);
+                let store = open(&legacy);
+                let key = store.key(&script).unwrap().filename.clone();
+                let target = store.folder.join(&key);
+                let original = fs::read(&target).unwrap();
+                let write = |mode: &str| {
+                    data_file::write_json(
+                        &legacy,
+                        &BTreeMap::from([(&script, json!({"count":7,"mode":mode}))]),
+                    )
+                    .unwrap();
+                };
+                write("x");
+                let block = (!published).then(|| data_file::block_replacement(&target));
+                let failed =
+                    Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
+                        if published && done == total {
+                            assert_eq!(File::read(&target).unwrap().inputs.current["mode"], "x");
+                            fs::write(&legacy, "{}").unwrap();
+                        }
+                    });
+                assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+                drop(block);
+                if published {
+                    data_file::write(&target, &original).unwrap();
+                }
+                for mode in ["x", "y"] {
+                    write(mode);
+                    let retry = open(&legacy);
+                    let current = &retry.inputs(&script).unwrap().current;
+                    if published {
+                        assert!(!current.contains_key("mode"));
+                        assert_eq!(
+                            fs::read(&retry.conflicts[&key]).unwrap(),
+                            fs::read(&legacy).unwrap()
+                        );
+                    } else {
+                        assert_eq!(current["mode"], mode);
+                        assert!(retry.conflicts.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pending_import_follows_a_package_renamed_before_retry() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");
