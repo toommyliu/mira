@@ -111,6 +111,13 @@ impl Receipt {
             .or_else(|| self.scripts.get(path).map(|entry| &entry.values))
     }
 
+    fn backup_conflicts(&self, legacy: &Path, digest: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+        if self.conflicts.values().any(|hash| hash == digest) {
+            backup(legacy, digest, bytes)?;
+        }
+        Ok(())
+    }
+
     fn save(&self, path: &Path, replace: bool) -> io::Result<()> {
         publish(path, &serde_json::to_vec(self)?, replace)
     }
@@ -351,10 +358,8 @@ impl Store {
             let digest = Sha256::digest(&bytes).into();
             if digest != receipt.source || !receipt.pending.is_empty() {
                 let old = recovery::decode(&bytes)?;
-                self.import(&mut receipt, old, digest, progress)?;
-                if receipt.conflicts.values().any(|hash| *hash == digest) {
-                    backup(&self.legacy, &digest, &bytes)?;
-                }
+                self.import(&mut receipt, old, digest, &bytes, progress)?;
+                receipt.backup_conflicts(&self.legacy, &digest, &bytes)?;
                 receipt.source = digest;
                 if read_optional(&self.legacy)?.as_ref() != Some(&bytes) {
                     return Err(io::Error::other(
@@ -470,6 +475,7 @@ impl Store {
         receipt: &mut Receipt,
         mut old: BTreeMap<PathBuf, Values>,
         digest: [u8; 32],
+        bytes: &[u8],
         mut progress: impl FnMut(usize, usize),
     ) -> Result<(), Problem> {
         let mut owners = Owners::new();
@@ -580,6 +586,9 @@ impl Store {
         }
 
         if !receipt.pending.is_empty() {
+            // A retry can itself be interrupted. Persist any conflicts found
+            // during reconciliation before the journal marks those edits seen.
+            receipt.backup_conflicts(&self.legacy, &digest, bytes)?;
             receipt.save(&self.legacy.with_extension("migration.json"), true)?;
             receipt.pending.clear();
         }
@@ -702,6 +711,42 @@ mod tests {
         }
         assert_eq!(fs::read(&backup).unwrap(), b"{");
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_second_interruption_keeps_the_first_scripts_conflict_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let folder = legacy.with_extension("d");
+        let first = dir.path().join("a.ts");
+        let last = dir.path().join("b.ts");
+        let open = || Store::open(legacy.clone(), folder.clone());
+        let write = |a, b| {
+            data_file::write_json(
+                &legacy,
+                &BTreeMap::from([(&first, json!({"count":a})), (&last, json!({"count":b}))]),
+            )
+            .unwrap();
+        };
+        write(1, 1);
+        let store = open();
+        let key = &store.key(&first).unwrap().filename;
+        let target = folder.join(key);
+        let blocked =
+            data_file::block_replacement(folder.join(&store.key(&last).unwrap().filename));
+        write(2, 2);
+        let conflicting = fs::read(&legacy).unwrap();
+        assert!(matches!(open().open_error(), Some(Problem::Io(_))));
+        let mut local = File::read(&target).unwrap();
+        assert_eq!(local.inputs.current.remove("count"), Some(json!(2)));
+        data_file::write_json(&target, &local).unwrap();
+        assert!(matches!(open().open_error(), Some(Problem::Io(_))));
+        drop(blocked);
+        write(2, 3);
+        let retry = open();
+        assert_eq!(retry.inputs(&first).unwrap(), &local.inputs);
+        assert_eq!(retry.inputs(&last).unwrap().current["count"], 3);
+        assert_eq!(fs::read(&retry.conflicts[key]).unwrap(), conflicting);
     }
 
     #[test]
