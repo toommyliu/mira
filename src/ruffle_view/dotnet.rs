@@ -67,7 +67,10 @@ impl Setup {
         Some(cx.try_global::<Runtime>()?.0.clone())
     }
 
-    fn watch(mut progress: watch::Receiver<RuntimeState>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn watch(
+        mut progress: watch::Receiver<RuntimeState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let initial = progress.borrow_and_update().clone();
         let status = if initial == RuntimeState::Checking {
             progress.mark_changed();
@@ -192,8 +195,8 @@ impl Render for Setup {
 }
 
 pub(super) struct Notice {
-    stack: Entity<Toaster>,
-    id: ToastId,
+    shown: Option<(Entity<Toaster>, ToastId)>,
+    _subscriptions: [gpui::Subscription; 2],
 }
 
 impl Notice {
@@ -214,26 +217,35 @@ impl Notice {
         slot: fn(&mut T) -> &mut Option<Self>,
     ) -> Option<Self> {
         let setup = Setup::current(cx)?;
-        cx.observe_in(&setup, window, move |host, setup, window, cx| {
-            Self::refresh(slot(host), &setup, window, cx);
-        })
-        .detach();
-        cx.observe_window_activation(window, {
+        let host = cx.weak_entity();
+        let changes = window.observe(&setup, cx, move |setup, window, cx| {
+            let _ = host.update(cx, |host, cx| {
+                if let Some(notice) = slot(host) {
+                    notice.refresh(&setup, window, cx);
+                }
+            });
+        });
+        let activation = cx.observe_window_activation(window, {
             let setup = setup.clone();
             move |host, window, cx| {
-                if slot(host).is_none() && window.is_window_active() {
-                    Self::refresh(slot(host), &setup, window, cx);
+                if window.is_window_active()
+                    && let Some(notice) = slot(host)
+                    && notice.shown.is_none()
+                {
+                    notice.refresh(&setup, window, cx);
                 }
             }
-        })
-        .detach();
-        let mut notice = None;
-        Self::refresh(&mut notice, &setup, window, cx);
-        notice
+        });
+        let mut notice = Self {
+            shown: None,
+            _subscriptions: [changes, activation],
+        };
+        notice.refresh(&setup, window, cx);
+        Some(notice)
     }
 
     fn refresh<T: 'static>(
-        slot: &mut Option<Self>,
+        &mut self,
         setup: &Entity<Setup>,
         window: &mut Window,
         cx: &mut Context<T>,
@@ -241,29 +253,29 @@ impl Notice {
         if window.is_window_active()
             && let Some(toast) = Setup::toast(setup, cx)
         {
-            if let Some(notice) = slot {
-                notice.id = Toaster::replace(&notice.stack, notice.id, toast, cx);
+            if let Some((stack, id)) = &mut self.shown {
+                *id = Toaster::replace(stack, *id, toast, cx);
             } else {
                 let stack = Toaster::new(window, cx);
                 let id = Toaster::push(&stack, toast, cx);
-                *slot = Some(Self { stack, id });
+                self.shown = Some((stack, id));
+                cx.notify();
             }
-            cx.notify();
-        } else if slot.take().is_some() {
+        } else if self.shown.take().is_some() {
             cx.notify();
         }
     }
 
-    pub(super) fn layer(&self, window: &mut Window, cx: &mut App) -> AnyElement {
-        if !window.is_window_active() {
-            return div().into_any_element();
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .font_features(tabular())
-            .child(Toaster::layer(&self.stack, window, cx))
-            .into_any_element()
+    pub(super) fn layer(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let (stack, _) = self.shown.as_ref()?;
+        window.is_window_active().then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .font_features(tabular())
+                .child(Toaster::layer(stack, window, cx))
+                .into_any_element()
+        })
     }
 }
 
@@ -346,7 +358,7 @@ mod tests {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .size_full()
-                    .children(self.0.as_ref().map(|notice| notice.layer(window, cx)))
+                    .children(self.0.as_ref().and_then(|notice| notice.layer(window, cx)))
             }
         }
 

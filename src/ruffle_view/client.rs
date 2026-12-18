@@ -2131,7 +2131,8 @@ impl Client {
         )
     }
 
-    fn shutdown(&self, cx: &mut App) {
+    fn shutdown(&mut self, cx: &mut App) {
+        self.dotnet = None;
         for session in &self.sessions {
             session.view.update(cx, |tab, _| tab.shutdown());
         }
@@ -3099,7 +3100,11 @@ impl Client {
                     .children(status),
             )
             .child(self.bar_start(unsettled, window, cx))
-            .children(self.dotnet.as_ref().map(|notice| notice.layer(window, cx)))
+            .children(
+                self.dotnet
+                    .as_ref()
+                    .and_then(|notice| notice.layer(window, cx)),
+            )
             .children(self.close_dialog(cx))
             .children(self.replace_dialog(cx))
             .children(self.tabs_dialog(cx))
@@ -4737,18 +4742,9 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    #[gpui::test]
-    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::{
-            ruffle_view::{
-                environment::Environment, init_tools, loader_grabber::LoaderGrabber,
-                packets::Packets, scripts::ScriptsWindow,
-            },
-            single_window::shown,
-        };
-        let folder = std::env::temp_dir().join(format!("mira-tool-keys-{}", std::process::id()));
+    fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
+        use crate::ruffle_view::init_tools;
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("settings.json"),
@@ -4775,6 +4771,64 @@ mod tests {
             );
             init_tools(folder.join("scripts"), folder.join("types"), cx);
         });
+        folder
+    }
+
+    #[gpui::test]
+    async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{
+            dotnet::{Runtime, Setup},
+            scripts::ScriptsWindow,
+        };
+        use crate::scripting::RuntimeState;
+        let folder = init_tool_windows(cx);
+        let (progress, receiver) = tokio::sync::watch::channel(RuntimeState::Idle);
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            let setup = cx.new(|cx| Setup::watch(receiver, cx));
+            cx.set_global(Runtime(setup));
+        });
+        let client = cx
+            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let mut owner = gpui::VisualTestContext::from_window(client.into(), cx);
+        owner.simulate_accessibility_activation();
+        owner.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        let scripts = cx.update(|cx| crate::single_window::shown::<ScriptsWindow>(cx).unwrap());
+        owner.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        scripts.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+
+        progress.send_replace(RuntimeState::Failed("Offline".into()));
+        cx.run_until_parked();
+        let screen = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        assert!(screen(&mut owner).contains("Retry"));
+        owner.simulate_keystrokes("f6 escape");
+        cx.run_until_parked();
+        assert!(!screen(&mut owner).contains("Retry"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{
+                environment::Environment, loader_grabber::LoaderGrabber, packets::Packets,
+                scripts::ScriptsWindow,
+            },
+            single_window::shown,
+        };
+        let folder = init_tool_windows(cx);
         let client = cx
             .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
