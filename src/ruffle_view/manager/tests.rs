@@ -2201,6 +2201,89 @@ fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing
 }
 
 #[test]
+fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
+    use std::{env, fs, process::Command, thread};
+
+    // Skua's runtime and home are process-wide.
+    const CHILD: &str = "MIRA_TEST_SETUP_DOTNET";
+    if env::var_os(CHILD).is_none() {
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let mut cx = gpui::TestAppContext::single();
+    let scheduled = open_with_due_schedules("dotnet", &mut cx);
+    let dir = &scheduled.dir;
+    let resources = dir.join("Resources");
+    crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
+    crate::scripting::init_skua_runner(
+        Some(resources),
+        dir.clone(),
+        dir.join("packages"),
+        dir.join("cache"),
+        dir.join("private"),
+    );
+    let script = dir.join("Farm.cs");
+    fs::write(&script, "public class Farm {}").unwrap();
+    let farm = scheduled.farm;
+    scheduled.save_setups(&[(farm, "Warlord farm", &script, &["main", "alt2"])]);
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+    assert_eq!(scheduled.saved(farm, "through"), "2026-12-10T05:02:00Z");
+    assert_eq!(scheduled.saved(farm, "last")["result"], "dotnetUnavailable");
+
+    let manager = cx.new(|cx| {
+        Manager::new(
+            dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            cx,
+        )
+    });
+    for setup in [true, false] {
+        manager.update(&mut cx, |manager, cx| {
+            manager.notice = None;
+            if setup {
+                manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            } else {
+                manager.run(accounts(manager, &["alt2"]), script.clone(), cx);
+            }
+        });
+        assert_warlord_farm_never_starts(&scheduled, &mut cx);
+        manager.read_with(&cx, |manager, _| {
+            let message = &manager.notice.as_ref().unwrap().text;
+            assert!(message.contains("Mira/dotnet/"), "{message}");
+        });
+    }
+
+    let mut sent = cx.update(|cx| {
+        let phone = [("Phone", "https://phone.test", 0)];
+        crate::remote::fake(dir, &phone, None, None, cx);
+        crate::remote::start_fresh(farm, "Warlord farm", cx)
+    });
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+    assert_eq!(sent.reply(), Some(Err("DotnetUnavailable".into())));
+
+    scheduled.save_setups(&[(farm, "Warlord farm", &scheduled.warlord, &["main", "alt2"])]);
+    cx.update(|cx| {
+        crate::schedules::init(
+            scheduled.schedules.clone(),
+            dir.join("accounts.json"),
+            fixed_now,
+            cx,
+        );
+    });
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+    let last = cx.read(|cx| crate::schedules::planned(farm, cx).unwrap().last.unwrap());
+    assert_eq!(last.result, crate::schedules::RunResult::DotnetUnavailable);
+    cx.quit();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_schedule_saved_as_switched_off_starts_nothing_and_shows_no_schedule() {
     let mut cx = gpui::TestAppContext::single();
     let mut off = after_reset();
@@ -4611,7 +4694,7 @@ fn shoot_scheduled(
             "2": {
                 "trigger": { "kind": "daily", "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
                 "through": NOW,
-                "last": { "at": "2026-12-09T11:00:00Z", "result": "needsInputs" },
+                "last": { "at": "2026-12-09T11:00:00Z", "result": "dotnetUnavailable" },
             },
             "1": {
                 "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
@@ -4729,7 +4812,17 @@ fn snapshot_scheduling_a_setup() {
     shoot_scheduled(
         "manager-schedule-hover-card",
         hover_at(100.0, 165.0),
-        |_, _, _| {},
+        |manager, _, cx| {
+            manager.set_setup_script(manager.id_of(LONG_SETUP), Some(script("Warlord.cs")), cx)
+        },
+    );
+    shoot_scheduled(
+        "manager-schedule-dotnet",
+        |_, _| {},
+        |manager, _, cx| {
+            manager.set_setup_script(manager.id_of(LONG_SETUP), Some(script("Warlord.cs")), cx);
+            manager.refuse("Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/10.0.16 to the Trash, then retry while online to download a fresh copy.", cx);
+        },
     );
     shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
 }

@@ -162,6 +162,7 @@ fn result_word(result: RunResult) -> &'static str {
         RunResult::NoSetup => "Setup not found",
         RunResult::AccountsUnreadable => "Accounts unreadable",
         RunResult::NoScript => "No script",
+        RunResult::DotnetUnavailable => ".NET unavailable",
         RunResult::ScriptBroken => "Script broken",
         RunResult::NeedsInputs => "Needs inputs",
         RunResult::InputsUnreadable => "Inputs unreadable",
@@ -298,7 +299,10 @@ impl Manager {
                     Err(Unstarted::InputsUnreadable(detail)) => {
                         detail.map_or_else(|| INPUTS_UNREADABLE.into(), Into::into)
                     }
-                    Err(Unstarted::NeedsInputs(Some(message))) => message.into(),
+                    Err(
+                        Unstarted::DotnetUnavailable(message)
+                        | Unstarted::NeedsInputs(Some(message)),
+                    ) => message.into(),
                     Err(_) => INPUTS_UNREADY.into(),
                     Ok(_) => return this.store_schedule(trigger, cx),
                 };

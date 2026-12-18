@@ -25,7 +25,7 @@ use self::schedule::{Due, Schedule};
 use crate::{
     accounts::Accounts,
     data_file,
-    ruffle_view::{self, Attention, Reached, SetupConflicts, SetupStart, Unstartable},
+    ruffle_view::{self, Attention, InputError, Reached, SetupConflicts, SetupStart, Unstartable},
     script_inputs,
     scripting::{self, Values},
     setups::{Assignment, Setup, SetupId},
@@ -393,6 +393,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
         Err(Unstarted::Gone) => RunResult::NoSetup,
         Err(Unstarted::NoScript) => RunResult::NoScript,
         Err(Unstarted::PlayersFailed) => RunResult::Unavailable,
+        Err(Unstarted::DotnetUnavailable(_)) => RunResult::DotnetUnavailable,
         Err(Unstarted::ScriptBroken(_)) => RunResult::ScriptBroken,
         Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
         Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
@@ -409,6 +410,7 @@ pub(crate) enum Unstarted {
     NoScript,
     PlayersFailed,
     ScriptBroken(Option<String>),
+    DotnetUnavailable(String),
     NeedsInputs(Option<String>),
     InputsUnreadable(Option<String>),
     Conflicts(ruffle_view::ConflictingJobs),
@@ -426,8 +428,10 @@ pub(crate) enum Check {
     Start,
 }
 
+type Definition = Result<Option<Rc<scripting::Definition>>, InputError>;
+
 #[derive(Default)]
-pub(crate) struct Definitions(HashMap<PathBuf, Result<Option<Rc<scripting::Definition>>, ()>>);
+pub(crate) struct Definitions(HashMap<PathBuf, Definition>);
 
 impl Definitions {
     pub(crate) fn next(&self, setup: &Setup) -> Option<PathBuf> {
@@ -439,8 +443,7 @@ impl Definitions {
 
     pub(crate) fn insert(&mut self, script: PathBuf, read: ruffle_view::InputRead) {
         let definition = read
-            .map_err(|_| ())
-            .and_then(|read| read.inputs.map_err(|_| ()))
+            .and_then(|read| read.inputs.map_err(InputError::invalid))
             .map(|inputs| inputs.map(Rc::new));
         self.0.insert(script, definition);
     }
@@ -464,13 +467,17 @@ impl Definitions {
                     .customized()
                     .then(|| format!("{member} · {name} — {message}"))
             };
-            let broken =
-                || Unstarted::ScriptBroken(detail("Check the script for errors in Scripts."));
-            let definition = self
-                .0
-                .get(script)
-                .and_then(|read| read.as_ref().ok())
-                .ok_or_else(broken)?;
+            let definition = match self.0.get(script) {
+                Some(Ok(definition)) => definition,
+                Some(Err(InputError::DotnetUnavailable(message))) => {
+                    return Err(Unstarted::DotnetUnavailable(message.clone()));
+                }
+                Some(Err(InputError::Script(..))) | None => {
+                    return Err(Unstarted::ScriptBroken(detail(
+                        "Check the script for errors in Scripts.",
+                    )));
+                }
+            };
             let inputs = saved
                 .entry(script.clone())
                 .or_insert_with(|| script_inputs::for_launch(script, cx))

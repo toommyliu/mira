@@ -92,7 +92,9 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::{Read as InputRead, read_for_start as read_inputs_for_start};
+pub(crate) use inputs_form::{
+    InputError, Read as InputRead, read_for_start as read_inputs_for_start,
+};
 #[cfg(test)]
 pub(crate) use jobs::ScriptStatus;
 pub(crate) use jobs::{ScriptPhase, Shown};
