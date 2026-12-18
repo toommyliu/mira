@@ -5,8 +5,6 @@ order: 10
 
 Mira downloads .NET (about 32 MiB) the first time you use Skua and keeps it updated.
 
-Only use scripts you trust. Even loading options runs C# with your Mac account's permissions.
-
 ## Install the Skua package
 
 1. In **Scripts**, select **Install package**.
