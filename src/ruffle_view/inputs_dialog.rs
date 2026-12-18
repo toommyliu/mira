@@ -883,6 +883,53 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_script_inputs_dialog_recovery() {
+        for name in ["retry", "unsupported", "conflict"] {
+            let folder = scratch(name);
+            let script = folder.join("hunt.ts");
+            fs::write(&script, HUNT).unwrap();
+            let legacy = folder.join("inputs.json");
+            match name {
+                "retry" => fs::create_dir(&legacy).unwrap(),
+                "unsupported" => fs::write(&legacy, r#"{"version":2}"#).unwrap(),
+                _ => {
+                    let write = |count| {
+                        fs::write(
+                            &legacy,
+                            json!({(script.display().to_string()):{"kills":count}}).to_string(),
+                        )
+                        .unwrap()
+                    };
+                    write(7);
+                    let inputs = legacy.with_extension("d");
+                    drop(script_inputs::Store::open(legacy.clone(), inputs.clone()));
+                    fs::remove_dir_all(inputs).unwrap();
+                    write(9);
+                }
+            }
+            mira_ui::snapshot(
+                &format!("script-inputs-{name}"),
+                gpui::size(px(920.), px(566.)),
+                move |window, cx| {
+                    script_inputs::init(legacy.clone(), cx);
+                    let script = script.clone();
+                    cx.new(|cx| {
+                        shown(
+                            (read(&script), None),
+                            script,
+                            Purpose::Start,
+                            false,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            );
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
     fn snapshot_script_inputs_dialog_unsaved() {
         use std::os::unix::fs::PermissionsExt as _;
 

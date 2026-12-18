@@ -668,10 +668,11 @@ impl InputsForm {
             FormState::Fields { drafts, .. } => drafts.iter().any(|draft| draft.stale.is_some()),
             FormState::Broken { .. } | FormState::Plain { .. } => false,
         };
-        let store = self
-            .source
-            .script()
-            .is_some_and(|s| script_inputs::unreadable(s, cx) || script_inputs::unsaved(s, cx));
+        let store = self.source.script().is_some_and(|s| {
+            script_inputs::unreadable(s, cx)
+                || script_inputs::unsaved(s, cx)
+                || script_inputs::conflict(s, cx).is_some()
+        });
         (store, stale)
     }
 }
@@ -705,26 +706,40 @@ fn show_drafts(
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
     let recovery = script_inputs::Recovery::shown(shown, cx);
     use script_inputs::Problem;
-    let alert = Alert::new(
-        "inputs-unreadable",
-        Tone::Warning,
-        "Saved inputs couldn't be read",
-    );
-    let button = match recovery.problem() {
-        Problem::Unsupported => return alert.body("Update Mira to read these inputs."),
-        Problem::Io(error) => {
-            return alert
-                .body(format!("Check access to your Mira folder. {error}"))
-                .action(
-                    Button::new("inputs-retry", "Retry")
-                        .size(Size::Small)
-                        .on_click(move |_, _, cx| recovery.run(&entry, cx)),
-                );
+    use std::io::ErrorKind;
+    let (title, message, button) = match recovery.problem() {
+        Problem::Unsupported => {
+            return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
+                .body("Update Mira to read these inputs.");
         }
-        Problem::Corrupt(_) => Button::new("inputs-start-fresh", "Start fresh"),
+        Problem::Io(error) => (
+            "Inputs unavailable",
+            match error.kind() {
+                ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
+                ErrorKind::StorageFull => "Free up disk space and try again.".into(),
+                ErrorKind::IsADirectory | ErrorKind::NotADirectory => {
+                    "Check the files in your Mira folder.".into()
+                }
+                _ => error.to_string(),
+            },
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Record(path) => (
+            "Damaged migration record",
+            format!(
+                "Restore {} from backup.",
+                path.file_name().unwrap().display()
+            ),
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Corrupt(_) => (
+            "Damaged inputs",
+            "Back up and reset.".into(),
+            Button::new("inputs-start-fresh", "Start fresh"),
+        ),
     };
-    alert
-        .body("Start fresh to back up the damaged file and use defaults.")
+    Alert::new("inputs-unreadable", Tone::Warning, title)
+        .body(message)
         .action(
             button
                 .size(Size::Small)
@@ -760,6 +775,18 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
             && inputs.unreadable(cx)
         {
             unreadable_alert(file.entry.clone(), &file.selected, cx)
+        } else if let Some(script) = inputs.source.script()
+            && !script_inputs::unsaved(script, cx)
+            && let Some(backup) = script_inputs::conflict(script, cx)
+        {
+            let backup = backup.to_owned();
+            Alert::new("inputs-conflict", Tone::Warning, "Some saved inputs differ")
+                .body("Review the other values in Finder.")
+                .action(
+                    Button::new("show-backup", "Show backup")
+                        .size(Size::Small)
+                        .on_click(move |_, _, cx| cx.reveal_path(&backup)),
+                )
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
                 .body("They apply until Mira quits. Your next change tries saving them again.")

@@ -7262,11 +7262,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx: &mut gpui::TestAppContext,
     ) {
         let (temp, path, scripts, cx) = skua_fixture(cx, "{");
-        assert!(
-            tree(cx)
-                .to_string()
-                .contains("Saved inputs couldn't be read")
-        );
+        assert!(tree(cx).to_string().contains("Damaged inputs"));
         scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
         tab_to(&scripts, "Start fresh", cx);
         press_enter(cx);

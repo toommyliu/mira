@@ -1,3 +1,4 @@
+mod migration;
 mod recovery;
 
 pub(crate) use recovery::{Problem, Recovery, started_fresh};
@@ -229,57 +230,6 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn migrate(legacy: &Path, folder: &Path, packages: &Packages) -> Result<(), Problem> {
-    if folder.try_exists()? {
-        return Ok(());
-    }
-    let mut old: BTreeMap<PathBuf, Values> = read_optional(legacy)?
-        .as_deref()
-        .map(recovery::decode)
-        .transpose()?
-        .unwrap_or_default();
-    let staging = folder.with_file_name(format!(".inputs-{}", Uuid::new_v4()));
-    fs::create_dir_all(&staging)?;
-    let mut publish = || -> Result<(), Problem> {
-        while let Some((path, current)) = old.pop_first() {
-            let mut script = packages.identify(&path);
-            // Prefer the original file's entry over an alias that now points to it.
-            if let Identity::Loose { path: target } = &script
-                && old.contains_key(target)
-            {
-                script = Identity::Loose { path: path.clone() };
-            }
-            let mut file = File {
-                version: 1,
-                script,
-                inputs: Inputs {
-                    current,
-                    ..Inputs::default()
-                },
-            };
-            let mut target = staging.join(file.script.filename()?);
-            if target.try_exists()? {
-                file.script = Identity::Loose { path };
-                target = staging.join(file.script.filename()?);
-                if target.try_exists()? {
-                    tracing::warn!(script = ?file.script, "kept duplicate inputs in the original file");
-                    continue;
-                }
-            }
-            data_file::write_json(&target, &file)?;
-            if File::read(&target)? != file {
-                return Err(io::Error::other("couldn't verify migrated inputs").into());
-            }
-        }
-        Ok(fs::rename(&staging, folder)?)
-    };
-    let result = publish();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
-}
-
 type Write = Shared<Task<Option<Arc<File>>>>;
 
 fn save_if_unchanged(path: &Path, expected: Option<&File>, file: &File) -> Result<(), Problem> {
@@ -288,7 +238,7 @@ fn save_if_unchanged(path: &Path, expected: Option<&File>, file: &File) -> Resul
         .map(|bytes| File::parse(path, &bytes))
         .transpose()?;
     if saved.as_ref() != expected {
-        return Err(io::Error::other("Saved inputs changed in another window").into());
+        return Err(io::Error::other("Saved inputs changed on disk").into());
     }
     Ok(data_file::write_json(path, file)?)
 }
@@ -305,6 +255,7 @@ pub(crate) struct Store {
     keys: RefCell<HashMap<PathBuf, Arc<Key>>>,
     files: HashMap<PathBuf, Arc<File>>,
     damaged: HashMap<PathBuf, Arc<Problem>>,
+    conflicts: HashMap<PathBuf, PathBuf>,
     failed: HashMap<PathBuf, Option<Arc<File>>>,
     unavailable: Option<Arc<Problem>>,
     fresh: bool,
@@ -316,9 +267,17 @@ impl Global for Store {}
 
 impl Store {
     pub(crate) fn open(legacy: PathBuf, folder: PathBuf) -> Self {
+        Self::open_with_progress(legacy, folder, |_, _| {})
+    }
+
+    pub(crate) fn open_with_progress(
+        legacy: PathBuf,
+        folder: PathBuf,
+        progress: impl FnMut(usize, usize),
+    ) -> Self {
         let result = lock(&folder)
             .map_err(Problem::from)
-            .and_then(|_lock| Self::load(legacy.clone(), folder.clone()));
+            .and_then(|_lock| Self::load(legacy.clone(), folder.clone(), progress));
         result.unwrap_or_else(|error| {
             tracing::error!(%error, "couldn't open script inputs");
             Self {
@@ -336,6 +295,7 @@ impl Store {
             keys: RefCell::default(),
             files: HashMap::new(),
             damaged: HashMap::new(),
+            conflicts: HashMap::new(),
             failed: HashMap::new(),
             unavailable: None,
             fresh: false,
@@ -344,10 +304,18 @@ impl Store {
         }
     }
 
-    fn load(legacy: PathBuf, folder: PathBuf) -> Result<Self, Problem> {
+    pub(crate) fn open_error(&self) -> Option<&Problem> {
+        self.unavailable.as_deref()
+    }
+
+    fn load(
+        legacy: PathBuf,
+        folder: PathBuf,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Self, Problem> {
         let mut store = Self::empty(legacy, folder);
         store.packages = Packages::read(store.folder.parent().unwrap_or(Path::new(".")));
-        migrate(&store.legacy, &store.folder, &store.packages)?;
+        fs::create_dir_all(&store.folder)?;
         for entry in fs::read_dir(&store.folder)? {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -365,6 +333,7 @@ impl Store {
             }
         }
         store.adopt(None);
+        store.migrate(progress)?;
         Ok(store)
     }
 
@@ -390,19 +359,34 @@ impl Store {
             }
             let mut file = (*self.files[&old]).clone();
             file.script = script;
-            if let Err(error) = data_file::write_json(&self.folder.join(&key), &file) {
+            let publish = || -> io::Result<()> {
+                let _lock = if root.is_some() {
+                    let lock = fs::File::open(self.folder.parent().unwrap())?;
+                    lock.try_lock()?;
+                    Some(lock)
+                } else {
+                    None
+                };
+                let source = self.folder.join(&old);
+                if File::read(&source).as_ref().ok() != Some(&self.files[&old]) {
+                    return Err(io::Error::other("Saved package inputs changed"));
+                }
+                migration::publish_file(&self.folder.join(&key), &file, None)?;
+                let _ = data_file::move_aside(&source);
+                Ok(())
+            };
+            if let Err(error) = publish() {
                 tracing::error!(%error, "couldn't move saved package inputs");
                 self.damaged.insert(key, Arc::new(error.into()));
                 continue;
             }
             self.files.insert(key, Arc::new(file));
             self.files.remove(&old);
-            let _ = data_file::move_aside(&self.folder.join(old));
         }
     }
 
     fn key(&self, script: &Path) -> Option<Arc<Key>> {
-        if self.unavailable.is_some() {
+        if self.open_error().is_some() {
             return None;
         }
         if let Some(key) = self.keys.borrow().get(script) {
@@ -569,6 +553,14 @@ pub(crate) fn values(script: &Path, cx: &App) -> anyhow::Result<Values> {
 
 pub(crate) fn unreadable(script: &Path, cx: &App) -> bool {
     inputs(script, cx).is_none()
+}
+
+pub(crate) fn conflict<'a>(script: &Path, cx: &'a App) -> Option<&'a Path> {
+    let store = cx.global::<Store>();
+    store
+        .conflicts
+        .get(&store.key(script)?.filename)
+        .map(PathBuf::as_path)
 }
 
 pub(crate) fn unsaved(script: &Path, cx: &App) -> bool {
@@ -1039,5 +1031,193 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.read(|cx| unsaved(&script, cx)));
         assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 10);
+    }
+
+    #[gpui::test]
+    fn switching_versions_merges_changes_without_reviving_deleted_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("script-inputs.json");
+        let hunt = dir.path().join("hunt.ts");
+        let missing = dir.path().join("missing.ts");
+        let new = dir.path().join("new.ts");
+        let write = |input| data_file::write_json(&legacy, &input).unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            edit(&hunt, cx, |i| {
+                i.create("Daily", values(json!({"count":20})))
+            });
+        });
+        cx.run_until_parked();
+        write(
+            json!({(hunt.display().to_string()): {"count":10,"mob":"A","keep":true}, (missing.display().to_string()):{"count":2}}),
+        );
+        let first = open(&legacy);
+        let saved = first.inputs(&hunt).unwrap();
+        assert_eq!(
+            saved.current,
+            values(json!({"count":20,"mob":"A","keep":true}))
+        );
+        let preset = saved.selected().unwrap().clone();
+        assert_eq!(first.inputs(&missing).unwrap().current["count"], 2);
+        fs::remove_file(
+            first
+                .folder
+                .join(first.key(&missing).unwrap().filename.clone()),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            cx.set_global(first);
+            save(&hunt, values(json!({"count":30,"mob":"A"})), cx);
+        });
+        cx.run_until_parked();
+        write(
+            json!({(hunt.display().to_string()):{"count":11,"mob":"B","keep":false,"zone":1},(missing.display().to_string()):{"count":3},(new.display().to_string()):{"count":8}}),
+        );
+        let bytes = fs::read(&legacy).unwrap();
+        let second = open(&legacy);
+        let saved = second.inputs(&hunt).unwrap();
+        assert_eq!(
+            saved.current,
+            values(json!({"count":30,"mob":"B","zone":1}))
+        );
+        assert_eq!(saved.selected(), Some(&preset));
+        assert!(second.inputs(&missing).unwrap().current.is_empty());
+        assert_eq!(second.inputs(&new).unwrap().current["count"], 8);
+        assert_eq!(fs::read(&legacy).unwrap(), bytes);
+        let backup = &second.conflicts[&second.key(&hunt).unwrap().filename];
+        assert_eq!(fs::read(backup).unwrap(), bytes);
+        fs::remove_dir_all(&second.folder).unwrap();
+        assert!(open(&legacy).inputs(&hunt).unwrap().current.is_empty());
+    }
+
+    #[test]
+    fn interrupted_import_retries_and_two_copies_only_publish_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let folder = legacy.with_extension("d");
+        let first = dir.path().join("a.ts");
+        let last = dir.path().join("b.ts");
+        let old = BTreeMap::from([
+            (first.clone(), values(json!({"count":1}))),
+            (last.clone(), values(json!({"count":2}))),
+        ]);
+        data_file::write_json(&legacy, &old).unwrap();
+        let mut events = Vec::new();
+        let failed = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+            events.push((done, total));
+            if done == 1 {
+                let mut permissions = fs::metadata(&folder).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(&folder, permissions).unwrap();
+            }
+        });
+        assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+        assert_eq!(failed.saved(&first), Supplied::StoreUnreadable);
+        assert_eq!(events, [(0, 2), (1, 2)]);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::set_permissions(&folder, fs::metadata(dir.path()).unwrap().permissions()).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let launch = || {
+            let mut events = Vec::new();
+            ready.wait();
+            let store = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+                events.push((done, total))
+            });
+            assert_eq!(store.inputs(&first).unwrap().current, old[&first]);
+            assert_eq!(store.inputs(&last).unwrap().current, old[&last]);
+            events
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(launch);
+            let mut events = launch();
+            events.extend(other.join().unwrap());
+            assert_eq!(events, [(0, 2), (1, 2), (2, 2)]);
+        });
+        assert_eq!(data_file::read_json(&legacy).unwrap(), Some(old));
+    }
+
+    #[gpui::test]
+    fn retry_rechecks_the_legacy_schema_after_a_read_error(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        fs::create_dir(&legacy).unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            let retry = Recovery::shown(&script, cx);
+            assert!(matches!(retry.problem(), Problem::Io(_)));
+            fs::remove_dir(&legacy).unwrap();
+            fs::write(&legacy, r#"{"version":7,"entries":[]}"#).unwrap();
+            retry.run(&script, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(matches!(
+                Recovery::shown(&script, cx).problem(),
+                Problem::Unsupported
+            ));
+            assert_eq!(saved(&script, cx), Supplied::StoreUnreadable);
+        });
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            r#"{"version":7,"entries":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_legacy_edit_during_publication_is_seen_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        let write = |count| {
+            data_file::write_json(
+                &legacy,
+                &json!({(script.display().to_string()):{"count":count}}),
+            )
+            .unwrap()
+        };
+        write(3);
+        let store =
+            Store::open_with_progress(legacy.clone(), legacy.with_extension("d"), |done, _| {
+                if done == 1 {
+                    write(7);
+                }
+            });
+        assert!(matches!(store.open_error(), Some(Problem::Io(_))));
+        let retry = open(&legacy);
+        let file = &retry.key(&script).unwrap().filename;
+        assert_eq!(retry.inputs(&script).unwrap().current["count"], 3);
+        assert_eq!(
+            fs::read(&retry.conflicts[file]).unwrap(),
+            fs::read(&legacy).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_newer_record_cannot_replay_an_old_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        data_file::write_json(
+            &legacy,
+            &json!({(script.display().to_string()):{"count":3}}),
+        )
+        .unwrap();
+        let store = open(&legacy);
+        fs::remove_dir_all(&store.folder).unwrap();
+        let record = legacy.with_extension("migration.json");
+        for bytes in ["{", r#"{"version":2}"#] {
+            fs::write(&record, bytes).unwrap();
+            let store = open(&legacy);
+            assert!(matches!(
+                store.open_error(),
+                Some(Problem::Record(_) | Problem::Unsupported)
+            ));
+            assert_eq!(store.saved(&script), Supplied::StoreUnreadable);
+            assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+            assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+        }
     }
 }

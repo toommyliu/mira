@@ -8,6 +8,8 @@ pub(crate) enum Problem {
     Corrupt([u8; 32]),
     #[error("These inputs require a newer version of Mira")]
     Unsupported,
+    #[error("Restore the damaged migration record at {0} from backup")]
+    Record(PathBuf),
 }
 
 impl Problem {
@@ -54,20 +56,27 @@ impl Recovery {
     }
 
     pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
-        let store = cx.global_mut::<Store>();
-        let key = store.refresh_key(entry);
-        if key.as_ref().map(|k| &k.script) != self.key.as_ref().map(|k| &k.script)
-            || !store
-                .problem(key.as_deref())
-                .is_some_and(|p| Arc::ptr_eq(p, &self.problem))
+        let store = cx.global::<Store>();
+        let key = self.key.clone();
+        if !store
+            .problem(key.as_deref())
+            .is_some_and(|p| Arc::ptr_eq(p, &self.problem))
         {
             return;
         }
+        let entry = entry.to_owned();
+        let target = entry.clone();
+        let packages = store.packages.clone();
         let legacy = store.legacy.clone();
         let folder = store.folder.clone();
         let problem = self.problem.clone();
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
+            if let Some(key) = &key
+                && packages.identify(&target) != key.script
+            {
+                return Ok((Reload::Retargeted, false));
+            }
             let path = key
                 .as_ref()
                 .map_or_else(|| legacy.clone(), |key| folder.join(&key.filename));
@@ -87,7 +96,7 @@ impl Recovery {
                         .transpose()?,
                 )
             } else {
-                Reload::All(Store::load(legacy, folder)?)
+                Reload::All(Box::new(Store::load(legacy, folder, |_, _| {})?))
             };
             Ok::<_, Problem>((result, fresh))
         });
@@ -104,8 +113,11 @@ impl Recovery {
                     return;
                 }
                 match result {
+                    Ok((Reload::Retargeted, _)) => {
+                        store.keys.get_mut().remove(&entry);
+                    }
                     Ok((Reload::All(new), fresh)) => {
-                        *store = new;
+                        *store = *new;
                         store.fresh = fresh;
                     }
                     Ok((Reload::Single(file), fresh)) => {
@@ -133,7 +145,8 @@ impl Recovery {
 }
 
 enum Reload {
-    All(Store),
+    Retargeted,
+    All(Box<Store>),
     Single(Option<File>),
 }
 
