@@ -136,7 +136,10 @@ pub(crate) async fn install(
             Some((_, last)) => format!("{}-{}-{last}", source.owner, source.repo),
             None => format!("{}-{}", source.owner, source.repo),
         },
-        Kind::Skua => skua::FOLDER.to_owned(),
+        Kind::Skua => {
+            crate::scripting::install_skua_runtime().await?;
+            skua::FOLDER.to_owned()
+        }
     };
     let receipt = Receipt {
         repository: repository.id,

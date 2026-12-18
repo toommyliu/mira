@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from package_mira import build_app, handle_interrupts, publish, run, smoke, workspace
+from package_mira import build_app, handle_interrupts, publish, run, runtime_archive, smoke, workspace
 
 
 def package(work):
@@ -24,9 +24,11 @@ def package(work):
         output.write("```\n")
     staged = work / "assets"
     staged.mkdir()
+    archive = runtime_archive()
+    shutil.copyfile(archive, staged / archive.name)
     run(["codesign", "--force", "--deep", "--sign", "-", app])
     run(["codesign", "--verify", "--deep", "--strict", app])
-    smoke(resources / "skua", version)
+    smoke(resources / "skua", version, staged / archive.name)
     run(["ditto", "-c", "-k", "--norsrc", "--keepParent", app, staged / "Mira.zip"])
     run(["swift", "scripts/dmg-background.swift", work])
     dmg = staged / "Mira.dmg"

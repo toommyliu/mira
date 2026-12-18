@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import select
 import shutil
@@ -27,6 +29,13 @@ class PackageAppTest(unittest.TestCase):
             Path(notice).touch()
         Path("skua/vendor/Skua").mkdir(parents=True)
         Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        archive = b"private runtime"
+        self.runtime = "dotnet-runtime-10.0.16-osx-arm64.tar.gz"
+        Path("skua/runtime.json").write_text(json.dumps({
+            "version": "10.0.16", "size": len(archive), "sha512": hashlib.sha512(archive).hexdigest(),
+        }))
+        Path("target").mkdir()
+        (Path("target") / self.runtime).write_bytes(archive)
         Path("skua/runner-notice.txt").write_text("Skua {skua}")
         Path("scripts").mkdir()
         for script in ["build-app", "bundle-app", "run-dev", "build-skua", "package-app", "package_mira.py"]:
@@ -46,7 +55,7 @@ class PackageAppTest(unittest.TestCase):
             touch "$1/Mira.app/Contents/MacOS/BinaryDelta"
             chmod +x "$1/Mira.app/Contents/MacOS/BinaryDelta"
         ''')
-        self.command("bin/codesign", 'test -x "${5:-$4}/Contents/Resources/skua/Mira.Skua"')
+        self.command("bin/codesign", 'test -f "${5:-$4}/Contents/Resources/skua/Mira.Skua.dll"')
         self.command("bin/uvx", '''
             while [ "$1" != Mira ]; do
                 case $1 in app=*) app=${1#app=} ;; esac
@@ -57,6 +66,7 @@ class PackageAppTest(unittest.TestCase):
         self.command("bin/dotnet", '''
             echo "$@" >> dotnet.log
             test "$1" = publish
+            case "$*" in *"--self-contained false"*) ;; *) exit 1 ;; esac
             while [ "$#" -gt 0 ]; do
                 case $1 in
                     --artifacts-path) build=$2 ;;
@@ -66,14 +76,13 @@ class PackageAppTest(unittest.TestCase):
                 shift
             done
             mkdir -p "$runner/notices" "$build/obj/Mira.Skua"
-            echo "${LABEL:-local}" > "$runner/Mira.Skua"
-            chmod +x "$runner/Mira.Skua"
-            touch "$runner/Mira.Skua.dll" "$runner/createdump"
+            echo "${LABEL:-local}" > "$runner/Mira.Skua.dll"
             echo '{}' > "$build/obj/Mira.Skua/project.assets.json"
             echo '{"libraries":{}}' > "$runner/Mira.Skua.deps.json"
         ''')
         self.command("scripts/smoke-skua", r'''
-            test -x "$1/Mira.Skua"
+            test -f "$1/Mira.Skua.dll"
+            test "$(cat "$2")" = "private runtime"
             printf '{"name":"Mira.Skua","build":"%s+%040d","rid":"osx-arm64","protocol":1,"runtime":"10.0.16"}' \
                 "${VERSION:-$CARGO_PKG_VERSION}" 1
         ''')
@@ -101,7 +110,7 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(dev, env=self.env, check=True)
         subprocess.run(["scripts/build-app"], env=self.env, check=True)
         self.assertTrue(link.samefile(local))
-        self.assertEqual((bundle / "Mira.Skua").read_text(), "local\n")
+        self.assertEqual((bundle / "Mira.Skua.dll").read_text(), "local\n")
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
         self.assertFalse(Path("probed").exists())
 
@@ -125,7 +134,8 @@ class PackageAppTest(unittest.TestCase):
                 del env["MIRA_LICENSE_DIR"]
             subprocess.run(["scripts/package-app"], env=env, check=True)
             out = Path("target/releases") / version
-            self.assertEqual({p.name for p in out.iterdir()}, {"Mira.zip", "Mira.dmg"})
+            self.assertEqual({p.name for p in out.iterdir()}, {"Mira.zip", "Mira.dmg", self.runtime})
+            self.assertEqual((out / self.runtime).read_bytes(), b"private runtime")
             for filename in ["Mira.zip", "Mira.dmg"]:
                 with ZipFile(out / filename) as bundle:
                     self.assertTrue(bundle.getinfo("Mira.app/Contents/MacOS/BinaryDelta").external_attr >> 16 & 0o111)
@@ -133,10 +143,32 @@ class PackageAppTest(unittest.TestCase):
                     self.assertIn(b"cached" if "nightly" in version else b"generated", notices)
                     self.assertEqual(notices.count(b"Sparkle license"), 1)
                     folder = "Mira.app/Contents/Resources/skua/"
-                    self.assertEqual(bundle.read(folder + "Mira.Skua").decode().strip(), version)
-                    self.assertTrue(bundle.getinfo(folder + "Mira.Skua").external_attr >> 16 & 0o111)
+                    self.assertEqual(bundle.read(folder + "Mira.Skua.dll").decode().strip(), version)
+                    self.assertNotIn(folder + "Mira.Skua", bundle.namelist())
+                    self.assertFalse(any(name.endswith(self.runtime) for name in bundle.namelist()))
                     self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
-        self.assertEqual(Path("target/Resources/skua/Mira.Skua").read_text(), "local\n")
+        self.assertEqual(Path("target/Resources/skua/Mira.Skua.dll").read_text(), "local\n")
+
+    def test_build_recovers_from_a_bad_cache_and_rejects_unverified_downloads(self):
+        cached = Path("target") / self.runtime
+        cached.write_bytes(b"damaged runtime")
+        self.command("bin/curl", '''
+            echo "$4" >> downloads
+            case "$4" in
+                https://github.com/*) printf 'garbled runtime' > "$6" ;;
+                https://builds.dotnet.microsoft.com/*) printf '%s' "$RUNTIME" > "$6" ;;
+                *) exit 1 ;;
+            esac
+        ''')
+        def build(runtime):
+            return subprocess.run(["scripts/build-skua"], env=dict(self.env, RUNTIME=runtime))
+
+        self.assertNotEqual(build("another runtime").returncode, 0)
+        self.assertFalse(Path("target/Resources/skua").exists())
+        self.assertEqual(build("private runtime").returncode, 0)
+        self.assertEqual(cached.read_bytes(), b"private runtime")
+        self.assertEqual(build("unavailable").returncode, 0)
+        self.assertEqual(len(Path("downloads").read_text().splitlines()), 4)
 
     def test_successful_build_steps_cannot_leave_writers_in_the_package(self):
         with Path("bin/uvx").open("a") as mock:

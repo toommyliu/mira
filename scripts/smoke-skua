@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import socket
 import subprocess
@@ -6,6 +7,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+from package_mira import runtime_archive
+
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 SCRIPT = """
@@ -17,8 +23,8 @@ public class Smoke
     public void ScriptMain(IScriptInterface bot)
     {
         var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location);
-        if (runtime != Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))
-            throw new Exception("The worker loaded a shared runtime.");
+        if (runtime != Environment.GetEnvironmentVariable("EXPECTED_FRAMEWORK"))
+            throw new Exception("The worker loaded the wrong runtime.");
         if (++runs != 1 || !bot.Player.IsMember)
             throw new Exception("Unexpected script state or game reply.");
         if (bot.Config.Get<bool>("Wait"))
@@ -85,25 +91,35 @@ def exercise(channel, compiled):
     reader.close()
 
 
-def smoke(root, runner):
+def smoke(root, runner, archive):
+    pin = json.loads((ROOT / "skua/runtime.json").read_text())
+    assert json.loads((runner.parent / "runtime.json").read_text()) == pin
+    assert archive.stat().st_size == pin["size"]
+    assert hashlib.sha512(archive.read_bytes()).hexdigest() == pin["sha512"]
+    private = root / "Private runtime"
+    private.mkdir()
+    subprocess.run(["/usr/bin/tar", "-xzf", archive, "-C", private], check=True)
+    dotnet = private / "dotnet"
+    for name in ["LICENSE.txt", "ThirdPartyNotices.txt"]:
+        assert (private / name).stat().st_size, name
+    for name in ["Mira.Skua", "libcoreclr.dylib", "System.Private.CoreLib.dll"]:
+        assert not (runner.parent / name).exists(), name
     env = {
+        "EXPECTED_FRAMEWORK": str(private / "shared/Microsoft.NETCore.App" / pin["version"]),
         "HOME": str(root), "TMPDIR": str(root), "PATH": "",
         "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
     }
 
     def invoke(*args, timeout=20):
-        output = subprocess.check_output([runner, *args], cwd=root, env=env, timeout=timeout)
+        output = subprocess.check_output([dotnet, runner, *args], cwd=root, env=env, timeout=timeout)
         return json.loads(output)
 
-    for name in ["README.txt", "Mira.txt", "dotnet/LICENSE.TXT", "dotnet/THIRD-PARTY-NOTICES.TXT"]:
+    for name in ["README.txt", "Mira.txt"]:
         assert (runner.parent / "notices" / name).stat().st_size, name
     identity = invoke("identity", timeout=5)
     assert identity["name"] == "Mira.Skua" and identity["build"], identity
     assert identity["rid"] == "osx-arm64" and identity["protocol"] == 1, identity
-    config = json.loads((runner.parent / "Mira.Skua.runtimeconfig.json").read_text())
-    assert config["runtimeOptions"]["includedFrameworks"] == [
-        {"name": "Microsoft.NETCore.App", "version": identity["runtime"]}
-    ], config
+    assert identity["runtime"] == pin["version"], identity
 
     scripts = root / "scripts"
     scripts.mkdir()
@@ -121,7 +137,7 @@ def smoke(root, runner):
 
     parent, child = socket.socketpair()
     with parent, child, subprocess.Popen(
-        ["/bin/sh", "-c", 'exec "$1" worker 3<&0 </dev/null', "worker", runner],
+        ["/bin/sh", "-c", 'exec "$1" "$2" worker 3<&0 </dev/null', "worker", dotnet, runner],
         stdin=child, stdout=subprocess.DEVNULL, cwd=root, env=env,
     ) as worker:
         child.close()
@@ -135,7 +151,8 @@ def smoke(root, runner):
     return identity
 
 
-if not __debug__ or len(sys.argv) != 2:
-    sys.exit("Usage: scripts/smoke-skua <runner-directory> (Python assertions required)")
+if not __debug__ or len(sys.argv) not in (2, 3):
+    sys.exit("Usage: scripts/smoke-skua <runner-directory> [runtime-archive] (Python assertions required)")
 with tempfile.TemporaryDirectory() as folder:
-    print(json.dumps(smoke(Path(folder), Path(sys.argv[1]).resolve() / "Mira.Skua")))
+    archive = Path(sys.argv[2]) if len(sys.argv) == 3 else runtime_archive(ROOT)
+    print(json.dumps(smoke(Path(folder).resolve(), Path(sys.argv[1]).resolve() / "Mira.Skua.dll", archive)))

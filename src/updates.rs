@@ -535,11 +535,23 @@ impl Updates {
                     return;
                 }
                 cx.set_global(match result {
-                    Ok(staged) => Self::Ready {
-                        update,
-                        staged,
-                        error: None,
-                    },
+                    Ok(staged) => {
+                        let app = staged.app();
+                        let version = staged.version.clone();
+                        cx.background_spawn(async move {
+                            if let Err(error) =
+                                block_on(crate::scripting::prefetch_skua_runtime(&app, &version))
+                            {
+                                tracing::warn!(%error, "couldn’t prefetch .NET for the update");
+                            }
+                        })
+                        .detach();
+                        Self::Ready {
+                            update,
+                            staged,
+                            error: None,
+                        }
+                    }
                     Err(error) => Self::Available {
                         update,
                         error: Some(message(&error)),
