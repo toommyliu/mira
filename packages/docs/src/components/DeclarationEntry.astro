@@ -1,6 +1,6 @@
 ---
 import { isDeprecated } from "../reference/comment.ts";
-import type { Declaration } from "../reference/model.ts";
+import { failure, type Declaration } from "../reference/model.ts";
 import { declarationTokens, signatureTokens, typeTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
 import Comment from "./Comment.astro";
@@ -28,7 +28,7 @@ const body = declaration.body;
   }
   <Comment comment={declaration.comment} links={links} />
   {
-    body.kind === "shape" && body.properties.length > 0 && (
+    (body.kind === "shape" || body.kind === "alias") && body.properties.length > 0 && (
       <div class="shape" role="group" aria-label={`Fields of ${declaration.name}`}>
         <p class="shape-title" aria-hidden="true">Fields</p>
         <dl>
@@ -88,15 +88,18 @@ const body = declaration.body;
     body.kind === "shape" && body.methods.length > 0 && (
       <div class="shape" role="group" aria-label={`Methods of ${declaration.name}`}>
         <p class="shape-title" aria-hidden="true">Methods</p>
-        {body.methods.map((method) => (
-          <div class="shape-row" id={`${declaration.anchor}.${method.anchor}`}>
-            {method.body.kind === "call" &&
-              method.body.signatures.map((signature) => (
-                <Code tokens={signatureTokens(method.path, signature, links)} bare />
-              ))}
-            <Comment comment={method.comment} links={links} />
-          </div>
-        ))}
+        {body.methods.map((method) => {
+          const error = method.body.kind === "call" ? failure(method.body.signatures) : undefined;
+          return (
+            <div class="shape-row" id={`${declaration.anchor}.${method.anchor}`}>
+              {method.body.kind === "call" &&
+                method.body.signatures.map((signature) => (
+                  <Code tokens={signatureTokens(method.path, signature, links)} bare />
+                ))}
+              <Comment comment={method.comment} fails={error} links={links} />
+            </div>
+          );
+        })}
       </div>
     )
   }
