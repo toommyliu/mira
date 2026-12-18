@@ -15,7 +15,7 @@ use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
 pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
-pub(crate) use dotnet::{RuntimeState, prefetch_runtime, runtime_progress};
+pub(crate) use dotnet::{RuntimeState, prefetch_runtime, retry_runtime, runtime_progress};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};

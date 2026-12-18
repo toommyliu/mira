@@ -2296,6 +2296,14 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         );
         assert_eq!(notice(&manager, &mut window), None);
     }
+    let host = dir.join("Resources/skua/Mira.Skua.dll");
+    fs::rename(&host, dir.join("host")).unwrap();
+    crate::scripting::retry_skua_runtime();
+    window.run_until_parked();
+    let screen = accessibility_tree(&mut window).to_string();
+    assert!(screen.contains("Reinstall Mira"), "{screen}");
+    fs::rename(dir.join("host"), &host).unwrap();
+
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
@@ -2305,6 +2313,20 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let screen = accessibility_tree(&mut window).to_string();
     assert!(!screen.contains("Retry"));
     assert!(screen.contains("Unrelated error"));
+
+    // A later C# script can restore the runtime before Manager receives the first failure.
+    manager.update(&mut cx, |manager, cx| {
+        manager.runtime_failed(
+            crate::scripting::RuntimeFailure::Setup("Offline".into()),
+            cx,
+        );
+    });
+    assert!(
+        notice(&manager, &mut window)
+            .unwrap()
+            .contains("Try starting again")
+    );
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
 
     for setup in [true, false] {
         manager.update(&mut cx, |manager, _| manager.notice = None);

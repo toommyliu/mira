@@ -50,6 +50,23 @@ pub(crate) fn runtime_progress() -> Option<watch::Receiver<RuntimeState>> {
     Some(super::SETUP.get()?.runtime.progress.subscribe())
 }
 
+pub(crate) fn retry_runtime() {
+    let Some(setup) = super::SETUP.get() else {
+        return;
+    };
+    if setup.bundle.join(super::HOST).is_file() {
+        setup.runtime.start(true);
+    } else {
+        setup.runtime.progress.send_if_modified(|state| {
+            if !matches!(state, RuntimeState::Failed(_)) {
+                return false;
+            }
+            *state = RuntimeState::Failed(format!("The C# runner is missing. {}", super::REPAIR));
+            true
+        });
+    }
+}
+
 pub(crate) async fn prefetch_runtime(app: &Path, release: &Version) -> Result<()> {
     if let Some(setup) = super::SETUP.get() {
         setup.runtime.prefetch(app, release, REPOSITORY).await?;

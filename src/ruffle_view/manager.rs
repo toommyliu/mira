@@ -1817,6 +1817,16 @@ impl Manager {
     fn runtime_failed(&mut self, error: RuntimeFailure, cx: &mut Context<Self>) {
         if self.dotnet.is_none() || matches!(error, RuntimeFailure::Runner(_)) {
             self.refuse(error.into_message(), cx);
+        } else if crate::scripting::skua_runtime_progress().is_some_and(|progress| {
+            !matches!(
+                *progress.borrow(),
+                crate::scripting::RuntimeState::Failed(_)
+            )
+        }) {
+            self.refuse(
+                "The launch stopped before .NET was ready. Try starting again.",
+                cx,
+            );
         }
     }
 

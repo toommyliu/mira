@@ -139,7 +139,7 @@ impl Setup {
             return;
         }
         cx.background_spawn(async {
-            let _ = scripting::install_skua_runtime().await;
+            scripting::retry_skua_runtime();
         })
         .detach();
     }
