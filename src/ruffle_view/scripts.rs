@@ -7002,6 +7002,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx.executor().advance_clock(Duration::from_secs(3));
         let screen = tree(cx).to_string();
         assert!(!screen.contains(".NET"));
+        assert!(screen.contains("Setup complete"));
         assert!(enabled("Load options", cx));
         assert!(enabled("Run", cx));
         assert!(!screen.contains("Couldn't load Skua options"));

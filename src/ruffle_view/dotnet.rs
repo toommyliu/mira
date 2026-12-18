@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 
 use crate::scripting::{self, RuntimeState};
 
+const CHECK_DELAY: Duration = Duration::from_millis(150);
 const FAILED: &str = "Couldn’t set up .NET for C# scripts";
 
 pub(super) struct Runtime(pub(super) Entity<Setup>);
@@ -57,6 +58,7 @@ impl From<RuntimeState> for Status {
 
 pub(super) struct Setup {
     status: Status,
+    retry_until: Option<Instant>,
     _watch: Task<()>,
     #[cfg(any(test, feature = "storyboard"))]
     demo: Option<Demo>,
@@ -81,10 +83,19 @@ impl Setup {
         let task = cx.spawn(async move |this, cx| {
             while progress.changed().await.is_ok() {
                 let mut state = progress.borrow_and_update().clone();
-                if state == RuntimeState::Checking {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
+                let delay = match state {
+                    RuntimeState::Checking => Some(CHECK_DELAY),
+                    RuntimeState::Failed(_) => this
+                        .read_with(cx, |setup, cx| {
+                            setup
+                                .retry_until?
+                                .checked_duration_since(cx.background_executor().now())
+                        })
+                        .unwrap_or(None),
+                    _ => None,
+                };
+                if let Some(delay) = delay {
+                    cx.background_executor().timer(delay).await;
                     state = progress.borrow_and_update().clone();
                 }
                 let status = Status::from(state);
@@ -98,6 +109,7 @@ impl Setup {
         });
         Self {
             status,
+            retry_until: None,
             _watch: task,
             #[cfg(any(test, feature = "storyboard"))]
             demo: None,
@@ -108,6 +120,9 @@ impl Setup {
         if !matches!(self.status, Status::Failed(_)) {
             return;
         }
+        self.status = Status::from(RuntimeState::Checking);
+        self.retry_until = Some(cx.background_executor().now() + CHECK_DELAY);
+        cx.notify();
         #[cfg(any(test, feature = "storyboard"))]
         if let Some(demo) = &mut self.demo {
             demo.play(cx);
@@ -151,7 +166,13 @@ impl Render for Setup {
             Status::Hidden if self.demo.is_some() => row.child(
                 h_flex()
                     .gap(theme.space(2.0))
-                    .child("Setup complete")
+                    .child(
+                        div()
+                            .id("runtime-complete")
+                            .role(Role::Status)
+                            .aria_label("Setup complete")
+                            .child("Setup complete"),
+                    )
                     .child(
                         Button::new("replay-dotnet", "Replay")
                             .size(Size::Small)
@@ -402,6 +423,23 @@ mod tests {
         second.simulate_accessibility_activation();
         assert!(screen(second).contains("Retry"));
         assert!(!screen(&mut first).contains("Retry"));
+
+        for key in ["f6", "tab", "enter"] {
+            second.simulate_keystrokes(key);
+            second.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+        }
+        assert!(screen(second).contains("Checking .NET"));
+        progress.send_replace(RuntimeState::Checking);
+        progress.send_replace(RuntimeState::Failed("Offline".into()));
+        let busy = screen(second);
+        assert!(busy.contains("Checking .NET"), "{busy}");
+        assert!(!busy.contains("Retry"));
+        second.executor().advance_clock(Duration::from_secs(1));
+        let failed = screen(second);
+        assert!(failed.contains("Offline"));
+        assert!(failed.contains("Retry"));
         progress.send_replace(RuntimeState::Ready);
         assert!(!screen(second).contains(".NET"));
     }
