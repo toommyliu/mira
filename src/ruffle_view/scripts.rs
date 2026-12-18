@@ -7644,6 +7644,7 @@ fi"#,
             temp.join("skua"),
             temp.join("packages"),
             temp.join("cache"),
+            temp.join("private"),
         );
         Some(temp)
     }

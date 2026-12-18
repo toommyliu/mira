@@ -1182,6 +1182,7 @@ export default function* () {
             folder.to_owned(),
             folder.join("packages"),
             folder.join("cache"),
+            folder.join("private"),
         );
         scripts
     }

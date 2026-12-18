@@ -72,6 +72,10 @@ pub(super) enum Archive<'a> {
 }
 
 impl Staged {
+    pub(super) fn app(&self) -> PathBuf {
+        self.dir.join(APP)
+    }
+
     pub(super) fn workspace(target: &Path) -> Result<PathBuf> {
         let dir = NSFileManager::defaultManager()
             .URLForDirectory_inDomain_appropriateForURL_create_error(
@@ -97,7 +101,7 @@ impl Staged {
             target,
             dir,
         };
-        let app = staged.dir.join(APP);
+        let app = staged.app();
         match archive {
             Archive::Zip(zip) => {
                 run(Command::new("/usr/bin/ditto")
@@ -132,7 +136,7 @@ impl Staged {
     }
 
     pub(super) fn install(&self) -> Result<()> {
-        replace(&self.target, &self.dir.join(APP)).with_context(|| {
+        replace(&self.target, &self.app()).with_context(|| {
             format!(
                 "Couldn’t install Mira {}",
                 super::version_label(&self.version)

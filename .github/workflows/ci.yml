@@ -80,7 +80,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_package_*.py'
       - name: Apply a delta with the bundled Sparkle helper
         run: scripts/smoke-sparkle
-      - name: Build and smoke-test the self-contained runner
+      - name: Build and smoke-test the runner with the private runtime
         run: scripts/build-skua
 
   clippy:

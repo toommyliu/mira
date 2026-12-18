@@ -10,7 +10,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 use super::{Compiled, Halt, SourceStamp, parse};
-use crate::scripting::skua::{HOST, REQUIRED, Runner};
+use crate::scripting::skua::{REQUIRED, Runner, dotnet};
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -56,13 +56,13 @@ pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, H
         let name = entry.file_name();
         if !matches!(
             Path::new(&name).extension().and_then(OsStr::to_str),
-            Some("dll" | "dylib")
+            Some("dll")
         ) && !REQUIRED.iter().any(|required| name == *required)
         {
             continue;
         }
         let file = entry.metadata().map_err(|_| Halt::unavailable())?;
-        if !file.is_file() || file.len() == 0 || (name == HOST && file.mode() & 0o111 == 0) {
+        if !file.is_file() || file.len() == 0 {
             return Err(Halt::unavailable());
         }
         inputs.insert(name, Stamp::from(file));
@@ -74,6 +74,7 @@ pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, H
         return Err(Halt::unavailable());
     }
     let mut hash = Sha256::new();
+    hash.update(&dotnet::PIN.sha512);
     for (name, stamp) in inputs {
         hash.update(name.as_encoded_bytes());
         hash.update([0]);

@@ -557,7 +557,13 @@ async function deltaAsset(slug: string, tag: string, zip: string, out: string) {
   return name;
 }
 
-async function packageApp(version: string, sha: string, slug: string, previous: string | null) {
+async function packageApp(
+  version: string,
+  sha: string,
+  slug: string,
+  previous: string | null,
+  runtime: string,
+) {
   run("scripts/package-app", [], true);
   const out = join(root, "target/releases", version);
   const zip = await mkdtemp(join(out, ".mira-zip-"));
@@ -577,7 +583,9 @@ async function packageApp(version: string, sha: string, slug: string, previous: 
         ) {
           throw new Error(`Expected Mira ${version} in ${app}`);
         }
-        const identity: unknown = JSON.parse(run("scripts/smoke-skua", [runner]));
+        const identity: unknown = JSON.parse(
+          run("scripts/smoke-skua", [runner, join(out, runtime)]),
+        );
         if (
           typeof identity !== "object" ||
           !identity ||
@@ -620,7 +628,12 @@ export async function publishAssets(
 ): Promise<void> {
   const name = `v${version}`;
   const nightly = channel.kind === "nightly";
-  const assets = ["Mira.dmg", "Mira.zip"];
+  const pin: unknown = JSON.parse(await readFile(join(root, "skua/runtime.json"), "utf8"));
+  if (!pin || typeof pin !== "object" || !("version" in pin) || typeof pin.version !== "string") {
+    throw new Error("Missing Skua runtime version");
+  }
+  const runtime = `dotnet-runtime-${formatVersion(parseVersion(pin.version))}-osx-arm64.tar.gz`;
+  const assets = ["Mira.dmg", "Mira.zip", runtime];
   const deltas = existing?.assets.filter((asset) => !assets.includes(asset)) ?? [];
   if (
     (existing && existing.prerelease !== nightly) ||
@@ -633,7 +646,7 @@ export async function publishAssets(
   if (published && deltas.length && !existing.assets.includes("Mira.zip")) {
     throw new Error(`Cannot rebuild Mira.zip for ${name} while a published delta exists`);
   }
-  const delta = await packageApp(version, sha, slug, published ? null : channel.previous);
+  const delta = await packageApp(version, sha, slug, published ? null : channel.previous, runtime);
   if (delta) assets.push(delta);
   if (!nightly) {
     run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
