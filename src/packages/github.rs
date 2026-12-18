@@ -1,8 +1,11 @@
 use std::{
     fs::File,
     io::Write as _,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,7 +18,14 @@ use url::Url;
 
 use super::{PackagePath, Sha};
 
-pub(crate) const API: &str = "https://api.github.com";
+pub(crate) static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
+    env!("CARGO_PKG_REPOSITORY")
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once('/'))
+        .expect("the package repository is on GitHub")
+});
+
+const API: &str = "https://api.github.com";
 const USER_AGENT: &str = concat!("Mira/", env!("CARGO_PKG_VERSION"));
 const JSON: &str = "application/vnd.github+json";
 const RAW: &str = "application/vnd.github.raw";
@@ -167,25 +177,122 @@ struct Token {
     rejected: AtomicBool,
 }
 
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct Account {
+    token_path: PathBuf,
+    api: String,
+    repository: String,
+}
+
+impl Account {
+    pub(super) fn new(token_path: PathBuf) -> Self {
+        Self {
+            token_path,
+            api: API.into(),
+            repository: env!("CARGO_PKG_REPOSITORY").into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn against(api: String, token_path: PathBuf) -> Self {
+        Self {
+            repository: api.clone(),
+            api,
+            token_path,
+        }
+    }
+
+    pub(super) fn token(&self) -> Option<String> {
+        super::token::load(&self.token_path).unwrap_or_else(|error| {
+            tracing::warn!(%error, "couldn’t read the GitHub token");
+            None
+        })
+    }
+
+    pub(super) fn save_token(&self, text: &str) -> std::io::Result<()> {
+        super::token::save(&self.token_path, text)
+    }
+
+    pub(crate) fn client(&self) -> Result<GitHub, GitHubError> {
+        GitHub::build(self, Requests::Api)
+    }
+
+    pub(crate) async fn download_release_asset(
+        &self,
+        version: &str,
+        name: &str,
+        to: &Path,
+        max: u64,
+        progress: impl FnMut(u64),
+    ) -> Result<(), GitHubError> {
+        let github = GitHub::build(self, Requests::PublicAsset)?;
+        let tag = format!("v{version}");
+        let response = if github.auth() == Auth::Token
+            && let Ok(response) = github.tagged_asset(&tag, name).await
+        {
+            response
+        } else {
+            let url = format!("{}/releases/download/{tag}/{name}", self.repository);
+            let response = github.fetch(github.client.get(url)).await?;
+            if !response.status().is_success() {
+                return Err(GitHubError::Status(response.status()));
+            }
+            response
+        };
+        GitHub::save_response(response, to, max, progress).await
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Requests {
+    Api,
+    PublicAsset,
+}
+
 pub(crate) struct GitHub {
     client: reqwest::Client,
     api: Url,
     token: Option<Token>,
+    requests: Requests,
 }
 
 impl GitHub {
+    #[cfg(test)]
     pub(crate) fn at(api: &str, token: Option<String>) -> Result<Self, GitHubError> {
-        let client = reqwest::Client::builder()
+        let dir = tempfile::tempdir()?;
+        let account = Account::against(api.into(), dir.path().join("github-token"));
+        if let Some(token) = token {
+            account.save_token(&token)?;
+        }
+        account.client()
+    }
+
+    fn build(account: &Account, requests: Requests) -> Result<Self, GitHubError> {
+        let api = Url::parse(&account.api).map_err(|_| GitHubError::Unexpected)?;
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .build()?;
-        let api = Url::parse(api).map_err(|_| GitHubError::Unexpected)?;
-        let token = token.map(|secret| Token {
+            .https_only(api.scheme() == "https")
+            .redirect(reqwest::redirect::Policy::none());
+        let client = match requests {
+            Requests::Api => builder
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300)),
+            Requests::PublicAsset => builder
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(30)),
+        }
+        .build()?;
+        let token = account.token().map(|secret| Token {
             secret,
             rejected: AtomicBool::new(false),
         });
-        Ok(Self { client, api, token })
+        Ok(Self {
+            client,
+            api,
+            token,
+            requests,
+        })
     }
 
     pub(crate) fn auth(&self) -> Auth {
@@ -368,6 +475,46 @@ impl GitHub {
         }
     }
 
+    async fn tagged_asset(&self, tag: &str, name: &str) -> Result<Response, GitHubError> {
+        #[derive(Deserialize)]
+        struct Release {
+            tag_name: String,
+            assets: Vec<Asset>,
+        }
+        #[derive(Deserialize)]
+        struct Asset {
+            id: u64,
+            name: String,
+        }
+        let (owner, repo) = *REPOSITORY;
+        let release: Release = self
+            .json(&["repos", owner, repo, "releases", "tags", tag], None)
+            .await?;
+        if release.tag_name != tag {
+            return Err(GitHubError::Unexpected);
+        }
+        let asset = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == name)
+            .ok_or(GitHubError::NotFound)?;
+        self.asset_response(owner, repo, asset.id).await
+    }
+
+    async fn asset_response(
+        &self,
+        owner: &str,
+        repo: &str,
+        id: u64,
+    ) -> Result<Response, GitHubError> {
+        self.send(
+            &["repos", owner, repo, "releases", "assets", &id.to_string()],
+            None,
+            "application/octet-stream",
+        )
+        .await
+    }
+
     pub(crate) async fn download_asset(
         &self,
         owner: &str,
@@ -377,13 +524,7 @@ impl GitHub {
         max: u64,
         progress: impl FnMut(u64),
     ) -> Result<(), GitHubError> {
-        let response = self
-            .send(
-                &["repos", owner, repo, "releases", "assets", &id.to_string()],
-                None,
-                "application/octet-stream",
-            )
-            .await?;
+        let response = self.asset_response(owner, repo, id).await?;
         Self::save_response(response, to, max, progress).await
     }
 
@@ -420,6 +561,23 @@ impl GitHub {
         serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
     }
 
+    async fn fetch(&self, request: reqwest::RequestBuilder) -> Result<Response, GitHubError> {
+        let mut response = request.send().await?;
+        for _ in 0..10 {
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                break;
+            }
+            let target = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| response.url().join(location).ok())
+                .ok_or(GitHubError::Unexpected)?;
+            response = self.client.get(target).send().await?;
+        }
+        Ok(response)
+    }
+
     async fn send(
         &self,
         segments: &[&str],
@@ -449,12 +607,13 @@ impl GitHub {
             .token
             .as_ref()
             .filter(|token| !token.rejected.load(Ordering::Relaxed));
-        let mut response = request(token).send().await?;
-        if let Some(token) = token
+        let mut response = self.fetch(request(token)).await?;
+        if self.requests == Requests::Api
+            && let Some(token) = token
             && response.status() == StatusCode::UNAUTHORIZED
         {
             token.rejected.store(true, Ordering::Relaxed);
-            response = request(None).send().await?;
+            response = self.fetch(request(None)).await?;
         }
         match response.status() {
             status if status.is_success() => Ok(response),

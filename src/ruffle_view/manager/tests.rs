@@ -2244,6 +2244,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         dir.join("packages"),
         dir.join("cache"),
         dir.join("private"),
+        Default::default(),
     );
     let runtime = dir.join("private");
     let saved = dir.join("saved-runtime");

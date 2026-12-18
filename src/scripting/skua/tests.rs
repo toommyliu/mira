@@ -996,6 +996,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         home.join("../packages"),
         home.join("../cache"),
         runtimes.path().to_owned(),
+        Default::default(),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
@@ -1149,6 +1150,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         root.join("packages"),
         root.join("cache"),
         root.join("private"),
+        Default::default(),
     );
     fs::create_dir_all(&package).unwrap();
     let entry = root.join("Example.cs");
@@ -1228,6 +1230,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
         root.join("packages"),
         root.join("cache"),
         root.join("private"),
+        Default::default(),
     );
     let check =
         || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);

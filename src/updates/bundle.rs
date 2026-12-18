@@ -277,7 +277,8 @@ mod tests {
     #[tokio::test]
     async fn a_failed_patch_falls_back_to_a_clean_verified_zip() {
         use crate::packages::fake::{Fake, Reply};
-        use crate::updates::{Channel, GitHub, release};
+        use crate::packages::github::Account;
+        use crate::updates::{Channel, release};
         use serde_json::json;
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt as _;
@@ -285,7 +286,9 @@ mod tests {
         let root = crate::storyboard::scratch("update-fallback");
         let target = app(&root.join("Applications"), "0.1.0", "old");
         let api = Fake::start();
-        let github = GitHub::at(&api.url(), None).unwrap();
+        let token = root.join("github-token");
+        fs::write(&token, "fixture-token").unwrap();
+        let github = Account::against(api.url(), token).client().unwrap();
         let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
         let path = format!("/repos/{repo}/releases");
         let asset = |id: u64, name: &str, data: Vec<u8>| {
@@ -327,6 +330,11 @@ mod tests {
             .stage(&github, &target, |p| progress.push(p))
             .await
             .unwrap();
+        assert!(
+            api.requests()
+                .iter()
+                .all(|r| r.contains("authorization: Bearer fixture-token\r\n"))
+        );
         assert!(progress.windows(2).any(|p| p == [1.0, 0.0]));
         assert_eq!(progress.last(), Some(&1.0));
         assert_eq!(release_version(&target).unwrap(), Version::new(0, 1, 0));

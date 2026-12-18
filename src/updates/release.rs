@@ -2,7 +2,6 @@ use std::{
     fs::{self, File},
     io,
     path::Path,
-    sync::LazyLock,
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -15,15 +14,9 @@ use super::{
     bundle::{self, Archive, Staged},
     version_label,
 };
-use crate::packages::github::{GitHub, GitHubError};
+use crate::packages::github::{GitHub, GitHubError, REPOSITORY};
 
 const ZIP: &str = "Mira.zip";
-static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
-    env!("CARGO_PKG_REPOSITORY")
-        .strip_prefix("https://github.com/")
-        .and_then(|path| path.split_once('/'))
-        .expect("the package repository is on GitHub")
-});
 
 #[derive(Deserialize)]
 struct Release {

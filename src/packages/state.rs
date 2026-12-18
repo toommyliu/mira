@@ -11,11 +11,10 @@ use tokio::sync::oneshot;
 use super::{
     Kind, Sha,
     bundled::{self, Recommended},
-    github::{API, GitHub, Locator},
+    github::{Account, GitHub, Locator},
     service::{self, Failure, Installed, Updated},
     skua,
     store::{self, Store},
-    token,
 };
 
 pub(crate) const BUSY: &str = "Wait for the current package action to finish.";
@@ -47,11 +46,10 @@ pub(crate) struct Checked {
 }
 
 pub(crate) struct Packages {
-    api: String,
+    github: Account,
     resources: Option<PathBuf>,
     mira: Store,
     skua: Store,
-    token_path: PathBuf,
     token: Option<String>,
     activity: Option<Activity>,
     pub(crate) install_notice: Option<InstallResult>,
@@ -64,24 +62,20 @@ struct Shared(Entity<Packages>);
 impl Global for Shared {}
 
 pub(crate) fn init(root: PathBuf, skua: PathBuf, token_path: PathBuf, cx: &mut App) {
-    let token = token::load(&token_path).unwrap_or_else(|error| {
-        tracing::warn!(%error, path = %token_path.display(), "couldn't read the GitHub token");
-        None
-    });
+    init_account(root, skua, Account::new(token_path), cx);
+}
+
+fn init_account(root: PathBuf, skua: PathBuf, github: Account, cx: &mut App) {
     let trash: store::Trash = Arc::new(store::move_to_trash);
     let mira = Store::new(root, trash.clone(), Kind::Mira);
     let skua = Store::new(skua, trash, Kind::Skua);
-    let packages = cx.new(|_| Packages::new(API.into(), mira, skua, token_path, token));
+    let packages = cx.new(|_| Packages::new(github, mira, skua));
     cx.set_global(Shared(packages));
 }
 
 #[cfg(test)]
 pub(crate) fn init_against(api: String, root: PathBuf, skua: PathBuf, cx: &mut App) {
-    let trash: store::Trash = Arc::new(store::move_to_trash);
-    let mira = Store::new(root, trash.clone(), Kind::Mira);
-    let skua = Store::new(skua, trash, Kind::Skua);
-    let packages = cx.new(|_| Packages::new(api, mira, skua, PathBuf::new(), None));
-    cx.set_global(Shared(packages));
+    init_account(root, skua, Account::against(api, PathBuf::new()), cx);
 }
 
 pub(crate) fn start(cx: &mut App) {
@@ -121,20 +115,13 @@ pub(crate) fn packages(cx: &App) -> Entity<Packages> {
 }
 
 impl Packages {
-    fn new(
-        api: String,
-        mira: Store,
-        skua: Store,
-        token_path: PathBuf,
-        token: Option<String>,
-    ) -> Self {
+    fn new(github: Account, mira: Store, skua: Store) -> Self {
         Self {
-            api,
+            token: github.token(),
+            github,
             resources: None,
             mira,
             skua,
-            token_path,
-            token,
             activity: None,
             install_notice: None,
             status: HashMap::new(),
@@ -171,12 +158,16 @@ impl Packages {
         self.status.insert(root, status);
     }
 
+    pub(crate) fn github(&self) -> Account {
+        self.github.clone()
+    }
+
     pub(crate) fn token(&self) -> Option<&str> {
         self.token.as_deref()
     }
 
     pub(crate) fn set_token(&mut self, text: &str, cx: &mut Context<Self>) -> std::io::Result<()> {
-        token::save(&self.token_path, text)?;
+        self.github.save_token(text)?;
         self.token = Some(text.trim().to_owned()).filter(|token| !token.is_empty());
         cx.notify();
         Ok(())
@@ -377,11 +368,10 @@ impl Packages {
         }
         self.activity = Some(activity);
         cx.notify();
-        let token = self.token.clone();
-        let api = self.api.clone();
+        let github = self.github();
         let (mut finish, done) = oneshot::channel();
         let work = cx.background_spawn(async move {
-            let result = download(api, token, |github| async {
+            let result = download(github, |github| async {
                 tokio::select! {
                     biased;
                     _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
@@ -405,8 +395,7 @@ impl Packages {
 }
 
 async fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
-    api: String,
-    token: Option<String>,
+    account: Account,
     work: impl FnOnce(GitHub) -> Fut,
 ) -> Result<T, E> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -414,7 +403,9 @@ async fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
         .build()
         .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
     let result = runtime.block_on(async {
-        let github = GitHub::at(&api, token).map_err(|error| E::from(format!("{error}.")))?;
+        let github = account
+            .client()
+            .map_err(|error| E::from(format!("{error}.")))?;
         work(github).await
     });
     runtime.shutdown_background();
@@ -443,8 +434,13 @@ mod tests {
         let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
         let skua = Store::new(root.join("skua"), trash, Kind::Skua);
         let fake = Fake::start();
-        let packages =
-            cx.new(|_| Packages::new(fake.url(), store.clone(), skua, root.join("token"), None));
+        let packages = cx.new(|_| {
+            Packages::new(
+                Account::against(fake.url(), root.join("token")),
+                store.clone(),
+                skua,
+            )
+        });
         cx.update(|cx| {
             crate::settings::init(root.join("settings.json"), |_| {}, cx);
             cx.set_global(Shared(packages.clone()));
@@ -492,8 +488,13 @@ mod tests {
                 format!(r#"{{"skipUpdateChecks":{}}}"#, !automatic),
             )
             .unwrap();
-            let packages = cx
-                .new(|_| Packages::new(fake.url(), store.clone(), skua, root.join("token"), None));
+            let packages = cx.new(|_| {
+                Packages::new(
+                    Account::against(fake.url(), root.join("token")),
+                    store.clone(),
+                    skua,
+                )
+            });
             cx.update(|cx| {
                 crate::settings::init(root.join("settings.json"), |_| {}, cx);
                 cx.set_global(Shared(packages.clone()));
@@ -540,8 +541,13 @@ mod tests {
                 r#"{{"commit":{{"sha":"{newer}","commit":{{"tree":{{"sha":"{newer}"}}}}}}}}"#
             )),
         );
-        let packages =
-            cx.new(|_| Packages::new(fake.url(), store.clone(), skua, root.join("token"), None));
+        let packages = cx.new(|_| {
+            Packages::new(
+                Account::against(fake.url(), root.join("token")),
+                store.clone(),
+                skua,
+            )
+        });
         let uninstall = packages.update(cx, |packages, cx| {
             let uninstall = packages.uninstall(store.package("o-gone"), cx);
             packages.check_when_idle(false, cx);
@@ -581,7 +587,13 @@ mod tests {
         });
         cx.run_until_parked();
         let fake = Fake::start();
-        let packages = cx.new(|_| Packages::new(fake.url(), store, skua, root.join("token"), None));
+        let packages = cx.new(|_| {
+            Packages::new(
+                Account::against(fake.url(), root.join("token")),
+                store,
+                skua,
+            )
+        });
         let (uninstall, check) = packages.update(cx, |packages, cx| {
             packages.mark(
                 installed.clone(),
@@ -652,8 +664,13 @@ mod tests {
                 r#"{{"commit":{{"sha":"{newer}","commit":{{"tree":{{"sha":"{newer}"}}}}}}}}"#
             )),
         );
-        let packages =
-            cx.new(|_| Packages::new(fake.url(), store.clone(), skua, root.join("token"), None));
+        let packages = cx.new(|_| {
+            Packages::new(
+                Account::against(fake.url(), root.join("token")),
+                store.clone(),
+                skua,
+            )
+        });
 
         let quiet = packages
             .update(cx, |packages, cx| packages.check(true, cx))
