@@ -2294,12 +2294,6 @@ impl ScriptsWindow {
             let recheck = recheck.clone();
             async move |this, cx| {
                 let mut result = read.await;
-                if let Err(scripting::SkuaHalt::Runtime(reason)) = &mut result
-                    && let Some(progress) = scripting::skua_runtime_progress()
-                    && matches!(*progress.borrow(), scripting::RuntimeState::Failed(_))
-                {
-                    *reason = "Load options again to review this script’s inputs.".into();
-                }
                 while recheck.replace(false)
                     && let Ok(options) = &result
                 {
@@ -2315,15 +2309,22 @@ impl ScriptsWindow {
                         .await;
                 }
                 let _ = this.update(cx, |this, cx| {
+                    use scripting::{RuntimeFailure, SkuaHalt};
                     this.inspecting = None;
+                    cx.notify();
                     match result {
                         Ok(options) => {
                             this.skua_options.insert(script, options);
                         }
-                        Err(
-                            scripting::SkuaHalt::Failed(message)
-                            | scripting::SkuaHalt::Runtime(message),
-                        ) => {
+                        Err(error) => {
+                            let message = match error {
+                                SkuaHalt::Stopped => return,
+                                SkuaHalt::Runtime(RuntimeFailure::Setup(_)) => {
+                                    "Load options again to review this script’s inputs.".into()
+                                }
+                                SkuaHalt::Runtime(RuntimeFailure::Runner(message))
+                                | SkuaHalt::Failed(message) => message,
+                            };
                             let (read, unread) = inputs_form::skua_read(match discovery {
                                 SkuaDiscovery::Installed(_) => {
                                     Ok(scripting::SkuaDescribed::Unread(message))
@@ -2342,9 +2343,7 @@ impl ScriptsWindow {
                                 cx,
                             );
                         }
-                        Err(scripting::SkuaHalt::Stopped) => {}
                     }
-                    cx.notify();
                 });
             }
         });

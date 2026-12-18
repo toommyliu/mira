@@ -36,7 +36,7 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum InputError {
     Script(&'static str, String),
-    DotnetUnavailable(String),
+    DotnetUnavailable(scripting::RuntimeFailure),
 }
 
 impl InputError {
@@ -273,7 +273,9 @@ impl InputsForm {
             Err(error) => {
                 let (title, message) = match error {
                     InputError::Script(title, message) => (title, message),
-                    InputError::DotnetUnavailable(message) => (".NET unavailable", message),
+                    InputError::DotnetUnavailable(error) => {
+                        (".NET unavailable", error.into_message())
+                    }
                 };
                 FormState::Broken {
                     title,

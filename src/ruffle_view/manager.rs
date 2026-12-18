@@ -41,7 +41,7 @@ use crate::{
     characters, file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
-    scripting::{Declared, Values},
+    scripting::{Declared, RuntimeFailure, Values},
     setups::{Assignment, Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
@@ -1187,8 +1187,8 @@ impl Manager {
                     return;
                 }
                 let values = match read {
-                    Err(super::InputError::DotnetUnavailable(message)) => {
-                        return this.refuse(message, cx);
+                    Err(super::InputError::DotnetUnavailable(error)) => {
+                        return this.runtime_failed(error, cx);
                     }
                     Ok(Declared {
                         inputs: Ok(Some(definition)),
@@ -1796,7 +1796,7 @@ impl Manager {
                 }
                 Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
-                Err(Unstarted::DotnetUnavailable(message)) => this.refuse(message, cx),
+                Err(Unstarted::DotnetUnavailable(error)) => this.runtime_failed(error, cx),
                 Err(Unstarted::ScriptBroken(message)) => {
                     this.refuse(message.unwrap_or_else(|| SCRIPT_BROKEN.into()), cx)
                 }
@@ -1812,6 +1812,12 @@ impl Manager {
             })
         })
         .detach();
+    }
+
+    fn runtime_failed(&mut self, error: RuntimeFailure, cx: &mut Context<Self>) {
+        if self.dotnet.is_none() || matches!(error, RuntimeFailure::Runner(_)) {
+            self.refuse(error.into_message(), cx);
+        }
     }
 
     fn refuse(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

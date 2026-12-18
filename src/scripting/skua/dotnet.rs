@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
-use super::Halt;
+use super::{Halt, RuntimeFailure};
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Pin {
@@ -214,14 +214,14 @@ impl Runtime {
         match &*self.progress.borrow() {
             RuntimeState::Ready => return Ok(()),
             RuntimeState::Failed(message) if !retry => {
-                return Err(Halt::Runtime(setup_error(message)));
+                return Err(Halt::Runtime(RuntimeFailure::Setup(setup_error(message))));
             }
             _ => {}
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .map_err(|error| Halt::Runtime(error.to_string()))?;
+            .map_err(|error| Halt::Runtime(RuntimeFailure::Runner(error.to_string())))?;
         runtime.block_on(async {
             tokio::select! {
                 biased;
@@ -230,7 +230,7 @@ impl Runtime {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                 } => Err(Halt::Stopped),
-                result = self.ensure(retry) => result.map_err(Halt::Runtime),
+                result = self.ensure(retry) => result.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message))),
             }
         })
     }
@@ -604,7 +604,10 @@ mod tests {
             matches!(&*runtime.progress.borrow(), RuntimeState::Failed(error) if error.contains("503"))
         );
         assert_eq!(start().await, first);
-        assert_eq!(runtime.wait(false, &|| false), first.map_err(Halt::Runtime));
+        assert_eq!(
+            runtime.wait(false, &|| false),
+            first.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message)))
+        );
         assert_eq!(api.requests().len(), 1);
 
         api.route("/runtime", Reply::bytes(data));
