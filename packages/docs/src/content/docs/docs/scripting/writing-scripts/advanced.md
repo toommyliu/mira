@@ -10,7 +10,7 @@ Module state, timers, listeners, and subscriptions are cleared automatically whe
 
 Game settings and drop, quest, and boost registrations stay active after a script finishes by default. Pass `{ temporary: true }` to [`Settings.update`](/reference/settings/#update) or to `register` and `configure` on [`Drops`](/reference/drops/#register), [`Quests`](/reference/quests/#register), and [`Player.boosts`](/reference/player/#boosts.register) to revert those changes when the run ends.
 
-Stopping a script or calling [`Script.exit`](/reference/script/#exit) aborts [`Script.signal`](/reference/script/#signal) and skips `catch` blocks, giving `finally` blocks and Effect finalizers up to 5 seconds to finish.
+Stopping a script or calling [`Script.exit`](/reference/script/#exit) aborts [`Script.signal`](/reference/script/#signal) and skips `catch` blocks, giving `finally` blocks and Effect finalizers up to 5 seconds to finish (though cleanup can be skipped if JavaScript is busy running synchronously when you stop it).
 
 ## Runtime environment
 

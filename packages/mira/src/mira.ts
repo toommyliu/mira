@@ -1877,7 +1877,11 @@ export const Session = {
  * ```
  */
 export const Flash = {
-  /** @returns The value at `path`, or `null` if unset. */
+  /**
+   * Missing intermediate segments, undeclared class members, and invalid Vector indices throw
+   * (check with {@link Flash.isNull} first if a path may not exist).
+   * @returns The value at `path`, or `null` for a missing final key on a dynamic object or array.
+   */
   get: <A = Json>(path: string) => flash<A | null>("get", { path }),
   getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
   /** @returns `true` if any segment along `path` is null or missing. */

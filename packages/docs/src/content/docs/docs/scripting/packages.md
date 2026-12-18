@@ -3,7 +3,7 @@ title: Script packages
 order: 3
 ---
 
-A script package is a GitHub repository (or a folder inside one) that bundles runnable Mira scripts, shared TypeScript/JavaScript helpers, or both.
+A script package is a GitHub repository (or a folder inside one) containing at least one runnable Mira script under `scripts/`, along with optional shared TypeScript/JavaScript helpers.
 
 ## Install a package
 
