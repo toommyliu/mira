@@ -294,7 +294,8 @@ impl Notice {
                 self.shown = Some((stack, id));
                 cx.notify();
             }
-        } else if self.shown.take().is_some() {
+        } else if let Some((stack, id)) = self.shown.take() {
+            Toaster::close(&stack, id, window, cx);
             cx.notify();
         }
     }

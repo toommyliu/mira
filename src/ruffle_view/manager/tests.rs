@@ -2298,12 +2298,26 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     }
     let host = dir.join("Resources/skua/Mira.Skua.dll");
     fs::rename(&host, dir.join("host")).unwrap();
-    crate::scripting::retry_skua_runtime();
+    for key in ["f6", "tab", "enter"] {
+        window.simulate_keystrokes(key);
+        window.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+    }
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(1));
     window.run_until_parked();
     let screen = accessibility_tree(&mut window).to_string();
     assert!(screen.contains("Reinstall Mira"), "{screen}");
     fs::rename(dir.join("host"), &host).unwrap();
 
+    let search = window.update(|window, cx| {
+        let search = manager.read(cx).search.focus_handle(cx);
+        window.focus(&search, cx);
+        search
+    });
+    window.simulate_keystrokes("f6");
+    assert!(!window.update(|window, _| search.is_focused(window)));
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
@@ -2313,6 +2327,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let screen = accessibility_tree(&mut window).to_string();
     assert!(!screen.contains("Retry"));
     assert!(screen.contains("Unrelated error"));
+    assert!(window.update(|window, _| search.is_focused(window)));
 
     // A later C# script can restore the runtime before Manager receives the first failure.
     manager.update(&mut cx, |manager, cx| {
