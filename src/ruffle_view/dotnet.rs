@@ -127,7 +127,7 @@ impl Setup {
         self.retry_until = Some(cx.background_executor().now() + CHECK_DELAY);
         cx.notify();
         cx.background_spawn(async {
-            let _ = scripting::install_skua_runtime().await;
+            scripting::retry_skua_runtime();
         })
         .detach();
     }
