@@ -1048,6 +1048,7 @@ code.type {
 .shape-row > pre.code {
   margin: 0;
   padding: 0;
+  border-radius: 0;
   background: none;
   box-shadow: none;
 }
