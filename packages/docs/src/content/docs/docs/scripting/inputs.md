@@ -3,31 +3,7 @@ title: Script inputs
 order: 2
 ---
 
-Set values in **Scripts** without editing the script. Mira saves the last valid values even if you close the window without running the script. It checks the inputs before each run.
-
-## Save and reuse inputs
-
-Choose **Save as preset** in the script header to save all its input values together. Preset names can be up to 32 characters long. Point at a preset or move to it with the arrow keys to preview the values. Select it to load them.
-
-For example, save a farming goal of 500 as **Daily restock**, then change the goal to 750. **Edited** appears next to the preset name. Running from Scripts uses 750. The preset still holds 500.
-
-- **Update preset** saves 750 to Daily restock.
-- **Revert changes** puts 500 back in the form.
-- **Save as new** keeps both versions under separate names.
-
-## Use presets in a setup
-
-In **Manager**, edit a setup and choose a default script and preset. Each account uses the default until you choose a script or preset on its card. Choose **Use default** in the card’s script menu to restore both defaults.
-
-**Current inputs** uses whatever values the script has when the setup starts. Choose a named preset to keep a scheduled run independent of one-off edits. Updating that preset affects future starts. Jobs already queued or running keep their inputs.
-
-## Upgrading
-
-Mira shortens existing preset names longer than 32 characters and adds a number if two names would match. The next time you save inputs for that script, Mira saves the shorter names. Your setups keep using the same presets.
-
-Mira imports older saved inputs into `~/Mira/inputs/` once and leaves the original `script-inputs.json` untouched. Existing setups keep using current inputs until you choose a preset or assign a different script to an account.
-
-Older versions of Mira can't read setups with presets or per-account assignments. Before saving the first such setup, Mira backs up your accounts in `~/Library/Application Support/Mira/accounts.before-presets.json`. To downgrade, quit Mira, keep a copy of your latest `accounts.json`, and restore the backup as `accounts.json`. The backup predates any later account or setup changes.
+Set values in **Scripts** without editing the script. Mira saves your last valid values and checks them before each run.
 
 ## Define inputs
 
@@ -67,3 +43,9 @@ Each [input](/reference/script/#Input) needs a `label`. All types accept `descri
 For a list, set `multiple: true` on a `string` or `select` input. Use an array for its default.
 
 In a text list, press Return or separate entries with commas. Mira skips blanks and duplicates. A required list needs at least one entry.
+
+## Presets
+
+A preset is a named set of saved input values for a script. Select **Save as preset** in the script header to create one. Changes you make after you load a preset apply to your next run without modifying the saved preset.
+
+In **Manager**, select a named preset instead of **Current inputs** to keep a setup separate from later edits. Preset updates apply to future runs, not jobs already queued or running.
