@@ -243,6 +243,23 @@ fn save_if_unchanged(path: &Path, expected: Option<&File>, file: &File) -> Resul
     Ok(data_file::write_json(path, file)?)
 }
 
+fn adopt_file(folder: &Path, old: &Path, script: Identity, expected: &File) -> io::Result<File> {
+    let source = folder.join(old);
+    if File::read(&source).as_ref().ok() != Some(expected) {
+        return Err(io::Error::other(
+            "Saved package inputs changed. Reopen Mira.",
+        ));
+    }
+    let path = folder.join(script.filename()?);
+    let file = File {
+        script,
+        ..expected.clone()
+    };
+    migration::publish_file(&path, &file, None)?;
+    let _ = data_file::move_aside(&source);
+    Ok(file)
+}
+
 struct Key {
     filename: PathBuf,
     script: Identity,
@@ -357,9 +374,7 @@ impl Store {
                 tracing::warn!(?old, ?key, "kept conflicting loose script inputs");
                 continue;
             }
-            let mut file = (*self.files[&old]).clone();
-            file.script = script;
-            let publish = || -> io::Result<()> {
+            let publish = || {
                 let _lock = if root.is_some() {
                     let lock = fs::File::open(self.folder.parent().unwrap())?;
                     lock.try_lock()?;
@@ -367,19 +382,17 @@ impl Store {
                 } else {
                     None
                 };
-                let source = self.folder.join(&old);
-                if File::read(&source).as_ref().ok() != Some(&self.files[&old]) {
-                    return Err(io::Error::other("Saved package inputs changed"));
-                }
-                migration::publish_file(&self.folder.join(&key), &file, None)?;
-                let _ = data_file::move_aside(&source);
-                Ok(())
+                adopt_file(&self.folder, &old, script, &self.files[&old])
             };
-            if let Err(error) = publish() {
-                tracing::error!(%error, "couldn't move saved package inputs");
-                self.damaged.insert(key, Arc::new(error.into()));
-                continue;
-            }
+            let file = match publish() {
+                Ok(file) => file,
+                Err(error) => {
+                    tracing::error!(%error, "couldn't move saved package inputs");
+                    self.damaged
+                        .insert(key, Arc::new(Problem::Adoption(old, error)));
+                    continue;
+                }
+            };
             self.files.insert(key, Arc::new(file));
             self.files.remove(&old);
         }
@@ -1219,5 +1232,40 @@ mod tests {
             assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
             assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
         }
+    }
+
+    #[gpui::test]
+    fn retry_after_a_busy_install_uses_the_loose_inputs(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = dir.path().join("packages/dailies");
+        fs::create_dir_all(&root).unwrap();
+        let script = canonical(&root).join("hunt.ts");
+        data_file::write_json(
+            &legacy,
+            &json!({(script.display().to_string()): {"count":7}}),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            let other = lock(&legacy.with_extension("d")).unwrap();
+            installed(
+                &packages::Installed {
+                    root,
+                    name: "Dailies".into(),
+                    repository: 7,
+                    path: String::from("dailies").try_into().unwrap(),
+                },
+                cx,
+            );
+            assert!(unreadable(&script, cx));
+            drop(other);
+            Recovery::shown(&script, cx).run(&script, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| super::values(&script, cx).unwrap()["count"].clone()),
+            7
+        );
     }
 }

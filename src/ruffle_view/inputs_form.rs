@@ -712,7 +712,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
                 .body("Update Mira to read these inputs.");
         }
-        Problem::Io(error) => (
+        Problem::Io(error) | Problem::Adoption(_, error) => (
             "Inputs unavailable",
             match error.kind() {
                 ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),

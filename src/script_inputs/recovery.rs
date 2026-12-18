@@ -4,6 +4,8 @@ use super::*;
 pub(crate) enum Problem {
     #[error("{0}")]
     Io(#[from] io::Error),
+    #[error("{1}")]
+    Adoption(PathBuf, io::Error),
     #[error("Invalid saved inputs")]
     Corrupt([u8; 32]),
     #[error("These inputs require a newer version of Mira")]
@@ -70,6 +72,10 @@ impl Recovery {
         let legacy = store.legacy.clone();
         let folder = store.folder.clone();
         let problem = self.problem.clone();
+        let loose = match &*problem {
+            Problem::Adoption(old, _) => Some((old.clone(), store.files.get(old).cloned())),
+            _ => None,
+        };
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
             if let Some(key) = &key
@@ -89,12 +95,17 @@ impl Recovery {
                 fs::File::open(path.parent().unwrap())?.sync_all()?;
                 fresh = true;
             }
-            let result = if key.is_some() {
-                Reload::Single(
-                    read_optional(&path)?
-                        .map(|bytes| File::parse(&path, &bytes))
-                        .transpose()?,
-                )
+            let result = if let Some(key) = key {
+                Reload::Single(match (read_optional(&path)?, loose) {
+                    (Some(bytes), _) => Some(File::parse(&path, &bytes)?),
+                    (None, Some((old, expected))) => {
+                        let expected = expected.ok_or_else(|| {
+                            io::Error::other("Saved package inputs moved. Reopen Mira.")
+                        })?;
+                        Some(adopt_file(&folder, &old, key.script.clone(), &expected)?)
+                    }
+                    (None, None) => None,
+                })
             } else {
                 Reload::All(Box::new(Store::load(legacy, folder, |_, _| {})?))
             };
@@ -123,6 +134,9 @@ impl Recovery {
                     Ok((Reload::Single(file), fresh)) => {
                         let name = &key.unwrap().filename;
                         store.damaged.remove(name);
+                        if let Problem::Adoption(old, _) = &*problem {
+                            store.files.remove(old);
+                        }
                         if let Some(file) = file {
                             store.files.insert(name.clone(), Arc::new(file));
                         } else if fresh {
@@ -132,6 +146,12 @@ impl Recovery {
                     Err(error) => {
                         tracing::error!(%error, "couldn't recover saved inputs");
                         if let Some(key) = key {
+                            let error = match (&*problem, error) {
+                                (Problem::Adoption(old, _), Problem::Io(error)) => {
+                                    Problem::Adoption(old.clone(), error)
+                                }
+                                (_, error) => error,
+                            };
                             store.damaged.insert(key.filename.clone(), Arc::new(error));
                         } else {
                             store.unavailable = Some(Arc::new(error));

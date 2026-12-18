@@ -165,7 +165,7 @@ impl Store {
             return Ok(false);
         }
         if let Some(problem) = self.damaged.get(key) {
-            if let Problem::Io(error) = problem.as_ref() {
+            if let Problem::Io(error) | Problem::Adoption(_, error) = problem.as_ref() {
                 return Err(io::Error::new(error.kind(), error.to_string()).into());
             }
             return Ok(true);
