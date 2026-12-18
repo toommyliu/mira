@@ -44,6 +44,13 @@ impl Pin {
     }
 }
 
+pub(crate) async fn prefetch_runtime(app: &Path, release: &Version) -> Result<()> {
+    if let Some(setup) = super::SETUP.get() {
+        setup.runtime.prefetch(app, release, REPOSITORY).await?;
+    }
+    Ok(())
+}
+
 type Attempt = OnceCell<Result<File, String>>;
 
 pub(super) struct Runtime {
@@ -72,6 +79,19 @@ impl Runtime {
 
     pub(super) fn recover(&self) -> bool {
         sweep(&self.root, None)
+    }
+
+    async fn prefetch(&self, app: &Path, release: &Version, repository: &str) -> Result<()> {
+        if !self.ready() {
+            return Ok(());
+        }
+        let manifest = app.join("Contents/Resources/skua/runtime.json");
+        let next: Pin = serde_json::from_slice(&fs::read(manifest)?)?;
+        if next.version != PIN.version {
+            let url = next.url(repository, &release.to_string());
+            install(&self.root, &next, &url, None).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn ensure(&self) -> Result<(), String> {
@@ -309,6 +329,46 @@ mod tests {
         api.route("/runtime", Reply::bytes(data));
         get().await.unwrap();
         assert_eq!(Command::new(host).output().unwrap().stdout, b"private\n");
+    }
+
+    #[tokio::test]
+    async fn only_skua_users_prefetch_the_next_releases_runtime() {
+        let api = Fake::start();
+        let app = tempfile::tempdir().unwrap();
+        let resources = app.path().join("Contents/Resources/skua");
+        fs::create_dir_all(&resources).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let runtime = Runtime::new(root.path().to_owned());
+        let release = Version::parse("0.6.1-nightly.20261217.3").unwrap();
+        let repository = api.url();
+        let prefetch = || runtime.prefetch(app.path(), &release, &repository);
+        let data = archive();
+        let next = Version::new(PIN.version.major, PIN.version.minor, PIN.version.patch + 1);
+        let manifest = serde_json::json!({
+            "version": next, "size": data.len(), "sha512": hex::encode(Sha512::digest(&data)),
+        });
+        fs::write(resources.join("runtime.json"), manifest.to_string()).unwrap();
+        let path = format!("/releases/download/v{release}/dotnet-runtime-{next}-osx-arm64.tar.gz");
+        api.route(&path, Reply::bytes(data.clone()));
+        prefetch().await.unwrap();
+        assert!(api.requests().is_empty());
+
+        let current = Pin {
+            version: PIN.version.clone(),
+            size: data.len() as u64,
+            sha512: hex::encode(Sha512::digest(&data)),
+        };
+        let local = app.path().join("current.tar.gz");
+        fs::write(&local, data).unwrap();
+        runtime
+            .ensure_from(&current, "", Some(&local))
+            .await
+            .unwrap();
+        prefetch().await.unwrap();
+        prefetch().await.unwrap();
+        assert_eq!(api.requests().len(), 1);
+        assert!(runtime.executable.is_file());
+        assert!(executable(&root.path().join(next.to_string())));
     }
 
     #[tokio::test]
