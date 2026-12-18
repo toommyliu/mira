@@ -16,10 +16,6 @@ impl Receipt {
     }
 }
 
-fn backup(legacy: &Path, hash: &[u8; 32]) -> PathBuf {
-    legacy.with_extension(format!("conflict-{}.json", hex::encode(hash)))
-}
-
 pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
     let store = cx.global::<Store>();
     let Some(key) = store.key(script) else { return };
@@ -34,7 +30,7 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
         if receipt
             .conflicts
             .get(&key)
-            .is_some_and(|hash| backup(&legacy, hash) == shown)
+            .is_some_and(|hash| conflict_path(&legacy, hash) == shown)
         {
             receipt.conflicts.remove(&key);
             receipt.save(&record, true)?;
@@ -110,11 +106,9 @@ fn reset_keys(folder: &Path) -> io::Result<HashSet<PathBuf>> {
     Ok(keys)
 }
 
-impl Store {
-    pub(super) fn migrate(&mut self, progress: impl FnMut(usize, usize)) -> Result<(), Problem> {
-        let record = self.legacy.with_extension("migration.json");
-        let prior = read_optional(&record)?;
-        let mut receipt = match prior.as_deref() {
+impl Receipt {
+    fn read(record: &Path, prior: Option<&[u8]>) -> Result<Self, Problem> {
+        Ok(match prior {
             None => Receipt {
                 version: 1,
                 source: [0; 32],
@@ -125,9 +119,87 @@ impl Store {
             Some(bytes) => match recovery::decode::<Receipt>(bytes) {
                 Ok(receipt) if receipt.version == 1 => receipt,
                 Err(Problem::Unsupported) => return Err(Problem::Unsupported),
-                _ => return Err(Problem::Record(record)),
+                _ => return Err(Problem::Record(record.to_owned())),
             },
+        })
+    }
+}
+
+fn conflict_path(legacy: &Path, hash: &[u8; 32]) -> PathBuf {
+    legacy.with_extension(format!("conflict-{}.json", hex::encode(hash)))
+}
+
+fn backup(legacy: &Path, hash: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+    let path = conflict_path(legacy, hash);
+    if read_optional(&path)?.as_deref() != Some(bytes) {
+        publish(&path, bytes, false)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Adopted {
+    pub(super) conflicts: HashMap<PathBuf, PathBuf>,
+    pub(super) errors: HashMap<PathBuf, io::Error>,
+}
+
+pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<Adopted, Problem> {
+    let record = legacy.with_extension("migration.json");
+    let prior = read_optional(&record)?;
+    let mut receipt = Receipt::read(&record, prior.as_deref())?;
+    let mut adopted = Adopted::default();
+    let mut changed = false;
+    let mut targets = HashMap::new();
+    for item in moves {
+        let bytes = match item.publish(folder) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::error!(%error, "couldn't move saved package inputs");
+                adopted.errors.insert(item.old.clone(), error);
+                continue;
+            }
         };
+        targets.insert(&item.loose.script, &item.file.script);
+        if let Some(hash) = receipt.conflicts.remove(&item.old) {
+            receipt.conflicts.insert(item.key.clone(), hash);
+            changed = true;
+        }
+        if item.file.inputs != item.loose.inputs {
+            let hash = Sha256::digest(&bytes).into();
+            backup(legacy, &hash, &bytes)?;
+            receipt.conflicts.insert(item.key.clone(), hash);
+            changed = true;
+        }
+        if let Some(hash) = receipt.conflicts.get(&item.key) {
+            adopted
+                .conflicts
+                .insert(item.key.clone(), conflict_path(legacy, hash));
+        }
+    }
+    for imported in receipt.scripts.values_mut() {
+        if let Some(&script) = targets.get(&imported.script) {
+            imported.script = script.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        receipt.save(&record, prior.is_some())?;
+    }
+    for item in moves {
+        if !adopted.errors.contains_key(&item.old)
+            && let Err(error) = data_file::move_aside(&folder.join(&item.old))
+        {
+            tracing::warn!(%error, "couldn't archive loose script inputs");
+        }
+    }
+    Ok(adopted)
+}
+
+impl Store {
+    pub(super) fn migrate(&mut self, progress: impl FnMut(usize, usize)) -> Result<(), Problem> {
+        let record = self.legacy.with_extension("migration.json");
+        let prior = read_optional(&record)?;
+        let mut receipt = Receipt::read(&record, prior.as_deref())?;
         if let Some(bytes) = read_optional(&self.legacy)? {
             let digest = Sha256::digest(&bytes).into();
             if digest != receipt.source || !receipt.pending.is_empty() {
@@ -139,10 +211,7 @@ impl Store {
                 }
                 self.import(&mut receipt, old, digest, progress)?;
                 if receipt.conflicts.values().any(|hash| *hash == digest) {
-                    let path = backup(&self.legacy, &digest);
-                    if read_optional(&path)?.as_deref() != Some(&bytes) {
-                        publish(&path, &bytes, false)?;
-                    }
+                    backup(&self.legacy, &digest, &bytes)?;
                 }
                 receipt.source = digest;
                 if read_optional(&self.legacy)?.as_ref() != Some(&bytes) {
@@ -156,7 +225,7 @@ impl Store {
             }
         }
         for (key, hash) in receipt.conflicts {
-            let path = backup(&self.legacy, &hash);
+            let path = conflict_path(&self.legacy, &hash);
             if path.try_exists()? {
                 self.conflicts.insert(key, path);
             }
@@ -176,11 +245,10 @@ impl Store {
             if incoming.is_none() && !interrupted.contains_key(path) {
                 continue;
             }
-            if let Identity::Loose { path } = &previous.script
-                && !self.files.contains_key(&previous.script.filename()?)
-                && let package @ Identity::Package { .. } = self.packages.identify(path)
-            {
-                previous.script = package;
+            // Adoption updates receipt identities before preparing the import.
+            // A replacement at the same path must not inherit a pending write.
+            if self.packages.identify(path) != previous.script {
+                continue;
             }
             let key = previous.script.filename()?;
             let Some(file) = self.files.get(&key) else {

@@ -23,7 +23,7 @@ use crate::{
     scripting::{Supplied, Values},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Identity {
     Package {
@@ -289,21 +289,57 @@ fn save_if_unchanged(
     Ok(file)
 }
 
-fn adopt_file(folder: &Path, old: &Path, script: Identity, expected: &File) -> io::Result<File> {
-    let source = folder.join(old);
-    if File::read(&source).as_ref().ok() != Some(expected) {
-        return Err(io::Error::other(
-            "Saved package inputs changed. Reopen Mira.",
-        ));
+struct Adoption {
+    old: PathBuf,
+    loose: Arc<File>,
+    key: PathBuf,
+    file: Arc<File>,
+}
+
+impl Adoption {
+    fn new(
+        old: PathBuf,
+        loose: Arc<File>,
+        key: PathBuf,
+        script: Identity,
+        existing: Option<Arc<File>>,
+    ) -> Self {
+        let file = existing.unwrap_or_else(|| {
+            Arc::new(File {
+                script,
+                ..(*loose).clone()
+            })
+        });
+        Self {
+            old,
+            loose,
+            key,
+            file,
+        }
     }
-    let path = folder.join(script.filename()?);
-    let file = File {
-        script,
-        ..expected.clone()
-    };
-    migration::publish_file(&path, &file, None)?;
-    let _ = data_file::move_aside(&source);
-    Ok(file)
+
+    fn publish(&self, folder: &Path) -> io::Result<Vec<u8>> {
+        let source = folder.join(&self.old);
+        let bytes = fs::read(&source)?;
+        if File::parse(&source, &bytes).as_ref().ok() != Some(&self.loose) {
+            return Err(io::Error::other(
+                "Saved package inputs changed. Reopen Mira.",
+            ));
+        }
+        let target = folder.join(&self.key);
+        match read_optional(&target)? {
+            Some(bytes) if File::parse(&target, &bytes).as_ref().ok() == Some(&self.file) => {}
+            None if self.loose.inputs == self.file.inputs => {
+                migration::publish_file(&target, &self.file, None)?;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Saved package inputs changed. Reopen Mira.",
+                ));
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 struct Key {
@@ -395,53 +431,99 @@ impl Store {
                 }
             }
         }
-        store.adopt(None);
+        let moves = store.adoptions(None);
+        if !moves.is_empty() {
+            let result = migration::adopt(&store.legacy, &store.folder, &moves);
+            store.finish_adoptions(&moves, result);
+        }
         store.migrate(progress)?;
         Ok(store)
     }
 
-    fn adopt(&mut self, root: Option<&Path>) {
-        let mut moved = Vec::new();
-        for (old, file) in &self.files {
-            let Identity::Loose { path } = &file.script else {
-                continue;
-            };
-            if root.is_some_and(|root| !path.starts_with(root)) {
-                continue;
-            }
-            let script @ Identity::Package { .. } = self.packages.identify(path) else {
-                continue;
-            };
-            moved.push((old.clone(), script));
-        }
-        for (old, script) in moved {
-            let Ok(key) = script.filename() else { continue };
-            if self.files.contains_key(&key) || self.damaged.contains_key(&key) {
-                tracing::warn!(?old, ?key, "kept conflicting loose script inputs");
-                continue;
-            }
-            let publish = || {
-                let _lock = if root.is_some() {
-                    let lock = fs::File::open(self.folder.parent().unwrap())?;
-                    lock.try_lock()?;
-                    Some(lock)
-                } else {
-                    None
+    fn adoptions(&self, installed: Option<(&packages::Installed, &Path)>) -> Vec<Adoption> {
+        let mut moves: Vec<_> = self
+            .files
+            .iter()
+            .filter_map(|(old, loose)| {
+                let Identity::Loose { path } = &loose.script else {
+                    return None;
                 };
-                adopt_file(&self.folder, &old, script, &self.files[&old])
-            };
-            let file = match publish() {
-                Ok(file) => file,
-                Err(error) => {
-                    tracing::error!(%error, "couldn't move saved package inputs");
-                    self.damaged
-                        .insert(key, Arc::new(Problem::Adoption(old, error)));
-                    continue;
+                let script = match installed {
+                    Some((package, root)) => Identity::Package {
+                        repository: package.repository,
+                        package: package.path.as_str().to_owned(),
+                        path: path
+                            .strip_prefix(root)
+                            .or_else(|_| path.strip_prefix(&package.root))
+                            .ok()?
+                            .to_owned(),
+                    },
+                    None => self.packages.identify(path),
+                };
+                if !matches!(script, Identity::Package { .. }) {
+                    return None;
                 }
-            };
-            self.files.insert(key, Arc::new(file));
-            self.files.remove(&old);
+                let key = script.filename().ok()?;
+                if self.damaged.contains_key(&key) {
+                    return None;
+                }
+                let existing = self.files.get(&key).cloned();
+                Some(Adoption::new(
+                    old.clone(),
+                    loose.clone(),
+                    key,
+                    script,
+                    existing,
+                ))
+            })
+            .collect();
+        moves.sort_unstable_by(|a, b| (&a.key, &a.old).cmp(&(&b.key, &b.old)));
+        for aliases in moves.chunk_by_mut(|a, b| a.key == b.key) {
+            let (first, rest) = aliases.split_first_mut().unwrap();
+            for alias in rest {
+                alias.file = first.file.clone();
+            }
         }
+        moves
+    }
+
+    fn finish_adoptions(
+        &mut self,
+        moves: &[Adoption],
+        result: Result<migration::Adopted, Problem>,
+    ) {
+        let mut adopted = result.unwrap_or_else(|error| {
+            tracing::error!(%error, "couldn't move saved package inputs");
+            migration::Adopted {
+                errors: moves
+                    .iter()
+                    .map(|item| (item.old.clone(), io::Error::other(error.to_string())))
+                    .collect(),
+                ..Default::default()
+            }
+        });
+        for item in moves {
+            if let Some(error) = adopted.errors.remove(&item.old) {
+                if self
+                    .files
+                    .get(&item.key)
+                    .is_none_or(|f| Arc::ptr_eq(f, &item.file))
+                {
+                    self.damaged.insert(
+                        item.key.clone(),
+                        Arc::new(Problem::Adoption(item.old.clone(), error)),
+                    );
+                }
+                continue;
+            }
+            self.files.remove(&item.old);
+            self.failed.remove(&item.old);
+            self.conflicts.remove(&item.old);
+            self.files
+                .entry(item.key.clone())
+                .or_insert_with(|| item.file.clone());
+        }
+        self.conflicts.extend(adopted.conflicts);
     }
 
     fn key(&self, script: &Path) -> Option<Arc<Key>> {
@@ -529,20 +611,73 @@ pub(crate) fn refresh_paths(paths: Vec<PathBuf>, cx: &mut App) {
     }
 }
 
-pub(crate) fn installed(package: &packages::Installed, cx: &mut App) {
+pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task<()> {
     if !cx.has_global::<Store>() {
-        return;
+        return Task::ready(());
     }
+    let executor = cx.background_executor().clone();
     let store = cx.global_mut::<Store>();
-    let root = canonical(&package.root);
     store.packages.0.insert(
         root.clone(),
         (package.repository, package.path.as_str().to_owned()),
     );
     store.keys.get_mut().retain(
-        |_, key| !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root)),
+        |_, key| !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root) || path.starts_with(&package.root)),
     );
-    store.adopt(Some(&root));
+    let moves = store.adoptions(Some((package, &root)));
+    if moves.is_empty() {
+        return Task::ready(());
+    }
+    let legacy = store.legacy.clone();
+    let folder = store.folder.clone();
+    let writes: Vec<_> = moves
+        .iter()
+        .flat_map(|item| [&item.old, &item.key])
+        .filter_map(|key| store.writes.get_mut().get(key).cloned())
+        .collect();
+    let (done, pending) = futures::channel::oneshot::channel();
+    let pending = pending.shared();
+    for item in &moves {
+        store.files.insert(item.key.clone(), item.file.clone());
+        if let Some(backup) = store.conflicts.get(&item.old) {
+            store.conflicts.insert(item.key.clone(), backup.clone());
+        }
+        let pending = pending.clone();
+        let expected = item.file.clone();
+        let write = executor
+            .spawn(async move {
+                pending
+                    .await
+                    .map_err(|_| SaveFailure::Reload(DiskChange::Unavailable))?;
+                Ok(expected)
+            })
+            .shared();
+        store.writes.get_mut().insert(item.key.clone(), write);
+    }
+    let job = cx.background_spawn(async move {
+        futures::future::join_all(writes).await;
+        let result = lock(&folder)
+            .map_err(Problem::from)
+            .and_then(|_lock| migration::adopt(&legacy, &folder, &moves));
+        let _ = done.send(());
+        (moves, result)
+    });
+    cx.spawn(async move |cx| {
+        let (moves, result) = job.await;
+        cx.update(|cx| {
+            let store = cx.global_mut::<Store>();
+            for item in &moves {
+                if store
+                    .files
+                    .get(&item.key)
+                    .is_some_and(|f| Arc::ptr_eq(f, &item.file))
+                {
+                    store.writes.get_mut().remove(&item.key);
+                }
+            }
+            store.finish_adoptions(&moves, result);
+        });
+    })
 }
 
 pub(crate) fn uninstalled(root: &Path, cx: &mut App) {
@@ -1018,6 +1153,52 @@ mod tests {
         assert_eq!(open(&legacy).inputs(&new).unwrap().current["count"], 9);
     }
 
+    #[test]
+    fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
+        for count in [7, 9] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let root = canonical(dir.path()).join("packages/dailies");
+            let script = root.join("hunt.ts");
+            legacy_count(&legacy, &script, 7);
+            let loose = open(&legacy);
+            let source = loose.folder.join(&loose.key(&script).unwrap().filename);
+            package(&root, 7);
+            let script_id = Packages::read(dir.path()).identify(&script);
+            let target = loose.folder.join(script_id.filename().unwrap());
+            data_file::write_json(
+                &target,
+                &json!({"version":1,"script":script_id,"current":{"count":count}}),
+            )
+            .unwrap();
+            let installed = open(&legacy);
+            let key = installed.key(&script).unwrap();
+            assert_eq!(installed.inputs(&script).unwrap().current["count"], count);
+            if count == 7 {
+                assert!(!source.exists());
+                assert!(installed.conflicts.is_empty());
+            } else {
+                let backup: serde_json::Value =
+                    data_file::read_json(&installed.conflicts[&key.filename])
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(backup["current"]["count"], 7);
+            }
+            legacy_count(&legacy, &script, 8);
+            let reopened = open(&legacy);
+            assert_eq!(
+                reopened.inputs(&script).unwrap().current["count"],
+                if count == 7 { 8 } else { 9 }
+            );
+            if count != 7 {
+                assert_eq!(
+                    fs::read(&reopened.conflicts[&key.filename]).unwrap(),
+                    fs::read(&legacy).unwrap()
+                );
+            }
+        }
+    }
+
     #[gpui::test]
     fn package_inputs_follow_the_repository_but_never_a_copy(cx: &mut gpui::TestAppContext) {
         let dir = scratch();
@@ -1045,8 +1226,10 @@ mod tests {
                     repository: receipt.repository,
                     path: receipt.path.clone(),
                 },
+                canonical(&root),
                 cx,
-            );
+            )
+            .detach();
             assert_eq!(inputs(&script, cx).unwrap().current["quantity"], 500);
             edit(&script, cx, |i| i.create("Daily", i.current.clone()));
         });
@@ -1512,37 +1695,132 @@ mod tests {
     }
 
     #[gpui::test]
-    fn retry_after_a_busy_install_uses_the_loose_inputs(cx: &mut gpui::TestAppContext) {
+    fn retry_after_a_package_write_race_preserves_both_copies(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");
-        let root = dir.path().join("packages/dailies");
-        fs::create_dir_all(&root).unwrap();
-        let script = canonical(&root).join("hunt.ts");
-        data_file::write_json(
-            &legacy,
-            &json!({(script.display().to_string()): {"count":7}}),
-        )
-        .unwrap();
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
         cx.update(|cx| {
             init(legacy.clone(), cx);
-            let other = lock(&legacy.with_extension("d")).unwrap();
-            installed(
-                &packages::Installed {
-                    root,
-                    name: "Dailies".into(),
-                    repository: 7,
-                    path: String::from("dailies").try_into().unwrap(),
-                },
-                cx,
-            );
+            let package = package(&root, 7);
+            let identity = Packages::read(dir.path()).identify(&script);
+            let target = legacy
+                .with_extension("d")
+                .join(identity.filename().unwrap());
+            data_file::write_json(
+                &target,
+                &json!({"version":1,"script":identity,"current":{"count":12}}),
+            )
+            .unwrap();
+            installed(&package, root.clone(), cx).detach();
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert!(unreadable(&script, cx));
-            drop(other);
             Recovery::shown(&script, cx).run(&script, cx);
         });
         cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| super::values(&script, cx).unwrap()["count"].clone()),
-            7
-        );
+        cx.read(|cx| {
+            assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+            let backup: serde_json::Value = data_file::read_json(conflict(&script, cx).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(backup["current"]["count"], 7);
+        });
+    }
+
+    #[gpui::test]
+    fn loose_aliases_of_one_installed_script_keep_both_values(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let library = canonical(dir.path()).join("library");
+        let packages = canonical(dir.path()).join("packages");
+        fs::create_dir(&library).unwrap();
+        std::os::unix::fs::symlink(&library, &packages).unwrap();
+        let root = packages.join("dailies");
+        let entry = root.join("hunt.ts");
+        let other = library.join("dailies/hunt.ts");
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            save(&entry, values(json!({"count":7})), cx);
+            save(&other, values(json!({"count":8})), cx);
+            let mut package = package(&root, 7);
+            package.root = root.clone();
+            installed(&package, canonical(&root), cx).detach();
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let backup: serde_json::Value = data_file::read_json(conflict(&entry, cx).unwrap())
+                .unwrap()
+                .unwrap();
+            let saved = inputs(&entry, cx).unwrap();
+            assert_eq!(Some(saved), inputs(&other, cx));
+            let mut counts = [
+                saved.current["count"].as_u64().unwrap(),
+                backup["current"]["count"].as_u64().unwrap(),
+            ];
+            counts.sort();
+            assert_eq!(counts, [7, 8]);
+        });
+    }
+
+    #[gpui::test]
+    fn live_install_orders_pending_and_new_edits_around_adoption(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let root = canonical(dir.path()).join("packages/dailies");
+        let script = root.join("hunt.ts");
+        legacy_count(&legacy, &script, 7);
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            edit(&script, cx, |i| i.create("Daily", i.current.clone()));
+            let package = package(&root, 7);
+            installed(&package, root.clone(), cx).detach();
+            assert_eq!(inputs(&script, cx).unwrap().current["count"], 7);
+            save(&script, values(json!({"count":8})), cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| unsaved(&script, cx)));
+        let store = open(&legacy);
+        let saved = store.inputs(&script).unwrap();
+        assert_eq!(saved.selected().unwrap().values["count"], 7);
+        assert_eq!(saved.current["count"], 8);
+        assert!(store.conflicts.is_empty());
+    }
+
+    #[gpui::test]
+    fn loose_conflicts_follow_adoption_and_a_later_rename(cx: &mut gpui::TestAppContext) {
+        for live in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let root = canonical(dir.path()).join("packages/dailies");
+            let script = root.join("hunt.ts");
+            cx.update(|cx| {
+                init(legacy.clone(), cx);
+                save(&script, values(json!({"count":7})), cx);
+            });
+            cx.run_until_parked();
+            legacy_count(&legacy, &script, 8);
+            let store = open(&legacy);
+            let backup = store.conflicts[&store.key(&script).unwrap().filename].clone();
+            let package = package(&root, 7);
+            if live {
+                cx.update(|cx| {
+                    cx.set_global(store);
+                    installed(&package, root.clone(), cx).detach();
+                });
+                cx.run_until_parked();
+                cx.read(|cx| assert_eq!(conflict(&script, cx), Some(backup.as_path())));
+            } else {
+                assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+            }
+            let renamed = root.with_file_name("renamed");
+            fs::rename(root, &renamed).unwrap();
+            let reopened = open(&legacy);
+            let key = reopened.key(&renamed.join("hunt.ts")).unwrap();
+            assert_eq!(reopened.conflicts[&key.filename], backup);
+            assert_eq!(fs::read(backup).unwrap(), fs::read(legacy).unwrap());
+        }
     }
 }

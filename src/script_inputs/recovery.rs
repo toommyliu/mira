@@ -96,16 +96,25 @@ impl Recovery {
                 fresh = true;
             }
             let result = if let Some(key) = key {
-                Reload::Single(match (read_optional(&path)?, loose) {
-                    (Some(bytes), _) => Some(File::parse(&path, &bytes)?),
-                    (None, Some((old, expected))) => {
-                        let expected = expected.ok_or_else(|| {
-                            io::Error::other("Saved package inputs moved. Reopen Mira.")
-                        })?;
-                        Some(adopt_file(&folder, &old, key.script.clone(), &expected)?)
-                    }
-                    (None, None) => None,
-                })
+                let file = read_optional(&path)?
+                    .map(|bytes| File::parse(&path, &bytes))
+                    .transpose()?;
+                if let Some((old, expected)) = loose {
+                    let expected = expected.ok_or_else(|| {
+                        io::Error::other("Saved package inputs moved. Reopen Mira.")
+                    })?;
+                    let item = Adoption::new(
+                        old,
+                        expected,
+                        key.filename.clone(),
+                        key.script.clone(),
+                        file.map(Arc::new),
+                    );
+                    let result = migration::adopt(&legacy, &folder, std::slice::from_ref(&item))?;
+                    Reload::Adopted(item, result)
+                } else {
+                    Reload::Single(file)
+                }
             } else {
                 Reload::All(Box::new(Store::load(legacy, folder, |_, _| {})?))
             };
@@ -131,12 +140,14 @@ impl Recovery {
                         *store = *new;
                         store.fresh = fresh;
                     }
+                    Ok((Reload::Adopted(item, result), _)) => {
+                        store.damaged.remove(&item.key);
+                        store.files.insert(item.key.clone(), item.file.clone());
+                        store.finish_adoptions(&[item], Ok(result));
+                    }
                     Ok((Reload::Single(file), fresh)) => {
                         let name = &key.unwrap().filename;
                         store.damaged.remove(name);
-                        if let Problem::Adoption(old, _) = &*problem {
-                            store.files.remove(old);
-                        }
                         if let Some(file) = file {
                             store.files.insert(name.clone(), Arc::new(file));
                         } else if fresh {
@@ -168,6 +179,7 @@ enum Reload {
     Retargeted,
     All(Box<Store>),
     Single(Option<File>),
+    Adopted(Adoption, migration::Adopted),
 }
 
 pub(crate) fn started_fresh(script: &Path, cx: &App) -> bool {
