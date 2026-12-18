@@ -34,7 +34,7 @@ struct Receipt {
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     before: Option<Revision>,
     values: Values,
 }
@@ -85,21 +85,19 @@ impl Receipt {
     // Check the original destination before adoption can change its identity.
     // A new revision with the old contents may be a deliberate local restore.
     fn reconcile(&mut self, store: &Store) -> Result<(), Problem> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        self.refresh_owners(&store.packages)?;
         for (key, pending) in std::mem::take(&mut self.pending) {
             let invalid = || Problem::Record(store.legacy.with_extension("migration.json"));
-            let source = self.paths.get_mut(&pending.path).ok_or_else(invalid)?;
-            let owner = source.owner.as_ref().ok_or_else(invalid)?;
-            if owner.filename()? != key {
-                return Err(invalid());
-            }
             let file = store.files.get(&key);
             let revision = file
                 .map(|_| Revision::read(&store.folder.join(&key)))
                 .transpose()?;
             let current = file.map(|f| &f.inputs.current);
             let baseline = self.baselines.entry(key.clone()).or_default();
-            let same_script = matches!(owner, Identity::Loose { .. })
-                || store.packages.identify(&pending.path) == *owner;
+            let mut retry = Vec::new();
             for (name, value) in pending.values {
                 if current.and_then(|v| v.get(&name)) == Some(&value) {
                     // A first import has no prior version to compare. Recheck
@@ -111,17 +109,63 @@ impl Receipt {
                 } else if revision != pending.before || store.damaged.contains_key(&key) {
                     baseline.insert(name.clone(), Field::Protected);
                 }
-                // Offer the latest legacy edit again unless a different script
-                // has taken this path. Its predecessor's fields stay seen.
-                if same_script {
-                    source.seen.remove(&name);
-                }
+                retry.push(name);
             }
             if pending.before.is_none() && file.is_none() && baseline.is_empty() {
                 self.baselines.remove(&key);
             }
+            // Replay an unpublished edit only for the original script. A
+            // surviving alias can still supply it after another path moves.
+            for path in pending.paths {
+                let source = self.paths.get_mut(&path).ok_or_else(invalid)?;
+                let Some(owner) = &source.owner else { continue };
+                if owner.filename()? != key {
+                    return Err(invalid());
+                }
+                for name in &retry {
+                    source.seen.remove(name);
+                }
+            }
         }
         Ok(())
+    }
+
+    // Resolve canonical owners first. A second legacy path can keep its own
+    // file when the canonical target belongs to another path, including a link.
+    fn refresh_owners(&mut self, packages: &Packages) -> io::Result<HashSet<Identity>> {
+        let mut owners = HashSet::new();
+        let mut aliases = Vec::new();
+        for (path, source) in &mut self.paths {
+            let Some(owner) = &source.owner else { continue };
+            let resolved = packages.identify(path);
+            let active = match (owner, &resolved) {
+                (Identity::Package { .. }, _) => owner == &resolved && path.try_exists()?,
+                // A loose file can be adopted right after replay.
+                (Identity::Loose { path: original }, Identity::Package { .. }) => {
+                    !original.is_symlink() && packages.identify(original) == resolved
+                }
+                (Identity::Loose { path: original }, _)
+                    if original == path && owner != &resolved =>
+                {
+                    aliases.push((source, resolved));
+                    continue;
+                }
+                _ => owner == &resolved,
+            };
+            if active {
+                owners.insert(owner.clone());
+            } else {
+                source.owner = None;
+            }
+        }
+        for (source, target) in aliases {
+            if owners.contains(&target) {
+                owners.insert(source.owner.clone().unwrap());
+            } else {
+                source.owner = None;
+            }
+        }
+        Ok(owners)
     }
 
     fn transfer(&mut self, item: &Adoption) {
@@ -266,6 +310,42 @@ pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<
     receipt.adopt(legacy, folder, moves)
 }
 
+pub(super) fn retry_adoption(
+    legacy: &Path,
+    folder: &Path,
+    key: &Key,
+    target: Option<File>,
+    old: PathBuf,
+    mut loose: Arc<File>,
+    mut failure: Option<SaveFailure>,
+) -> Result<(Adoption, Adopted), Problem> {
+    let mut receipt = Receipt::read(&legacy.with_extension("migration.json"))?;
+    // Compare with the last successful save before choosing between retrying
+    // a failed write and accepting another instance's newer loose file.
+    if let Some(saved) = read_saved(&folder.join(&old)).map_err(io::Error::other)?
+        && saved != *loose
+        && !matches!(&failure, Some(SaveFailure::Retry(Some(expected))) if saved == **expected)
+    {
+        if failure.take().is_some() {
+            let bytes = serde_json::to_vec_pretty(&*loose).map_err(io::Error::other)?;
+            let hash = Sha256::digest(&bytes).into();
+            backup(legacy, &hash, &bytes)?;
+            receipt.conflicts.insert(old.clone(), hash);
+        }
+        loose = Arc::new(saved);
+    }
+    let item = Adoption::new(
+        old,
+        loose,
+        key.filename.clone(),
+        key.script.clone(),
+        target.map(Arc::new),
+        failure,
+    );
+    let result = receipt.adopt(legacy, folder, std::slice::from_ref(&item))?;
+    Ok((item, result))
+}
+
 impl Receipt {
     fn adopt(
         &mut self,
@@ -295,10 +375,6 @@ impl Receipt {
                         self.transfer(item);
                         changed = true;
                     }
-                    if let Some(hash) = self.conflicts.remove(&item.old) {
-                        self.conflicts.insert(item.key.clone(), hash);
-                        changed = true;
-                    }
                     (item.file.inputs != item.loose.inputs).then_some(bytes)
                 }
                 Ok(Publication::AlreadyAdopted(file)) => {
@@ -318,6 +394,12 @@ impl Receipt {
             if let Some(bytes) = conflict {
                 let hash = Sha256::digest(&bytes).into();
                 backup(legacy, &hash, &bytes)?;
+                self.conflicts.insert(item.key.clone(), hash);
+                changed = true;
+            }
+            // The loose file is also archived. Prefer a separate backup of
+            // any unsaved preset when both copies differ from the package.
+            if let Some(hash) = self.conflicts.remove(&item.old) {
                 self.conflicts.insert(item.key.clone(), hash);
                 changed = true;
             }
@@ -435,18 +517,7 @@ impl Store {
         old: BTreeMap<PathBuf, Values>,
         digest: Digest,
     ) -> Result<Vec<(PathBuf, File)>, Problem> {
-        let mut owners = HashSet::new();
-        for (path, source) in &mut receipt.paths {
-            if let Some(owner) = &source.owner {
-                if matches!(owner, Identity::Package { .. })
-                    && (!path.try_exists()? || self.packages.identify(path) != *owner)
-                {
-                    source.owner = None;
-                } else {
-                    owners.insert(owner.clone());
-                }
-            }
-        }
+        let mut owners = receipt.refresh_owners(&self.packages)?;
         let reset = reset_keys(&self.folder)?;
         let mut updates = Vec::new();
         let mut paths = old;
@@ -499,8 +570,10 @@ impl Store {
             }
             // Aliases may propose the same update. Never publish two different
             // snapshots of a single destination.
-            if let Some(first) = receipt.pending.get(&key) {
-                if first.values != values {
+            if let Some(first) = receipt.pending.get_mut(&key) {
+                if first.values == values {
+                    first.paths.push(path);
+                } else {
                     receipt.conflicts.insert(key, digest);
                 }
                 continue;
@@ -523,7 +596,7 @@ impl Store {
             receipt.pending.insert(
                 key.clone(),
                 Pending {
-                    path,
+                    paths: vec![path],
                     before,
                     values,
                 },

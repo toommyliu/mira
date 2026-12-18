@@ -7,16 +7,33 @@ pub(crate) enum Problem {
     #[error("{1}")]
     Adoption(PathBuf, io::Error),
     #[error("Invalid saved inputs")]
-    Corrupt([u8; 32]),
+    Corrupt(Corruption),
     #[error("These inputs require a newer version of Mira")]
     Unsupported,
     #[error("Restore the damaged migration record at {0} from backup")]
     Record(PathBuf),
 }
 
+#[derive(Debug)]
+pub(crate) struct Corruption {
+    digest: [u8; 32],
+    adoption: Option<PathBuf>,
+}
+
 impl Problem {
+    fn adoption(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Adoption(old, _) => Some(old),
+            Self::Corrupt(damage) => damage.adoption.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn corrupt(bytes: &[u8]) -> Self {
-        Self::Corrupt(Sha256::digest(bytes).into())
+        Self::Corrupt(Corruption {
+            digest: Sha256::digest(bytes).into(),
+            adoption: None,
+        })
     }
 }
 
@@ -72,14 +89,13 @@ impl Recovery {
         let legacy = store.legacy.clone();
         let folder = store.folder.clone();
         let problem = self.problem.clone();
-        let loose = match &*problem {
-            Problem::Adoption(old, _) => Some((
+        let loose = problem.adoption().map(|old| {
+            (
                 old.clone(),
                 store.files.get(old).cloned(),
                 store.failed.get(old).cloned(),
-            )),
-            _ => None,
-        };
+            )
+        });
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
             if let Some(key) = &key
@@ -93,7 +109,7 @@ impl Recovery {
             let mut fresh = false;
             if let Problem::Corrupt(expected) = &*problem
                 && let Some(bytes) = read_optional(&path)?
-                && &<[u8; 32]>::from(Sha256::digest(&bytes)) == expected
+                && <[u8; 32]>::from(Sha256::digest(&bytes)) == expected.digest
             {
                 data_file::move_aside(&path)?;
                 fs::File::open(path.parent().unwrap())?.sync_all()?;
@@ -107,15 +123,9 @@ impl Recovery {
                     let expected = expected.ok_or_else(|| {
                         io::Error::other("Saved package inputs moved. Reopen Mira.")
                     })?;
-                    let item = Adoption::new(
-                        old,
-                        expected,
-                        key.filename.clone(),
-                        key.script.clone(),
-                        file.map(Arc::new),
-                        failure,
-                    );
-                    let result = migration::adopt(&legacy, &folder, std::slice::from_ref(&item))?;
+                    let (item, result) = migration::retry_adoption(
+                        &legacy, &folder, &key, file, old, expected, failure,
+                    )?;
                     Reload::Adopted(item, result)
                 } else {
                     Reload::Single(file)
@@ -155,16 +165,23 @@ impl Recovery {
                         store.damaged.remove(name);
                         if let Some(file) = file {
                             store.files.insert(name.clone(), Arc::new(file));
-                        } else if fresh {
-                            store.reset.insert(name.clone());
+                        } else {
+                            store.files.remove(name);
+                            if fresh {
+                                store.reset.insert(name.clone());
+                            }
                         }
                     }
                     Err(error) => {
                         tracing::error!(%error, "couldn't recover saved inputs");
                         if let Some(key) = key {
-                            let error = match (&*problem, error) {
-                                (Problem::Adoption(old, _), Problem::Io(error)) => {
+                            let error = match (problem.adoption(), error) {
+                                (Some(old), Problem::Io(error)) => {
                                     Problem::Adoption(old.clone(), error)
+                                }
+                                (Some(old), Problem::Corrupt(mut damage)) => {
+                                    damage.adoption = Some(old.clone());
+                                    Problem::Corrupt(damage)
                                 }
                                 (_, error) => error,
                             };
