@@ -244,7 +244,8 @@ impl Render for InputsDialog {
             Dialog::header_end_slot,
         )
         .max_height((window.viewport_size().height * 0.6).min(px(480.0)))
-        .scroll(self.scroll.clone());
+        .scroll(self.scroll.clone())
+        .when_some(inputs_form::global_alert(cx), Dialog::body);
         let dialog = body
             .into_iter()
             .chain(reveal.map(IntoElement::into_any_element))

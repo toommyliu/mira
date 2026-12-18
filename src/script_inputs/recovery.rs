@@ -52,6 +52,10 @@ pub(crate) struct Recovery {
 }
 
 impl Store {
+    pub(crate) fn recovery_path(&self) -> Option<&Path> {
+        self.open_error().map(|_| self.legacy.as_path())
+    }
+
     pub(crate) fn recovering(&self) -> bool {
         self.retry != RetryState::Idle
     }

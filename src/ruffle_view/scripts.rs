@@ -2674,7 +2674,7 @@ impl ScriptsWindow {
         let mut body = form.map_or_else(Vec::new, |form| inputs_form::elements(form, theme, cx));
         if skua
             && matches!(key, FormKey::Script(_))
-            && crate::script_inputs::unreadable(script, cx)
+            && inputs_form::needs_script_recovery(script, cx)
             && form.is_none_or(|form| form.read(cx).definition().is_none())
         {
             body.insert(
@@ -3637,6 +3637,13 @@ impl Render for ScriptsWindow {
                             .flex_1()
                             .min_w_0()
                             .children(self.dotnet.clone())
+                            .children(inputs_form::global_alert(cx).map(|alert| {
+                                div()
+                                    .flex_none()
+                                    .px(layout.space(3.0))
+                                    .pt(layout.space(3.0))
+                                    .child(alert)
+                            }))
                             .children(source_header)
                             .child(body)
                             .children(footer),
@@ -5464,6 +5471,17 @@ export default function* () {}"#,
                 },
             );
         }
+    }
+
+    #[test]
+    fn snapshot_empty_library_input_recovery() {
+        snapshot_window(
+            "scripts-empty-damaged-inputs",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[("inputs.json", "{")],
+            |_| {},
+        );
     }
 
     #[test]
@@ -8168,6 +8186,61 @@ fi"#,
         fs::remove_dir_all(temp).unwrap();
     }
 
+    fn open_damaged_library<'a>(
+        temp: &Path,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
+        fs::write(temp.join("inputs.json"), "{").unwrap();
+        cx.update(mira_ui::init);
+        let (scripts, cx) = cx.add_window_view(|window, cx| {
+            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::packages::init(
+                temp.join("packages"),
+                temp.join("skua"),
+                temp.join("github-token"),
+                cx,
+            );
+            crate::script_inputs::init(temp.join("inputs.json"), cx);
+            let client = Client::empty_for_tests(temp, cx);
+            window.activate_window();
+            ScriptsWindow::new(
+                client,
+                temp.join("scripts"),
+                temp.join("types"),
+                Target::Selected,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        (scripts, cx)
+    }
+
+    #[test]
+    fn saved_inputs_can_be_recovered_without_a_working_input_form() {
+        for source in [
+            None,
+            Some("export default function* () {}"),
+            Some("export const inputs = {"),
+        ] {
+            let mut app = gpui::TestAppContext::single();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("scripts/hunt.ts");
+            if let Some(source) = source {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, source).unwrap();
+            }
+            let (scripts, cx) = open_damaged_library(temp.path(), &mut app);
+            assert!(cx.read(|cx| script_inputs::unreadable(&path, cx)));
+            tab_to(&scripts, "Start fresh", cx);
+            press_enter(cx);
+            assert!(!tree(cx).to_string().contains("Start fresh"));
+            assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
+        }
+    }
+
     #[gpui::test]
     fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(
         cx: &mut gpui::TestAppContext,
@@ -8191,28 +8264,7 @@ fi"#,
             r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#,
         )
         .unwrap();
-        fs::write(temp.join("inputs.json"), "{ \"oops\": ").unwrap();
-        cx.update(mira_ui::init);
-        let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                cx,
-            );
-            crate::script_inputs::init(temp.join("inputs.json"), cx);
-            let client = Client::empty_for_tests(&temp, cx);
-            ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                Target::Selected,
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
+        let (scripts, cx) = open_damaged_library(&temp, cx);
         let select = |script: &Path, cx: &mut gpui::VisualTestContext| {
             scripts.update(cx, |scripts, cx| {
                 scripts.pick(script.to_owned());
@@ -8225,8 +8277,17 @@ fi"#,
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::Recovery::shown(&hunt, cx).run(&hunt, cx));
-        cx.run_until_parked();
+        assert_eq!(
+            tree(cx)["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["label"] == "Start fresh")
+                .count(),
+            1
+        );
+        tab_to(&scripts, "Start fresh", cx);
+        press_enter(cx);
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };

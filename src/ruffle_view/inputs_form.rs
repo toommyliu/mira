@@ -681,7 +681,7 @@ impl InputsForm {
             FormState::Broken { .. } | FormState::Plain { .. } => false,
         };
         let store = self.source.script().is_some_and(|s| {
-            script_inputs::unreadable(s, cx)
+            needs_script_recovery(s, cx)
                 || script_inputs::unsaved(s, cx)
                 || script_inputs::conflict(s, cx).is_some()
         });
@@ -713,6 +713,16 @@ fn show_drafts(
             });
         }
     }
+}
+
+pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
+    cx.global::<script_inputs::Store>().open_error().is_none()
+        && script_inputs::unreadable(script, cx)
+}
+
+pub(super) fn global_alert(cx: &App) -> Option<Alert> {
+    let path = cx.global::<script_inputs::Store>().recovery_path()?;
+    Some(unreadable_alert(path.to_owned(), path, cx))
 }
 
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
@@ -755,6 +765,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
         .action(
             button
                 .size(Size::Small)
+                .busy(cx.global::<script_inputs::Store>().recovering())
                 .on_click(move |_, _, cx| recovery.run(&entry, cx)),
         )
 }
