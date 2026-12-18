@@ -1446,6 +1446,52 @@ mod tests {
     }
 
     #[test]
+    fn matching_package_fields_survive_separate_edits_after_adoption() {
+        for interrupt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("inputs.json");
+            let script = canonical(dir.path()).join("packages/daily/hunt.ts");
+            let write = |count, mode: &str| {
+                data_file::write_json(
+                    &legacy,
+                    &BTreeMap::from([(&script, json!({"count":count,"mode":mode}))]),
+                )
+                .unwrap();
+            };
+            write(7, "x");
+            let loose = open(&legacy);
+            package(script.parent().unwrap(), 7);
+            let id = Packages::read(dir.path()).identify(&script);
+            let file = loose.folder.join(id.filename().unwrap());
+            data_file::write_json(
+                &file,
+                &json!({"version":1,"script":id,"current":{"count":7,"mode":"x","local":true}}),
+            )
+            .unwrap();
+            let adopted = open(&legacy);
+            assert_eq!(adopted.conflicts.len(), 1);
+
+            write(8, "x");
+            let first = Store::open_with_progress(legacy.clone(), loose.folder, |done, total| {
+                if interrupt && done == total {
+                    assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+                    write(8, "y");
+                }
+            });
+            assert_eq!(first.open_error().is_some(), interrupt);
+            if !interrupt {
+                write(8, "y");
+            }
+            let reopened = open(&legacy);
+            assert_eq!(
+                reopened.inputs(&script).unwrap().current,
+                values(json!({"count":8,"mode":"y","local":true}))
+            );
+            assert_eq!(reopened.conflicts, adopted.conflicts);
+        }
+    }
+
+    #[test]
     fn package_baseline_prefers_the_alias_matching_the_saved_package() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");
