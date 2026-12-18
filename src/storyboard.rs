@@ -1,9 +1,6 @@
 use std::{io, path::PathBuf};
 
-use gpui::{
-    AnyView, App, Context, IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _,
-    Window, div,
-};
+use gpui::{AnyView, App, Context, IntoElement, Pixels, Render, Size, Window};
 use mira_ui::ActiveTheme as _;
 
 pub(crate) struct Story {
@@ -20,7 +17,10 @@ pub(crate) struct Board {
 }
 
 fn boards() -> Vec<Board> {
-    vec![crate::ruffle_view::scripts_board()]
+    vec![
+        crate::ruffle_view::scripts_board(),
+        crate::migrations::board(),
+    ]
 }
 
 pub(crate) fn scratch(story: &str) -> PathBuf {
@@ -62,10 +62,7 @@ struct Stage(AnyView);
 
 impl Render for Stage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(self.0.clone())
-            .child(crate::quit::Overlay)
+        self.0.clone()
     }
 }
 

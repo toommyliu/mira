@@ -1,0 +1,259 @@
+use std::time::Duration;
+
+use gpui::{AnyView, Task};
+use mira_ui::primitives::{Icon, icon};
+
+use super::*;
+use crate::storyboard::{Board, Story};
+
+pub(crate) fn board() -> Board {
+    Board {
+        name: TITLE,
+        size: window_size(),
+        min_size: window_size(),
+        stories: vec![
+            Story {
+                name: "Saved script inputs",
+                build: |window, cx| Scenario::Inputs.build(window, cx),
+            },
+            Story {
+                name: "Verification",
+                build: |window, cx| Scenario::Verification.build(window, cx),
+            },
+            Story {
+                name: "Storage unavailable",
+                build: |window, cx| Scenario::Blocked.build(window, cx),
+            },
+            Story {
+                name: "Original inputs available",
+                build: |window, cx| Scenario::Fallback.build(window, cx),
+            },
+        ],
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    Inputs,
+    Verification,
+    Blocked,
+    Fallback,
+}
+
+impl Scenario {
+    fn build(self, window: &mut Window, cx: &mut App) -> AnyView {
+        cx.new(|cx| self.demo(window, cx)).into()
+    }
+
+    fn demo(self, window: &mut Window, cx: &mut Context<Demo>) -> Demo {
+        let state = cx.new(|_| self.initial());
+        let view = cx.new(|cx| MigrationWindow::new(state.clone(), cx));
+        cx.subscribe_in(&state, window, |demo, _, choice, window, cx| {
+            window.focus(&demo.view.read(cx).focus.clone(), cx);
+            match choice {
+                Choice::Retry => demo.play(Scenario::Inputs, cx),
+                Choice::Continue => demo.finish("Continuing with the original inputs", cx),
+            }
+        })
+        .detach();
+        window.focus(&view.read(cx).focus.clone(), cx);
+        let mut demo = Demo {
+            scenario: self,
+            view,
+            state,
+            playback: None,
+            result: None,
+        };
+        demo.animate(self, cx);
+        demo
+    }
+
+    fn initial(self) -> State {
+        match self {
+            Self::Inputs => inputs(START),
+            Self::Verification => State::Working {
+                step: "Verifying saved script inputs".into(),
+                counts: None,
+            },
+            Self::Blocked => State::Failed {
+                title: "Mira couldn’t read your saved script inputs".into(),
+                message: "Allow Mira to read the file, then retry the update.".into(),
+                details: "Permission denied (os error 13)\n~/Library/Application Support/Mira/script-inputs.json".into(),
+                can_continue: false,
+            },
+            Self::Fallback => State::Failed {
+                title: "Mira couldn’t save the updated inputs".into(),
+                message: "Free up disk space and retry, or continue with the original inputs.".into(),
+                details: "No space left on device (os error 28)\n~/Mira/inputs/community/dailies/a-very-long-script-name-for-weekly-reputation-quests.json".into(),
+                can_continue: true,
+            },
+        }
+    }
+}
+
+const START: usize = 8;
+const TOTAL: usize = 24;
+
+fn inputs(completed: usize) -> State {
+    State::Working {
+        step: "Updating saved script inputs".into(),
+        counts: Some(Counts {
+            completed,
+            total: TOTAL,
+        }),
+    }
+}
+
+struct Demo {
+    scenario: Scenario,
+    view: Entity<MigrationWindow>,
+    state: Entity<State>,
+    playback: Option<Task<()>>,
+    result: Option<&'static str>,
+}
+
+impl Demo {
+    fn play(&mut self, scenario: Scenario, cx: &mut Context<Self>) {
+        self.result = None;
+        self.state.write(cx, scenario.initial());
+        self.animate(scenario, cx);
+        cx.notify();
+    }
+
+    fn animate(&mut self, scenario: Scenario, cx: &mut Context<Self>) {
+        if !matches!(scenario, Scenario::Inputs | Scenario::Verification) {
+            return;
+        }
+        self.playback = Some(cx.spawn(async move |this, cx| {
+            if matches!(scenario, Scenario::Inputs) {
+                for completed in START + 1..=TOTAL {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
+                    this.update(cx, |demo, cx| demo.state.write(cx, inputs(completed)))
+                        .ok();
+                }
+                this.update(cx, |demo, cx| {
+                    demo.state.write(cx, Scenario::Verification.initial())
+                })
+                .ok();
+            }
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            this.update(cx, |demo, cx| {
+                demo.finish("Saved script inputs verified", cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn finish(&mut self, result: &'static str, cx: &mut Context<Self>) {
+        self.result = Some(result);
+        cx.notify();
+    }
+}
+
+impl Render for Demo {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(result) = self.result else {
+            return self.view.clone().into_any_element();
+        };
+        let theme = cx.theme();
+        frame(&self.view.read(cx).focus, window, cx)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .p(theme.space(4.0))
+                    .gap(theme.space(2.0))
+                    .child(icon(Icon::CircleCheck, theme.primary))
+                    .child(div().flex_1().text_title(theme.typography).child(result))
+                    .child(Button::new("replay", "Replay").on_click(cx.listener(
+                        |demo, _, window, cx| {
+                            window.focus(&demo.view.read(cx).focus.clone(), cx);
+                            demo.play(demo.scenario, cx)
+                        },
+                    ))),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn press(cx: &mut VisualTestContext, keys: &'static str) {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn screen(cx: &mut VisualTestContext) -> String {
+        cx.run_until_parked();
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn reopening_shows_current_progress_and_only_safe_choices(cx: &mut TestAppContext) {
+        cx.update(mira_ui::init);
+        let state = cx.new(|_| Scenario::Blocked.initial());
+        let mut choices = cx.events(&state);
+        let first = cx.update(|cx| open(&state, cx)).await.unwrap();
+        let mut window = VisualTestContext::from_window(first.into(), cx);
+        window.simulate_accessibility_activation();
+        assert!(!screen(&mut window).contains("Continue"));
+        press(&mut window, "enter");
+        assert_eq!(choices.try_recv(), Ok(Choice::Retry));
+
+        state.write(cx, inputs(17));
+        assert!(screen(&mut window).contains("17 of 24"));
+        press(&mut window, "enter");
+        assert!(choices.try_recv().is_err());
+        window.dispatch_action(CloseSession);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+
+        state.write(cx, Scenario::Fallback.initial());
+        let second = cx.update(|cx| open(&state, cx)).await.unwrap();
+        let mut window = VisualTestContext::from_window(second.into(), cx);
+        window.simulate_accessibility_activation();
+        window.update(|window, _| window.activate_window());
+        assert!(screen(&mut window).contains("Continue"));
+        press(&mut window, "tab tab space");
+        assert_eq!(choices.try_recv(), Ok(Choice::Continue));
+        assert!(choices.try_recv().is_err());
+        cx.update(close);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn retry_verifies_inputs_and_replay_restores_the_failure(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Scenario::Fallback.demo(window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        assert!(screen(cx).contains("Continue"));
+        press(cx, "enter");
+        assert!(screen(cx).contains("8 of 24"));
+        cx.executor().advance_clock(Duration::from_secs(3));
+        assert!(screen(cx).contains("Verifying saved script inputs"));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        assert!(screen(cx).contains("Replay"));
+        press(cx, "tab space");
+        assert!(screen(cx).contains("Continue"));
+        press(cx, "tab tab space");
+        assert!(screen(cx).contains("Replay"));
+    }
+}
