@@ -1,5 +1,5 @@
 ---
-title: Setup
+title: Getting started
 order: 10
 ---
 
