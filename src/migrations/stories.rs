@@ -84,7 +84,7 @@ impl Scenario {
             Self::Fallback => State::Failed {
                 title: "Mira couldn’t save the updated inputs".into(),
                 message: "Free up disk space and retry, or continue with the original inputs.".into(),
-                details: "No space left on device (os error 28)\n~/Mira/inputs/community/dailies/a-very-long-script-name-for-weekly-reputation-quests.json".into(),
+                details: "No space left on device (os error 28)\nSource: ~/Library/Application Support/Mira/script-inputs.json\nDestination: ~/Mira/inputs/community/dailies/a-very-long-script-name-for-weekly-reputation-quests.json".into(),
                 can_continue: true,
             },
         }
@@ -229,11 +229,16 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
 
-        state.write(cx, Scenario::Fallback.initial());
+        state.write(cx, inputs(19));
         let second = cx.update(|cx| open(&state, cx)).await.unwrap();
         let mut window = VisualTestContext::from_window(second.into(), cx);
         window.simulate_accessibility_activation();
         window.update(|window, _| window.activate_window());
+        assert!(screen(&mut window).contains("19 of 24"));
+        let replacement = cx.new(|_| Scenario::Fallback.initial());
+        let mut choices = cx.events(&replacement);
+        let reused = cx.update(|cx| open(&replacement, cx)).await.unwrap();
+        assert_eq!(second.window_id(), reused.window_id());
         assert!(screen(&mut window).contains("Continue"));
         press(&mut window, "tab tab space");
         assert_eq!(choices.try_recv(), Ok(Choice::Continue));
@@ -249,12 +254,18 @@ mod tests {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (demo, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
             Scenario::Fallback.demo(window, cx)
         });
+        cx.simulate_resize(window_size());
         cx.simulate_accessibility_activation();
         assert!(screen(cx).contains("Continue"));
+        let scroll = demo.read_with(cx, |demo, cx| demo.view.read(cx).scroll.clone());
+        assert!(scroll.max_offset().y > px(0.0));
+        let thumb = cx.debug_bounds("scrollbar-thumb").unwrap();
+        assert!(thumb.top() >= scroll.bounds().top());
+        assert!(thumb.bottom() <= scroll.bounds().bottom());
         press(cx, "enter");
         assert!(screen(cx).contains("8 of 24"));
         cx.executor().advance_clock(Duration::from_secs(3));

@@ -168,31 +168,34 @@ impl MigrationWindow {
                 let retry = Button::new("retry", "Retry")
                     .variant(Variant::Primary)
                     .on_click(cx.listener(|view, _, _, cx| view.choose(Choice::Retry, cx)));
+                let error = v_flex()
+                    .id("failure")
+                    .pr(Scrollbar::GUTTER)
+                    .flex_1()
+                    .min_h_0()
+                    .gap(theme.space(2.0))
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(
+                        Alert::new("storage-error", Tone::Danger, title.clone())
+                            .body(message.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("migration-details")
+                            .role(gpui::Role::Label)
+                            .aria_label(details.clone())
+                            .text_caption(theme.typography)
+                            .font_family(theme.mono_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(details.clone()),
+                    );
                 body.gap(theme.space(2.0))
                     .child(
-                        v_flex()
-                            .id("failure")
-                            .flex_1()
-                            .min_h_0()
-                            .gap(theme.space(2.0))
-                            .track_scroll(&self.scroll)
-                            .overflow_y_scroll()
-                            .child(
-                                Alert::new("storage-error", Tone::Danger, title.clone())
-                                    .body(message.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id("migration-details")
-                                    .role(gpui::Role::Label)
-                                    .aria_label(details.clone())
-                                    .text_caption(theme.typography)
-                                    .font_family(theme.mono_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(details.clone()),
-                            ),
+                        v_flex().relative().flex_1().min_h_0().child(error).child(
+                            Scrollbar::new("error-scroll", self.scroll.clone()).persistent(),
+                        ),
                     )
-                    .child(Scrollbar::new("error-scroll", self.scroll.clone()))
                     .child(
                         h_flex()
                             .flex_none()
