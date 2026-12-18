@@ -731,6 +731,7 @@ pub(super) struct ScriptsWindow {
     core_bots: Entity<CoreBotsPage>,
     log: Entity<LogPage>,
     toasts: Entity<Toaster>,
+    dotnet: Option<Entity<super::dotnet::Setup>>,
     _view_changes: Option<Vec<Subscription>>,
     _subscriptions: [Subscription; 13],
 }
@@ -1026,6 +1027,7 @@ impl ScriptsWindow {
             core_bots,
             log: cx.new(LogPage::new),
             toasts,
+            dotnet: super::dotnet::Setup::current(cx),
             _view_changes: None,
             _subscriptions: subscriptions,
         };
@@ -2292,6 +2294,12 @@ impl ScriptsWindow {
             let recheck = recheck.clone();
             async move |this, cx| {
                 let mut result = read.await;
+                if let Err(scripting::SkuaHalt::Runtime(reason)) = &mut result
+                    && let Some(progress) = scripting::skua_runtime_progress()
+                    && matches!(*progress.borrow(), scripting::RuntimeState::Failed(_))
+                {
+                    *reason = "Load options again to review this script’s inputs.".into();
+                }
                 while recheck.replace(false)
                     && let Ok(options) = &result
                 {
@@ -3629,6 +3637,7 @@ impl Render for ScriptsWindow {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .children(self.dotnet.clone())
                             .children(source_header)
                             .child(body)
                             .children(footer),
@@ -6706,6 +6715,36 @@ Cells visited: Enter, r1, r2, r3, r4.";
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dotnet_retry_restores_setup_without_loading_or_running_c_sharp(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{ruffle_view::dotnet::test_runtime, scripting::RuntimeState};
+        let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
+        let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
+        assert!(enabled("Retry", cx));
+        tab_to(&scripts, "Retry", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("Checking .NET"));
+        progress.send_replace(RuntimeState::Downloading {
+            received: 11_000_000,
+            total: 33_000_000,
+        });
+        cx.run_until_parked();
+        assert!(tree(cx).to_string().contains("11.0 of 33.0 MB · 33%"));
+        progress.send_replace(RuntimeState::Verifying);
+        cx.run_until_parked();
+        assert!(tree(cx).to_string().contains("Verifying .NET"));
+        progress.send_replace(RuntimeState::Ready);
+        cx.run_until_parked();
+        let screen = tree(cx).to_string();
+        assert!(!screen.contains(".NET"));
+        assert!(enabled("Load options", cx));
+        assert!(enabled("Run", cx));
+        assert!(!screen.contains("Couldn't load Skua options"));
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[gpui::test]

@@ -3,6 +3,7 @@ mod account_card;
 mod client;
 mod clock;
 mod core_bots;
+mod dotnet;
 mod environment;
 mod form;
 mod game_bar;

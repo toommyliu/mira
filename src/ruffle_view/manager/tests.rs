@@ -430,6 +430,27 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 }
 
 #[test]
+fn snapshot_dotnet_failure() {
+    use crate::{
+        ruffle_view::dotnet::{Notice, test_runtime},
+        scripting::RuntimeState,
+    };
+    shoot_with(
+        "manager-dotnet-failed",
+        size(px(720.), px(420.)),
+        Scene::NotStarted,
+        None,
+        Notice::measure,
+        |manager, window, cx| {
+            test_runtime(RuntimeState::Failed(
+                "Couldn’t download .NET from GitHub. Check your connection: HTTP status server error (503 Service Unavailable)".into(),
+            ), cx);
+            manager.dotnet = Notice::watch(window, cx, |manager| &mut manager.dotnet);
+        },
+    );
+}
+
+#[test]
 fn snapshot_a_setup_before_during_and_after_a_run() {
     shoot_with(
         "manager-not-started",

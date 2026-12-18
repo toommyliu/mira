@@ -104,6 +104,8 @@ pub(crate) fn open(
             crate::settings::follow_system(window);
             cx.new(|cx| {
                 let mut manager = Manager::new(path, device, cx);
+                manager.dotnet =
+                    super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
                 Runs::refresh_finished(cx);
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
@@ -126,6 +128,7 @@ enum View {
 }
 
 pub(crate) struct Manager {
+    dotnet: Option<super::dotnet::Notice>,
     accounts: Result<Accounts, Unloaded>,
     device: HeaderValue,
     servers: Servers,
@@ -955,6 +958,7 @@ impl Manager {
             .map(|client| (client.entity_id(), watch(client, cx)))
             .collect();
         Self {
+            dotnet: None,
             accounts: load(path),
             device,
             servers: Servers {

@@ -46,6 +46,10 @@ impl Pin {
     }
 }
 
+pub(crate) fn runtime_progress() -> Option<watch::Receiver<RuntimeState>> {
+    Some(super::SETUP.get()?.runtime.progress.subscribe())
+}
+
 pub(crate) async fn prefetch_runtime(app: &Path, release: &Version) -> Result<()> {
     if let Some(setup) = super::SETUP.get() {
         setup.runtime.prefetch(app, release, REPOSITORY).await?;
@@ -178,12 +182,11 @@ impl Runtime {
     }
 
     fn finish(&self, done: watch::Sender<Option<Result<File, String>>>, result: Result<File>) {
-        let result = result
-            .map_err(|error| format!("Couldn’t set up .NET for C# scripts. {error:#}. Try again."));
+        let result = result.map_err(|error| format!("{error:#}"));
         let state = match &result {
             Ok(_) => RuntimeState::Ready,
             Err(message) => {
-                tracing::warn!(%message);
+                tracing::warn!(%message, "couldn’t set up .NET for C# scripts");
                 RuntimeState::Failed(message.clone())
             }
         };
@@ -198,7 +201,7 @@ impl Runtime {
         })?;
         match &*result {
             Some(Ok(_)) => Ok(()),
-            Some(Err(message)) => Err(message.clone()),
+            Some(Err(message)) => Err(setup_error(message)),
             None => unreachable!(),
         }
     }
@@ -210,7 +213,9 @@ impl Runtime {
     ) -> Result<(), Halt> {
         match &*self.progress.borrow() {
             RuntimeState::Ready => return Ok(()),
-            RuntimeState::Failed(message) if !retry => return Err(Halt::Runtime(message.clone())),
+            RuntimeState::Failed(message) if !retry => {
+                return Err(Halt::Runtime(setup_error(message)));
+            }
             _ => {}
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -229,6 +234,10 @@ impl Runtime {
             }
         })
     }
+}
+
+fn setup_error(reason: &str) -> String {
+    format!("Couldn’t set up .NET for C# scripts. {reason}. Try again.")
 }
 
 fn libraries(version: &Version) -> [PathBuf; 6] {
