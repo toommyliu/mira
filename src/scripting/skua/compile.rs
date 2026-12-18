@@ -93,6 +93,10 @@ pub(super) fn compile(
         return Err(Halt::Stopped);
     }
     let setup = super::setup()?;
+    if !setup.bundle.join(super::HOST).is_file() {
+        return Err(Halt::unavailable());
+    }
+    setup.runtime.wait(stopped)?;
     // Even an external entry can read managed data through ClientFileSources at run time.
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
@@ -122,6 +126,7 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
     let cache = setup.cache.join("compiled");
     let runner = Runner {
         bundle: &setup.bundle,
+        dotnet: &setup.runtime.executable,
         home: &setup.home,
         identity,
     };
@@ -750,6 +755,7 @@ JSON
             root.clone(),
             root.join("packages"),
             root.join("cache"),
+            root.join("private"),
         );
         let scripts = root.join("Scripts");
         fs::create_dir_all(scripts.join("Sub")).unwrap();
@@ -845,12 +851,12 @@ JSON
         fs::remove_file(finder).unwrap();
         check(7, 3);
         for (index, file) in [
-            "Mira.Skua.dll",
+            "Mira.Skua.Protocol.dll",
             "Mira.Skua.Api.dll",
             "Microsoft.CodeAnalysis.CSharp.dll",
-            "System.Private.CoreLib.dll",
-            "libcoreclr.dylib",
-            "System.IO.Compression.Brotli.dll",
+            "Skua.Core.Models.dll",
+            "Mira.Skua.runtimeconfig.json",
+            "Mira.Skua.Bot.dll",
         ]
         .into_iter()
         .enumerate()
@@ -900,7 +906,7 @@ JSON
         );
         check(20, 8);
         check(20, 8);
-        let host = bundle.join("Mira.Skua");
+        let host = bundle.join("Mira.Skua.dll");
         let script = fs::read_to_string(&host).unwrap();
         fs::write(
             host,

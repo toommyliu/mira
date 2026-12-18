@@ -321,14 +321,11 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     private static List<MetadataReference> References()
     {
         var framework = RuntimeEnvironment.GetRuntimeDirectory();
-        var standalone = framework == AppContext.BaseDirectory;
-        var manifest = standalone ? "Mira.Skua.deps.json" : "Microsoft.NETCore.App.deps.json";
-        var package = standalone ? "runtimepack.Microsoft.NETCore.App.Runtime." : "Microsoft.NETCore.App.Runtime.";
-        using var deps = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(framework, manifest)));
+        using var deps = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(framework, "Microsoft.NETCore.App.deps.json")));
         var root = deps.RootElement;
         var target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
         var runtime = root.GetProperty("targets").GetProperty(target).EnumerateObject()
-            .Single(library => library.Name.StartsWith(package, StringComparison.Ordinal))
+            .Single(library => library.Name.StartsWith("Microsoft.NETCore.App.Runtime.", StringComparison.Ordinal))
             .Value.GetProperty("runtime").EnumerateObject()
             .Select(file => Path.Combine(framework, file.Name));
         var api = RunContext.Private.Select(name => Path.Combine(AppContext.BaseDirectory, name + ".dll"));

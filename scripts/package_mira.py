@@ -1,5 +1,6 @@
 import ctypes
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -91,18 +92,46 @@ def publish(staged, out):
             raise OSError(code, os.strerror(code), out)
 
 
+def runtime_archive(root=Path(".")):
+    pin = json.loads((root / "skua/runtime.json").read_text())
+    version = pin["version"]
+    name = f"dotnet-runtime-{version}-osx-arm64.tar.gz"
+    archive = root / "target" / name
+
+    def verified(path):
+        return (path.is_file() and path.stat().st_size == pin["size"]
+                and hashlib.sha512(path.read_bytes()).hexdigest() == pin["sha512"])
+
+    if not verified(archive):
+        with workspace(archive.parent) as work:
+            download = work / name
+            for url in [
+                f"https://github.com/toommyliu/mira/releases/latest/download/{name}",
+                f"https://builds.dotnet.microsoft.com/dotnet/Runtime/{version}/{name}",
+            ]:
+                result = run(["curl", "-fsSL", "--retry", "2", url, "-o", download], check=False)
+                if result.returncode == 0 and verified(download):
+                    download.replace(archive)
+                    break
+            else:
+                sys.exit(f"Couldn't download and verify {name}.")
+    return archive
+
+
 def build_runner(work, version):
     runner = work / "runner"
     # Killed SDK processes cannot remove their diagnostic sockets and pipes.
     env = {**os.environ, "DOTNET_EnableDiagnostics": "0", "TMPDIR": str(work.resolve())}
     run([
-        "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release", "-r", "osx-arm64",
-        "--self-contained", "true", "--disable-build-servers",
+        "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release",
+        "--self-contained", "false", "--disable-build-servers",
         "--artifacts-path", work / "build", "-o", runner,
         "-p:DebugType=None", f"-p:MiraVersion={version}", "-nologo", "-v", "q",
     ], env=env)
 
+    shutil.copyfile("skua/runtime.json", runner / "runtime.json")
     notices = runner / "notices"
+    notices.mkdir(exist_ok=True)
     assets = json.loads((work / "build/obj/Mira.Skua/project.assets.json").read_text())
     libraries = json.loads((runner / "Mira.Skua.deps.json").read_text())["libraries"]
     licenses = {
@@ -129,12 +158,11 @@ def build_runner(work, version):
     notice = Path("skua/runner-notice.txt").read_text().format(skua=skua)
     (notices / "README.txt").write_text(notice)
 
-    (runner / "createdump").chmod(0o755)
     return runner
 
 
-def smoke(runner, version):
-    identity = json.loads(capture(["scripts/smoke-skua", runner]))
+def smoke(runner, version, archive):
+    identity = json.loads(capture(["scripts/smoke-skua", runner, archive]))
     if identity["build"].partition("+")[0] != version:
         sys.exit(f"Expected Mira {version}, got {identity['build']}.")
 
@@ -154,7 +182,7 @@ def build_app(work, *, release):
     local = Path("target/Resources/skua")
     if release:
         build_runner(work, version).rename(resources / "skua")
-    elif (local / "Mira.Skua").is_file():
+    elif (local / "Mira.Skua.dll").is_file():
         run(["cp", "-cR", local, resources / "skua"])
     return version
 
@@ -173,5 +201,5 @@ if __name__ == "__main__":
         sys.exit(f"Refusing to replace {output}. Choose an empty directory or an existing runner.")
     with workspace(output.parent) as work:
         runner = build_runner(work, sys.argv[1])
-        smoke(runner, sys.argv[1])
+        smoke(runner, sys.argv[1], runtime_archive())
         publish(runner, output)

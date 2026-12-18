@@ -1,4 +1,5 @@
 mod compile;
+mod dotnet;
 mod worker;
 
 use std::{
@@ -33,23 +34,19 @@ use crate::packages::SkuaScripts;
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const REPAIR: &str = "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
-const HOST: &str = "Mira.Skua";
+const HOST: &str = "Mira.Skua.dll";
 const REQUIRED: &[&str] = &[
     HOST,
-    "Mira.Skua.dll",
     "Mira.Skua.Api.dll",
     "Microsoft.CodeAnalysis.CSharp.dll",
     "Mira.Skua.deps.json",
     "Mira.Skua.runtimeconfig.json",
-    "libcoreclr.dylib",
-    "libhostfxr.dylib",
-    "libhostpolicy.dylib",
-    "System.Private.CoreLib.dll",
 ];
 const CALLABLE: [&str; 2] = ["skua.", "flash."];
 
 struct Setup {
     bundle: PathBuf,
+    runtime: dotnet::Runtime,
     home: PathBuf,
     packages: PathBuf,
     cache: PathBuf,
@@ -57,14 +54,45 @@ struct Setup {
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 
-pub(crate) fn init(resources: Option<PathBuf>, home: PathBuf, packages: PathBuf, cache: PathBuf) {
+pub(crate) fn init(
+    resources: Option<PathBuf>,
+    home: PathBuf,
+    packages: PathBuf,
+    cache: PathBuf,
+    runtimes: PathBuf,
+) {
     let Some(resources) = resources else { return };
     let _ = SETUP.set(Setup {
         bundle: resources.join("skua"),
+        runtime: dotnet::Runtime::new(runtimes),
         home,
         packages,
         cache,
     });
+}
+
+pub(crate) async fn install_runtime() -> Result<(), String> {
+    if let Some(setup) = SETUP.get()
+        && setup.bundle.join(HOST).is_file()
+    {
+        setup.runtime.ensure().await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn update_runtime() {
+    if let Some(setup) = SETUP.get()
+        && setup.bundle.join(HOST).is_file()
+        && (setup.runtime.recover()
+            || setup
+                .home
+                .join(crate::packages::SKUA_FOLDER)
+                .join(crate::packages::RECEIPT)
+                .is_file())
+        && let Err(Halt::Failed(error)) = setup.runtime.wait(&|| false)
+    {
+        tracing::warn!(%error, "couldn’t prepare the Skua runtime");
+    }
 }
 
 pub(crate) fn is_entry(path: &Path) -> bool {
@@ -78,25 +106,31 @@ fn setup() -> Result<&'static Setup, Halt> {
 #[derive(Clone, PartialEq, Eq)]
 struct Runner {
     bundle: &'static Path,
+    dotnet: &'static Path,
     home: &'static Path,
     identity: String,
 }
 
 impl Runner {
     fn command(&self) -> Process {
-        let mut process = Process::new(self.bundle.join(HOST));
+        let mut process = Process::new(self.dotnet);
+        process.arg(self.bundle.join(HOST));
         process.env("MIRA_SKUA_DIR", self.home).stdin(Stdio::null());
         process
     }
 }
 
 fn not_started(error: io::Error) -> String {
-    format!("Couldn't start the C# runner: {error}. {REPAIR}")
+    format!("Couldn't start the C# runner ({error}). Restart Mira and try again.")
 }
 
 fn startup_failure(status: ExitStatus, stderr: &str) -> String {
-    if status.code() == Some(150) || stderr.contains("You must install or update .NET") {
-        return format!("The bundled C# runtime couldn't start. {REPAIR}");
+    // macOS preserves the low byte of .NET's missing host, CoreCLR and framework exit codes.
+    if matches!(status.code(), Some(131 | 135 | 150)) {
+        return format!(
+            "Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
+            dotnet::PIN.version
+        );
     }
     format!("{}\n{REPAIR}", quit(status, stderr))
 }
@@ -216,9 +250,17 @@ pub(super) fn execute(
         || launch.entry.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let (runner, compiled, files) = match compile(&launch.entry, Discovery::Explicit, &|| {
+    let preparing = SETUP.get().is_some_and(|setup| !setup.runtime.ready());
+    if preparing {
+        link.activity.send_replace(Some("Setting up .NET…".into()));
+    }
+    let result = compile(&launch.entry, Discovery::Explicit, &|| {
         clock.stop_requested()
-    }) {
+    });
+    if preparing {
+        link.activity.send_replace(None);
+    }
+    let (runner, compiled, files) = match result {
         Ok(compiled) => compiled,
         Err(Halt::Stopped) => return Outcome::Stopped,
         Err(Halt::Failed(message)) => {
