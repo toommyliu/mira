@@ -213,11 +213,11 @@ pub(super) fn attach(
     {
         return Ok(worker.clone());
     }
-    let worker = spawn(runner, clock, startup).map_err(|message| {
+    let worker = spawn(runner, clock, startup).map_err(|error| {
         if clock.stop_requested() {
             Halt::Stopped
         } else {
-            Halt::Failed(message)
+            error
         }
     })?;
     if !worker.admit(run, inbox) {
@@ -233,9 +233,13 @@ pub(super) fn attach(
     Ok(worker)
 }
 
-fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>, String> {
-    let (ours, theirs) = UnixStream::pair()
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>, Halt> {
+    let channel_error = |error| {
+        Halt::Failed(format!(
+            "Couldn't open a channel to the Skua runner: {error}."
+        ))
+    };
+    let (ours, theirs) = UnixStream::pair().map_err(channel_error)?;
     let mut process = runner.command();
     process
         .arg("worker")
@@ -248,10 +252,10 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
         process.pre_exec(move || inherit(fd));
     }
     ours.set_write_timeout(Some(WRITE_WAIT))
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+        .map_err(channel_error)?;
     let mut reader = ours
         .try_clone()
-        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
+        .map_err(|error| Halt::Failed(format!("Couldn't read from the Skua runner: {error}.")))?;
     let mut child = process.spawn().map_err(super::not_started)?;
     drop(theirs);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
@@ -275,7 +279,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
                 _ => {
                     let message =
                         problem.unwrap_or_else(|| "The Skua runner quit while starting.".into());
-                    format!("{message} {REPAIR}")
+                    Halt::Failed(format!("{message} {REPAIR}"))
                 }
             }
         })?;
@@ -289,7 +293,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
     thread::Builder::new()
         .name("mira-skua-worker".into())
         .spawn(move || listening.listen(reader, &tail))
-        .map_err(|error| format!("Couldn't watch the Skua runner: {error}."))?;
+        .map_err(|error| Halt::Failed(format!("Couldn't watch the Skua runner: {error}.")))?;
     Ok(worker)
 }
 

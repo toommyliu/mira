@@ -2312,7 +2312,10 @@ impl ScriptsWindow {
                         Ok(options) => {
                             this.skua_options.insert(script, options);
                         }
-                        Err(scripting::SkuaHalt::Failed(message)) => {
+                        Err(
+                            scripting::SkuaHalt::Failed(message)
+                            | scripting::SkuaHalt::Runtime(message),
+                        ) => {
                             let (read, unread) = inputs_form::skua_read(match discovery {
                                 SkuaDiscovery::Installed(_) => {
                                     Ok(scripting::SkuaDescribed::Unread(message))
