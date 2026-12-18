@@ -16,6 +16,42 @@ impl Receipt {
     }
 }
 
+fn backup(legacy: &Path, hash: &[u8; 32]) -> PathBuf {
+    legacy.with_extension(format!("conflict-{}.json", hex::encode(hash)))
+}
+
+pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
+    let store = cx.global::<Store>();
+    let Some(key) = store.key(script) else { return };
+    let key = key.filename.clone();
+    let shown = shown.to_owned();
+    let folder = store.folder.clone();
+    let legacy = store.legacy.clone();
+    let job = cx.background_spawn(async move {
+        let _lock = lock(&folder)?;
+        let record = legacy.with_extension("migration.json");
+        let mut receipt: Receipt = recovery::decode(&fs::read(&record)?)?;
+        if receipt
+            .conflicts
+            .get(&key)
+            .is_some_and(|hash| backup(&legacy, hash) == shown)
+        {
+            receipt.conflicts.remove(&key);
+            receipt.save(&record, true)?;
+        }
+        Ok::<_, Problem>((key, shown))
+    });
+    cx.spawn(async move |cx| match job.await {
+        Ok((key, shown)) => cx.update(|cx| {
+            if cx.global::<Store>().conflicts.get(&key) == Some(&shown) {
+                cx.global_mut::<Store>().conflicts.remove(&key);
+            }
+        }),
+        Err(error) => tracing::error!(%error, "couldn't dismiss the input conflict"),
+    })
+    .detach();
+}
+
 #[derive(Serialize, Deserialize)]
 struct Imported {
     script: Identity,
@@ -92,9 +128,6 @@ impl Store {
                 _ => return Err(Problem::Record(record)),
             },
         };
-        let legacy = self.legacy.clone();
-        let backup =
-            |hash: &[u8; 32]| legacy.with_extension(format!("conflict-{}.json", hex::encode(hash)));
         if let Some(bytes) = read_optional(&self.legacy)? {
             let digest = Sha256::digest(&bytes).into();
             if digest != receipt.source || !receipt.pending.is_empty() {
@@ -106,7 +139,7 @@ impl Store {
                 }
                 self.import(&mut receipt, old, digest, progress)?;
                 if receipt.conflicts.values().any(|hash| *hash == digest) {
-                    let path = backup(&digest);
+                    let path = backup(&self.legacy, &digest);
                     if read_optional(&path)?.as_deref() != Some(&bytes) {
                         publish(&path, &bytes, false)?;
                     }
@@ -123,7 +156,7 @@ impl Store {
             }
         }
         for (key, hash) in receipt.conflicts {
-            let path = backup(&hash);
+            let path = backup(&self.legacy, &hash);
             if path.try_exists()? {
                 self.conflicts.insert(key, path);
             }

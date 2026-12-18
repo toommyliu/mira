@@ -784,12 +784,27 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
             && let Some(backup) = script_inputs::conflict(script, cx)
         {
             let backup = backup.to_owned();
+            let shown = backup.clone();
+            let script = script.to_owned();
             Alert::new("inputs-conflict", Tone::Warning, "Some saved inputs differ")
                 .body("Review the other values in Finder.")
                 .action(
-                    Button::new("show-backup", "Show backup")
-                        .size(Size::Small)
-                        .on_click(move |_, _, cx| cx.reveal_path(&backup)),
+                    h_flex()
+                        .gap(layout.space(1.0))
+                        .child(
+                            Button::new("show-backup", "Show backup")
+                                .size(Size::Small)
+                                .on_click(move |_, _, cx| cx.reveal_path(&backup)),
+                        )
+                        .child(
+                            Button::icon("dismiss-conflict", Icon::X, "Dismiss warning")
+                                .variant(Variant::Ghost)
+                                .size(Size::Small)
+                                .tooltip("Dismiss warning and keep the backup")
+                                .on_click(move |_, _, cx| {
+                                    script_inputs::dismiss_conflict(&script, &shown, cx)
+                                }),
+                        ),
                 )
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")

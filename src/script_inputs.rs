@@ -1,6 +1,7 @@
 mod migration;
 mod recovery;
 
+pub(crate) use migration::dismiss_conflict;
 pub(crate) use recovery::{Problem, Recovery, started_fresh};
 
 use std::{
@@ -1099,9 +1100,25 @@ mod tests {
         assert!(second.inputs(&missing).unwrap().current.is_empty());
         assert_eq!(second.inputs(&new).unwrap().current["count"], 8);
         assert_eq!(fs::read(&legacy).unwrap(), bytes);
-        let backup = &second.conflicts[&second.key(&hunt).unwrap().filename];
-        assert_eq!(fs::read(backup).unwrap(), bytes);
-        fs::remove_dir_all(&second.folder).unwrap();
+        let backup = second.conflicts[&second.key(&hunt).unwrap().filename].clone();
+        cx.update(|cx| {
+            cx.set_global(second);
+            dismiss_conflict(&hunt, &backup, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| conflict(&hunt, cx).is_none()));
+        let reopened = open(&legacy);
+        assert!(
+            !reopened
+                .conflicts
+                .contains_key(&reopened.key(&hunt).unwrap().filename)
+        );
+        assert_eq!(
+            reopened.conflicts[&reopened.key(&missing).unwrap().filename],
+            backup
+        );
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        fs::remove_dir_all(&reopened.folder).unwrap();
         assert!(open(&legacy).inputs(&hunt).unwrap().current.is_empty());
     }
 
