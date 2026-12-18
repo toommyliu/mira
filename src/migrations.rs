@@ -214,12 +214,11 @@ impl MigrationWindow {
     }
 }
 
-fn frame(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
+fn frame(window: &Window, cx: &App) -> gpui::Div {
     v_flex()
         .size_full()
         .window_surface(cx.theme())
         .key_context(FOCUS_SCOPE)
-        .track_focus(focus)
         .on_action(|_: &CloseSession, window, _| window.remove_window())
         .child(nav::pointer_probe())
         .child(crate::quit::Overlay)
@@ -232,7 +231,8 @@ fn frame(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
 
 impl Render for MigrationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        frame(&self.focus, window, cx)
+        frame(window, cx)
+            .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if view.focus.is_focused(window)
                     && !event.is_held
@@ -240,6 +240,25 @@ impl Render for MigrationWindow {
                     && event.keystroke.key == "enter"
                 {
                     view.choose(Choice::Retry, cx);
+                } else if matches!(view.state.read(cx), State::Failed { .. })
+                    && let Some(step) = nav::Step::from_key(event, nav::Axis::Vertical)
+                {
+                    let mut offset = view.scroll.offset();
+                    let end = -view.scroll.max_offset().y;
+                    let page = view.scroll.bounds().size.height;
+                    let line = window.line_height();
+                    offset.y = match step {
+                        nav::Step::First => px(0.0),
+                        nav::Step::Last => end,
+                        nav::Step::Prev => offset.y + line,
+                        nav::Step::Next => offset.y - line,
+                        nav::Step::PageUp => offset.y + page,
+                        nav::Step::PageDown => offset.y - page,
+                    }
+                    .clamp(end, px(0.0));
+                    view.scroll.set_offset(offset);
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(self.body(cx.theme(), cx))

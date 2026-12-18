@@ -158,7 +158,7 @@ impl Render for Demo {
             return self.view.clone().into_any_element();
         };
         let theme = cx.theme();
-        frame(&self.view.read(cx).focus, window, cx)
+        frame(window, cx)
             .child(
                 h_flex()
                     .flex_1()
@@ -168,6 +168,7 @@ impl Render for Demo {
                     .child(
                         div()
                             .id("migration-result")
+                            .track_focus(&self.view.read(cx).focus)
                             .role(gpui::Role::Status)
                             .aria_label(result)
                             .flex_1()
@@ -205,6 +206,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap()
+    }
+
+    fn assert_result(cx: &mut VisualTestContext, expected: &str) {
+        let tree: serde_json::Value = serde_json::from_str(&screen(cx)).unwrap();
+        let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
+        assert_eq!(focused["aria"]["label"], expected);
     }
 
     #[gpui::test]
@@ -266,17 +273,21 @@ mod tests {
         let thumb = cx.debug_bounds("scrollbar-thumb").unwrap();
         assert!(thumb.top() >= scroll.bounds().top());
         assert!(thumb.bottom() <= scroll.bounds().bottom());
+        press(cx, "pagedown");
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        press(cx, "home");
+        assert_eq!(scroll.offset().y, px(0.0));
         press(cx, "enter");
         assert!(screen(cx).contains("8 of 24"));
         cx.executor().advance_clock(Duration::from_secs(3));
         assert!(screen(cx).contains("Verifying saved script inputs"));
         cx.executor().advance_clock(Duration::from_secs(2));
-        assert!(screen(cx).contains("Saved script inputs verified"));
+        assert_result(cx, "Saved script inputs verified");
         assert!(screen(cx).contains("Replay"));
         press(cx, "tab space");
         assert!(screen(cx).contains("Continue"));
         press(cx, "tab tab space");
-        assert!(screen(cx).contains("Continuing with the original inputs"));
+        assert_result(cx, "Continuing with the original inputs");
         assert!(screen(cx).contains("Replay"));
     }
 }
