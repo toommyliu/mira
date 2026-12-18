@@ -466,7 +466,15 @@ impl Store {
                             .ok()?
                             .to_owned(),
                     },
-                    None => self.packages.identify(path),
+                    None => {
+                        let identity = self.packages.identify(path);
+                        // Loose identities are canonical. A link at that path
+                        // now points elsewhere and must not inherit this file.
+                        if matches!(identity, Identity::Package { .. }) && path.is_symlink() {
+                            return None;
+                        }
+                        identity
+                    }
                 };
                 if !matches!(script, Identity::Package { .. }) {
                     return None;
