@@ -210,6 +210,7 @@ pub(super) struct InputsForm {
     pub(super) state: FormState,
     saved: Option<Values>,
     touched: bool,
+    reload_requested: bool,
     presets: presets::State,
     _store: Option<Subscription>,
 }
@@ -351,6 +352,7 @@ impl InputsForm {
             state,
             saved: None,
             touched: false,
+            reload_requested: false,
             presets: presets::State::default(),
             _store: None,
         }
@@ -605,6 +607,7 @@ impl InputsForm {
     }
 
     fn store(&mut self, cx: &mut Context<Self>) {
+        self.reload_requested = false;
         self.presets.undo = None;
         if !self.current() {
             return;
@@ -625,8 +628,13 @@ impl InputsForm {
         };
         cx.notify();
         let saved = saved_values(script, cx);
-        if saved == self.saved || !self.current() {
+        let reloaded = self.reload_requested && !script_inputs::unsaved(script, cx);
+        if (!reloaded && saved == self.saved) || !self.current() {
             return;
+        }
+        if reloaded {
+            self.reload_requested = false;
+            self.touched = false;
         }
         self.presets.undo = None;
         let unfinished = self.holds_edits() && self.edited().is_none();
@@ -654,7 +662,7 @@ impl InputsForm {
             return;
         }
         let fresh = drafts(definition, &saved);
-        if own.as_ref() == Some(&saved) || fresh == *shown {
+        if (!reloaded && own.as_ref() == Some(&saved)) || fresh == *shown {
             return;
         }
         *shown = fresh;
@@ -779,6 +787,47 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
             && inputs.unreadable(cx)
         {
             unreadable_alert(file.entry.clone(), &file.selected, cx)
+        } else if let Some(script) = inputs.source.script()
+            && let Some(change) = script_inputs::disk_change(script, cx)
+        {
+            use script_inputs::DiskChange;
+            let (title, body) = match change {
+                DiskChange::Modified => (
+                    "Inputs changed on disk",
+                    "Reload discards unsaved inputs and preset changes.",
+                ),
+                DiskChange::Deleted => (
+                    "Saved inputs deleted",
+                    "Reload discards unsaved changes and restores defaults.",
+                ),
+                DiskChange::Damaged => (
+                    "Unsaved changes",
+                    "Repair the damaged inputs before reloading.",
+                ),
+                DiskChange::Newer => (
+                    "Unsaved changes",
+                    "Update Mira to read the newer input format.",
+                ),
+                DiskChange::Unavailable => (
+                    "Unsaved changes",
+                    "Couldn’t reload inputs. Check access to your Mira folder.",
+                ),
+            };
+            let this = this.clone();
+            Alert::new("inputs-unsaved", Tone::Warning, title)
+                .body(body)
+                .action(
+                    Button::new("inputs-reload", "Reload")
+                        .size(Size::Small)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |form, cx| {
+                                if let Some(script) = form.source.script() {
+                                    form.reload_requested = true;
+                                    script_inputs::reload(script, cx);
+                                }
+                            });
+                        }),
+                )
         } else if let Some(script) = inputs.source.script()
             && !script_inputs::unsaved(script, cx)
             && let Some(backup) = script_inputs::conflict(script, cx)

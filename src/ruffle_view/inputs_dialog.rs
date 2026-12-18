@@ -929,6 +929,73 @@ mod tests {
         }
     }
 
+    fn other_copy_saves(legacy: &Path, script: &Path) {
+        fs::write(
+            legacy,
+            json!({(script.display().to_string()): {"monster": "Slime"}}).to_string(),
+        )
+        .unwrap();
+        drop(script_inputs::Store::open(
+            legacy.to_owned(),
+            legacy.with_extension("d"),
+        ));
+    }
+
+    #[gpui::test]
+    fn reload_replaces_the_visible_draft(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (cx, host, script) = host(cx, folder.path(), HUNT, Purpose::Edit);
+        other_copy_saves(&folder.path().join("inputs.json"), &script);
+        let monster = text(&host, 1, cx);
+        monster.update(cx, |input, cx| input.set_text("Frogzard", cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
+        let kills = text(&host, 0, cx);
+        kills.update(cx, |input, cx| input.set_text("", cx));
+        cx.run_until_parked();
+        for key in ["shift-tab", "shift-tab", "space"] {
+            press(cx, key);
+        }
+        assert!(!cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
+        assert_eq!(
+            monster.read_with(cx, |input, _| input.text().to_owned()),
+            "Slime"
+        );
+        assert_eq!(kills.read_with(cx, |input, _| input.text().to_owned()), "5");
+    }
+
+    #[test]
+    fn snapshot_script_inputs_dialog_reload() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("hunt.ts");
+        fs::write(&script, HUNT).unwrap();
+        mira_ui::snapshot(
+            "script-inputs-reload",
+            gpui::size(px(920.), px(566.)),
+            |window, cx| {
+                let legacy = folder.path().join(format!("{}.json", uuid::Uuid::new_v4()));
+                script_inputs::init(legacy.clone(), cx);
+                other_copy_saves(&legacy, &script);
+                script_inputs::edit(&script, cx, |i| {
+                    i.create(
+                        "Daily hunt with a long name",
+                        values(json!({"kills": 7, "monster": "Frogzard"})),
+                    );
+                });
+                cx.new(|cx| {
+                    shown(
+                        (read(&script), None),
+                        script.clone(),
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            },
+        );
+    }
+
     #[test]
     fn snapshot_script_inputs_dialog_unsaved() {
         use std::os::unix::fs::PermissionsExt as _;

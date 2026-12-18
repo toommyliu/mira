@@ -231,17 +231,62 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-type Write = Shared<Task<Option<Arc<File>>>>;
+#[derive(Clone, Copy)]
+pub(crate) enum DiskChange {
+    Modified,
+    Deleted,
+    Damaged,
+    Newer,
+    Unavailable,
+}
 
-fn save_if_unchanged(path: &Path, expected: Option<&File>, file: &File) -> Result<(), Problem> {
-    let _lock = lock(path.parent().unwrap())?;
-    let saved = read_optional(path)?
-        .map(|bytes| File::parse(path, &bytes))
-        .transpose()?;
-    if saved.as_ref() != expected {
-        return Err(io::Error::other("Saved inputs changed on disk").into());
+impl From<Problem> for DiskChange {
+    fn from(error: Problem) -> Self {
+        match error {
+            Problem::Corrupt(_) => Self::Damaged,
+            Problem::Unsupported => Self::Newer,
+            _ => Self::Unavailable,
+        }
     }
-    Ok(data_file::write_json(path, file)?)
+}
+
+#[derive(Clone)]
+enum SaveFailure {
+    Retry(Option<Arc<File>>),
+    Reload(DiskChange),
+}
+
+type Write = Shared<Task<Result<Arc<File>, SaveFailure>>>;
+
+fn read_saved(path: &Path) -> Result<Option<File>, Problem> {
+    read_optional(path)?
+        .map(|bytes| File::parse(path, &bytes))
+        .transpose()
+}
+
+fn save_if_unchanged(
+    path: &Path,
+    expected: Option<Arc<File>>,
+    file: Arc<File>,
+) -> Result<Arc<File>, SaveFailure> {
+    let retry = |error: io::Error| {
+        tracing::error!(%error, path = %path.display(), "couldn't save inputs");
+        SaveFailure::Retry(expected.clone())
+    };
+    let _lock = lock(path.parent().unwrap()).map_err(retry)?;
+    let saved = read_saved(path).map_err(|error| match error {
+        Problem::Io(error) => retry(error),
+        other => SaveFailure::Reload(other.into()),
+    })?;
+    if saved.as_ref() != expected.as_deref() {
+        return Err(SaveFailure::Reload(if saved.is_some() {
+            DiskChange::Modified
+        } else {
+            DiskChange::Deleted
+        }));
+    }
+    data_file::write_json(path, &*file).map_err(retry)?;
+    Ok(file)
 }
 
 fn adopt_file(folder: &Path, old: &Path, script: Identity, expected: &File) -> io::Result<File> {
@@ -274,7 +319,7 @@ pub(crate) struct Store {
     files: HashMap<PathBuf, Arc<File>>,
     damaged: HashMap<PathBuf, Arc<Problem>>,
     conflicts: HashMap<PathBuf, PathBuf>,
-    failed: HashMap<PathBuf, Option<Arc<File>>>,
+    failed: HashMap<PathBuf, SaveFailure>,
     unavailable: Option<Arc<Problem>>,
     fresh: bool,
     reset: HashSet<PathBuf>,
@@ -584,6 +629,61 @@ pub(crate) fn unsaved(script: &Path, cx: &App) -> bool {
         .is_some_and(|key| store.failed.contains_key(&key.filename))
 }
 
+pub(crate) fn disk_change(script: &Path, cx: &App) -> Option<DiskChange> {
+    let store = cx.global::<Store>();
+    match store.failed.get(&store.key(script)?.filename)? {
+        SaveFailure::Reload(change) => Some(*change),
+        SaveFailure::Retry(_) => None,
+    }
+}
+
+pub(crate) fn reload(script: &Path, cx: &mut App) {
+    let store = cx.global::<Store>();
+    let Some(key) = store.keys.borrow().get(script).cloned() else {
+        return;
+    };
+    let name = key.filename.clone();
+    let Some(SaveFailure::Reload(_)) = store.failed.get(&name) else {
+        return;
+    };
+    let Some(local) = store.files.get(&name).cloned() else {
+        return;
+    };
+    let path = store.folder.join(&name);
+    let read = cx.background_spawn(async move {
+        let _lock = lock(path.parent().unwrap())?;
+        read_saved(&path)
+    });
+    cx.spawn(async move |cx| {
+        let result = read.await;
+        cx.update(|cx| {
+            let store = cx.global_mut::<Store>();
+            if !store
+                .files
+                .get(&name)
+                .is_some_and(|latest| Arc::ptr_eq(latest, &local))
+            {
+                return;
+            }
+            match result {
+                Ok(Some(file)) => {
+                    store.files.insert(name.clone(), Arc::new(file));
+                }
+                Ok(None) => {
+                    store.files.remove(&name);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "couldn't reload script inputs");
+                    store.failed.insert(name, SaveFailure::Reload(error.into()));
+                    return;
+                }
+            }
+            store.failed.remove(&name);
+        });
+    })
+    .detach();
+}
+
 pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)) {
     let store = cx.global::<Store>();
     let Some(key) = store.key(script) else { return };
@@ -601,26 +701,29 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
         inputs,
     });
     let key = key.filename.clone();
+    let expected = match store.failed.get(&key) {
+        Some(SaveFailure::Reload(_)) => {
+            cx.global_mut::<Store>().files.insert(key, file);
+            return;
+        }
+        Some(SaveFailure::Retry(expected)) => expected.clone(),
+        None => store.files.get(&key).cloned(),
+    };
     let path = store.folder.join(&key);
-    let expected = store
-        .failed
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| store.files.get(&key).cloned());
     let previous = store.writes.borrow().get(&key).cloned();
     let write = cx
         .background_spawn({
             let file = file.clone();
             async move {
                 let expected = match previous {
-                    Some(previous) => previous.await,
+                    Some(previous) => match previous.await {
+                        Ok(saved) => Some(saved),
+                        Err(SaveFailure::Retry(expected)) => expected,
+                        Err(conflict) => return Err(conflict),
+                    },
                     None => expected,
                 };
-                if let Err(error) = save_if_unchanged(&path, expected.as_deref(), &file) {
-                    tracing::error!(%error, path = %path.display(), "couldn't save inputs");
-                    return expected;
-                }
-                Some(file)
+                save_if_unchanged(&path, expected, file)
             }
         })
         .shared();
@@ -639,11 +742,8 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
                 return;
             }
             store.writes.borrow_mut().remove(&key);
-            if !written
-                .as_ref()
-                .is_some_and(|saved| Arc::ptr_eq(saved, &file))
-            {
-                cx.global_mut::<Store>().failed.insert(key, written);
+            if let Err(error) = written {
+                cx.global_mut::<Store>().failed.insert(key, error);
             } else if store.failed.contains_key(&key) {
                 cx.global_mut::<Store>().failed.remove(&key);
             }
@@ -1027,13 +1127,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_stale_writer_cannot_replace_another_copys_inputs(cx: &mut gpui::TestAppContext) {
+    fn a_stale_writer_keeps_local_edits_until_reload_then_saves_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("inputs.json");
         let script = dir.path().join("hunt.ts");
         let stale = open(&legacy);
         cx.update(|cx| {
             init(legacy.clone(), cx);
+            edit(&script, cx, |i| {
+                i.create("Daily", values(json!({"count":9})))
+            });
             save(&script, values(json!({"count":10})), cx);
         });
         cx.run_until_parked();
@@ -1043,8 +1148,88 @@ mod tests {
             save(&script, values(json!({"count":12})), cx);
         });
         cx.run_until_parked();
-        assert!(cx.read(|cx| unsaved(&script, cx)));
-        assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 10);
+        cx.update(|cx| {
+            assert!(unsaved(&script, cx));
+            assert_eq!(inputs(&script, cx).unwrap().current["count"], 12);
+            edit(&script, cx, |i| {
+                i.create("Local", values(json!({"count":13})))
+            });
+        });
+        cx.run_until_parked();
+        let winner = open(&legacy).inputs(&script).unwrap().clone();
+        assert_eq!(winner.current["count"], 10);
+        assert_eq!(winner.selected().unwrap().name, "Daily");
+        cx.update(|cx| {
+            assert!(unsaved(&script, cx));
+            assert_eq!(
+                inputs(&script, cx).unwrap().selected().unwrap().name,
+                "Local"
+            );
+            reload(&script, cx);
+            save(&script, values(json!({"count":14})), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(unsaved(&script, cx));
+            assert_eq!(inputs(&script, cx).unwrap().current["count"], 14);
+            reload(&script, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!unsaved(&script, cx));
+            assert_eq!(inputs(&script, cx), Some(&winner));
+            save(&script, values(json!({"count":15})), cx);
+        });
+        cx.run_until_parked();
+        let reopened = open(&legacy);
+        let saved = reopened.inputs(&script).unwrap();
+        assert_eq!(saved.current["count"], 15);
+        assert_eq!(saved.selected(), winner.selected());
+    }
+
+    #[gpui::test]
+    fn reload_keeps_local_inputs_on_read_errors_and_accepts_deletion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let script = dir.path().join("hunt.ts");
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            edit(&script, cx, |i| {
+                i.create("Daily", values(json!({"count":1})))
+            });
+        });
+        cx.run_until_parked();
+        let store = open(&legacy);
+        let path = store.folder.join(&store.key(&script).unwrap().filename);
+        fs::remove_file(&path).unwrap();
+        cx.update(|cx| save(&script, values(json!({"count":2})), cx));
+        cx.run_until_parked();
+        assert!(!path.exists());
+        for bytes in ["{", r#"{"version":2}"#] {
+            fs::write(&path, bytes).unwrap();
+            cx.update(|cx| reload(&script, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert!(unsaved(&script, cx));
+                let local = inputs(&script, cx).unwrap();
+                assert_eq!(local.current["count"], 2);
+                assert_eq!(local.selected().unwrap().name, "Daily");
+            });
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        }
+        fs::remove_file(&path).unwrap();
+        cx.update(|cx| reload(&script, cx));
+        cx.run_until_parked();
+        assert!(!path.exists());
+        cx.update(|cx| {
+            assert!(!unsaved(&script, cx));
+            assert_eq!(inputs(&script, cx), Some(&Inputs::default()));
+            save(&script, values(json!({"count":3})), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(File::read(&path).unwrap().inputs.current["count"], 3);
     }
 
     #[gpui::test]
