@@ -24,7 +24,7 @@ Mira checks for package updates alongside app updates. It asks before overwritin
 Choose a package under **Recommended**.
 
 - [`@mira/dailies`](/reference/packages/dailies/) runs Elders' Blood and Wheel of Doom.
-- [Skua](/docs/scripting/skua/setup/) adds community C# scripts and shared helpers.
+- [Skua](/docs/scripting/skua/setup/) runs C# scripts.
 
 ## Create a package
 
