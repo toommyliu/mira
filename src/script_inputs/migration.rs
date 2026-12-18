@@ -41,6 +41,31 @@ pub(super) fn publish_file(path: &Path, file: &File, expected: Option<&File>) ->
     publish(path, &bytes, expected.is_some())
 }
 
+fn reset_keys(folder: &Path) -> io::Result<HashSet<PathBuf>> {
+    let mut keys = HashSet::new();
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        let Some(mut stem) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json.bad"))
+        else {
+            continue;
+        };
+        // move_aside appends a timestamp and an optional collision counter.
+        for _ in 0..2 {
+            let Some((key, suffix)) = stem.rsplit_once('-') else {
+                break;
+            };
+            if suffix.parse::<u64>().is_err() {
+                break;
+            }
+            keys.insert(PathBuf::from(format!("{key}.json")));
+            stem = key;
+        }
+    }
+    Ok(keys)
+}
+
 impl Store {
     pub(super) fn migrate(&mut self, progress: impl FnMut(usize, usize)) -> Result<(), Problem> {
         let record = self.legacy.with_extension("migration.json");
@@ -108,6 +133,7 @@ impl Store {
             return Ok(());
         }
         progress(0, total);
+        let reset = reset_keys(&self.folder)?;
         let mut assigned = HashSet::new();
         for imported in receipt.scripts.values() {
             assigned.insert(imported.script.filename()?);
@@ -139,7 +165,10 @@ impl Store {
             };
             let key = imported.script.filename()?;
             let collision = !assigned.insert(key.clone()) && !seen;
-            if collision || self.merge(&key, &imported, seen, &current)? {
+            if collision
+                || (!seen && reset.contains(&key))
+                || self.merge(&key, &imported, seen, &current)?
+            {
                 receipt.conflicts.insert(key, digest);
             }
             // Keep previously seen fields even if an older client omits them on save.
@@ -198,5 +227,42 @@ impl Store {
             self.files.insert(key.to_owned(), Arc::new(file));
         }
         Ok(conflict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn first_receipt_respects_start_fresh_and_imports_unrelated_missing_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("inputs.json");
+        let folder = legacy.with_extension("d");
+        let reset = dir.path().join("daily-hunt.ts");
+        let missing = dir.path().join("daily.ts");
+        let open = || Store::open(legacy.clone(), folder.clone());
+        let key = open().key(&reset).unwrap().filename.clone();
+        let file = folder.join(&key);
+        fs::write(&file, "{").unwrap();
+        let backup = data_file::move_aside(&file).unwrap();
+        data_file::write_json(
+            &legacy,
+            &json!({(reset.display().to_string()): {"count":1}, (missing.display().to_string()): {"count":2}}),
+        )
+        .unwrap();
+
+        for _ in 0..2 {
+            let store = open();
+            assert!(store.inputs(&reset).unwrap().current.is_empty());
+            assert_eq!(store.inputs(&missing).unwrap().current["count"], 2);
+            assert_eq!(
+                fs::read(&store.conflicts[&key]).unwrap(),
+                fs::read(&legacy).unwrap()
+            );
+        }
+        assert_eq!(fs::read(&backup).unwrap(), b"{");
+        assert!(!file.exists());
     }
 }
