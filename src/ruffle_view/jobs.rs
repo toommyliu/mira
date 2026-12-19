@@ -16,7 +16,8 @@ use super::{
 use crate::{
     accounts::AccountId,
     automation::watchdog::{Action, Fired},
-    scripting::{Launch, Limit, Outcome, Supplied, Values},
+    script_inputs::{Supplied, Values},
+    scripting::{Launch, Limit, Outcome},
 };
 
 #[derive(Debug, Clone, PartialEq)]

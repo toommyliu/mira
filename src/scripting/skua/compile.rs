@@ -17,11 +17,9 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{
-    super::inputs::{Definition, Field, Kind},
-    REPAIR, Runner,
-};
+use super::{REPAIR, Runner};
 use crate::packages::{SKUA_FOLDER, SkuaScripts};
+use crate::script_inputs::{Definition, Field, Kind};
 
 const POLL: Duration = Duration::from_millis(25);
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -102,7 +100,7 @@ pub(super) fn compile(
         return Err(Halt::Stopped);
     }
     let setup = super::setup()?;
-    if !setup.bundle.join(super::HOST).is_file() {
+    if !setup.runtime.has_host() {
         return Err(Halt::unavailable());
     }
     setup
@@ -127,13 +125,13 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
     let setup = super::setup()?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, _) = locate(entry, &scripts);
-    let identity = compiler_id(&setup.bundle)?;
+    let identity = compiler_id(&setup.runtime.bundle)?;
     if stopped() {
         return Err(Halt::Stopped);
     }
     let cache = setup.cache.join("compiled");
     let runner = Runner {
-        bundle: &setup.bundle,
+        bundle: &setup.runtime.bundle,
         dotnet: &setup.runtime.executable,
         home: &setup.home,
         identity,
@@ -763,12 +761,10 @@ JSON
 "#,
         );
         super::super::init(
-            Some(resources),
+            crate::packages::dotnet::init(&resources, root.join("private"), Default::default()),
             root.clone(),
             root.join("packages"),
             root.join("cache"),
-            root.join("private"),
-            Default::default(),
         );
         let scripts = root.join("Scripts");
         fs::create_dir_all(scripts.join("Sub")).unwrap();

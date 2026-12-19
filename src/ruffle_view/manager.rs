@@ -44,8 +44,8 @@ use crate::{
     },
     file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
-    script_inputs,
-    scripting::{Declared, RuntimeFailure, Values},
+    script_inputs::{self, Declared, Values},
+    scripting::RuntimeFailure,
     single_window::{self, Spec},
 };
 
@@ -924,7 +924,7 @@ impl Manager {
             .detach();
         cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<script_inputs::Store>(|_, cx| cx.notify())
+        cx.observe_global::<script_inputs::ScriptInputStore>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<Runs>(|_, cx| cx.notify()).detach();
         cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
@@ -1820,10 +1820,10 @@ impl Manager {
     fn runtime_failed(&mut self, error: RuntimeFailure, cx: &mut Context<Self>) {
         if self.dotnet.is_none() || matches!(error, RuntimeFailure::Runner(_)) {
             self.refuse(error.into_message(), cx);
-        } else if crate::scripting::skua_runtime_progress().is_some_and(|progress| {
+        } else if crate::packages::dotnet::progress().is_some_and(|progress| {
             !matches!(
                 *progress.borrow(),
-                crate::scripting::RuntimeState::Failed(_)
+                crate::packages::dotnet::RuntimeState::Failed(_)
             )
         }) {
             self.refuse(

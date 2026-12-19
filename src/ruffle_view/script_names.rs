@@ -8,7 +8,7 @@ use std::{
 use gpui::{App, Global, SharedString};
 
 use super::account::file_name;
-use crate::scripting;
+use crate::script_inputs;
 
 #[derive(Default)]
 pub(crate) struct Names(RefCell<HashMap<PathBuf, Option<SharedString>>>);
@@ -65,7 +65,7 @@ fn resolve(path: PathBuf, cx: &App) {
     let read = cx.background_executor().spawn(async move {
         let name = fs::read_to_string(&path)
             .ok()
-            .and_then(|text| scripting::read_meta(&path, &text)?.name)
+            .and_then(|text| script_inputs::read_meta(&path, &text)?.name)
             .unwrap_or_else(|| file_name(&path));
         (path, SharedString::from(name))
     });

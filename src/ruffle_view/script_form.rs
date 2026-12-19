@@ -3,7 +3,7 @@ use serde_json::Value as Json;
 
 use crate::{
     domain::rooms::Rooms,
-    scripting::{Definition, Field, Kind, Values, check_number, number},
+    script_inputs::{Definition, Field, Kind, Values, check_number, number},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -247,7 +247,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::scripting::extract;
+    use crate::script_inputs::extract;
 
     fn definition() -> Definition {
         extract(

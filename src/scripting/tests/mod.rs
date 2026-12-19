@@ -16,11 +16,14 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Launch, Level, Limits, Outcome, Run, ScriptExecution, Supplied, ToPlayer, Values,
+    Launch, Level, Limits, Outcome, Run, ScriptExecution, ToPlayer,
     calls::{Call, CallResult, ScriptRequest as Request},
     runtime::{Dialogs, Player},
 };
-use crate::ids::RunId;
+use crate::{
+    ids::RunId,
+    script_inputs::{Supplied, Values},
+};
 
 struct Folder(PathBuf);
 

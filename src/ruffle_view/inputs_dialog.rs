@@ -15,10 +15,7 @@ use super::{
     inputs_form::{self, InputsForm, Read, Submitted, reveal_item},
     script_names,
 };
-use crate::{
-    script_inputs,
-    scripting::{Declared, Supplied, Values},
-};
+use crate::script_inputs::{self, Declared, Supplied, Values};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Purpose {
@@ -161,7 +158,7 @@ impl InputsDialog {
 
     fn field_row(&self, field: usize, cx: &gpui::App) -> usize {
         let recovery = cx
-            .global::<script_inputs::Store>()
+            .global::<script_inputs::ScriptInputStore>()
             .recovery_path()
             .is_some();
         usize::from(recovery) + self.form.read(cx).item_of(field, cx)
@@ -337,7 +334,7 @@ mod tests {
 
     fn read(script: &Path) -> Read {
         let text = fs::read_to_string(script).unwrap();
-        Ok(scripting::extract(&file_name(script), script, &text).unwrap())
+        Ok(script_inputs::extract(&file_name(script), script, &text).unwrap())
     }
 
     fn values(value: serde_json::Value) -> Values {
@@ -932,7 +929,10 @@ mod tests {
                     };
                     write(7);
                     let inputs = legacy.with_extension("d");
-                    drop(script_inputs::Store::open(legacy.clone(), inputs.clone()));
+                    drop(script_inputs::ScriptInputStore::open(
+                        legacy.clone(),
+                        inputs.clone(),
+                    ));
                     fs::remove_dir_all(inputs).unwrap();
                     write(9);
                 }
@@ -965,7 +965,7 @@ mod tests {
             json!({(script.display().to_string()): {"monster": "Slime"}}).to_string(),
         )
         .unwrap();
-        drop(script_inputs::Store::open(
+        drop(script_inputs::ScriptInputStore::open(
             legacy.to_owned(),
             legacy.with_extension("d"),
         ));

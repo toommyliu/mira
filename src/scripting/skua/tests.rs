@@ -16,9 +16,9 @@ use crate::ids::RunId;
 use crate::{
     bridge::{Events, Value as Flash},
     domain::testing::FakeLoader,
+    script_inputs::Definition,
     scripting::{
         feeds::{self, Tab},
-        inputs::Definition,
         limits::Clock,
     },
 };
@@ -991,12 +991,10 @@ fn free_daily_boost_runs_through_the_real_worker() {
     let resources = env::current_dir().unwrap().join("target/Resources");
     let runtimes = tempfile::tempdir().unwrap();
     init(
-        Some(resources),
+        crate::packages::dotnet::init(&resources, runtimes.path().to_owned(), Default::default()),
         home.clone(),
         home.join("../packages"),
         home.join("../cache"),
-        runtimes.path().to_owned(),
-        Default::default(),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
@@ -1007,7 +1005,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
     .unwrap();
     let launch = Launch {
         entry: home.join("Scripts/Dailies/FreeDailyBoost[Mem].cs"),
-        inputs: crate::scripting::Supplied::Values(Values::new()),
+        inputs: crate::script_inputs::Supplied::Values(Values::new()),
     };
     let (inbox, commands) = mpsc::channel();
     let channels = RunChannels {
@@ -1099,8 +1097,7 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join("private")
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
-    dotnet::fake_libraries(&dir, &dotnet::PIN.version);
-    fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
+    dotnet::install_fake_runtime(&dir);
     let host = dir.join("dotnet");
     fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
     fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1147,12 +1144,14 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
     fs::create_dir_all(home.join("Scripts")).unwrap();
     fs::write(home.join("Scripts/CoreBots.cs"), "").unwrap();
     init(
-        Some(root.join("Resources")),
+        crate::packages::dotnet::init(
+            &root.join("Resources"),
+            root.join("private"),
+            Default::default(),
+        ),
         home.clone(),
         root.join("packages"),
         root.join("cache"),
-        root.join("private"),
-        Default::default(),
     );
     fs::create_dir_all(&package).unwrap();
     let entry = root.join("Example.cs");
@@ -1227,12 +1226,10 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
     init(
-        Some(resources.clone()),
+        crate::packages::dotnet::init(&resources, root.join("private"), Default::default()),
         root.clone(),
         root.join("packages"),
         root.join("cache"),
-        root.join("private"),
-        Default::default(),
     );
     let check =
         || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);

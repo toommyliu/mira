@@ -3172,7 +3172,7 @@ impl Focusable for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{script_inputs, scripting::Values};
+    use crate::script_inputs::{self, Values};
     use std::path::Path;
 
     struct Shown(Entity<Client>);
@@ -4492,7 +4492,7 @@ mod tests {
 
         let tab = open(cx);
         let earlier = tab.update(cx, |tab, cx| {
-            let inputs = scripting::Supplied::Values(scripting::Values::new());
+            let inputs = script_inputs::Supplied::Values(script_inputs::Values::new());
             let entry = hunt.clone();
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
@@ -4584,7 +4584,7 @@ mod tests {
         };
         let launch = |entry: &PathBuf| scripting::Launch {
             entry: entry.clone(),
-            inputs: scripting::Supplied::Values(scripting::Values::new()),
+            inputs: script_inputs::Supplied::Values(script_inputs::Values::new()),
         };
 
         let asking = open("asking", cx);
@@ -4862,6 +4862,7 @@ mod tests {
                 folder.join("packages"),
                 folder.join("skua"),
                 folder.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(folder.join("inputs.json"), cx);
@@ -4881,8 +4882,8 @@ mod tests {
     async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::packages::dotnet::RuntimeState;
         use crate::ruffle_view::{dotnet::test_runtime, scripts::ScriptsWindow};
-        use crate::scripting::RuntimeState;
         let folder = init_tool_windows(cx);
         let progress = cx.update(|cx| {
             cx.set_reduce_motion(true);
@@ -5008,8 +5009,8 @@ mod tests {
     #[test]
     fn snapshot_dotnet_download() {
         use crate::{
+            packages::dotnet::RuntimeState,
             ruffle_view::dotnet::{Notice, test_runtime},
-            scripting::RuntimeState,
         };
         let folder = crate::test_support::scratch("client-dotnet");
         mira_ui::snapshot_with(

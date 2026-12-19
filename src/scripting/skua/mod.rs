@@ -1,5 +1,4 @@
 mod compile;
-mod dotnet;
 mod worker;
 
 use std::{
@@ -15,7 +14,6 @@ use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
 pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
-pub(crate) use dotnet::{RuntimeState, prefetch_runtime, retry_runtime, runtime_progress};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};
@@ -25,16 +23,17 @@ use super::{
     calls::{self, Call, CallId, CallResult, Replier, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
-    inputs::{self, Supplied, Values},
     limits::Clock,
     runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
 };
 use crate::bridge::{self, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription};
-use crate::packages::SkuaScripts;
+use crate::packages::{
+    SkuaScripts,
+    dotnet::{self, DotnetError, DotnetProgress, HOST, REPAIR},
+};
+use crate::script_inputs::{self, Supplied, Values};
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
-const REPAIR: &str = "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
-const HOST: &str = "Mira.Skua.dll";
 const REQUIRED: &[&str] = &[
     HOST,
     "Mira.Skua.Api.dll",
@@ -45,8 +44,7 @@ const REQUIRED: &[&str] = &[
 const CALLABLE: [&str; 2] = ["skua.", "flash."];
 
 struct Setup {
-    bundle: PathBuf,
-    runtime: Arc<dotnet::Runtime>,
+    runtime: Arc<DotnetProgress>,
     home: PathBuf,
     packages: PathBuf,
     cache: PathBuf,
@@ -54,43 +52,23 @@ struct Setup {
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 
-pub(crate) fn init(
-    resources: Option<PathBuf>,
-    home: PathBuf,
-    packages: PathBuf,
-    cache: PathBuf,
-    runtimes: PathBuf,
-    github: crate::packages::github::Account,
-) {
-    let Some(resources) = resources else { return };
+pub(crate) fn init(runtime: Arc<DotnetProgress>, home: PathBuf, packages: PathBuf, cache: PathBuf) {
     let _ = SETUP.set(Setup {
-        bundle: resources.join("skua"),
-        runtime: dotnet::Runtime::new(runtimes, github),
+        runtime,
         home,
         packages,
         cache,
     });
 }
 
-pub(crate) async fn install_runtime() -> Result<(), String> {
-    if let Some(setup) = SETUP.get()
-        && setup.bundle.join(HOST).is_file()
-    {
-        setup.runtime.ensure(true).await?;
+impl From<DotnetError> for Halt {
+    fn from(error: DotnetError) -> Self {
+        match error {
+            DotnetError::Stopped => Self::Stopped,
+            DotnetError::Setup(message) => Self::Runtime(RuntimeFailure::Setup(message)),
+            DotnetError::Runner(message) => Self::Runtime(RuntimeFailure::Runner(message)),
+        }
     }
-    Ok(())
-}
-
-pub(crate) fn update_runtime() {
-    if let Some(setup) = SETUP.get()
-        && setup.bundle.join(HOST).is_file()
-    {
-        setup.runtime.startup(&setup.home);
-    }
-}
-
-pub(crate) fn is_entry(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "cs")
 }
 
 fn setup() -> Result<&'static Setup, Halt> {
@@ -319,7 +297,7 @@ pub(super) fn execute(
 fn options(display: &str, compiled: &Compiled, supplied: &Supplied) -> Result<Values, String> {
     match (&compiled.unread, supplied) {
         (Some(_), Supplied::Values(values)) => Ok(values.clone()),
-        _ => inputs::resolve(display, &compiled.definition, supplied),
+        _ => script_inputs::resolve(display, &compiled.definition, supplied),
     }
 }
 

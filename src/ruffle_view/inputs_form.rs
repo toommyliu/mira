@@ -29,8 +29,8 @@ use super::{
     script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
 };
 use crate::{
-    script_inputs,
-    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
+    script_inputs::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
+    scripting,
 };
 
 #[derive(Debug)]
@@ -69,7 +69,7 @@ pub(super) fn read_for_tab(
     discovery: scripting::SkuaDiscovery,
     cx: &mut App,
 ) -> impl Future<Output = Option<Inspected>> + use<> {
-    if !scripting::is_skua(&script) {
+    if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx)
             .map(|read| Some((read, None)))
             .left_future();
@@ -94,7 +94,7 @@ pub(super) fn read_for_tab(
 }
 
 pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<Read> {
-    if !scripting::is_skua(&script) {
+    if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx);
     }
     cx.background_spawn(async move {
@@ -113,7 +113,7 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
                 format!("Couldn't read {display}: {error}"),
             )
         };
-        if scripting::is_skua(&script) {
+        if crate::packages::is_skua_script(&script) {
             fs::File::open(&script).map_err(unreadable)?;
             return Ok(Declared {
                 meta: Meta::default(),
@@ -121,7 +121,7 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
             });
         }
         let text = fs::read_to_string(&script).map_err(unreadable)?;
-        scripting::extract(&display, &script, &text).map_err(|error| match error {
+        script_inputs::extract(&display, &script, &text).map_err(|error| match error {
             ExtractError::Syntax(message) => {
                 InputError::Script("This script has a syntax error", message)
             }
@@ -177,7 +177,7 @@ impl ScriptFile {
     pub(super) fn new(entry: &Path, selected: Option<&Path>) -> Self {
         Self {
             entry: entry.to_owned(),
-            selected: selected.map_or_else(|| script_inputs::canonical(entry), Path::to_owned),
+            selected: selected.map_or_else(|| crate::data_file::canonical(entry), Path::to_owned),
         }
     }
 }
@@ -203,7 +203,7 @@ impl Source {
     fn current(&self) -> bool {
         match self {
             Self::Saved(file) | Self::Queued(Some(file)) => {
-                script_inputs::canonical(&file.entry) == file.selected
+                crate::data_file::canonical(&file.entry) == file.selected
             }
             Self::Queued(None) => false,
         }
@@ -247,7 +247,7 @@ impl InputsForm {
         let shown = saved.clone().unwrap_or_default();
         let mut form = Self::new(Source::Saved(file), read, unread, &shown, cx);
         form.saved = saved;
-        form._store = Some(cx.observe_global::<script_inputs::Store>(Self::sync_saved));
+        form._store = Some(cx.observe_global::<script_inputs::ScriptInputStore>(Self::sync_saved));
         form
     }
 
@@ -722,12 +722,16 @@ fn show_drafts(
 }
 
 pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
-    cx.global::<script_inputs::Store>().open_error().is_none()
+    cx.global::<script_inputs::ScriptInputStore>()
+        .open_error()
+        .is_none()
         && script_inputs::unreadable(script, cx)
 }
 
 pub(super) fn global_alert(cx: &App) -> Option<Alert> {
-    let path = cx.global::<script_inputs::Store>().recovery_path()?;
+    let path = cx
+        .global::<script_inputs::ScriptInputStore>()
+        .recovery_path()?;
     Some(unreadable_alert(path.to_owned(), path, cx))
 }
 
@@ -778,7 +782,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
         .action(
             button
                 .size(Size::Small)
-                .busy(cx.global::<script_inputs::Store>().recovering())
+                .busy(cx.global::<script_inputs::ScriptInputStore>().recovering())
                 .on_click(move |_, _, cx| recovery.run(&entry, cx)),
         )
 }

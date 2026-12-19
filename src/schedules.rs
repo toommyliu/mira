@@ -29,8 +29,8 @@ use crate::{
     },
     data_file,
     ruffle_view::{self, Attention, InputError, Reached, SetupConflicts, SetupStart, Unstartable},
-    script_inputs,
-    scripting::{self, Values},
+    script_inputs::{self, Values},
+    scripting,
 };
 
 struct Store {
@@ -188,9 +188,14 @@ pub(crate) fn init(
     });
     cx.spawn(async move |cx| {
         while let Some(_recovery) = cx.update(|cx| {
-            cx.try_global::<script_inputs::Store>()?.open_error()?;
-            Some(cx.observe_global::<script_inputs::Store>(|cx| {
-                if cx.global::<script_inputs::Store>().open_error().is_none() {
+            cx.try_global::<script_inputs::ScriptInputStore>()?
+                .open_error()?;
+            Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
+                if cx
+                    .global::<script_inputs::ScriptInputStore>()
+                    .open_error()
+                    .is_none()
+                {
                     let _ = cx.global::<Scheduler>().wake.try_send(());
                 }
             }))
@@ -260,7 +265,9 @@ pub(crate) struct Planned {
 pub(crate) const RECOVERY_WARNING: &str = "Overdue runs may immediately replace active work.";
 
 pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::Problem> {
-    let problem = cx.try_global::<script_inputs::Store>()?.open_error()?;
+    let problem = cx
+        .try_global::<script_inputs::ScriptInputStore>()?
+        .open_error()?;
     (!cx.try_global::<Scheduler>()?.store.schedules.is_empty()).then_some(problem)
 }
 
@@ -458,7 +465,7 @@ pub(crate) enum Unstarted {
 
 pub(crate) struct ResolvedInputs {
     pub(crate) values: Values,
-    pub(crate) definition: Option<Rc<scripting::Definition>>,
+    pub(crate) definition: Option<Rc<script_inputs::Definition>>,
 }
 
 pub(crate) type Resolved = HashMap<Assignment, ResolvedInputs>;
@@ -468,7 +475,7 @@ pub(crate) enum Check {
     Start,
 }
 
-type Definition = Result<Option<Rc<scripting::Definition>>, InputError>;
+type Definition = Result<Option<Rc<script_inputs::Definition>>, InputError>;
 
 #[derive(Default)]
 pub(crate) struct Definitions(HashMap<PathBuf, Definition>);
@@ -536,9 +543,11 @@ impl Definitions {
             };
             let values = match definition {
                 Some(definition) => definition.resolve(values).map_err(|problems| {
-                    Unstarted::NeedsInputs(detail(&scripting::describe_inputs(label, &problems)))
+                    Unstarted::NeedsInputs(detail(&script_inputs::describe(label, &problems)))
                 })?,
-                None if matches!(check, Check::Schedule) && scripting::is_skua(script) => {
+                None if matches!(check, Check::Schedule)
+                    && crate::packages::is_skua_script(script) =>
+                {
                     values.clone()
                 }
                 None if target.preset.is_some() => {

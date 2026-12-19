@@ -451,7 +451,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::{automation::auto_relogin::Countdown, scripting::Values};
+    use crate::{automation::auto_relogin::Countdown, script_inputs::Values};
 
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {

@@ -1,6 +1,11 @@
+mod definition;
 mod migration;
 mod recovery;
 
+pub(crate) use definition::{
+    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number,
+    describe, extract, number, position, prepare, read_meta, resolve,
+};
 pub(crate) use migration::dismiss_conflict;
 pub(crate) use recovery::{Problem, Recovery, started_fresh};
 
@@ -19,8 +24,8 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    data_file, packages,
-    scripting::{Supplied, Values},
+    data_file::{self, canonical},
+    packages,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -212,10 +217,6 @@ impl Packages {
     }
 }
 
-pub(crate) fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
-}
-
 fn lock(folder: &Path) -> io::Result<fs::File> {
     let home = folder.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(home)?;
@@ -367,7 +368,7 @@ enum RetryState {
     PackagesChanged,
 }
 
-pub(crate) struct Store {
+pub(crate) struct ScriptInputStore {
     legacy: PathBuf,
     folder: PathBuf,
     packages: Packages,
@@ -383,9 +384,9 @@ pub(crate) struct Store {
     writes: RefCell<HashMap<PathBuf, Write>>,
 }
 
-impl Global for Store {}
+impl Global for ScriptInputStore {}
 
-impl Store {
+impl ScriptInputStore {
     pub(crate) fn open(legacy: PathBuf, folder: PathBuf) -> Self {
         Self::open_with_progress(legacy, folder, |_, _| {})
     }
@@ -620,7 +621,7 @@ impl Store {
 
 pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
     let Some(store) = cx
-        .try_global::<Store>()
+        .try_global::<ScriptInputStore>()
         .filter(|s| !s.keys.borrow().is_empty())
     else {
         return Task::ready(Vec::new());
@@ -636,19 +637,24 @@ pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
 
 pub(crate) fn refresh_paths(paths: Vec<PathBuf>, cx: &mut App) {
     if !paths.is_empty() {
-        let store = cx.global_mut::<Store>();
+        let store = cx.global_mut::<ScriptInputStore>();
         for path in paths {
             store.refresh_key(&path);
         }
     }
 }
 
-pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task<()> {
-    if !cx.has_global::<Store>() {
+pub(crate) const PACKAGE_HOOKS: packages::PackageHooks = packages::PackageHooks {
+    on_installed: installed,
+    on_uninstalled: uninstalled,
+};
+
+fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task<()> {
+    if !cx.has_global::<ScriptInputStore>() {
         return Task::ready(());
     }
     let executor = cx.background_executor().clone();
-    let store = cx.global_mut::<Store>();
+    let store = cx.global_mut::<ScriptInputStore>();
     if store.recovering() {
         store.retry = RetryState::PackagesChanged;
         return Task::ready(());
@@ -731,7 +737,7 @@ pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut A
     cx.spawn(async move |cx| {
         let (moves, result) = job.await;
         cx.update(|cx| {
-            let store = cx.global_mut::<Store>();
+            let store = cx.global_mut::<ScriptInputStore>();
             for item in &moves {
                 if store
                     .files
@@ -746,11 +752,11 @@ pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut A
     })
 }
 
-pub(crate) fn uninstalled(root: &Path, cx: &mut App) {
-    if !cx.has_global::<Store>() {
+fn uninstalled(root: &Path, cx: &mut App) {
+    if !cx.has_global::<ScriptInputStore>() {
         return;
     }
-    let store = cx.global_mut::<Store>();
+    let store = cx.global_mut::<ScriptInputStore>();
     if store.recovering() {
         store.retry = RetryState::PackagesChanged;
         return;
@@ -763,10 +769,10 @@ pub(crate) fn uninstalled(root: &Path, cx: &mut App) {
     }
 }
 
-pub(crate) fn install(store: Store, cx: &mut App) {
+pub(crate) fn install(store: ScriptInputStore, cx: &mut App) {
     cx.set_global(store);
     cx.on_app_quit(|cx| {
-        let writes = cx.global::<Store>().writes.take();
+        let writes = cx.global::<ScriptInputStore>().writes.take();
         let executor = cx.foreground_executor().clone();
         async move {
             executor.block_on(futures::future::join_all(writes.into_values()));
@@ -778,28 +784,30 @@ pub(crate) fn install(store: Store, cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn init(path: PathBuf, cx: &mut App) {
     let folder = path.with_extension("d");
-    cx.set_global(Store::open(path, folder));
+    cx.set_global(ScriptInputStore::open(path, folder));
 }
 
 pub(crate) fn accounts_path(cx: &App) -> PathBuf {
-    cx.global::<Store>().legacy.with_file_name("accounts.json")
+    cx.global::<ScriptInputStore>()
+        .legacy
+        .with_file_name("accounts.json")
 }
 
 pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
-    cx.global::<Store>().inputs(script)
+    cx.global::<ScriptInputStore>().inputs(script)
 }
 
 pub(crate) fn cached_inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
-    let store = cx.try_global::<Store>()?;
+    let store = cx.try_global::<ScriptInputStore>()?;
     store.lookup(store.keys.borrow().get(script)?)
 }
 
 pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
-    cx.global::<Store>().for_launch(script)
+    cx.global::<ScriptInputStore>().for_launch(script)
 }
 
 pub(crate) fn saved(script: &Path, cx: &App) -> Supplied {
-    cx.global::<Store>().saved(script)
+    cx.global::<ScriptInputStore>().saved(script)
 }
 
 pub(crate) fn values(script: &Path, cx: &App) -> anyhow::Result<Values> {
@@ -820,7 +828,7 @@ pub(crate) fn unreadable(script: &Path, cx: &App) -> bool {
 }
 
 pub(crate) fn conflict<'a>(script: &Path, cx: &'a App) -> Option<&'a Path> {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     store
         .conflicts
         .get(&store.key(script)?.filename)
@@ -828,14 +836,14 @@ pub(crate) fn conflict<'a>(script: &Path, cx: &'a App) -> Option<&'a Path> {
 }
 
 pub(crate) fn unsaved(script: &Path, cx: &App) -> bool {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     store
         .key(script)
         .is_some_and(|key| store.failed.contains_key(&key.filename))
 }
 
 pub(crate) fn disk_change(script: &Path, cx: &App) -> Option<DiskChange> {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     match store.failed.get(&store.key(script)?.filename)? {
         SaveFailure::Reload(change) => Some(*change),
         SaveFailure::Retry(_) => None,
@@ -843,7 +851,7 @@ pub(crate) fn disk_change(script: &Path, cx: &App) -> Option<DiskChange> {
 }
 
 pub(crate) fn reload(script: &Path, cx: &mut App) {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     let Some(key) = store.keys.borrow().get(script).cloned() else {
         return;
     };
@@ -862,7 +870,7 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = read.await;
         cx.update(|cx| {
-            let store = cx.global_mut::<Store>();
+            let store = cx.global_mut::<ScriptInputStore>();
             if !store
                 .files
                 .get(&name)
@@ -890,7 +898,7 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
 }
 
 pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)) {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     let Some(key) = store.key(script) else { return };
     let Some(old) = store.lookup(&key) else {
         return;
@@ -908,7 +916,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
     let key = key.filename.clone();
     let expected = match store.failed.get(&key) {
         Some(SaveFailure::Reload(_)) => {
-            cx.global_mut::<Store>().files.insert(key, file);
+            cx.global_mut::<ScriptInputStore>().files.insert(key, file);
             return;
         }
         Some(SaveFailure::Retry(expected)) => expected.clone(),
@@ -934,13 +942,13 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
             }
         })
         .shared();
-    let store = cx.global_mut::<Store>();
+    let store = cx.global_mut::<ScriptInputStore>();
     store.files.insert(key.clone(), file.clone());
     store.writes.get_mut().insert(key.clone(), write.clone());
     cx.spawn(async move |cx| {
         let written = write.await;
         cx.update(|cx| {
-            let store = cx.global::<Store>();
+            let store = cx.global::<ScriptInputStore>();
             if !store
                 .files
                 .get(&key)
@@ -950,9 +958,11 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)
             }
             store.writes.borrow_mut().remove(&key);
             if let Err(error) = written {
-                cx.global_mut::<Store>().failed.insert(key, error);
+                cx.global_mut::<ScriptInputStore>()
+                    .failed
+                    .insert(key, error);
             } else if store.failed.contains_key(&key) {
-                cx.global_mut::<Store>().failed.remove(&key);
+                cx.global_mut::<ScriptInputStore>().failed.remove(&key);
             }
         });
     })

@@ -5,7 +5,7 @@ use gpui::{App, AppContext as _, AsyncApp, Entity, Global, Task};
 use super::{Choice, Counts, State, close, open};
 use crate::{
     ruffle_view,
-    script_inputs::{self, Problem, Store},
+    script_inputs::{self, Problem, ScriptInputStore},
 };
 
 const SHOW_AFTER: Duration = Duration::from_millis(300);
@@ -45,7 +45,7 @@ pub(crate) fn start(
             let Starting(progress) = cx.remove_global::<Starting>();
             if !opened {
                 cx.quit();
-            } else if let Some(problem) = cx.global::<Store>().open_error() {
+            } else if let Some(problem) = cx.global::<ScriptInputStore>().open_error() {
                 show_failure(progress, problem_state(problem), cx);
             } else if progress.is_some() {
                 close(cx);
@@ -75,11 +75,11 @@ async fn open_inputs(
     folder: PathBuf,
     state: Option<Entity<State>>,
     cx: &mut AsyncApp,
-) -> Store {
+) -> ScriptInputStore {
     let (send, updates) = async_channel::bounded(1);
     let job = cx.background_spawn(async move {
         let _span = tracing::info_span!("migration", step = INPUTS.id).entered();
-        Store::open_with_progress(legacy, folder, move |completed, total| {
+        ScriptInputStore::open_with_progress(legacy, folder, move |completed, total| {
             let _ = send.force_send(Counts { completed, total });
         })
     });
@@ -157,8 +157,8 @@ fn show_failure(progress: Option<Entity<State>>, failure: State, cx: &mut App) {
         cx.new(|_| failure)
     };
     state.update(cx, |_, cx| {
-        cx.observe_global::<Store>(|state, cx| {
-            let store = cx.global::<Store>();
+        cx.observe_global::<ScriptInputStore>(|state, cx| {
+            let store = cx.global::<ScriptInputStore>();
             if let Some(problem) = store.open_error() {
                 *state = if store.recovering() {
                     INPUTS.working(None)
@@ -175,12 +175,12 @@ fn show_failure(progress: Option<Entity<State>>, failure: State, cx: &mut App) {
     cx.subscribe(&state, |state, choice, cx| match choice {
         Choice::Continue => cx.defer(close),
         Choice::Retry => {
-            let Some((legacy, folder)) = Store::begin_retry(cx) else {
+            let Some((legacy, folder)) = ScriptInputStore::begin_retry(cx) else {
                 return;
             };
             cx.spawn(async move |cx| {
                 let store = open_inputs(legacy, folder, Some(state), cx).await;
-                cx.update(|cx| Store::finish_retry(store, cx));
+                cx.update(|cx| ScriptInputStore::finish_retry(store, cx));
             })
             .detach();
         }
@@ -333,7 +333,7 @@ mod tests {
                 legacy.clone(),
                 dir.path().join("inputs"),
                 move |cx| {
-                    assert!(cx.global::<Store>().open_error().is_some());
+                    assert!(cx.global::<ScriptInputStore>().open_error().is_some());
                     launches.set(launches.get() + 1);
                     Task::ready(true)
                 },

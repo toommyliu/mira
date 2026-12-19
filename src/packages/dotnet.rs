@@ -5,7 +5,7 @@ use std::{
     os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -15,21 +15,20 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
-use super::{Halt, RuntimeFailure};
 use crate::packages::github::Account;
 
 #[derive(Clone, Deserialize)]
-pub(super) struct Pin {
-    pub(super) version: Version,
+pub(crate) struct Pin {
+    pub(crate) version: Version,
     size: u64,
-    pub(super) sha512: String,
+    pub(crate) sha512: String,
 }
 
-pub(super) static PIN: LazyLock<Pin> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../skua/runtime.json")).expect("Skua runtime pin")
+pub(crate) static PIN: LazyLock<Pin> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../skua/runtime.json")).expect("Skua runtime pin")
 });
 
-pub(super) const RECEIPT: &str = ".mira-sha512";
+const RUNTIME_RECEIPT: &str = ".mira-sha512";
 const STAGING: &str = ".install-";
 const SUFFIX_LEN: usize = 6;
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -40,32 +39,59 @@ impl Pin {
     }
 }
 
-pub(crate) fn runtime_progress() -> Option<watch::Receiver<RuntimeState>> {
-    Some(super::SETUP.get()?.runtime.progress.subscribe())
+pub(crate) const HOST: &str = "Mira.Skua.dll";
+pub(crate) const REPAIR: &str =
+    "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
+static RUNTIME: OnceLock<Arc<DotnetProgress>> = OnceLock::new();
+
+pub(crate) fn init(resources: &Path, root: PathBuf, github: Account) -> Arc<DotnetProgress> {
+    RUNTIME
+        .get_or_init(|| DotnetProgress::new(resources.join("skua"), root, github))
+        .clone()
 }
 
-pub(crate) fn retry_runtime() {
-    let Some(setup) = super::SETUP.get() else {
+pub(crate) fn progress() -> Option<watch::Receiver<RuntimeState>> {
+    Some(RUNTIME.get()?.progress.subscribe())
+}
+
+pub(crate) async fn install_for_skua() -> Result<(), String> {
+    if let Some(runtime) = RUNTIME.get()
+        && runtime.has_host()
+    {
+        runtime.ensure(true).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn retry() {
+    let Some(runtime) = RUNTIME.get() else {
         return;
     };
-    if setup.bundle.join(super::HOST).is_file() {
-        setup.runtime.start(true);
+    if runtime.has_host() {
+        runtime.start(true);
     } else {
-        setup.runtime.progress.send_if_modified(|state| {
+        runtime.progress.send_if_modified(|state| {
             if !matches!(state, RuntimeState::Failed(_)) {
                 return false;
             }
-            *state = RuntimeState::Failed(format!("The C# runner is missing. {}", super::REPAIR));
+            *state = RuntimeState::Failed(format!("The C# runner is missing. {REPAIR}"));
             true
         });
     }
 }
 
-pub(crate) async fn prefetch_runtime(app: &Path, release: &Version) -> Result<()> {
-    if let Some(setup) = super::SETUP.get() {
-        setup.runtime.prefetch(app, release).await?;
+pub(crate) async fn prefetch(app: &Path, release: &Version) -> Result<()> {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.prefetch(app, release).await?;
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DotnetError {
+    Stopped,
+    Setup(String),
+    Runner(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +109,10 @@ pub(crate) enum RuntimeState {
 // The successful result holds the shared directory lock for the lifetime of Mira.
 type Attempt = watch::Receiver<Option<Result<File, String>>>;
 
-pub(super) struct Runtime {
+pub(crate) struct DotnetProgress {
+    pub(crate) bundle: PathBuf,
     root: PathBuf,
-    pub(super) executable: PathBuf,
+    pub(crate) executable: PathBuf,
     pin: Pin,
     github: Account,
     local: Option<PathBuf>,
@@ -93,8 +120,8 @@ pub(super) struct Runtime {
     attempt: Mutex<Option<Attempt>>,
 }
 
-impl Runtime {
-    pub(super) fn new(root: PathBuf, github: Account) -> Arc<Self> {
+impl DotnetProgress {
+    fn new(bundle: PathBuf, root: PathBuf, github: Account) -> Arc<Self> {
         let local = if cfg!(debug_assertions) {
             Some(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -104,11 +131,18 @@ impl Runtime {
         } else {
             option_env!("MIRA_LOCAL_SKUA_RUNTIME").map(PathBuf::from)
         };
-        Self::from_source(root, PIN.clone(), github, local)
+        Self::from_source(bundle, root, PIN.clone(), github, local)
     }
 
-    fn from_source(root: PathBuf, pin: Pin, github: Account, local: Option<PathBuf>) -> Arc<Self> {
+    fn from_source(
+        bundle: PathBuf,
+        root: PathBuf,
+        pin: Pin,
+        github: Account,
+        local: Option<PathBuf>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            bundle,
             executable: root.join(pin.version.to_string()).join("dotnet"),
             root,
             pin,
@@ -119,16 +153,23 @@ impl Runtime {
         })
     }
 
-    pub(super) fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         matches!(*self.progress.borrow(), RuntimeState::Ready)
     }
 
-    pub(super) fn startup(self: &Arc<Self>, home: &Path) {
+    pub(crate) fn has_host(&self) -> bool {
+        self.bundle.join(HOST).is_file()
+    }
+
+    pub(crate) fn startup(self: &Arc<Self>, home: &Path) {
+        if !self.has_host() {
+            return;
+        }
         sweep(&self.root, None);
-        let scripts = home.join(crate::packages::SKUA_FOLDER);
+        let scripts = home.join(super::SKUA_FOLDER);
         if !scripts.is_symlink()
             && scripts
-                .join(crate::packages::RECEIPT)
+                .join(super::RECEIPT)
                 .symlink_metadata()
                 .is_ok_and(|file| file.is_file())
         {
@@ -212,7 +253,7 @@ impl Runtime {
         done.send_replace(Some(result));
     }
 
-    pub(super) async fn ensure(self: &Arc<Self>, retry: bool) -> Result<(), String> {
+    async fn ensure(self: &Arc<Self>, retry: bool) -> Result<(), String> {
         let mut attempt = self.start(retry);
         let result = attempt.wait_for(Option::is_some).await.map_err(|_| {
             "The .NET installer stopped unexpectedly. Restart Mira and try again.".to_string()
@@ -224,22 +265,22 @@ impl Runtime {
         }
     }
 
-    pub(super) fn wait(
+    pub(crate) fn wait(
         self: &Arc<Self>,
         retry: bool,
         stopped: &dyn Fn() -> bool,
-    ) -> Result<(), Halt> {
+    ) -> Result<(), DotnetError> {
         match &*self.progress.borrow() {
             RuntimeState::Ready => return Ok(()),
             RuntimeState::Failed(message) if !retry => {
-                return Err(Halt::Runtime(RuntimeFailure::Setup(setup_error(message))));
+                return Err(DotnetError::Setup(setup_error(message)));
             }
             _ => {}
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .map_err(|error| Halt::Runtime(RuntimeFailure::Runner(error.to_string())))?;
+            .map_err(|error| DotnetError::Runner(error.to_string()))?;
         runtime.block_on(async {
             tokio::select! {
                 biased;
@@ -247,8 +288,8 @@ impl Runtime {
                     while !stopped() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                } => Err(Halt::Stopped),
-                result = self.ensure(retry) => result.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message))),
+                } => Err(DotnetError::Stopped),
+                result = self.ensure(retry) => result.map_err(DotnetError::Setup),
             }
         })
     }
@@ -281,7 +322,7 @@ fn complete(dir: &Path, version: &Version) -> bool {
 }
 
 fn receipt(dir: &Path) -> Option<String> {
-    let path = dir.join(RECEIPT);
+    let path = dir.join(RUNTIME_RECEIPT);
     let file = path.symlink_metadata().ok()?;
     if !file.is_file() || file.len() != 128 {
         return None;
@@ -363,7 +404,7 @@ async fn install(
         status.success() && complete(work.path(), &pin.version),
         "Couldn’t unpack the runtime"
     );
-    fs::write(work.path().join(RECEIPT), &pin.sha512)?;
+    fs::write(work.path().join(RUNTIME_RECEIPT), &pin.sha512)?;
     fs::remove_file(archive)?;
     let lock = File::open(root)?;
     lock.lock()?;
@@ -446,7 +487,13 @@ fn sweep(root: &Path, installed: Option<&Version>) {
 }
 
 #[cfg(test)]
-pub(super) fn fake_libraries(dir: &Path, version: &Version) {
+pub(crate) fn install_fake_runtime(dir: &Path) {
+    fake_libraries(dir, &PIN.version);
+    fs::write(dir.join(RUNTIME_RECEIPT), &PIN.sha512).unwrap();
+}
+
+#[cfg(test)]
+fn fake_libraries(dir: &Path, version: &Version) {
     for file in libraries(version) {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -574,7 +621,8 @@ mod tests {
             }
             release_asset(&api, RELEASE, &PIN.version, Reply::status(status));
             api.route(&public_path(), Reply::bytes(data.clone()));
-            let runtime = Runtime::from_source(
+            let runtime = DotnetProgress::from_source(
+                PathBuf::new(),
                 root.path().join(status.to_string()),
                 pin(&data),
                 Account::against(api.url(), token.clone()),
@@ -601,7 +649,8 @@ mod tests {
         let data = archive(&PIN.version);
         let api = Fake::start();
         api.route(&public_path(), Reply::bytes(data.clone()));
-        let runtime = Runtime::from_source(
+        let runtime = DotnetProgress::from_source(
+            PathBuf::new(),
             root.path().join("private"),
             pin(&data),
             Account::against(api.url(), token.clone()),
@@ -644,7 +693,13 @@ mod tests {
         let current = pin(&data);
         let local = app.path().join("current.tar.gz");
         fs::write(&local, data).unwrap();
-        let runtime = Runtime::from_source(root.path().to_owned(), current, github, Some(local));
+        let runtime = DotnetProgress::from_source(
+            PathBuf::new(),
+            root.path().to_owned(),
+            current,
+            github,
+            Some(local),
+        );
         let prefetch = || runtime.prefetch(app.path(), &release);
         prefetch().await.unwrap();
         assert!(api.requests().is_empty());
@@ -670,7 +725,8 @@ mod tests {
         let github = Account::against(api.url(), token.clone());
         let data = archive(&PIN.version);
         let pin = pin(&data);
-        let runtime = Runtime::from_source(root.path().to_owned(), pin, github, None);
+        let runtime =
+            DotnetProgress::from_source(PathBuf::new(), root.path().to_owned(), pin, github, None);
         let start = || runtime.ensure(false);
         api.route(&public_path(), Reply::status(503));
         let (first, second) = tokio::join!(start(), start());
@@ -683,7 +739,7 @@ mod tests {
         assert_eq!(start().await, first);
         assert_eq!(
             runtime.wait(false, &|| false),
-            first.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message)))
+            first.map_err(DotnetError::Setup)
         );
         assert_eq!(api.requests().len(), 1);
 
@@ -730,7 +786,8 @@ mod tests {
         fs::write(&receipt, "legacy record").unwrap();
         let api = Fake::start();
         let data = archive(&PIN.version);
-        let runtime = Runtime::from_source(
+        let runtime = DotnetProgress::from_source(
+            home.path().to_owned(),
             home.path().join("private"),
             pin(&data),
             Account::against(api.url(), PathBuf::new()),
@@ -738,6 +795,9 @@ mod tests {
         );
         api.route(&public_path(), Reply::bytes(data));
         let mut state = runtime.progress.subscribe();
+        runtime.startup(home.path());
+        assert_eq!(*state.borrow(), RuntimeState::Idle);
+        fs::write(home.path().join(HOST), "host").unwrap();
         runtime.startup(home.path());
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -763,7 +823,13 @@ mod tests {
             PathBuf::new(),
         );
         let data = archive(&PIN.version);
-        let runtime = Runtime::from_source(root.path().to_owned(), pin(&data), github, None);
+        let runtime = DotnetProgress::from_source(
+            PathBuf::new(),
+            root.path().to_owned(),
+            pin(&data),
+            github,
+            None,
+        );
         let mut state = runtime.progress.subscribe();
         let stop = Arc::new(AtomicBool::new(false));
         let first = tokio::task::spawn_blocking({
@@ -784,7 +850,7 @@ mod tests {
             };
             state.wait_for(|state| *state == expected).await.unwrap();
             stop.store(true, Ordering::SeqCst);
-            assert_eq!(first.await.unwrap(), Err(Halt::Stopped));
+            assert_eq!(first.await.unwrap(), Err(DotnetError::Stopped));
             assert!(!runtime.executable.exists());
             socket.write_all(&data[1..]).await.unwrap();
             state
@@ -801,10 +867,16 @@ mod tests {
     #[test]
     fn startup_clears_interrupted_first_installs_without_enabling_skua() {
         let root = tempfile::tempdir().unwrap();
-        let runtime = Runtime::new(root.path().to_owned(), Account::default());
+        let bundle = tempfile::tempdir().unwrap();
+        fs::write(bundle.path().join(HOST), "host").unwrap();
+        let runtime = DotnetProgress::new(
+            bundle.path().to_owned(),
+            root.path().to_owned(),
+            Account::default(),
+        );
         let stale = root.path().join("9.0.1");
         fs::create_dir(&stale).unwrap();
-        fs::write(stale.join(RECEIPT), &PIN.sha512).unwrap();
+        fs::write(stale.join(RUNTIME_RECEIPT), &PIN.sha512).unwrap();
         let work = root.path().join(".install-abCd12");
         fs::create_dir(&work).unwrap();
         fs::write(work.join("runtime.tar.gz"), "partial").unwrap();
@@ -813,6 +885,7 @@ mod tests {
         runtime.startup(root.path());
         assert_eq!(*runtime.progress.borrow(), RuntimeState::Idle);
         assert!(work.exists());
+        lease.unlock().unwrap();
         drop(lease);
         runtime.startup(root.path());
         assert_eq!(*runtime.progress.borrow(), RuntimeState::Idle);
@@ -867,7 +940,7 @@ mod tests {
             fs::create_dir(dir).unwrap();
         }
         let newer = Version::new(10, 0, 2);
-        fs::write(old.join(RECEIPT), &PIN.sha512).unwrap();
+        fs::write(old.join(RUNTIME_RECEIPT), &PIN.sha512).unwrap();
         let lease = File::open(&old).unwrap();
         lease.try_lock_shared().unwrap();
         sweep(root.path(), Some(&newer));

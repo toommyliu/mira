@@ -87,18 +87,25 @@ fn main() -> anyhow::Result<()> {
                         installed_packages.clone(),
                         files.join("skua"),
                         data.join("github-token"),
+                        script_inputs::PACKAGE_HOOKS,
                         cx,
                     );
                     scripting::init_files(files.join("data"));
-                    scripting::init_skua_runner(
-                        packages::resources(),
-                        files.join("skua"),
-                        installed_packages.clone(),
-                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
-                        data.join("dotnet"),
-                        packages::packages(cx).read(cx).github(),
-                    );
-                    cx.background_spawn(async { scripting::update_skua_runtime() }).detach();
+                    if let Some(resources) = packages::resources() {
+                        let runtime = packages::dotnet::init(
+                            &resources,
+                            data.join("dotnet"),
+                            packages::packages(cx).read(cx).github(),
+                        );
+                        let home = files.join("skua");
+                        scripting::init_skua_runner(
+                            runtime.clone(),
+                            home.clone(),
+                            installed_packages.clone(),
+                            dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                        );
+                        cx.background_spawn(async move { runtime.startup(&home) }).detach();
+                    }
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
                         if state.read(cx).activity().is_none() {
@@ -110,8 +117,8 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                     .detach();
-                    packages::start(cx);
-                    updates::start(cx);
+                    let prepared = packages::start(cx);
+                    updates::start(prepared, cx);
                     let installed = types.clone();
                     let folders: Vec<_> = iter::once(scripts.clone())
                         .chain(settings::script_folders(cx).iter().cloned())

@@ -434,8 +434,8 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 #[test]
 fn snapshot_dotnet_failure() {
     use crate::{
+        packages::dotnet::RuntimeState,
         ruffle_view::dotnet::{Notice, test_runtime},
-        scripting::RuntimeState,
     };
     shoot_with(
         "manager-dotnet-failed",
@@ -1303,7 +1303,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
 fn listed_in(
     client: &gpui::Entity<crate::ruffle_view::Client>,
     cx: &mut gpui::VisualTestContext,
-) -> Vec<(PathBuf, Option<crate::scripting::Values>)> {
+) -> Vec<(PathBuf, Option<crate::script_inputs::Values>)> {
     client.read_with(cx, |client, cx| {
         let [tab] = client.views().try_into().expect("one tab opened");
         let entries = tab.read(cx).script.entries();
@@ -1314,8 +1314,8 @@ fn listed_in(
     })
 }
 
-fn kills(count: u32) -> crate::scripting::Values {
-    let mut values = crate::scripting::Values::new();
+fn kills(count: u32) -> crate::script_inputs::Values {
+    let mut values = crate::script_inputs::Values::new();
     values.insert("kills".into(), count.into());
     values
 }
@@ -2245,12 +2245,10 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let resources = dir.join("Resources");
     crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
     crate::scripting::init_skua_runner(
-        Some(resources),
+        crate::packages::dotnet::init(&resources, dir.join("private"), Default::default()),
         dir.clone(),
         dir.join("packages"),
         dir.join("cache"),
-        dir.join("private"),
-        Default::default(),
     );
     let runtime = dir.join("private");
     let saved = dir.join("saved-runtime");
@@ -2328,7 +2326,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
-    futures::executor::block_on(crate::scripting::install_skua_runtime()).unwrap();
+    futures::executor::block_on(crate::packages::dotnet::install_for_skua()).unwrap();
     window.executor().advance_clock(Duration::from_secs(1));
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
     let screen = accessibility_tree(&mut window).to_string();
@@ -3148,7 +3146,7 @@ fn a_stale_dashboard_stop_is_refused_when_a_member_joins_manual_work(
                     saved.get(&id("alt2")).unwrap(),
                     super::Asked {
                         script: scheduled.warlord.clone(),
-                        values: crate::scripting::Values::new(),
+                        values: crate::script_inputs::Values::new(),
                         replace: true,
                         claim: None,
                     },
@@ -5485,7 +5483,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             assert!(client::log_in(&tab, cx));
             tab.update(cx, |tab, cx| {
                 tab.edit_queue(cx, |queue| {
-                    queue.add("own.ts".into(), crate::scripting::Values::new());
+                    queue.add("own.ts".into(), crate::script_inputs::Values::new());
                 });
             });
             start_one(setup, saved, cx);

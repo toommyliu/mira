@@ -21,12 +21,15 @@ use tokio::sync::{oneshot, watch};
 use super::{
     calls::{self, Call, CallId, CallResult, Replier, ScriptRequest, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
-    inputs::{self, Supplied},
     limits::{CappedAllocator, Clock, Limits, Tripped},
     modules::{BOOTSTRAP, ModuleLoader, ModuleResolver, Modules, PRELUDE},
     skua,
 };
-use crate::ids::RunId;
+use crate::{
+    ids::RunId,
+    packages::is_skua_script,
+    script_inputs::{self, Supplied},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -129,7 +132,7 @@ impl Run {
         let replies = commands.clone();
         let clock = Clock::new();
         let shared = clock.clone();
-        let startup = skua::is_entry(&launch.entry).then(Arc::<skua::Startup>::default);
+        let startup = is_skua_script(&launch.entry).then(Arc::<skua::Startup>::default);
         let (skua_run, skua_inputs) = startup
             .as_ref()
             .map(|startup| {
@@ -239,7 +242,7 @@ fn execute(
         Ok(text) => text,
         Err(error) => return failed(format!("couldn't read {display}: {error}")),
     };
-    let prepared = inputs::prepare(&display, path, &text, &launch.inputs);
+    let prepared = script_inputs::prepare(&display, path, &text, &launch.inputs);
     if clock.stop_requested() {
         return Outcome::Stopped;
     }

@@ -11,7 +11,7 @@ use super::{catalog, devices::DeviceId, now, tabs};
 use crate::{
     ruffle_view::{self, RuffleView, Unready},
     script_inputs,
-    scripting::{self, Launch},
+    scripting::Launch,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -180,7 +180,7 @@ async fn start(
     };
 
     // Reading Skua options can run the script's constructor.
-    if scripting::is_skua(&entry) && !unchanged(cx).await {
+    if crate::packages::is_skua_script(&entry) && !unchanged(cx).await {
         return Err(Refusal::Script);
     }
     let read = cx.update(|cx| -> Result<_, Refusal> {
