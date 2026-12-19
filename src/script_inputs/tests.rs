@@ -1342,6 +1342,34 @@ fn loose_aliases_of_one_installed_script_keep_both_values(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn retry_waits_for_package_changes_before_resuming_launches(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    fs::write(&legacy, "{").unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        Store::begin_retry(cx).unwrap();
+        legacy_count(&legacy, &script, 7);
+        let stale = open(&legacy);
+        let package = package(&root, 7);
+        installed(&package, root.clone(), cx).detach();
+        Store::finish_retry(stale, cx);
+        assert!(for_launch(&script, cx).is_none());
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let store = cx.global::<Store>();
+        assert!(matches!(
+            store.key(&script).unwrap().script,
+            Identity::Package { .. }
+        ));
+        assert_eq!(store.inputs(&script).unwrap().current["count"], 7);
+    });
+}
+
+#[gpui::test]
 fn live_install_orders_pending_and_new_edits_around_adoption(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let legacy = dir.path().join("inputs.json");
