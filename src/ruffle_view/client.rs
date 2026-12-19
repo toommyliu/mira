@@ -756,7 +756,7 @@ pub(crate) fn init(
     armies: Armies,
     cx: &mut App,
 ) {
-    super::script_names::init(cx);
+    super::script_catalog::init(cx);
     super::dotnet::init(cx);
     cx.set_global(Game {
         shared: Shared {
@@ -1189,7 +1189,7 @@ impl Client {
                 .detach();
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
+            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
@@ -1265,7 +1265,7 @@ impl Client {
         cx.new(|cx| {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
+            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: None,
@@ -1792,7 +1792,7 @@ impl Client {
             .shown
             .as_ref()
             .filter(|_| !status.can_run)
-            .map(|shown| super::script_names::name(&shown.entry, cx));
+            .map(|shown| super::script_catalog::name(&shown.entry, cx));
         let queue = status.playing;
         if running.is_none() && !queue {
             return choose_script(view, false, window, cx);

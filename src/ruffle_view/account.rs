@@ -6,7 +6,7 @@ use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
     jobs::{Queue, ScriptPhase, ScriptStatus, Shown},
-    script_names,
+    script_catalog,
 };
 use crate::{
     accounts::{Account, AccountId},
@@ -83,7 +83,7 @@ pub(crate) struct ScriptState {
 impl ScriptState {
     pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
         Self {
-            name: script_names::name(entry, cx),
+            name: script_catalog::name(entry, cx),
             shown: Shown {
                 entry: entry.to_path_buf(),
                 phase: ScriptPhase::Queued,
@@ -97,7 +97,7 @@ impl ScriptState {
 impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
-            name: file_name(Path::new(entry)).into(),
+            name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
             shown: Shown {
                 entry: entry.into(),
                 phase,
@@ -269,7 +269,7 @@ impl RuffleView {
                 .shown
                 .as_ref()
                 .filter(|_| self.script.status().live)
-                .map(|shown| script_names::name(&shown.entry, cx).into()),
+                .map(|shown| script_catalog::name(&shown.entry, cx).into()),
         });
         self.seat.publish(status);
     }
@@ -325,7 +325,7 @@ impl RuffleView {
         let name = script
             .shown
             .as_ref()
-            .map(|shown| script_names::name(&shown.entry, cx));
+            .map(|shown| script_catalog::name(&shown.entry, cx));
         Summary {
             login,
             place,
@@ -339,7 +339,7 @@ impl RuffleView {
     pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
-            name: script_names::name(&left.entry, cx),
+            name: script_catalog::name(&left.entry, cx),
             shown: Shown {
                 since: left.since.or_else(|| Some(Instant::now())),
                 ..left
@@ -436,13 +436,6 @@ fn relogging(relogin: &Phase) -> bool {
     matches!(
         relogin,
         Phase::Waiting(_) | Phase::Attempt { .. } | Phase::Backoff { .. }
-    )
-}
-
-pub(crate) fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.display().to_string(),
     )
 }
 

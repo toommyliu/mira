@@ -1,8 +1,12 @@
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::Path,
-    sync::{Mutex, MutexGuard, PoisonError},
+    path::{Path, PathBuf},
+    sync::{
+        LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde_json::Value;
@@ -15,10 +19,15 @@ include!(concat!(env!("OUT_DIR"), "/script_types.rs"));
 const STAMP: &str = "version";
 const CONFIG: &str = "tsconfig.json";
 
-static WRITING: Mutex<()> = Mutex::new(());
+static WRITING: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+static PACKAGE_LINK_REVISION: AtomicU64 = AtomicU64::new(0);
 
-fn writing() -> MutexGuard<'static, ()> {
+fn writing() -> MutexGuard<'static, HashMap<PathBuf, u64>> {
     WRITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn begin_package_link() -> u64 {
+    PACKAGE_LINK_REVISION.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 pub(crate) fn install_types(dir: &Path) -> io::Result<()> {
@@ -69,13 +78,30 @@ fn remove_unlisted(root: &Path, dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn link_packages(types: &Path, packages: &Path) {
-    if let Err(error) = map_packages(types, packages) {
+    let mut latest = writing();
+    let revision = begin_package_link();
+    let mapped = importable(packages);
+    if let Err(error) = map_packages(types, &mapped, revision, &mut latest) {
         warn!(%error, path = %types.display(), "couldn't map the installed packages for editors");
     }
 }
 
-fn map_packages(types: &Path, packages: &Path) -> io::Result<()> {
-    let _writing = writing();
+pub(crate) fn link_importable(types: &Path, importable: &[(String, PathBuf)], revision: u64) {
+    let mut latest = writing();
+    if let Err(error) = map_packages(types, importable, revision, &mut latest) {
+        warn!(%error, path = %types.display(), "couldn't map the installed packages for editors");
+    }
+}
+
+fn map_packages(
+    types: &Path,
+    importable: &[(String, PathBuf)],
+    revision: u64,
+    latest: &mut HashMap<PathBuf, u64>,
+) -> io::Result<()> {
+    if latest.get(types).is_some_and(|&written| written > revision) {
+        return Ok(());
+    }
     let base = FILES
         .iter()
         .find(|(path, _)| *path == CONFIG)
@@ -86,21 +112,26 @@ fn map_packages(types: &Path, packages: &Path) -> io::Result<()> {
         .pointer_mut("/compilerOptions/paths")
         .and_then(Value::as_object_mut)
         .expect("the script types' tsconfig.json maps paths");
-    for (name, main) in importable(packages) {
+    for (name, main) in importable {
         paths
-            .entry(name)
+            .entry(name.clone())
             .or_insert_with(|| serde_json::json!([main]));
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
     let target = types.join(CONFIG);
     if fs::read_to_string(&target).is_ok_and(|current| current == text) {
+        latest.insert(types.to_path_buf(), revision);
         return Ok(());
     }
     let partial = target.with_extension("json.partial");
     match fs::write(&partial, text) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
-        Ok(()) => fs::rename(partial, target),
+        Ok(()) => {
+            fs::rename(partial, target)?;
+            latest.insert(types.to_path_buf(), revision);
+            Ok(())
+        }
     }
 }
 
@@ -276,6 +307,44 @@ mod tests {
             "{ \"mine\": true }"
         );
         assert!(!root.join("missing").exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_package_mapping_cannot_overwrite_a_newer_package_link() {
+        let root = scratch();
+        let types = root.join("types");
+        let packages = root.join("packages");
+        install_types(&types).unwrap();
+        fs::create_dir_all(packages.join("old")).unwrap();
+        fs::write(
+            packages.join("old/package.json"),
+            r#"{"name":"@mira/old","main":"index.ts","mira":{}}"#,
+        )
+        .unwrap();
+        fs::write(packages.join("old/index.ts"), "export const v = 1;").unwrap();
+
+        let stale_rev = begin_package_link();
+        let stale = importable(&packages);
+
+        fs::remove_dir_all(packages.join("old")).unwrap();
+        fs::create_dir_all(packages.join("fresh")).unwrap();
+        fs::write(
+            packages.join("fresh/package.json"),
+            r#"{"name":"@mira/fresh","main":"index.ts","mira":{}}"#,
+        )
+        .unwrap();
+        fs::write(packages.join("fresh/index.ts"), "export const v = 2;").unwrap();
+        link_packages(&types, &packages);
+
+        link_importable(&types, &stale, stale_rev);
+
+        let config: Value =
+            serde_json::from_str(&fs::read_to_string(types.join(CONFIG)).unwrap()).unwrap();
+        let paths = config["compilerOptions"]["paths"].as_object().unwrap();
+        assert!(paths.get("@mira/fresh").is_some());
+        assert!(paths.get("@mira/old").is_none());
 
         fs::remove_dir_all(root).unwrap();
     }

@@ -2,7 +2,7 @@ use mira_ui::StyledExt as _;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    fs, io, iter, mem,
+    fs, iter, mem,
     ops::Range,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
@@ -44,7 +44,6 @@ use crate::{
 
 use super::{
     Changed, Client, RuffleView, ScriptPhase, Updated,
-    account::file_name,
     client::{CloseSession, drag_area},
     core_bots::CoreBotsPage,
     form::{muted, note, row, row_label},
@@ -54,9 +53,9 @@ use super::{
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
     queue::{self, EntryId},
     script::failure,
+    script_catalog,
     script_form::{ROOM_NOTE, room_text, rows},
     script_log::duration,
-    script_names,
     shown_tab::{self, ShownTab, Target},
 };
 use crate::{
@@ -66,9 +65,12 @@ use crate::{
         watchdog::{Action, Rule},
     },
     domain::rooms::{PrivateRoom, Rooms},
-    packages::{self, Manifest, ManifestError, Origin, Status},
-    script_inputs::{self, Declared, Supplied, Values},
-    scripting::{self, Launch, Limit, Outcome, SkuaDiscovery},
+    packages::{self, Status},
+    script_inputs::{Declared, Supplied, Values},
+    scripting::{
+        self, Launch, Limit, Outcome, SkuaDiscovery,
+        catalog::{self, Source, SourceKind, file_name},
+    },
     settings::{self, CollapsedSources},
     shortcuts,
 };
@@ -103,6 +105,26 @@ struct Entry {
     folder: Option<SharedString>,
     source: Option<usize>,
     searched: SharedString,
+}
+
+impl From<catalog::Entry> for Entry {
+    fn from(entry: catalog::Entry) -> Self {
+        let tags = if entry.tags.is_empty() {
+            Arc::default()
+        } else {
+            entry.tags.into_iter().map(SharedString::from).collect()
+        };
+        Self {
+            source: entry.source,
+            ..Self::new(
+                entry.path,
+                entry.name.into(),
+                entry.folder.map(Into::into),
+                entry.description.map(Into::into),
+                tags,
+            )
+        }
+    }
 }
 
 impl Entry {
@@ -145,36 +167,6 @@ struct About {
     tags: Arc<[SharedString]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SourceKind {
-    Folder,
-    Package {
-        version: Option<SharedString>,
-        description: Option<SharedString>,
-        origin: Option<Origin>,
-    },
-    Skua {
-        origin: Option<Origin>,
-    },
-}
-
-impl SourceKind {
-    fn origin(&self) -> Option<&Origin> {
-        match self {
-            SourceKind::Folder => None,
-            SourceKind::Package { origin, .. } | SourceKind::Skua { origin } => origin.as_ref(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Source {
-    root: PathBuf,
-    name: SharedString,
-    kind: SourceKind,
-    problem: Option<SharedString>,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Library {
     entries: Vec<Entry>,
@@ -192,23 +184,6 @@ impl Library {
                 .position(|source| source.root == root)
                 .map(Scope::Source),
         }
-    }
-
-    fn add(&mut self, mut source: Source, scanned: io::Result<Vec<Entry>>) {
-        let index = Some(self.sources.len());
-        match scanned {
-            Ok(entries) => {
-                self.entries.extend(entries.into_iter().map(|entry| Entry {
-                    source: index,
-                    ..entry
-                }));
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %source.root.display(), "couldn't read a script source");
-                source.problem.get_or_insert("Can't read".into());
-            }
-        }
-        self.sources.push(source);
     }
 }
 
@@ -262,232 +237,6 @@ fn library_rows(library: &Library, query: &str, scope: Scope) -> Vec<Row> {
         }
     }
     rows
-}
-
-pub(crate) struct Listed {
-    pub(crate) path: PathBuf,
-    pub(crate) name: SharedString,
-    pub(crate) folder: Option<SharedString>,
-    pub(crate) source: Option<SharedString>,
-}
-
-pub(crate) fn runnable_scripts(
-    built_in: &Path,
-    added: &[PathBuf],
-    packages: &Path,
-    skua: &Path,
-) -> impl Iterator<Item = Listed> {
-    let Library { entries, sources } = scan_all(built_in, added, packages, skua);
-    entries.into_iter().map(move |entry| Listed {
-        source: entry.source.map(|index| sources[index].name.clone()),
-        path: entry.path,
-        name: entry.name,
-        folder: entry.folder,
-    })
-}
-
-fn scan_all(built_in: &Path, added: &[PathBuf], packages: &Path, skua: &Path) -> Library {
-    let mut library = Library::default();
-    match scan(built_in) {
-        Ok(entries) => library.entries = entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, path = %built_in.display(), "couldn't read the scripts folder");
-        }
-    }
-    for root in added {
-        if let Some((source, scripts)) = package(root.clone()) {
-            library.add(
-                Source {
-                    kind: SourceKind::Folder,
-                    ..source
-                },
-                scripts,
-            );
-            continue;
-        }
-        let name = root.file_name().map_or_else(
-            || root.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let source = Source {
-            root: root.clone(),
-            name: name.into(),
-            kind: SourceKind::Folder,
-            problem: None,
-        };
-        library.add(source, scan(root));
-    }
-    for (source, scripts) in package_roots(packages).into_iter().filter_map(package) {
-        library.add(source, scripts);
-    }
-    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
-        library.add(source, scripts);
-    }
-    library
-}
-
-fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
-    let (receipt, problem) = match packages::Receipt::read(&root) {
-        Ok(None) => return None,
-        Ok(receipt) => (receipt, None),
-        Err(problem) => (None, Some(SharedString::from(problem))),
-    };
-    let origin = receipt.as_ref().map(packages::Receipt::origin);
-    let scripts = skua_entries(&root);
-    let source = Source {
-        root,
-        name: packages::SKUA_NAME.into(),
-        kind: SourceKind::Skua { origin },
-        problem,
-    };
-    Some((source, scripts))
-}
-
-fn skua_entries(root: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = packages::skua_listed(root)?
-        .into_iter()
-        .filter_map(|listed| {
-            let (folder, _) = listed.path.split_last()?;
-            Some(Entry::new(
-                root.join(listed.path.as_str()),
-                listed.name.into(),
-                (!folder.is_root()).then(|| folder.to_string().into()),
-                listed.description.map(Into::into),
-                listed.tags.into_iter().map(SharedString::from).collect(),
-            ))
-        })
-        .collect();
-    entries.sort_by_cached_key(|entry| {
-        (
-            entry.folder.as_deref().unwrap_or_default().to_lowercase(),
-            entry.name.to_lowercase(),
-        )
-    });
-    Ok(entries)
-}
-
-fn package_roots(packages: &Path) -> Vec<PathBuf> {
-    let Ok(items) = fs::read_dir(packages) else {
-        return Vec::new();
-    };
-    let mut roots: Vec<PathBuf> = items
-        .filter_map(Result::ok)
-        .map(|item| item.path())
-        .filter(|path| {
-            path.join("package.json").is_file() || path.join(packages::RECEIPT).is_file()
-        })
-        .collect();
-    roots.sort();
-    roots
-}
-
-fn package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
-    let (origin, problem) = match packages::Receipt::read(&root) {
-        Ok(receipt) => (receipt.map(|receipt| receipt.origin()), None),
-        Err(problem) => (None, Some(SharedString::from(problem))),
-    };
-    let installed = origin.is_some() || problem.is_some();
-    let mut source = Source {
-        name: root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .into(),
-        root,
-        kind: SourceKind::Package {
-            version: None,
-            description: None,
-            origin: origin.clone(),
-        },
-        problem,
-    };
-    let bytes = match fs::read(source.root.join("package.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !installed => return None,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            source.problem = Some("Its package.json is missing.".into());
-            return Some((source, Ok(Vec::new())));
-        }
-        Err(error) => return Some((source, Err(error))),
-    };
-    let manifest = match Manifest::parse(&bytes) {
-        Ok(manifest) => manifest,
-        Err(ManifestError::NotAPackage) if !installed => return None,
-        Err(error) => {
-            source.problem = Some(error.to_string().into());
-            return Some((source, Ok(Vec::new())));
-        }
-    };
-    let scripts = match scan(&source.root.join("scripts")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        scanned => scanned,
-    };
-    source.name = manifest.name.into();
-    source.kind = SourceKind::Package {
-        version: manifest.version.map(Into::into),
-        description: manifest.description.map(Into::into),
-        origin,
-    };
-    Some((source, scripts))
-}
-
-fn scan(root: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    visit(root, root, &mut entries)?;
-    entries.sort_by_cached_key(|entry| {
-        (
-            entry.folder.as_deref().unwrap_or_default().to_lowercase(),
-            entry.name.to_lowercase(),
-        )
-    });
-    Ok(entries)
-}
-
-fn visit(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let name = item.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with('.') || name == "node_modules" {
-            continue;
-        }
-        let path = item.path();
-        if item.file_type()?.is_dir() {
-            if let Err(error) = visit(root, &path, entries) {
-                tracing::warn!(%error, path = %path.display(), "couldn't read a script folder");
-            }
-        } else if packages::runnable(name) || packages::is_skua_script(&path) {
-            let text = fs::read_to_string(&path).ok();
-            let skua = packages::is_skua_script(&path);
-            if skua
-                && !text
-                    .as_deref()
-                    .is_some_and(|text| text.contains("ScriptMain("))
-            {
-                continue;
-            }
-            let folder = dir
-                .strip_prefix(root)
-                .ok()
-                .filter(|folder| !folder.as_os_str().is_empty())
-                .map(|folder| folder.display().to_string().into());
-            let meta = text
-                .filter(|_| !skua)
-                .and_then(|text| script_inputs::read_meta(&path, &text))
-                .unwrap_or_default();
-            entries.push(Entry::new(
-                path,
-                meta.name.unwrap_or_else(|| name.to_owned()).into(),
-                folder,
-                meta.description.map(Into::into),
-                Arc::default(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn home_relative(path: &Path) -> SharedString {
@@ -545,7 +294,7 @@ fn release(kind: &SourceKind) -> Option<(&'static str, SharedString)> {
         SourceKind::Package {
             version: Some(version),
             ..
-        } => Some(("Version", version.clone())),
+        } => Some(("Version", version.into())),
         _ => kind
             .origin()
             .map(|origin| ("Commit", origin.commit.clone().into())),
@@ -969,7 +718,7 @@ impl ScriptsWindow {
                     this.rescan(cx);
                 }
             }),
-            cx.observe_global::<script_names::Names>(|_, cx| cx.notify()),
+            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify()),
             cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
@@ -1192,8 +941,14 @@ impl ScriptsWindow {
         let packages = self.packages.clone();
         let skua = self.skua.clone();
         let types = self.types.clone();
+        let scan_revision = script_catalog::begin_scan(cx);
+        let link_revision = scripting::begin_package_link();
         let scanned = cx.background_spawn(async move {
-            let library = scan_all(&built_in, &added, &packages, &skua);
+            let scanned = catalog::scan_all(&built_in, &added, &packages, &skua);
+            let library = Library {
+                sources: scanned.sources,
+                entries: scanned.entries.into_iter().map(Entry::from).collect(),
+            };
             let roots = library
                 .sources
                 .iter()
@@ -1201,7 +956,7 @@ impl ScriptsWindow {
                 .map(|source| &source.root);
             let folders = iter::once(&built_in).chain(&added).chain(roots);
             scripting::link_types(folders.map(PathBuf::as_path), &types);
-            scripting::link_packages(&types, &packages);
+            scripting::link_importable(&types, &scanned.importable, link_revision);
             let mut stamps = scripting::SkuaSourceScan::default();
             let mut changed = Vec::new();
             for options in &options {
@@ -1241,7 +996,8 @@ impl ScriptsWindow {
                         true
                     });
                 }
-                script_names::learn(
+                script_catalog::learn_at(
+                    scan_revision,
                     scanned
                         .entries
                         .iter()
@@ -1517,7 +1273,7 @@ impl ScriptsWindow {
                 }
             };
             let state = match (&source.problem, status) {
-                (Some(problem), _) => Some(SourceState::Problem(problem.clone())),
+                (Some(problem), _) => Some(SourceState::Problem(problem.into())),
                 (None, Some(Status::Current)) => Some(SourceState::UpToDate),
                 (None, Some(Status::Available(_))) => Some(SourceState::UpdateAvailable),
                 (None, Some(Status::Failed(message))) => {
@@ -1527,10 +1283,10 @@ impl ScriptsWindow {
             };
             SourceRow {
                 root: source.root.clone(),
-                name: source.name.clone(),
+                name: SharedString::from(&source.name),
                 qualifier: None,
                 description: match &source.kind {
-                    SourceKind::Package { description, .. } => description.clone(),
+                    SourceKind::Package { description, .. } => description.as_ref().map(Into::into),
                     SourceKind::Folder | SourceKind::Skua { .. } => None,
                 },
                 path: home_relative(&source.root),
@@ -1598,7 +1354,7 @@ impl ScriptsWindow {
             }));
         }
         let dialogs = self.package_dialogs.clone();
-        let (root, name) = (source.root.clone(), source.name.clone());
+        let (root, name) = (source.root.clone(), SharedString::from(&source.name));
         items.push(
             MenuItem::action("Uninstall…", move |_, cx| {
                 dialogs.update(cx, |dialogs, cx| {
@@ -1637,7 +1393,7 @@ impl ScriptsWindow {
                 };
                 Some(Pending {
                     root: source.root.clone(),
-                    name: source.name.clone(),
+                    name: SharedString::from(&source.name),
                     from: origin.commit.clone().into(),
                     to: to.short().to_owned().into(),
                 })
@@ -2758,7 +2514,7 @@ impl ScriptsWindow {
                 .and_then(|meta| meta.name.clone())
                 .map(SharedString::from)
                 .or_else(|| listed.map(|entry| entry.name.clone()))
-                .unwrap_or_else(|| script_names::name(path, cx)),
+                .unwrap_or_else(|| script_catalog::name(path, cx)),
             description: meta
                 .and_then(|meta| meta.description.clone())
                 .map(SharedString::from)
@@ -3067,7 +2823,7 @@ impl ScriptsWindow {
         Some(match (&source.problem, &source.kind) {
             (Some(problem), SourceKind::Folder) => {
                 let root = root.clone();
-                Empty::new(format!("Can't load {}", source.name), problem.clone()).action(
+                Empty::new(format!("Can't load {}", source.name), problem).action(
                     Button::new("empty-source-locate", "Locate…")
                         .size(Size::Small)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -3076,7 +2832,7 @@ impl ScriptsWindow {
                 )
             }
             (Some(problem), SourceKind::Package { .. } | SourceKind::Skua { .. }) => {
-                Empty::new(format!("Can't load {}", source.name), problem.clone())
+                Empty::new(format!("Can't load {}", source.name), problem)
             }
             (None, SourceKind::Package { .. } | SourceKind::Skua { .. }) => {
                 Empty::new("No scripts here", "This package has no scripts.")
@@ -3102,7 +2858,12 @@ impl ScriptsWindow {
         let headings: Rc<[(SharedString, Option<SharedString>)]> = library
             .sources
             .iter()
-            .map(|source| (source.name.clone(), qualified.get(&source.root).cloned()))
+            .map(|source| {
+                (
+                    SharedString::from(&source.name),
+                    qualified.get(&source.root).cloned(),
+                )
+            })
             .collect();
         let count = rows.len();
         let selected = if self.chosen_file(cx).is_some() {
@@ -3621,7 +3382,7 @@ pub(super) struct RunStatus {
 pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
     let status = view.script.status();
     let shown = status.shown.as_ref()?;
-    let name = script_names::name(&shown.entry, cx);
+    let name = script_catalog::name(&shown.entry, cx);
     let (text, activity) = match &shown.phase {
         ScriptPhase::Loaded => return None,
         ScriptPhase::Queued => (format!("Queued {name}"), Activity::Waiting),
@@ -4028,7 +3789,7 @@ mod tests {
     use super::*;
     use crate::{
         ruffle_view::script_form::Draft,
-        script_inputs::{Definition, Kind},
+        script_inputs::{self, Definition, Kind},
     };
 
     fn form_of(
@@ -4045,194 +3806,6 @@ mod tests {
     }
 
     const RECEIPT: &str = r#"{"repository":1,"owner":"o","repo":"r","path":"","branch":"main","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{}}"#;
-
-    #[test]
-    fn the_library_lists_runnable_scripts_grouped_by_source() {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let temp =
-            std::env::temp_dir().join(format!("mira-scripts-{:x}", u64::from_ne_bytes(random)));
-        let built_in = temp.join("scripts");
-        let community = temp.join("community");
-        let missing = temp.join("unplugged");
-        let authoring = temp.join("authoring");
-        let packages = temp.join("packages");
-        let skua = temp.join("skua/Scripts");
-        assert_eq!(
-            scan_all(&built_in, &[], &packages, &skua),
-            Library::default()
-        );
-        for (file, contents) in [
-            (
-                "scripts/zeta.ts",
-                "export const meta = { name: \"Alchemy\", description: \"Brews potions.\" } satisfies Meta;",
-            ),
-            ("scripts/Alpha.js", ""),
-            ("scripts/notes.txt", ""),
-            ("scripts/types.d.ts", ""),
-            ("scripts/farming/daily.mts", ""),
-            ("scripts/farming/hunt.ts", ""),
-            ("scripts/node_modules/lib/index.js", ""),
-            ("scripts/.git/hook.js", ""),
-            ("community/daily.ts", "export const meta = { name: 5 };"),
-            ("community/bosses/dage.ts", ""),
-            (
-                "community/bosses/Gold.cs",
-                "public class Gold { public void ScriptMain(IScriptInterface bot) { } }",
-            ),
-            (
-                "community/bosses/Helper.cs",
-                "public static class Helper { }",
-            ),
-            (
-                "authoring/package.json",
-                r#"{"name":"Work in progress","mira":{}}"#,
-            ),
-            ("authoring/scripts/draft.ts", ""),
-            ("authoring/lib/helper.ts", ""),
-            (
-                "packages/dailies/package.json",
-                r#"{"name":"@lucent/dailies","version":"0.0.3","description":"Daily runs.","mira":{}}"#,
-            ),
-            ("packages/dailies/scripts/spin.ts", ""),
-            ("packages/dailies/lib/wheel.ts", ""),
-            ("packages/broken/package.json", "{"),
-            ("packages/broken/.mira-install.json", RECEIPT),
-            ("packages/deleted/.mira-install.json", RECEIPT),
-            ("packages/deleted/scripts/spin.ts", ""),
-            ("packages/stripped/package.json", r#"{"name":"left-pad"}"#),
-            ("packages/stripped/.mira-install.json", RECEIPT),
-            (
-                "packages/future/package.json",
-                r#"{"name":"Future","mira":{"requires":"999.0.0"}}"#,
-            ),
-            ("packages/future/scripts/later.ts", ""),
-            ("packages/npm/package.json", r#"{"name":"left-pad"}"#),
-            ("packages/npm/scripts/pad.ts", ""),
-            ("packages/not-a-package/loose.ts", ""),
-            ("skua/Scripts/.mira-install.json", RECEIPT),
-            (
-                "skua/Scripts/scripts.json",
-                r#"[{"name":"null","path":"CoreBots.cs"},{"name":"Free Daily Boost","description":"Claims the free daily boost.","tags":["daily","boost","null","","Daily"],"path":"Dailies/FreeDailyBoost.cs"},{"name":"No details","description":"null","tags":["null"],"path":"Other/NoDetails.cs"},{"name":"Gone","path":"Gone.cs"},{"name":"Escape","path":"../outside.cs"}]"#,
-            ),
-            ("skua/Scripts/CoreBots.cs", ""),
-            ("skua/Scripts/Other/NoDetails.cs", ""),
-            ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
-            ("skua/outside.cs", ""),
-        ] {
-            let path = temp.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
-        }
-        let library = scan_all(
-            &built_in,
-            &[community.clone(), missing.clone(), authoring.clone()],
-            &packages,
-            &skua,
-        );
-        let listed: Vec<(Option<usize>, Option<&str>, &str)> = library
-            .entries
-            .iter()
-            .map(|entry| (entry.source, entry.folder.as_deref(), entry.name.as_ref()))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                (None, None, "Alchemy"),
-                (None, None, "Alpha.js"),
-                (None, Some("farming"), "daily.mts"),
-                (None, Some("farming"), "hunt.ts"),
-                (Some(0), None, "daily.ts"),
-                (Some(0), Some("bosses"), "dage.ts"),
-                (Some(0), Some("bosses"), "Gold.cs"),
-                (Some(2), None, "draft.ts"),
-                (Some(4), None, "spin.ts"),
-                (Some(8), Some("Dailies"), "Free Daily Boost"),
-                (Some(8), Some("Other"), "No details"),
-            ]
-        );
-        assert_eq!(
-            library.entries[0].description.as_deref(),
-            Some("Brews potions.")
-        );
-        let skua_details: Vec<(Option<&str>, Vec<&str>)> = library
-            .entries
-            .iter()
-            .filter(|entry| entry.source == Some(8))
-            .map(|entry| {
-                (
-                    entry.description.as_deref(),
-                    entry.tags.iter().map(|tag| tag.as_ref()).collect(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            skua_details,
-            [
-                (Some("Claims the free daily boost."), vec!["daily", "boost"]),
-                (None, vec![]),
-            ]
-        );
-        let sources: Vec<(&Path, &str, Option<&str>)> = library
-            .sources
-            .iter()
-            .map(|source| {
-                (
-                    source.root.as_path(),
-                    source.name.as_ref(),
-                    source.problem.as_deref(),
-                )
-            })
-            .collect();
-        let invalid = sources[3].2.unwrap();
-        assert!(
-            invalid.starts_with("Its package.json isn't valid: "),
-            "{invalid}"
-        );
-        assert_eq!(
-            sources,
-            [
-                (community.as_path(), "community", None),
-                (missing.as_path(), "unplugged", Some("Can't read")),
-                (authoring.as_path(), "Work in progress", None),
-                (packages.join("broken").as_path(), "broken", Some(invalid)),
-                (packages.join("dailies").as_path(), "@lucent/dailies", None),
-                (
-                    packages.join("deleted").as_path(),
-                    "deleted",
-                    Some("Its package.json is missing.")
-                ),
-                (
-                    packages.join("future").as_path(),
-                    "future",
-                    Some("Needs Mira 999.0.0 or newer.")
-                ),
-                (
-                    packages.join("stripped").as_path(),
-                    "stripped",
-                    Some("This isn't a Mira script package.")
-                ),
-                (skua.as_path(), "Skua", None),
-            ]
-        );
-        for index in [3, 5, 7] {
-            assert!(matches!(
-                &library.sources[index].kind,
-                SourceKind::Package { origin: Some(origin), .. }
-                    if origin.url == "https://github.com/o/r"
-            ));
-        }
-        assert_eq!(library.sources[2].kind, SourceKind::Folder);
-        assert_eq!(
-            library.sources[4].kind,
-            SourceKind::Package {
-                version: Some("0.0.3".into()),
-                description: Some("Daily runs.".into()),
-                origin: None,
-            }
-        );
-        fs::remove_dir_all(temp).unwrap();
-    }
 
     #[test]
     fn search_and_the_chosen_source_narrow_the_list() {

@@ -24,13 +24,12 @@ use mira_ui::{
 };
 
 use super::{
-    account::file_name,
     form::{muted, note},
     script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
 };
 use crate::{
     script_inputs::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
-    scripting,
+    scripting::{self, catalog::file_name},
 };
 
 #[derive(Debug)]

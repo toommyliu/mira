@@ -25,10 +25,10 @@ mod profiles;
 mod queue;
 mod requests;
 mod script;
+mod script_catalog;
 mod script_dialog;
 mod script_form;
 mod script_log;
-mod script_names;
 mod scripts;
 pub(crate) mod settings;
 mod shown_tab;
@@ -117,9 +117,9 @@ pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 pub(crate) use script::{Unready, ready_to_run};
+pub(crate) use script_catalog::{ScriptCatalog, name as script_name};
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
-pub(crate) use script_names::{Names as ScriptNames, name as script_name};
-pub(crate) use scripts::{LoadScript, runnable_scripts};
+pub(crate) use scripts::LoadScript;
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};
 

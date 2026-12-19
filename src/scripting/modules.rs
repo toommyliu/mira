@@ -23,7 +23,8 @@ use rquickjs::{
     module::Declared,
 };
 
-use crate::packages::{Manifest, ManifestError, SCRIPT_EXTENSIONS};
+use super::catalog::{Installed, installed_packages, package_root};
+use crate::packages::SCRIPT_EXTENSIONS;
 use crate::script_inputs::position;
 
 include!(concat!(env!("OUT_DIR"), "/runtime_assets.rs"));
@@ -84,13 +85,6 @@ impl Root {
     }
 }
 
-struct Installed {
-    dir: String,
-    root: PathBuf,
-    name: String,
-    manifest: std::result::Result<Manifest, ManifestError>,
-}
-
 impl Installed {
     fn main(&self) -> std::result::Result<(Root, PathBuf), String> {
         let manifest = self.manifest.as_ref().map_err(ToString::to_string)?;
@@ -107,38 +101,6 @@ impl Installed {
             .map_err(|problem| format!("its main, {main}, {problem}"))?;
         Ok((root, path))
     }
-}
-
-fn scan(packages: &Path) -> Vec<Installed> {
-    let Ok(items) = fs::read_dir(packages) else {
-        return Vec::new();
-    };
-    let mut installed: Vec<Installed> = items
-        .flatten()
-        .filter_map(|item| {
-            let root = item.path();
-            let bytes = fs::read(root.join("package.json")).ok()?;
-            let manifest = Manifest::parse(&bytes);
-            let name = match &manifest {
-                Ok(manifest) => manifest.name.clone(),
-                Err(ManifestError::NotAPackage) => return None,
-                Err(_) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                    .ok()?
-                    .get("name")?
-                    .as_str()?
-                    .trim()
-                    .to_owned(),
-            };
-            Some(Installed {
-                dir: item.file_name().to_string_lossy().into_owned(),
-                root,
-                name,
-                manifest,
-            })
-        })
-        .collect();
-    installed.sort_by(|a, b| a.dir.cmp(&b.dir));
-    installed
 }
 
 fn find<'a>(installed: &'a [Installed], name: &str) -> std::result::Result<&'a Installed, String> {
@@ -169,12 +131,15 @@ fn find<'a>(installed: &'a [Installed], name: &str) -> std::result::Result<&'a I
 }
 
 pub(super) fn importable(packages: &Path) -> Vec<(String, PathBuf)> {
-    let installed = scan(packages);
+    importable_from(&installed_packages(packages))
+}
+
+pub(super) fn importable_from(installed: &[Installed]) -> Vec<(String, PathBuf)> {
     installed
         .iter()
         .filter(|package| builtin(&package.name).is_none())
         .filter_map(|package| {
-            let (_, main) = find(&installed, &package.name).ok()?.main().ok()?;
+            let (_, main) = find(installed, &package.name).ok()?.main().ok()?;
             Some((package.name.clone(), main))
         })
         .collect()
@@ -273,7 +238,10 @@ impl Modules {
         if let Some(builtin) = builtin(name) {
             return builtin;
         }
-        let installed = self.0.installed.get_or_init(|| scan(&self.0.packages));
+        let installed = self
+            .0
+            .installed
+            .get_or_init(|| installed_packages(&self.0.packages));
         let (root, main) = find(installed, name)?.main()?;
         let main = main.to_string_lossy().into_owned();
         self.0
@@ -366,26 +334,6 @@ impl Modules {
             .unwrap_or((row, column));
         Some(format!("{prefix}:{row}:{column}{suffix}"))
     }
-}
-
-fn package_root(folder: &Path) -> std::result::Result<Option<PathBuf>, String> {
-    for scripts in folder
-        .ancestors()
-        .filter(|dir| dir.file_name() == Some("scripts".as_ref()))
-    {
-        let Some(root) = scripts.parent() else {
-            continue;
-        };
-        let Ok(bytes) = fs::read(root.join("package.json")) else {
-            continue;
-        };
-        match Manifest::parse(&bytes) {
-            Ok(_) => return Ok(Some(root.to_owned())),
-            Err(ManifestError::NotAPackage) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-    Ok(None)
 }
 
 fn builtin(name: &str) -> Option<std::result::Result<String, String>> {

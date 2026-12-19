@@ -12,7 +12,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::script_names;
+use super::script_catalog;
 use crate::scripting::{CallId, Dialog as Asked, DialogRequest, ToDialogs};
 
 const CONTEXT: &str = "ScriptDialog";
@@ -298,7 +298,7 @@ impl Render for ScriptDialogs {
             title,
             message,
             responses,
-        } = Content::of(request, &script_names::name(&self.script, cx));
+        } = Content::of(request, &script_catalog::name(&self.script, cx));
         let theme = cx.theme();
         let overflowing = self.scroll.max_offset().y > px(0.0);
         let scroller = div()

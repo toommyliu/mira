@@ -32,7 +32,7 @@ use super::{
     jobs::{Asked, ScriptStatus, input_hash},
     queue::EntryId,
     requests::Target,
-    script_names,
+    script_catalog,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
@@ -922,7 +922,7 @@ impl Manager {
     fn new(path: PathBuf, device: HeaderValue, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<script_names::Names>(|_, cx| cx.notify())
+        cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<script_inputs::ScriptInputStore>(|_, cx| cx.notify())
             .detach();
@@ -1228,7 +1228,7 @@ impl Manager {
             match reach_with_inputs(presence, &script, hash) {
                 Reach::Start => runs.push(account),
                 Reach::Replace(kept, job) => {
-                    let running = script_names::name(kept, cx);
+                    let running = script_catalog::name(kept, cx);
                     let label = if kept == script {
                         format!("{running} with different inputs")
                     } else {
@@ -1346,7 +1346,7 @@ impl Manager {
                 scripts
                     .iter()
                     .next()
-                    .map(|script| script_names::name(script, cx))
+                    .map(|script| script_catalog::name(script, cx))
             })
             .flatten();
         let one = (names.len() == 1).then(|| names[0].clone());
