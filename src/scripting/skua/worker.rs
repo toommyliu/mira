@@ -19,7 +19,7 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, futures::Notified};
 
 use super::{
     super::{
@@ -165,11 +165,15 @@ impl Startup {
         }
     }
 
+    pub(super) fn cancelled(&self) -> Notified<'_> {
+        self.cancelled.notified()
+    }
+
     async fn current(&self) -> Result<tokio::sync::MutexGuard<'static, Option<Arc<Worker>>>, Halt> {
         // Another run may hold CURRENT for the entire handshake.
         tokio::select! {
             biased;
-            _ = self.cancelled.notified() => Err(Halt::Stopped),
+            _ = self.cancelled() => Err(Halt::Stopped),
             current = CURRENT.lock() => Ok(current),
         }
     }

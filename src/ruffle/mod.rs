@@ -143,23 +143,38 @@ pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
 // Tab work ends as soon as shutdown starts or the player fails. Storage
 // still follows Runtime::until_stop so final saves can finish in order.
 #[derive(Clone, Default)]
-pub(crate) struct PlayerExit(Arc<OnceLock<Result<Shutdown, String>>>);
+pub(crate) struct PlayerExit(Arc<ExitState>);
+
+#[derive(Default)]
+struct ExitState {
+    result: OnceLock<Result<Shutdown, String>>,
+    exited: tokio::sync::Notify,
+}
 
 impl PlayerExit {
     pub(crate) fn fail(&self, reason: impl ToString) {
-        self.0.get_or_init(|| Err(reason.to_string()));
+        self.0.result.get_or_init(|| Err(reason.to_string()));
+        self.0.exited.notify_waiters();
     }
 
     fn shutdown(&self) {
-        let _ = self.0.set(Ok(Shutdown));
+        let _ = self.0.result.set(Ok(Shutdown));
+        self.0.exited.notify_waiters();
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.0.get().is_some()
+        self.0.result.get().is_some()
+    }
+
+    pub(crate) async fn wait(&self) {
+        let exited = self.0.exited.notified();
+        if !self.stopped() {
+            exited.await;
+        }
     }
 
     pub(crate) fn failure(&self) -> Option<&str> {
-        self.0.get()?.as_ref().err().map(String::as_str)
+        self.0.result.get()?.as_ref().err().map(String::as_str)
     }
 }
 
@@ -1118,6 +1133,36 @@ mod tests {
         publish();
         assert!(futures::poll!(&mut task).is_pending());
         assert_eq!(loader.total_calls(), 2);
+    }
+
+    #[test]
+    fn pending_exit_waiters_wake_on_failure_and_shutdown() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Waiting(mpsc::Sender<()>);
+
+        impl Wake for Waiting {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+            }
+        }
+
+        for fail in [false, true] {
+            let exit = PlayerExit::default();
+            let (send, wake) = mpsc::channel();
+            let waker = Waker::from(Arc::new(Waiting(send)));
+            let mut cx = Context::from_waker(&waker);
+            let mut waiting = std::pin::pin!(exit.wait());
+            assert!(waiting.as_mut().poll(&mut cx).is_pending());
+            assert!(wake.try_recv().is_err());
+            if fail {
+                exit.fail("Renderer failed");
+            } else {
+                exit.shutdown();
+            }
+            assert_eq!(wake.try_recv(), Ok(()));
+            assert!(waiting.poll(&mut cx).is_ready());
+        }
     }
 
     #[test]

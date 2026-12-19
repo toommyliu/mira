@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, LazyLock, Mutex, OnceLock},
-    time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -268,7 +267,7 @@ impl DotnetProgress {
     pub(crate) fn wait(
         self: &Arc<Self>,
         retry: bool,
-        stopped: &dyn Fn() -> bool,
+        cancelled: impl Future<Output = ()>,
     ) -> Result<(), DotnetError> {
         match &*self.progress.borrow() {
             RuntimeState::Ready => return Ok(()),
@@ -278,17 +277,12 @@ impl DotnetProgress {
             _ => {}
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
             .build()
             .map_err(|error| DotnetError::Runner(error.to_string()))?;
         runtime.block_on(async {
             tokio::select! {
                 biased;
-                () = async {
-                    while !stopped() {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                } => Err(DotnetError::Stopped),
+                () = cancelled => Err(DotnetError::Stopped),
                 result = self.ensure(retry) => result.map_err(DotnetError::Setup),
             }
         })
@@ -503,6 +497,8 @@ fn fake_libraries(dir: &Path, version: &Version) {
 
 #[cfg(test)]
 mod tests {
+    use std::{future::pending, time::Duration};
+
     use super::*;
     use crate::packages::fake::{Fake, Reply};
 
@@ -738,7 +734,7 @@ mod tests {
         );
         assert_eq!(start().await, first);
         assert_eq!(
-            runtime.wait(false, &|| false),
+            runtime.wait(false, pending()),
             first.map_err(DotnetError::Setup)
         );
         assert_eq!(api.requests().len(), 1);
@@ -813,7 +809,6 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_the_first_script_does_not_cancel_the_shared_download() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let root = tempfile::tempdir().unwrap();
@@ -831,11 +826,21 @@ mod tests {
             None,
         );
         let mut state = runtime.progress.subscribe();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();
         let first = tokio::task::spawn_blocking({
             let stop = stop.clone();
             let runtime = runtime.clone();
-            move || runtime.wait(false, &|| stop.load(Ordering::SeqCst))
+            move || {
+                let mut cancelled = std::pin::pin!(stop.notified());
+                runtime.wait(
+                    false,
+                    std::future::poll_fn(|cx| {
+                        checked.send(()).unwrap();
+                        cancelled.as_mut().poll(cx)
+                    }),
+                )
+            }
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut socket, _) = server.accept().await.unwrap();
@@ -849,14 +854,29 @@ mod tests {
                 total: data.len() as u64,
             };
             state.wait_for(|state| *state == expected).await.unwrap();
-            stop.store(true, Ordering::SeqCst);
+            assert_eq!(checks.try_recv(), Ok(()));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), checks.recv())
+                    .await
+                    .is_err()
+            );
+            stop.notify_one();
             assert_eq!(first.await.unwrap(), Err(DotnetError::Stopped));
             assert!(!runtime.executable.exists());
+            let (waiting, joined) = tokio::sync::oneshot::channel();
+            let second = tokio::task::spawn_blocking({
+                let runtime = runtime.clone();
+                move || {
+                    runtime.wait(false, async {
+                        waiting.send(()).unwrap();
+                        pending().await
+                    })
+                }
+            });
+            joined.await.unwrap();
             socket.write_all(&data[1..]).await.unwrap();
-            state
-                .wait_for(|state| *state == RuntimeState::Ready)
-                .await
-                .unwrap();
+            assert_eq!(second.await.unwrap(), Ok(()));
+            assert!(runtime.ready());
             runtime.ensure(false).await.unwrap();
             assert!(runtime.executable.is_file());
         })
