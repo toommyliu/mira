@@ -100,6 +100,7 @@ fn main() -> anyhow::Result<()> {
                         installed_packages.clone(),
                         dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
                         data.join("dotnet"),
+                        packages::packages(cx).read(cx).github(),
                     );
                     cx.background_spawn(async { scripting::update_skua_runtime() }).detach();
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());

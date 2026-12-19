@@ -765,6 +765,7 @@ JSON
             root.join("packages"),
             root.join("cache"),
             root.join("private"),
+            Default::default(),
         );
         let scripts = root.join("Scripts");
         fs::create_dir_all(scripts.join("Sub")).unwrap();
