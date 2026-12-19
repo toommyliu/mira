@@ -1,0 +1,629 @@
+use super::*;
+
+#[gpui::test]
+fn a_stalled_tile_joins_without_blocking_the_grid(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (first, messages) = Runtime::observed();
+    let (second, neighbor) = Runtime::observed();
+    let (active, slow) = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, first, window, cx);
+            let slow = hold_player(client, second, window, cx);
+            client.show(window, cx);
+            (active, slow)
+        })
+    });
+    cx.run_until_parked();
+    let (full, old) = next_frame_request(&messages);
+    old.try_send(Surface::new(full)).unwrap();
+    cx.run_until_parked();
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+    cx.run_until_parked();
+    let (left, frames) = next_frame_request(&messages);
+    let (right, delayed) = next_frame_request(&neighbor);
+    assert!(old.is_closed());
+    assert!(active.read_with(cx, |view, _| view.picture.is_some()
+        && !view.pointer_ready()));
+    frames.try_send(Surface::new(left)).unwrap();
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+    assert!(!slow.read_with(cx, |view, _| view.pointer_ready()));
+    delayed.try_send(Surface::new(right)).unwrap();
+    cx.run_until_parked();
+    assert!(slow.read_with(cx, |view, _| view.pointer_ready()));
+}
+
+#[gpui::test]
+fn a_closed_frame_stream_can_be_retried_without_restarting_the_player(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, runtime, window, cx);
+            client.show(window, cx);
+            active
+        })
+    });
+    cx.run_until_parked();
+    let (original, reply) = next_frame_request(&messages);
+    drop(reply);
+    cx.run_until_parked();
+    let retry = cx
+        .debug_bounds("retry-display")
+        .expect("retry control")
+        .center();
+    cx.simulate_click(retry, Modifiers::none());
+    cx.run_until_parked();
+    let (again, reply) = next_frame_request(&messages);
+    assert_eq!(again, original);
+    assert!(reply.try_send(Surface::new(again)).is_ok());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+    assert!(cx.debug_bounds("retry-display").is_none());
+}
+
+fn mounted_grid<const N: usize>(
+    client: &Entity<Client>,
+    selected: usize,
+    cx: &mut gpui::VisualTestContext,
+) -> [(
+    Entity<PlayerView>,
+    std::sync::mpsc::Receiver<crate::ruffle::Msg>,
+); N] {
+    use crate::ruffle::{Runtime, Surface};
+    let tabs = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let tabs = std::array::from_fn(|_| {
+                let (runtime, messages) = Runtime::observed();
+                (hold_player(client, runtime, window, cx), messages)
+            });
+            client.layout = Layout::Grid;
+            client.select(selected, window, cx);
+            tabs
+        })
+    });
+    cx.run_until_parked();
+    for (_, messages) in &tabs {
+        let (tile, reply) = next_frame_request(messages);
+        reply.try_send(Surface::new(tile)).unwrap();
+        cx.spawn(async move |_| reply.closed().await).detach();
+    }
+    cx.run_until_parked();
+    tabs
+}
+
+#[gpui::test]
+fn repeated_grid_toggles_do_not_wait_for_a_busy_game(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Msg, Surface};
+    let (client, cx) = client_window(cx);
+    let tabs = mounted_grid::<8>(&client, 0, cx);
+    let mut missed = vec![];
+    for press in 1..=14 {
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.run_until_parked();
+        for (_, messages) in &tabs[..7] {
+            for msg in messages.try_iter() {
+                if let Msg::Resize(size, Some(reply)) = msg {
+                    reply.try_send(Surface::new(size)).unwrap();
+                    cx.spawn(async move |_| reply.closed().await).detach();
+                }
+            }
+        }
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(83));
+        cx.run_until_parked();
+        if client.read_with(cx, |client, _| client.layout == Layout::Grid) != (press % 2 == 0) {
+            missed.push(press);
+        }
+    }
+    assert!(missed.is_empty(), "missed presses {missed:?}");
+}
+
+#[gpui::test]
+fn a_grid_expansion_can_be_cancelled_or_outlive_a_stalled_player(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (player, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, player, window, cx);
+            active.update(cx, |view, _| view.stage = Some(movie_stage()));
+            hold_player(client, Runtime::observed().0, window, cx);
+            client.set_layout(Layout::Grid, window, cx);
+            active
+        })
+    });
+    let toggle = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+        cx.run_until_parked();
+    };
+    let (tile, first) = next_frame_request(&messages);
+    first.try_send(Surface::new(tile)).unwrap();
+    cx.run_until_parked();
+    toggle(cx);
+    let (full, stale) = next_frame_request(&messages);
+    assert!(full.width() > tile.width());
+    toggle(cx);
+    let (small, resumed) = next_frame_request(&messages);
+    assert_eq!(small, tile);
+    assert!(stale.is_closed());
+    resumed.try_send(Surface::new(tile)).unwrap();
+    cx.executor().advance_clock(EXPANSION_TIMEOUT);
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+
+    toggle(cx);
+    let (size, delayed) = next_frame_request(&messages);
+    assert_eq!(size, full);
+    cx.executor().advance_clock(EXPANSION_TIMEOUT);
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.layout == Layout::Single));
+    assert!(active.read_with(cx, |view, _| view.picture.is_none()
+        && !view.pointer_ready()));
+    delayed.try_send(Surface::new(full)).unwrap();
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+}
+
+#[gpui::test]
+fn closing_a_grid_tab_moves_clicks_with_the_surviving_players(cx: &mut gpui::TestAppContext) {
+    let (client, cx) = client_window(cx);
+    let [(closed, _), (visible, _), _, _] = mounted_grid(&client, 3, cx);
+    let upper_left = closed.read_with(cx, |view, _| view.player_bounds.center());
+    cx.update(|window, cx| client.update(cx, |client, cx| client.close_session(0, window, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(upper_left, Modifiers::none());
+    cx.run_until_parked();
+    client.read_with(cx, |client, cx| {
+        assert_eq!(client.sessions[client.active].view, visible);
+        assert_eq!(visible.read(cx).player_bounds.center(), upper_left);
+    });
+    assert!(cx.update(|window, cx| visible.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn a_click_hits_the_same_spot_even_if_the_player_skips_a_resize(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{
+        Msg, Runtime, Surface,
+        view::{Effect, ViewEvent, translate},
+    };
+    let (client, cx) = client_window(cx);
+    cx.simulate_resize(size(px(960.), px(600.)));
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.layout = Layout::Grid;
+            client.sidebar = Sidebar::Full;
+            hold_player(client, Runtime::observed().0, window, cx);
+            let tab = hold_player(client, runtime, window, cx);
+            tab.update(cx, |view, _| view.stage = Some(movie_stage()));
+            client.select(1, window, cx);
+            tab
+        })
+    });
+    cx.run_until_parked();
+    let (original, frames) = next_frame_request(&messages);
+    frames.try_send(Surface::new(original)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let (larger, pending) = next_frame_request(&messages);
+    assert!(larger.width() > original.width());
+    let bounds = active.read_with(cx, |view, _| view.player_bounds);
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.run_until_parked();
+    assert!(pending.is_closed());
+    let click = messages
+        .try_iter()
+        .find_map(|msg| match msg {
+            Msg::View(event @ ViewEvent::MouseDown { .. }) => Some(event),
+            _ => None,
+        })
+        .unwrap();
+    for viewport in [larger, original] {
+        let mut effects = Vec::new();
+        translate(click.clone(), viewport, &mut effects);
+        let Some(Effect::Event(ruffle_core::PlayerEvent::MouseDown { x, y, .. })) = effects.last()
+        else {
+            panic!("missing mouse press");
+        };
+        assert_eq!(
+            (*x, *y),
+            (
+                f64::from(viewport.width()) / 2.,
+                f64::from(viewport.height()) / 2.
+            )
+        );
+    }
+}
+
+#[gpui::test]
+fn double_clicking_a_grid_tile_shows_that_account_single_without_clicking_its_game(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Msg, Surface, view::ViewEvent};
+    let (client, cx) = client_window(cx);
+    let [(first, _), (second, messages)] = mounted_grid(&client, 0, cx);
+    second.update(cx, |view, cx| {
+        view.stage = Some(movie_stage());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for message in messages.try_iter() {
+        if let Msg::Resize(size, Some(reply)) = message {
+            reply.try_send(Surface::new(size)).unwrap();
+            cx.spawn(async move |_| reply.closed().await).detach();
+        }
+    }
+    cx.run_until_parked();
+    let tile = second.read_with(cx, |view, _| view.player_bounds);
+    let at = tile.center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let mut requests = messages.try_iter().filter_map(|message| match message {
+        Msg::View(ViewEvent::MouseDown { .. } | ViewEvent::MouseUp { .. }) => {
+            panic!("double click reached the game")
+        }
+        Msg::Resize(size, Some(reply)) => Some((size, reply)),
+        _ => None,
+    });
+    let (full, reply) = requests.next().unwrap();
+    assert!(requests.next().is_none(), "focus also requested a resize");
+    assert_eq!(second.read_with(cx, |view, _| view.player_bounds), tile);
+    reply.try_send(Surface::new(full)).unwrap();
+    cx.run_until_parked();
+    client.read_with(cx, |client, cx| {
+        assert!(client.layout == Layout::Single);
+        assert_eq!(client.sessions[client.active].view, second);
+        assert!(second.read(cx).pointer_ready());
+        assert!(second.read(cx).player_bounds.size.width > tile.size.width);
+        assert!(!first.read(cx).selected);
+    });
+}
+
+#[gpui::test]
+fn double_clicking_a_minimal_grid_tile_shows_that_account_single(cx: &mut gpui::TestAppContext) {
+    use crate::automation::game_settings::RenderingMode;
+    let (client, cx) = client_window(cx);
+    let [_, (second, _)] = mounted_grid(&client, 0, cx);
+    second.update(cx, |view, cx| {
+        view.change_game_settings(|game| game.rendering.set(RenderingMode::Minimal), cx);
+        view.sync_minimal_state();
+    });
+    cx.run_until_parked();
+    let at = second.read_with(cx, |view, _| view.player_bounds.origin) + point(px(8.), px(8.));
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    client.read_with(cx, |client, _| {
+        assert!(client.layout == Layout::Single);
+        assert_eq!(client.sessions[client.active].view, second);
+    });
+}
+
+#[gpui::test]
+fn adding_a_grid_row_moves_hitboxes_even_while_the_new_tile_is_loading(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let [(_, a), (right, b)] = mounted_grid(&client, 0, cx);
+    let original = right.read_with(cx, |view, _| view.player_bounds);
+    let (third, c) = Runtime::observed();
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            hold_player(client, third, window, cx);
+            client.show(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let (tile, delayed) = next_frame_request(&c);
+    for messages in [&a, &b] {
+        let (smaller, reply) = next_frame_request(messages);
+        reply.try_send(Surface::new(smaller)).unwrap();
+        cx.spawn(async move |_| reply.closed().await).detach();
+    }
+    cx.run_until_parked();
+    let lower_right = original.center() + point(px(0.), original.size.height / 4.);
+    cx.simulate_click(lower_right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!right.read_with(cx, |view, _| view.selected));
+    assert!(delayed.try_send(Surface::new(tile)).is_ok());
+    cx.run_until_parked();
+    assert!(right.read_with(cx, |view, _| {
+        view.pointer_ready() && view.player_bounds.center().y < original.center().y
+    }));
+}
+
+#[gpui::test]
+fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::Surface;
+    let (client, cx) = client_window(cx);
+    let [(active, a), (other, b)] = mounted_grid(&client, 0, cx);
+    let check_positions = |cx: &mut gpui::VisualTestContext, index: usize| {
+        client.read_with(cx, |client, cx| {
+            assert_eq!(client.active, index);
+            assert_eq!(client.sessions[index].view, active);
+            let left = client.sessions[0].view.read(cx);
+            let right = client.sessions[1].view.read(cx);
+            assert!(left.player_bounds.origin.x < right.player_bounds.origin.x);
+            for tab in [left, right] {
+                assert!(tab.pointer_ready());
+            }
+        });
+    };
+    check_positions(cx, 0);
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_sidebar(window, cx)));
+    cx.run_until_parked();
+    let (first_size, first_frame) = next_frame_request(&a);
+    let (second_size, second_frame) = next_frame_request(&b);
+    assert_eq!(first_size, second_size);
+    cx.update(|_, cx| client.update(cx, |client, cx| client.move_session(0, 1, cx)));
+    cx.run_until_parked();
+    client.read_with(cx, |client, _| assert_eq!(client.sessions[1].view, active));
+    assert!(first_frame.try_send(Surface::new(first_size)).is_ok());
+    assert!(second_frame.try_send(Surface::new(second_size)).is_ok());
+    cx.run_until_parked();
+    check_positions(cx, 1);
+    cx.update(|_, cx| {
+        client.update(cx, |client, cx| {
+            client.move_session(1, 0, cx);
+            assert_eq!(client.sessions[1].view, other);
+        });
+    });
+    cx.run_until_parked();
+    check_positions(cx, 0);
+}
+
+#[gpui::test]
+fn switching_accounts_during_a_sidebar_resize_removes_the_outgoing_player(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (first, messages) = Runtime::observed();
+    let (second, incoming) = Runtime::observed();
+    let (outgoing, selected) = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let a = hold_player(client, first, window, cx);
+            let b = hold_player(client, second, window, cx);
+            client.show(window, cx);
+            (a, b)
+        })
+    });
+    cx.run_until_parked();
+    let (size, send) = next_frame_request(&messages);
+    assert!(send.try_send(Surface::new(size)).is_ok());
+    cx.run_until_parked();
+    assert!(outgoing.read_with(cx, |view, _| view.pointer_ready()));
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_sidebar(window, cx)));
+    cx.run_until_parked();
+    let (smaller, late) = next_frame_request(&messages);
+    cx.update(|window, cx| client.update(cx, |client, cx| client.select(1, window, cx)));
+    cx.run_until_parked();
+    assert!(!outgoing.read_with(cx, |view, _| view.pointer_ready()));
+    let _ = late.try_send(Surface::new(smaller));
+    let (size, send) = next_frame_request(&incoming);
+    assert!(send.try_send(Surface::new(size)).is_ok());
+    cx.run_until_parked();
+    assert!(selected.read_with(cx, |view, _| view.pointer_ready()));
+}
+
+#[gpui::test]
+fn a_hidden_tab_needs_a_fresh_frame_even_when_its_size_is_unchanged(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, runtime, window, cx);
+            let other = cx.new(|cx| PlayerView::detached(window, cx));
+            client.hold(other, window, cx);
+            client.show(window, cx);
+            active
+        })
+    });
+    cx.run_until_parked();
+    let (original, reply) = next_frame_request(&messages);
+    let old = Surface::new(original);
+    assert!(reply.try_send(old.clone()).is_ok());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
+    let select = |index, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| client.update(cx, |client, cx| client.select(index, window, cx)));
+        cx.run_until_parked();
+    };
+    select(1, cx);
+    select(0, cx);
+    let (again, late) = next_frame_request(&messages);
+    assert_eq!(original, again);
+    assert!(active.read_with(cx, |view, _| view.picture.is_none()
+        && !view.pointer_ready()));
+    select(1, cx);
+    select(0, cx);
+    let (again, latest) = next_frame_request(&messages);
+    let current = Surface::new(again);
+    assert!(latest.try_send(current.clone()).is_ok());
+    cx.run_until_parked();
+    assert!(late.try_send(old).is_err());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| {
+        view.picture
+            .as_ref()
+            .is_some_and(|frame| std::ptr::eq(&*frame.0, &*current.0))
+            && view.pointer_ready()
+    }));
+}
+
+#[gpui::test]
+fn resuming_minimal_requires_a_fresh_frame(cx: &mut gpui::TestAppContext) {
+    use crate::automation::game_settings::RenderingMode;
+    use crate::ruffle::{Runtime, Surface};
+    let (client, cx) = client_window(cx);
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, runtime, window, cx);
+            client.show(window, cx);
+            active
+        })
+    });
+    cx.run_until_parked();
+    let (viewport, reply) = next_frame_request(&messages);
+    let picture = Surface::new(viewport);
+    assert!(reply.try_send(picture.clone()).is_ok());
+    cx.run_until_parked();
+    active.update(cx, |view, cx| {
+        view.change_game_settings(|game| game.rendering.set(RenderingMode::Minimal), cx);
+        view.sync_minimal_state();
+        view.change_game_settings(|game| game.rendering.resume(), cx);
+    });
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+    let (again, reply) = next_frame_request(&messages);
+    assert_eq!(again, viewport);
+    assert!(reply.try_send(picture).is_ok());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| !view.covering_minimal && view.pointer_ready()));
+}
+
+#[gpui::test]
+fn rapid_grid_switches_follow_the_last_request(cx: &mut gpui::TestAppContext) {
+    let (client, cx) = client_window(cx);
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.set_layout(Layout::Grid, window, cx);
+            assert!(client.layout == Layout::Grid);
+            client.toggle_grid(window, cx);
+        });
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.layout == Layout::Single));
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.layout == Layout::Grid));
+}
+
+#[gpui::test]
+async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = std::env::temp_dir().join(format!("mira-background-grid-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let accounts = folder.join("accounts.json");
+    std::fs::write(
+        &accounts,
+        serde_json::json!({
+            "accounts": [{ "name": "main", "username": "main", "password": "saved" }],
+            "setups": [{
+                "name": "Farm",
+                "script": folder.join("farm.ts"),
+                "members": [{ "username": "main" }],
+                "launch": { "newWindow": true, "grid": true },
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+        crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+        init(
+            folder.clone(),
+            accounts.clone(),
+            reqwest::header::HeaderValue::from_static("test"),
+            Armies::new(folder.join("armies")),
+            cx,
+        );
+    });
+    let saved = Accounts::open(accounts).unwrap();
+    let setup = saved.setup_named("Farm").unwrap();
+    let home = Home::Setup {
+        id: setup.id(),
+        name: "Farm".into(),
+    };
+    let start = async |attention, cx: &mut gpui::TestAppContext| {
+        use crate::tabs::setup::{Conflicts, DispatchOutcome, StartMode};
+        let started = cx.update(|cx| {
+            crate::windows::manager::start_saved_setup(
+                setup,
+                &saved,
+                StartMode::Fresh,
+                Conflicts::Ask,
+                attention,
+                cx,
+            )
+        });
+        let Ok(started) = started else {
+            panic!("the setup should start");
+        };
+        assert_eq!(started.await, DispatchOutcome::Reached);
+        let window = cx.update(|cx| Client::home_window(&home, cx)).unwrap();
+        let layout = window.read_with(cx, |client, _| client.layout).unwrap();
+        (window, layout)
+    };
+
+    let seen = cx
+        .update(|cx| Client::open(home.clone(), false, Attention::Front, cx))
+        .await
+        .unwrap();
+    let (window, layout) = start(Attention::Background, cx).await;
+    assert_eq!(window, seen);
+    assert!(layout == Layout::Single);
+    let (_, layout) = start(Attention::Front, cx).await;
+    assert!(layout == Layout::Grid);
+
+    seen.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let (window, layout) = start(Attention::Background, cx).await;
+    assert_ne!(window, seen);
+    assert!(layout == Layout::Grid);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn grid_is_as_square_as_the_session_count_allows() {
+    assert_eq!(grid_shape(1), (1, 1));
+    assert_eq!(grid_shape(2), (2, 1));
+    assert_eq!(grid_shape(3), (2, 2));
+    assert_eq!(grid_shape(4), (2, 2));
+    assert_eq!(grid_shape(5), (3, 2));
+    assert_eq!(grid_shape(7), (3, 3));
+}
