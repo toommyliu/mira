@@ -11,7 +11,7 @@ use crate::{
     accounts::AccountId,
     automation::{auto_relogin, game_settings, scripts, settings::Automation},
     data_file,
-    domain::profiles::same_name,
+    domain::same_name,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

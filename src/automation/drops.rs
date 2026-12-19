@@ -7,7 +7,8 @@ use crate::{
     domain::{
         self,
         drops::{self, DropItemPacket, DroppedItem},
-        inventory::{Item, ItemQuery, same_name},
+        inventory::{Item, ItemQuery},
+        same_name,
     },
 };
 

@@ -7,7 +7,7 @@ use super::{
     combat::selector,
     enhancements::{self, Kind, Slot},
     player::Boost,
-    retry_after_combat, wait_for_action, wait_until_ready,
+    retry_after_combat, same_name, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
@@ -58,10 +58,6 @@ impl ItemQuery {
             _ => false,
         }
     }
-}
-
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 pub(super) fn by_id(item_id: i32) -> Value {

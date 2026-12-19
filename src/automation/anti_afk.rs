@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{convert::Infallible, time::Duration};
 
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until},
 };
 
-use super::game_settings;
+use super::{Active, subscribe_while};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
@@ -22,34 +22,30 @@ pub(crate) fn wants(event: &Event) -> bool {
     GameEventKind::Afk.wants(event)
 }
 
-pub(crate) async fn run(
+pub(crate) fn run(
     loader: impl Loader,
-    events: Subscription,
-    mut settings: watch::Receiver<game_settings::Settings>,
-) {
-    let mut enabled = false;
-    let mut due = None;
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    enabled: watch::Receiver<bool>,
+) -> (impl Future<Output = ()>, impl Fn()) {
+    subscribe_while(
+        enabled,
+        move || subscribe(wants),
+        async move |events| clear_afk(&loader, events).await,
+    )
+}
+
+async fn clear_afk(loader: &impl Loader, events: Active<Subscription>) -> Infallible {
+    let mut due = matches!(bridge::player::is_afk(loader), Ok(true)).then(later);
     loop {
-        let wanted = settings.borrow_and_update().anti_afk;
-        if !wanted {
-            due = None;
-        } else if !enabled && matches!(bridge::player::is_afk(&loader), Ok(true)) {
-            due = Some(later());
-        }
-        enabled = wanted;
         tokio::select! {
-            changed = settings.changed() => if changed.is_err() {
-                return;
-            },
-            event = events.next() => if let Ok(event) = event
-                && enabled
-                && let Some(afk) = my_afk(&loader, &event)
+            event = events.next(Subscription::next) => if let Ok(event) = event
+                && let Some(afk) = my_afk(loader, &event)
             {
                 due = afk.then(|| due.unwrap_or_else(later));
             },
             () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 due = None;
-                come_back(&loader);
+                come_back(loader);
             }
         }
     }
@@ -90,15 +86,18 @@ mod tests {
 
     use super::*;
     use crate::{
+        automation::settings::Automation,
         bridge::{Events, Value},
         domain::testing::FakeLoader,
     };
 
     struct Running {
+        loader: Rc<FakeLoader>,
         sent: Rc<RefCell<Vec<String>>>,
         afk: Rc<RefCell<bool>>,
         events: Rc<Events>,
-        settings: watch::Sender<game_settings::Settings>,
+        settings: Automation,
+        before_dispatch: Box<dyn Fn()>,
     }
 
     fn start(anti_afk: bool) -> Running {
@@ -118,23 +117,30 @@ mod tests {
             })
         }));
         let events = Rc::new(Events::default());
-        let (settings, receiver) = watch::channel(game_settings::Settings {
-            anti_afk,
-            ..game_settings::Settings::default()
-        });
-        tokio::task::spawn_local(run(loader, events.subscribe(wants), receiver));
+        let settings = Automation::default();
+        settings.update_game_settings(|s| s.anti_afk = anti_afk);
+        let source = events.clone();
+        let (task, before_dispatch) = run(
+            loader.clone(),
+            move |wants| source.subscribe(wants),
+            settings.watch_anti_afk(),
+        );
+        tokio::task::spawn_local(task);
         Running {
+            loader,
             sent,
             afk,
             events,
             settings,
+            before_dispatch: Box::new(before_dispatch),
         }
     }
 
-    async fn marked(events: &Events, username: &str, afk: bool) {
+    async fn marked(running: &Running, username: &str, afk: bool) {
         let packet =
             json!({ "type": "str", "dataObj": ["uotls", "-1", username, format!("afk:{afk}")] });
-        events.publish(&Event::ExtensionResponse {
+        (running.before_dispatch)();
+        running.events.publish(&Event::ExtensionResponse {
             packet: packet.to_string().into(),
         });
         sleep(Duration::from_millis(10)).await;
@@ -149,11 +155,11 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let running = start(true);
-                marked(&running.events, "player2", true).await;
-                marked(&running.events, "player1", false).await;
+                marked(&running, "player2", true).await;
+                marked(&running, "player1", false).await;
                 after(2000).await;
                 assert!(running.sent.borrow().is_empty());
-                marked(&running.events, "player1", true).await;
+                marked(&running, "player1", true).await;
                 after(980).await;
                 assert!(running.sent.borrow().is_empty());
                 after(520).await;
@@ -167,16 +173,16 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let running = start(true);
-                marked(&running.events, "player1", true).await;
+                marked(&running, "player1", true).await;
                 after(500).await;
-                marked(&running.events, "player1", false).await;
+                marked(&running, "player1", false).await;
                 after(2000).await;
                 assert!(running.sent.borrow().is_empty());
-                marked(&running.events, "player1", true).await;
+                marked(&running, "player1", true).await;
                 after(500).await;
                 running
                     .settings
-                    .send_modify(|settings| settings.anti_afk = false);
+                    .update_game_settings(|settings| settings.anti_afk = false);
                 after(2000).await;
                 assert!(running.sent.borrow().is_empty());
             })
@@ -188,7 +194,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let running = start(false);
-                marked(&running.events, "player1", true).await;
+                marked(&running, "player1", true).await;
                 after(2000).await;
                 assert!(running.sent.borrow().is_empty());
             })
@@ -196,19 +202,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn turning_it_on_while_afk_brings_you_back() {
+    async fn each_enable_checks_afk_once_and_starts_a_fresh_delay() {
         LocalSet::new()
             .run_until(async {
                 let running = start(false);
                 *running.afk.borrow_mut() = true;
                 after(10).await;
+                assert_eq!(running.loader.total_calls(), 0);
+                running.settings.update_game_settings(|s| s.anti_afk = true);
+                after(800).await;
+                assert_eq!(running.loader.count("player.isAfk"), 1);
                 running
                     .settings
-                    .send_modify(|settings| settings.anti_afk = true);
+                    .update_game_settings(|s| s.anti_afk = false);
+                running.settings.update_game_settings(|s| s.anti_afk = true);
                 after(990).await;
                 assert!(running.sent.borrow().is_empty());
-                after(510).await;
+                running
+                    .settings
+                    .update_game_settings(|s| s.auto_zone = true);
+                after(520).await;
                 assert_eq!(*running.sent.borrow(), [BACK]);
+                assert_eq!(running.loader.count("player.isAfk"), 2);
             })
             .await;
     }

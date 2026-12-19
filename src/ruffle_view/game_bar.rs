@@ -34,7 +34,7 @@ use crate::{
     combat_profiles,
     domain::{
         player::Identity,
-        profiles,
+        profiles, same_name,
         world::{Arrival, Location, PADS},
     },
     ruffle::Command,
@@ -1204,7 +1204,7 @@ fn attack_panel(
                 .map(|name| {
                     let selected = match (&name, &chosen) {
                         (None, None) => true,
-                        (Some(name), Some(chosen)) => profiles::same_name(name, chosen),
+                        (Some(name), Some(chosen)) => same_name(name, chosen),
                         _ => false,
                     };
                     let label = name.clone().unwrap_or_else(|| profiles::GENERIC.to_owned());

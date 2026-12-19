@@ -30,8 +30,9 @@ use crate::{
     combat_profiles::{self, CombatProfileStore},
     domain::{
         combat::Skill,
-        profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name, same_name},
+        profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name},
         rotation::Lane,
+        same_name,
     },
     single_window::{self, Spec},
 };

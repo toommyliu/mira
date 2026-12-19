@@ -6,7 +6,10 @@ use tokio::sync::watch;
 use crate::{
     accounts::account_settings,
     data_file,
-    domain::profiles::{Issue, Library, Profile, same_name},
+    domain::{
+        profiles::{Issue, Library, Profile},
+        same_name,
+    },
 };
 
 pub(crate) struct CombatProfileStore {
