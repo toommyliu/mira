@@ -154,9 +154,7 @@ def build_runner(work, version):
             shutil.copyfile(package / filename, destination / filename)
 
     shutil.copyfile("LICENSE", notices / "Mira.txt")
-    skua = Path("skua/vendor/Skua/COMMIT").read_text().strip()
-    notice = Path("skua/runner-notice.txt").read_text().format(skua=skua)
-    (notices / "README.txt").write_text(notice)
+    shutil.copyfile("skua/runner-notice.txt", notices / "README.txt")
 
     return runner
 

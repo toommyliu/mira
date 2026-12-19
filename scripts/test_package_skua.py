@@ -97,8 +97,7 @@ class PackageSkuaTest(unittest.TestCase):
 
     def package(self):
         Path("LICENSE").touch()
-        Path("skua/vendor/Skua").mkdir(parents=True, exist_ok=True)
-        Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        Path("skua").mkdir(exist_ok=True)
         shutil.copy(PACKAGE.parent.parent / "skua/runner-notice.txt", "skua")
         archive = b"private runtime"
         Path("skua/runtime.json").write_text(json.dumps({
@@ -136,7 +135,7 @@ class PackageSkuaTest(unittest.TestCase):
         self.assertEqual(result.exception.code, 130)
         destination, = Path("target/Resources").iterdir()
         self.assertTrue((destination / "Mira.Skua.dll").is_file())
-        self.assertIn("fixture", (destination / "notices/README.txt").read_text())
+        self.assertRegex((destination / "notices/README.txt").read_text(), r"https://github\.com/auqw/Skua/tree/[0-9a-f]{40}")
         (destination / "old.dll").touch()
         self.package()
         self.assertFalse((destination / "old.dll").exists())

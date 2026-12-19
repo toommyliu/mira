@@ -27,8 +27,7 @@ class PackageAppTest(unittest.TestCase):
         Path("bin").mkdir()
         for notice in ["THIRD_PARTY_LICENSES.md", "LICENSE"]:
             Path(notice).touch()
-        Path("skua/vendor/Skua").mkdir(parents=True)
-        Path("skua/vendor/Skua/COMMIT").write_text("fixture")
+        Path("skua").mkdir()
         archive = b"private runtime"
         self.runtime = "dotnet-runtime-10.0.16-osx-arm64.tar.gz"
         Path("skua/runtime.json").write_text(json.dumps({
@@ -36,7 +35,7 @@ class PackageAppTest(unittest.TestCase):
         }))
         Path("target").mkdir()
         (Path("target") / self.runtime).write_bytes(archive)
-        Path("skua/runner-notice.txt").write_text("Skua {skua}")
+        Path("skua/runner-notice.txt").write_text("Skua fixture")
         Path("scripts").mkdir()
         for script in ["build-app", "bundle-app", "run-dev", "build-skua", "package-app", "package_mira.py"]:
             shutil.copy(SCRIPTS / script, "scripts")
