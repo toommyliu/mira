@@ -20,9 +20,6 @@ use super::{
     Changed, Identified, RuffleView, ScriptState, TabRequest, Target, Tool, Updated,
     account_card::{self, Glance, Presence, Waits},
     clock,
-    jobs::{Asked, Queue},
-    launches::{self, Launch, Launches, Pace},
-    queue::EntryId,
     script::Finished,
 };
 use mira_ui::{
@@ -48,6 +45,12 @@ use crate::{
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     shared_objects,
     shortcuts::keys_for,
+    tabs::{
+        jobs::{JobRequest, Queue},
+        launches::{self, Attention, Launch, Launches, LoginPacer},
+        queue::EntryId,
+        script_catalog::{self, ScriptCatalog},
+    },
 };
 
 actions!(
@@ -674,18 +677,6 @@ pub(crate) enum Home {
     Setup { id: SetupId, name: SharedString },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Attention {
-    Front,
-    Background,
-}
-
-impl Attention {
-    fn selects_new_tab(self, open_tabs: usize) -> bool {
-        self == Attention::Front || open_tabs == 0
-    }
-}
-
 impl Home {
     pub(crate) fn setup(&self) -> Option<SetupId> {
         match self {
@@ -721,7 +712,7 @@ struct Shared {
     armies: Armies,
     roster: Roster,
     extras: Rc<extras::Store>,
-    pace: Pace,
+    pace: LoginPacer,
 }
 
 type Opening = futures::future::Shared<Task<Option<WindowHandle<Client>>>>;
@@ -756,7 +747,7 @@ pub(crate) fn init(
     armies: Armies,
     cx: &mut App,
 ) {
-    super::script_catalog::init(cx);
+    script_catalog::init(cx);
     super::dotnet::init(cx);
     cx.set_global(Game {
         shared: Shared {
@@ -766,7 +757,7 @@ pub(crate) fn init(
             device,
             armies,
             roster: Roster::default(),
-            pace: Pace::default(),
+            pace: LoginPacer::default(),
         },
         windows: Vec::new(),
         opening: Vec::new(),
@@ -1189,7 +1180,7 @@ impl Client {
                 .detach();
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
+            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
@@ -1265,7 +1256,7 @@ impl Client {
         cx.new(|cx| {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
+            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: None,
@@ -1359,8 +1350,11 @@ impl Client {
                                 this.cancel_launch(&account, cx);
                             }
                         }
-                        TabRequest::Return { account, asked } => {
-                            if this.launches.reload(account, asked.clone()) {
+                        TabRequest::Return {
+                            account,
+                            pending_jobs,
+                        } => {
+                            if this.launches.reload(account, pending_jobs.clone()) {
                                 launches_changed(cx);
                             }
                         }
@@ -1468,8 +1462,8 @@ impl Client {
         let Some(account) = accounts.get(&id) else {
             return;
         };
-        let asked = self.launches.unload(&id);
-        view.update(cx, |view, cx| view.adopt(account, asked, cx));
+        let pending_jobs = self.launches.unload(&id);
+        view.update(cx, |view, cx| view.adopt(account, pending_jobs, cx));
         if !self.needs_login(&id, cx) {
             self.cancel_launch(&id, cx);
         }
@@ -1513,7 +1507,7 @@ impl Client {
     pub(super) fn run_script(
         &mut self,
         account: &Account,
-        asked: Asked,
+        request: JobRequest,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1524,8 +1518,8 @@ impl Client {
         let id = account.id();
         let Some(index) = self.session_of(&id, cx) else {
             self.wait_to_launch(id, None, attention, window, cx)
-                .asked
-                .ask(asked);
+                .pending_jobs
+                .enqueue_request(request);
             return;
         };
         let view = self.sessions[index].view.clone();
@@ -1534,7 +1528,7 @@ impl Client {
             if signed_out {
                 view.signing_in(id.clone(), Queue::default(), cx);
             }
-            view.enqueue_script(asked, cx);
+            view.enqueue_script(request, cx);
         });
         if signed_out {
             self.wait_to_launch(id, None, attention, window, cx);
@@ -1635,7 +1629,7 @@ impl Client {
         let tab = launch.target_tab();
         let Launch {
             account: id,
-            asked,
+            pending_jobs,
             attention,
             ..
         } = launch;
@@ -1664,7 +1658,8 @@ impl Client {
                 .view
                 .update(cx, |view, cx| view.sign_in_again(account, cx)),
             None => {
-                if let Err(error) = self.open_account(account, asked, attention, window, cx) {
+                if let Err(error) = self.open_account(account, pending_jobs, attention, window, cx)
+                {
                     self.could_not_launch(id, format!("{error:#}"), cx);
                 }
             }
@@ -1686,13 +1681,13 @@ impl Client {
     fn open_account(
         &mut self,
         account: &Account,
-        asked: Queue,
+        pending_jobs: Queue,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let view = self.open_session(Some(account), attention, window, cx)?;
-        view.update(cx, |view, cx| view.sign_in(account, asked, cx));
+        view.update(cx, |view, cx| view.sign_in(account, pending_jobs, cx));
         Ok(())
     }
 
@@ -1792,7 +1787,7 @@ impl Client {
             .shown
             .as_ref()
             .filter(|_| !status.can_run)
-            .map(|shown| super::script_catalog::name(&shown.entry, cx));
+            .map(|shown| script_catalog::name(&shown.entry, cx));
         let queue = status.playing;
         if running.is_none() && !queue {
             return choose_script(view, false, window, cx);
@@ -3172,7 +3167,10 @@ impl Focusable for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script_inputs::{self, Values};
+    use crate::{
+        script_inputs::{self, Values},
+        tabs::jobs::ScriptPhase,
+    };
     use std::path::Path;
 
     struct Shown(Entity<Client>);
@@ -3283,14 +3281,14 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) {
         cx.update(|window, cx| {
-            let asked = Asked {
+            let request = JobRequest {
                 claim: None,
                 script: script.to_path_buf(),
                 values: script_inputs::values(script, cx).unwrap(),
                 replace,
             };
             client.update(cx, |client, cx| {
-                client.run_script(account, asked, Attention::Background, window, cx);
+                client.run_script(account, request, Attention::Background, window, cx);
             })
         });
     }
@@ -3317,14 +3315,12 @@ mod tests {
     fn queued(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> Option<PathBuf> {
         tab.read_with(cx, |tab, _| {
             let shown = tab.script.status().shown.clone()?;
-            (shown.phase == super::super::ScriptPhase::Queued).then_some(shown.entry)
+            (shown.phase == ScriptPhase::Queued).then_some(shown.entry)
         })
     }
 
     #[gpui::test]
     fn manager_presences_use_the_first_window_holding_each_account(cx: &mut gpui::TestAppContext) {
-        use super::super::ScriptPhase;
-
         let (front, cx, folder) = launching("manager-presences", cx);
         let back = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
         let id = AccountId::of;
@@ -4029,7 +4025,7 @@ mod tests {
         let main = account("main");
         let hunt = folder.join("hunt.ts");
         let mut queue = Queue::default();
-        queue.ask(Asked {
+        queue.enqueue_request(JobRequest {
             claim: None,
             script: hunt.clone(),
             values: kills(3),
@@ -4435,7 +4431,6 @@ mod tests {
     fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::ScriptPhase;
         use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
 
         let (client, cx) = client_window(cx);

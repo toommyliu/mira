@@ -5,14 +5,17 @@ use gpui::{App, Context, Entity, EventEmitter, SharedString};
 use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
-    jobs::{Queue, ScriptPhase, ScriptStatus, Shown},
-    script_catalog,
 };
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
     domain::player::Identity,
     roster,
+    tabs::{
+        jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary},
+        script_catalog,
+        script_log::ScriptLog,
+    },
 };
 
 pub(crate) enum Changed {
@@ -77,14 +80,14 @@ pub(crate) struct Character {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScriptState {
     pub(crate) name: SharedString,
-    pub(crate) shown: Shown,
+    pub(crate) shown: ScriptSummary,
 }
 
 impl ScriptState {
     pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
         Self {
             name: script_catalog::name(entry, cx),
-            shown: Shown {
+            shown: ScriptSummary {
                 entry: entry.to_path_buf(),
                 phase: ScriptPhase::Queued,
                 since: None,
@@ -98,7 +101,7 @@ impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
             name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
-            shown: Shown {
+            shown: ScriptSummary {
                 entry: entry.into(),
                 phase,
                 since,
@@ -139,14 +142,19 @@ impl Summary {
 }
 
 impl RuffleView {
-    pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn sign_in(
+        &mut self,
+        account: &Account,
+        pending_jobs: Queue,
+        cx: &mut Context<Self>,
+    ) {
         if self.status.is_err() {
             return;
         }
         // The launch belongs to this tab even if player initialization failed.
         self.link(account);
         self.status = Ok(None);
-        self.signing_in(account.id(), asked, cx);
+        self.signing_in(account.id(), pending_jobs, cx);
         if !self.ensure_player(cx) {
             return;
         }
@@ -156,9 +164,9 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn adopt(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn adopt(&mut self, account: &Account, pending_jobs: Queue, cx: &mut Context<Self>) {
         self.link(account);
-        self.signing_in(account.id(), asked, cx);
+        self.signing_in(account.id(), pending_jobs, cx);
         self.changed(cx);
     }
 
@@ -340,7 +348,7 @@ impl RuffleView {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
             name: script_catalog::name(&left.entry, cx),
-            shown: Shown {
+            shown: ScriptSummary {
                 since: left.since.or_else(|| Some(Instant::now())),
                 ..left
             },
@@ -389,7 +397,7 @@ impl RuffleView {
         self.script.status().can_stop && self.player_running()
     }
 
-    pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
+    pub(crate) fn script_log(&self) -> &Entity<ScriptLog> {
         &self.script_log
     }
 

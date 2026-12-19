@@ -28,6 +28,7 @@ mod settings;
 mod shared_objects;
 mod shortcuts;
 mod single_window;
+mod tabs;
 #[cfg(test)]
 mod test_support;
 mod updates;

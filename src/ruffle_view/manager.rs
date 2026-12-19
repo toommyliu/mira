@@ -27,12 +27,8 @@ use self::schedule::ScheduleForm;
 use super::{
     Client, Updated,
     account_card::Presence,
-    client::{self, Attention, Home, Layout},
+    client::{self, Home, Layout},
     clock,
-    jobs::{Asked, ScriptStatus, input_hash},
-    queue::EntryId,
-    requests::Target,
-    script_catalog,
 };
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
@@ -47,6 +43,13 @@ use crate::{
     script_inputs::{self, Declared, Values},
     scripting::RuntimeFailure,
     single_window::{self, Spec},
+    tabs::{
+        jobs::{JobRequest, ScriptStatus, input_hash},
+        launches::Attention,
+        queue::EntryId,
+        requests::CancelTarget,
+        script_catalog::{self, ScriptCatalog},
+    },
 };
 
 actions!(
@@ -277,7 +280,7 @@ struct Confirming {
 #[derive(Clone)]
 enum Stop {
     Accounts(Vec<AccountId>),
-    Setup(SetupId, Vec<(AccountId, Target)>),
+    Setup(SetupId, Vec<(AccountId, CancelTarget)>),
 }
 
 #[derive(Clone)]
@@ -417,7 +420,7 @@ pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     }
 }
 
-fn stop_requests(setup: SetupId, requests: Vec<(AccountId, Target)>, cx: &mut App) {
+fn stop_requests(setup: SetupId, requests: Vec<(AccountId, CancelTarget)>, cx: &mut App) {
     for (account, request) in requests {
         if let Some(id) = request.cancel() {
             withdraw(&account, id, false, cx);
@@ -722,13 +725,13 @@ pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) 
             if !claim.wanted() {
                 return;
             }
-            let asked = Asked {
+            let request = JobRequest {
                 claim: Some(claim),
                 script,
                 values,
                 replace,
             };
-            client.run_script(account, asked, attention, window, cx);
+            client.run_script(account, request, attention, window, cx);
             if grid
                 && (attention == Attention::Front
                     || !client::was_shown(window.window_handle().window_id(), cx))
@@ -922,7 +925,7 @@ impl Manager {
     fn new(path: PathBuf, device: HeaderValue, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify())
+        cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<script_inputs::ScriptInputStore>(|_, cx| cx.notify())
             .detach();
@@ -1274,7 +1277,7 @@ impl Manager {
                 if logins_only.contains(&id) {
                     client.launch(account, Attention::Front, window, cx);
                 } else {
-                    let asked = Asked {
+                    let request = JobRequest {
                         claim: None,
                         script: script.clone(),
                         values: values.clone(),
@@ -1282,7 +1285,7 @@ impl Manager {
                         // since the conflict check may already be doing newer work.
                         replace: presences[&id].opened(),
                     };
-                    client.run_script(account, asked, Attention::Front, window, cx);
+                    client.run_script(account, request, Attention::Front, window, cx);
                 }
             },
         );

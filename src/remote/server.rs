@@ -40,11 +40,7 @@ use super::{
     devices::{self, Devices, Refused, Signed, now},
     setups,
 };
-use crate::{
-    accounts::setups::SetupId,
-    ruffle_view::{LogCursor, LogLine, LogPage},
-    scripting::Level,
-};
+use crate::{accounts::setups::SetupId, scripting::Level, tabs::script_log};
 
 const HOST: &str = "127.0.0.1:47613";
 const MAX_CONNECTIONS: usize = 32;
@@ -627,7 +623,7 @@ impl Drop for Attached {
 struct Following {
     tab: u64,
     tick: watch::Receiver<()>,
-    after: Option<LogCursor>,
+    after: Option<script_log::Cursor>,
     _unfollow: Unfollow,
 }
 
@@ -948,7 +944,7 @@ struct LogEvent<'a> {
 }
 
 impl LogEvent<'_> {
-    fn of(page: &LogPage) -> Option<Vec<u8>> {
+    fn of(page: &script_log::Page) -> Option<Vec<u8>> {
         let event = LogEvent {
             reset: page.reset,
             gap: page.gap,
@@ -976,7 +972,7 @@ struct LineJson<'a> {
 }
 
 impl<'a> LineJson<'a> {
-    fn of(line: &'a LogLine) -> Self {
+    fn of(line: &'a script_log::Line) -> Self {
         Self {
             id: line.id,
             at: line.at,

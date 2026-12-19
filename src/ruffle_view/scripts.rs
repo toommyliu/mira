@@ -43,19 +43,15 @@ use crate::{
 };
 
 use super::{
-    Changed, Client, RuffleView, ScriptPhase, Updated,
+    Changed, Client, RuffleView, Updated,
     client::{CloseSession, drag_area},
     core_bots::CoreBotsPage,
     form::{muted, note, row, row_label},
     inputs_form::{self, Edited, FormState, InputsForm, Read, reveal_item},
-    jobs::Queue,
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
-    queue::{self, EntryId},
     script::failure,
-    script_catalog,
     script_form::{ROOM_NOTE, room_text, rows},
-    script_log::duration,
     shown_tab::{self, ShownTab, Target},
 };
 use crate::{
@@ -73,6 +69,12 @@ use crate::{
     },
     settings::{self, CollapsedSources},
     shortcuts,
+    tabs::{
+        jobs::{Queue, ScriptPhase},
+        queue::{self, EntryId},
+        script_catalog::{self, ScriptCatalog},
+        script_log::duration,
+    },
 };
 
 actions!(mira, [LoadScript, AddToQueue]);
@@ -718,7 +720,7 @@ impl ScriptsWindow {
                     this.rescan(cx);
                 }
             }),
-            cx.observe_global::<super::ScriptCatalog>(|_, cx| cx.notify()),
+            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify()),
             cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
@@ -3412,7 +3414,7 @@ pub(super) fn status_of(view: &RuffleView, cx: &App) -> Option<RunStatus> {
     let failure = shown.phase.failure().map(|message| Failure {
         title: format!("{name} failed").into(),
         script: home_relative(&shown.entry),
-        message,
+        message: message.to_owned().into(),
     });
     Some(RunStatus {
         text: text.into(),
@@ -3785,11 +3787,11 @@ fn options_panel(
 
 #[cfg(test)]
 mod tests {
-    use super::super::script_log::ScriptLog;
     use super::*;
     use crate::{
         ruffle_view::script_form::Draft,
         script_inputs::{self, Definition, Kind},
+        tabs::{jobs::RunEvent, script_log::ScriptLog},
     };
 
     fn form_of(
@@ -5233,18 +5235,17 @@ export default function* () {}"#,
     }
 
     fn fill_log(log: &mut ScriptLog, cx: &mut Context<ScriptLog>) {
-        use super::super::script_log::Event;
         use crate::scripting::{Level, Limit};
         let sink = log.sink();
-        fn ended(outcome: Outcome) -> Event {
-            Event::Ended {
+        fn ended(outcome: Outcome) -> RunEvent {
+            RunEvent::Ended {
                 outcome,
                 took: Duration::from_secs(192),
             }
         }
         log.run(
             "Hunt".into(),
-            Event::Started {
+            RunEvent::Started {
                 place: Some((1, 2)),
             },
             cx,
@@ -5273,16 +5274,16 @@ export default function* () {}"#,
         log.run("Hunt".into(), ended(Outcome::Completed), cx);
         log.run(
             "Daily quests".into(),
-            Event::Started {
+            RunEvent::Started {
                 place: Some((2, 2)),
             },
             cx,
         );
         sink.push(Level::Info, "accepting Bounty Hunter's Drone Parts");
-        log.run("Daily quests".into(), Event::Interrupted, cx);
+        log.run("Daily quests".into(), RunEvent::Interrupted, cx);
         log.run(
             "Daily quests".into(),
-            Event::Started {
+            RunEvent::Started {
                 place: Some((2, 2)),
             },
             cx,
@@ -5298,7 +5299,7 @@ export default function* () {}"#,
             }),
             cx,
         );
-        log.run("Farm".into(), Event::Started { place: None }, cx);
+        log.run("Farm".into(), RunEvent::Started { place: None }, cx);
         sink.push(
             Level::Error,
             "Error: no quest 9999\n    at accept (farm.ts:12:3)",

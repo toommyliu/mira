@@ -11,11 +11,7 @@ use super::{
     RuffleView,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
     inputs_form::{self, Read},
-    jobs::{Asked, Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
-    queue::{Entry, EntryId},
-    script_catalog,
     script_dialog::ScriptDialogs,
-    script_log::Event as Logged,
 };
 use crate::{
     accounts::AccountId,
@@ -29,6 +25,14 @@ use crate::{
     ruffle::{Command, Msg},
     script_inputs::{self, Declared, Supplied},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery},
+    tabs::{
+        jobs::{
+            Effect, Event, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptPhase, ScriptStatus,
+            Tab,
+        },
+        queue::{Entry, EntryId},
+        script_catalog,
+    },
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -169,7 +173,9 @@ fn declares_inputs(read: &Read) -> bool {
 }
 
 pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
-    ScriptPhase::ended(outcome).failure()
+    ScriptPhase::ended(outcome)
+        .failure()
+        .map(|message| SharedString::from(message.to_owned()))
 }
 
 #[derive(Debug, PartialEq)]
@@ -292,8 +298,14 @@ impl RuffleView {
                         cx.emit(super::TabRequest::Close);
                     }
                 }
-                Effect::Return { account, asked } => {
-                    cx.emit(super::TabRequest::Return { account, asked });
+                Effect::Return {
+                    account,
+                    pending_jobs,
+                } => {
+                    cx.emit(super::TabRequest::Return {
+                        account,
+                        pending_jobs,
+                    });
                 }
             }
         }
@@ -525,7 +537,7 @@ impl RuffleView {
         });
     }
 
-    pub(super) fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
+    pub(super) fn log_run(&self, entry: &Path, event: RunEvent, cx: &mut Context<Self>) {
         let script = script_catalog::name(entry, cx);
         self.script_log
             .update(cx, |log, cx| log.run(script, event, cx));
@@ -711,7 +723,7 @@ impl RuffleView {
         cx: &mut Context<Self>,
     ) {
         self.enqueue_script(
-            Asked {
+            JobRequest {
                 script,
                 values,
                 replace,
@@ -731,21 +743,26 @@ impl RuffleView {
         self.script.jobs.needs_login()
     }
 
-    pub(super) fn enqueue_script(&mut self, asked: Asked, cx: &mut Context<Self>) {
+    pub(super) fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
         if !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let effects = self.script.jobs.enqueue(asked, &tab);
+        let effects = self.script.jobs.enqueue(request, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
 
-    pub(super) fn signing_in(&mut self, account: AccountId, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn signing_in(
+        &mut self,
+        account: AccountId,
+        pending_jobs: Queue,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.tab();
         let mut effects = self.script.jobs.handle(Event::SigningIn(account), &tab);
-        if asked.next().is_some() {
-            effects.extend(self.script.jobs.take(asked, &tab));
+        if pending_jobs.next().is_some() {
+            effects.extend(self.script.jobs.take(pending_jobs, &tab));
         }
         self.carry_out(effects, cx);
     }
@@ -798,7 +815,7 @@ impl RuffleView {
             return;
         }
         for effect in &effects {
-            if let Effect::Log(entry, Logged::CharacterChanged) = effect {
+            if let Effect::Log(entry, RunEvent::CharacterChanged) = effect {
                 self.span.in_scope(|| {
                     tracing::warn!(
                         target: "mira::script",
@@ -833,6 +850,7 @@ mod tests {
         domain::player::Identity,
         script_inputs::Values,
         scripting,
+        tabs::{launches::Attention, queue},
     };
 
     #[test]
@@ -1273,7 +1291,8 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
         settle(&tab, cx, failed);
         tab.update(cx, |tab, cx| {
             assert!(tab.script.has_inputs());
-            let failure = shown(tab, cx).unwrap().1.failure().unwrap();
+            let shown = shown(tab, cx).unwrap();
+            let failure = shown.1.failure().unwrap();
             assert!(failure.contains("Collect"), "{failure}");
             tab.request_start(cx);
         });
@@ -1366,7 +1385,7 @@ export default function* () { yield* Player.getMap(); }"#,
             assert_eq!(rows[0].values, Some(kills(7)));
             assert!(matches!(
                 rows[0].state,
-                super::super::queue::State::Ended {
+                queue::State::Ended {
                     outcome: Outcome::Stopped,
                     ..
                 }
@@ -2250,7 +2269,7 @@ export default function* () {
             crate::remote::fake(&folder, &paired, reach, None, cx);
         });
         let opening =
-            cx.update(|cx| client::open(client::Home::Shared, false, client::Attention::Front, cx));
+            cx.update(|cx| client::open(client::Home::Shared, false, Attention::Front, cx));
         (opening.await.unwrap(), folder)
     }
 
@@ -2409,7 +2428,7 @@ export default function* () {
         );
         let home = client::Home::Shared;
         let next = cx
-            .update(|cx| client::open(home, false, client::Attention::Background, cx))
+            .update(|cx| client::open(home, false, Attention::Background, cx))
             .await
             .unwrap();
         assert_ne!(next, game);
@@ -2754,7 +2773,7 @@ export default function* () {
             accounts,
             start,
             crate::ruffle_view::SetupConflicts::Ask,
-            client::Attention::Background,
+            Attention::Background,
             cx,
         );
         assert!(result.is_ok());
@@ -2937,7 +2956,7 @@ export default function* () {
             setup: SavedSetup::Id(id),
             start: SetupStart::Continue,
             conflicts: SetupConflicts::Ask,
-            attention: client::Attention::Background,
+            attention: Attention::Background,
             script: None,
         };
         let reached = start_as_saved(saved.path(), request, |_| true, &mut cx.to_async()).await;
@@ -3179,7 +3198,7 @@ export default function* () {
                     &saved,
                     SetupStart::Fresh,
                     SetupConflicts::Leave,
-                    client::Attention::Background,
+                    Attention::Background,
                     cx,
                 );
                 assert!(started.is_ok());
@@ -3281,25 +3300,19 @@ export default function* () {
             tab
         });
         game.update(cx, |client, window, cx| {
-            client.launch(&account("first"), client::Attention::Background, window, cx);
+            client.launch(&account("first"), Attention::Background, window, cx);
         })
         .unwrap();
         cx.run_until_parked();
         game.update(cx, |client, window, cx| {
             for name in ["main", "alt"] {
-                let asked = Asked {
+                let request = JobRequest {
                     claim: None,
                     script: farm.clone(),
                     values: Values::default(),
                     replace: true,
                 };
-                client.run_script(
-                    &account(name),
-                    asked,
-                    client::Attention::Background,
-                    window,
-                    cx,
-                );
+                client.run_script(&account(name), request, Attention::Background, window, cx);
             }
         })
         .unwrap();
@@ -3351,21 +3364,21 @@ export default function* () {
         let saved = json!({ "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         game.update(cx, |client, window, cx| {
-            client.launch(&account("first"), client::Attention::Background, window, cx);
+            client.launch(&account("first"), Attention::Background, window, cx);
         })
         .unwrap();
         cx.run_until_parked();
         let signed_out_and_asked = |name: &str, cx: &mut gpui::TestAppContext| {
             let tab = held_tab(game, name, Status::Offline, cx);
             game.update(cx, |client, window, cx| {
-                let asked = Asked {
+                let request = JobRequest {
                     claim: None,
                     script: hunt.clone(),
                     values: Values::default(),
                     replace: false,
                 };
-                let attention = client::Attention::Background;
-                client.run_script(&account(name), asked, attention, window, cx);
+                let attention = Attention::Background;
+                client.run_script(&account(name), request, attention, window, cx);
             })
             .unwrap();
             tab

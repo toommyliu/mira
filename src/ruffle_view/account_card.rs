@@ -5,8 +5,11 @@ use std::{
 
 use gpui::SharedString;
 
-use super::{Login, ScriptPhase, ScriptState, Shown, Summary, capitalized, scripts::home_relative};
-use crate::accounts::Account;
+use super::{Login, ScriptState, Summary, capitalized, scripts::home_relative};
+use crate::{
+    accounts::Account,
+    tabs::jobs::{ScriptPhase, ScriptSummary},
+};
 
 #[derive(Clone, Debug)]
 pub(super) enum Presence {
@@ -370,7 +373,7 @@ fn held(summary: &Summary) -> Option<Line> {
     Some(waiting_to_restart(name, script))
 }
 
-fn waiting_to_restart(name: &SharedString, script: &Shown) -> Line {
+fn waiting_to_restart(name: &SharedString, script: &ScriptSummary) -> Line {
     Line::new(format!("Waiting to restart {name}"), Mood::Quiet).path(&script.entry)
 }
 
@@ -483,9 +486,9 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
                             "Script failed".into(),
                             Job::Line(
                                 Line::error(
-                                    capitalized(&message),
+                                    capitalized(message),
                                     format!("{name} failed"),
-                                    capitalized(&message),
+                                    capitalized(message),
                                 )
                                 .path(&script.entry),
                             ),
@@ -513,12 +516,12 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
     }
 }
 
-fn ended(name: &SharedString, script: &Shown, now: Instant) -> Line {
+fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> Line {
     if let Some(message) = script.phase.failure() {
         return Line::error(
             format!("{name} failed: {message}"),
             format!("{name} failed"),
-            capitalized(&message),
+            capitalized(message),
         )
         .path(&script.entry);
     }
@@ -670,7 +673,7 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{ruffle_view::ScriptStatus, scripting::Limit};
+    use crate::{scripting::Limit, tabs::jobs::ScriptStatus};
 
     pub(in super::super) fn online(entry: &str, phase: ScriptPhase) -> Presence {
         let script = ScriptState::test(entry, phase, None);

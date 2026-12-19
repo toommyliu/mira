@@ -19,9 +19,10 @@ use super::{
 use crate::{
     accounts::{Accounts, setups::Setup},
     ruffle_view::{
-        self, Changed, Client, Login, Manager, RuffleView, ScriptCatalog, ScriptLog, ScriptPhase,
-        SessionsChanged, SetupRuns, Summary, Tab, Updated,
+        self, Changed, Client, Login, Manager, RuffleView, SessionsChanged, SetupRuns, Summary,
+        Tab, Updated,
     },
+    tabs::{jobs::ScriptPhase, script_catalog::ScriptCatalog, script_log::ScriptLog},
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
@@ -515,7 +516,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ruffle_view::{Character, Place, ScriptStatus};
+    use crate::{
+        ruffle_view::{Character, Place},
+        tabs::jobs::ScriptStatus,
+    };
 
     #[gpui::test]
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(

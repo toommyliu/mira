@@ -39,6 +39,7 @@ use crate::{
     },
     ruffle::Command,
     shortcuts,
+    tabs::script_catalog,
 };
 
 actions!(
@@ -923,7 +924,7 @@ pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
     let Some(shown) = &status.shown else {
         return ScriptControl::Start(None);
     };
-    let name = super::script_catalog::name(&shown.entry, cx);
+    let name = script_catalog::name(&shown.entry, cx);
     match (status.can_stop, status.can_run) {
         (true, _) => ScriptControl::Stop(name),
         (false, true) => ScriptControl::Start(Some(name)),
@@ -1893,7 +1894,7 @@ mod tests {
     use crate::{
         accounts::account_settings::{self, AccountSettingsStore, GameOptions},
         automation::game_settings::RenderingMode,
-        ruffle_view::ScriptPhase,
+        tabs::jobs::ScriptPhase,
     };
 
     #[gpui::test]
