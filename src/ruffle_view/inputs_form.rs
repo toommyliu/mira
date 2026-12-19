@@ -33,19 +33,30 @@ use crate::{
     scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
 };
 
-pub(crate) type Read = Result<Declared, (&'static str, String)>;
+#[derive(Debug)]
+pub(crate) enum InputError {
+    Script(&'static str, String),
+    DotnetUnavailable(String),
+}
+
+impl InputError {
+    pub(crate) fn invalid(message: String) -> Self {
+        Self::Script("This script's inputs are invalid", message)
+    }
+}
+
+pub(crate) type Read = Result<Declared, InputError>;
 pub(super) type Inspected = (Read, Option<SharedString>);
 
 fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Inspected> {
-    let described =
-        match scripting::describe_skua(script, scripting::SkuaDiscovery::Explicit, stopped) {
-            Ok((described, _)) => Ok(described),
-            Err(scripting::SkuaHalt::Failed(message) | scripting::SkuaHalt::Runtime(message)) => {
-                Err(message)
-            }
-            Err(scripting::SkuaHalt::Stopped) => return None,
-        };
-    Some(skua_read(described))
+    match scripting::describe_skua(script, scripting::SkuaDiscovery::Explicit, stopped) {
+        Ok((described, _)) => Some(skua_read(Ok(described))),
+        Err(scripting::SkuaHalt::Failed(message)) => Some(skua_read(Err(message))),
+        Err(scripting::SkuaHalt::Runtime(message)) => {
+            Some((Err(InputError::DotnetUnavailable(message)), None))
+        }
+        Err(scripting::SkuaHalt::Stopped) => None,
+    }
 }
 
 pub(super) fn read_for_tab(
@@ -91,7 +102,7 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
     cx.background_spawn(async move {
         let display = file_name(&script);
         let unreadable = |error| {
-            (
+            InputError::Script(
                 "This script can't be read",
                 format!("Couldn't read {display}: {error}"),
             )
@@ -105,15 +116,24 @@ pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
         }
         let text = fs::read_to_string(&script).map_err(unreadable)?;
         scripting::extract(&display, &script, &text).map_err(|error| match error {
-            ExtractError::Syntax(message) => ("This script has a syntax error", message),
-            ExtractError::Meta(message) => ("This script's meta is invalid", message),
+            ExtractError::Syntax(message) => {
+                InputError::Script("This script has a syntax error", message)
+            }
+            ExtractError::Meta(message) => {
+                InputError::Script("This script's meta is invalid", message)
+            }
         })
     })
 }
 
 pub(super) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
     let (inputs, unread) = match described {
-        Err(message) => return (Err(("Couldn't load Skua options", message)), None),
+        Err(message) => {
+            return (
+                Err(InputError::Script("Couldn't load Skua options", message)),
+                None,
+            );
+        }
         Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
         Ok(scripting::SkuaDescribed::Unread(reason)) => (None, Some(reason.into())),
     };
@@ -246,17 +266,20 @@ impl InputsForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let (meta, read) = match read {
-            Ok(Declared { meta, inputs }) => (
-                meta,
-                inputs.map_err(|message| ("This script's inputs are invalid", message)),
-            ),
-            Err(broken) => (Meta::default(), Err(broken)),
+            Ok(Declared { meta, inputs }) => (meta, inputs.map_err(InputError::invalid)),
+            Err(error) => (Meta::default(), Err(error)),
         };
         let state = match read {
-            Err((title, message)) => FormState::Broken {
-                title,
-                message: message.into(),
-            },
+            Err(error) => {
+                let (title, message) = match error {
+                    InputError::Script(title, message) => (title, message),
+                    InputError::DotnetUnavailable(message) => (".NET unavailable", message),
+                };
+                FormState::Broken {
+                    title,
+                    message: message.into(),
+                }
+            }
             Ok(None) => FormState::Plain { unread },
             Ok(Some(definition)) => {
                 let drafts = drafts(&definition, shown);

@@ -442,7 +442,10 @@ mod tests {
             preflight(&read(&script), &Supplied::StoreUnreadable),
             Preflight::Start
         );
-        let broken: Read = Err(("This script has a syntax error", "hunt.ts:1:1".into()));
+        let broken: Read = Err(inputs_form::InputError::Script(
+            "This script has a syntax error",
+            "hunt.ts:1:1".into(),
+        ));
         assert_eq!(
             preflight(&broken, &saved(json!({}))),
             Preflight::Start,

@@ -78,12 +78,14 @@ pub(super) enum Refusal {
     Stale,
     Script,
     Broken,
+    DotnetUnavailable,
     Inputs,
 }
 
 impl From<Unready> for Refusal {
     fn from(unready: Unready) -> Self {
         match unready {
+            Unready::DotnetUnavailable => Refusal::DotnetUnavailable,
             Unready::Broken => Refusal::Broken,
             Unready::Inputs => Refusal::Inputs,
         }

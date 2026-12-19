@@ -1169,13 +1169,7 @@ impl Manager {
         }
         let read = super::read_inputs_for_start(script.clone(), cx);
         cx.spawn(async move |this, cx| {
-            let values = match read.await {
-                Ok(Declared {
-                    inputs: Ok(Some(definition)),
-                    ..
-                }) => definition.resolve(&saved).unwrap_or(saved),
-                _ => saved,
-            };
+            let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 targets.retain(|id| {
                     this.checking
@@ -1185,9 +1179,20 @@ impl Manager {
                 for id in &targets {
                     this.checking.remove(id);
                 }
-                if !targets.is_empty() {
-                    this.run_now(targets, script, Some(values), HashMap::new(), cx);
+                if targets.is_empty() {
+                    return;
                 }
+                let values = match read {
+                    Err(super::InputError::DotnetUnavailable(message)) => {
+                        return this.refuse(message, cx);
+                    }
+                    Ok(Declared {
+                        inputs: Ok(Some(definition)),
+                        ..
+                    }) => definition.resolve(&saved).unwrap_or(saved),
+                    _ => saved,
+                };
+                this.run_now(targets, script, Some(values), HashMap::new(), cx);
             });
         })
         .detach();
@@ -1787,6 +1792,7 @@ impl Manager {
                 }
                 Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
+                Err(Unstarted::DotnetUnavailable(message)) => this.refuse(message, cx),
                 Err(Unstarted::ScriptBroken(message)) => {
                     this.refuse(message.unwrap_or_else(|| SCRIPT_BROKEN.into()), cx)
                 }
