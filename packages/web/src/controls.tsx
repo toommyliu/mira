@@ -41,6 +41,8 @@ import {
 } from "./api.ts";
 import { names, startLabel } from "./format.ts";
 
+const DOTNET_UNAVAILABLE = ".NET is unavailable. Check Mira on your Mac and retry while online.";
+
 function report(sent: Sent, action: Action): string | null {
   switch (sent) {
     case "sent":
@@ -55,6 +57,8 @@ function report(sent: Sent, action: Action): string | null {
       return "The tab changed before Mira got that. Check it and try again.";
     case "script":
       return "That script changed since this list loaded. Choose it again.";
+    case "dotnet":
+      return DOTNET_UNAVAILABLE;
     case "broken":
       return "That script has an error, so it can't start. Open it in Mira's Scripts window to see it.";
     case "inputs":
@@ -202,7 +206,7 @@ function Picker(props: {
   const choose = async (id: string) => {
     setProblem("");
     const sent = await props.send(props.action, seen, id);
-    if (sent === "broken" || sent === "inputs" || sent === "failed") {
+    if (sent === "broken" || sent === "inputs" || sent === "dotnet" || sent === "failed") {
       setProblem(report(sent, props.action) ?? "");
       return;
     }
@@ -290,6 +294,8 @@ function setupReport(sent: SetupSent): string {
       return "This setup's work changed. Check it before stopping it again.";
     case "script":
       return "This setup has no script. Choose one in Mira's Manager.";
+    case "dotnet":
+      return DOTNET_UNAVAILABLE;
     case "broken":
       return "This setup's script has an error, so it can't start. Open it in Mira's Scripts window to see it.";
     case "inputs":
