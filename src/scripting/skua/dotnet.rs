@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
-use super::Halt;
+use super::{Halt, RuntimeFailure};
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Pin {
@@ -43,6 +43,27 @@ impl Pin {
             "{repository}/releases/download/v{release}/{}",
             self.archive()
         )
+    }
+}
+
+pub(crate) fn runtime_progress() -> Option<watch::Receiver<RuntimeState>> {
+    Some(super::SETUP.get()?.runtime.progress.subscribe())
+}
+
+pub(crate) fn retry_runtime() {
+    let Some(setup) = super::SETUP.get() else {
+        return;
+    };
+    if setup.bundle.join(super::HOST).is_file() {
+        setup.runtime.start(true);
+    } else {
+        setup.runtime.progress.send_if_modified(|state| {
+            if !matches!(state, RuntimeState::Failed(_)) {
+                return false;
+            }
+            *state = RuntimeState::Failed(format!("The C# runner is missing. {}", super::REPAIR));
+            true
+        });
     }
 }
 
@@ -178,12 +199,11 @@ impl Runtime {
     }
 
     fn finish(&self, done: watch::Sender<Option<Result<File, String>>>, result: Result<File>) {
-        let result = result
-            .map_err(|error| format!("Couldn’t set up .NET for C# scripts. {error:#}. Try again."));
+        let result = result.map_err(|error| format!("{error:#}"));
         let state = match &result {
             Ok(_) => RuntimeState::Ready,
             Err(message) => {
-                tracing::warn!(%message);
+                tracing::warn!(%message, "couldn’t set up .NET for C# scripts");
                 RuntimeState::Failed(message.clone())
             }
         };
@@ -198,7 +218,7 @@ impl Runtime {
         })?;
         match &*result {
             Some(Ok(_)) => Ok(()),
-            Some(Err(message)) => Err(message.clone()),
+            Some(Err(message)) => Err(setup_error(message)),
             None => unreachable!(),
         }
     }
@@ -210,13 +230,15 @@ impl Runtime {
     ) -> Result<(), Halt> {
         match &*self.progress.borrow() {
             RuntimeState::Ready => return Ok(()),
-            RuntimeState::Failed(message) if !retry => return Err(Halt::Runtime(message.clone())),
+            RuntimeState::Failed(message) if !retry => {
+                return Err(Halt::Runtime(RuntimeFailure::Setup(setup_error(message))));
+            }
             _ => {}
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .map_err(|error| Halt::Runtime(error.to_string()))?;
+            .map_err(|error| Halt::Runtime(RuntimeFailure::Runner(error.to_string())))?;
         runtime.block_on(async {
             tokio::select! {
                 biased;
@@ -225,10 +247,14 @@ impl Runtime {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                 } => Err(Halt::Stopped),
-                result = self.ensure(retry) => result.map_err(Halt::Runtime),
+                result = self.ensure(retry) => result.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message))),
             }
         })
     }
+}
+
+fn setup_error(reason: &str) -> String {
+    format!("Couldn’t set up .NET for C# scripts. {reason}. Try again.")
 }
 
 fn libraries(version: &Version) -> [PathBuf; 6] {
@@ -595,7 +621,10 @@ mod tests {
             matches!(&*runtime.progress.borrow(), RuntimeState::Failed(error) if error.contains("503"))
         );
         assert_eq!(start().await, first);
-        assert_eq!(runtime.wait(false, &|| false), first.map_err(Halt::Runtime));
+        assert_eq!(
+            runtime.wait(false, &|| false),
+            first.map_err(|message| Halt::Runtime(RuntimeFailure::Setup(message)))
+        );
         assert_eq!(api.requests().len(), 1);
 
         api.route("/runtime", Reply::bytes(data));

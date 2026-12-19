@@ -41,7 +41,7 @@ use crate::{
     characters, file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
-    scripting::{Declared, Values},
+    scripting::{Declared, RuntimeFailure, Values},
     setups::{Assignment, Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
@@ -104,6 +104,8 @@ pub(crate) fn open(
             crate::settings::follow_system(window);
             cx.new(|cx| {
                 let mut manager = Manager::new(path, device, cx);
+                manager.dotnet =
+                    super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
                 Runs::refresh_finished(cx);
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
@@ -126,6 +128,7 @@ enum View {
 }
 
 pub(crate) struct Manager {
+    dotnet: Option<super::dotnet::Notice>,
     accounts: Result<Accounts, Unloaded>,
     device: HeaderValue,
     servers: Servers,
@@ -955,6 +958,7 @@ impl Manager {
             .map(|client| (client.entity_id(), watch(client, cx)))
             .collect();
         Self {
+            dotnet: None,
             accounts: load(path),
             device,
             servers: Servers {
@@ -1183,8 +1187,8 @@ impl Manager {
                     return;
                 }
                 let values = match read {
-                    Err(super::InputError::DotnetUnavailable(message)) => {
-                        return this.refuse(message, cx);
+                    Err(super::InputError::DotnetUnavailable(error)) => {
+                        return this.runtime_failed(error, cx);
                     }
                     Ok(Declared {
                         inputs: Ok(Some(definition)),
@@ -1792,7 +1796,7 @@ impl Manager {
                 }
                 Err(Unstarted::Unreadable) => this.refuse(SETUPS_UNREADABLE, cx),
                 Err(Unstarted::Gone) => this.refuse(SETUP_GONE, cx),
-                Err(Unstarted::DotnetUnavailable(message)) => this.refuse(message, cx),
+                Err(Unstarted::DotnetUnavailable(error)) => this.runtime_failed(error, cx),
                 Err(Unstarted::ScriptBroken(message)) => {
                     this.refuse(message.unwrap_or_else(|| SCRIPT_BROKEN.into()), cx)
                 }
@@ -1808,6 +1812,22 @@ impl Manager {
             })
         })
         .detach();
+    }
+
+    fn runtime_failed(&mut self, error: RuntimeFailure, cx: &mut Context<Self>) {
+        if self.dotnet.is_none() || matches!(error, RuntimeFailure::Runner(_)) {
+            self.refuse(error.into_message(), cx);
+        } else if crate::scripting::skua_runtime_progress().is_some_and(|progress| {
+            !matches!(
+                *progress.borrow(),
+                crate::scripting::RuntimeState::Failed(_)
+            )
+        }) {
+            self.refuse(
+                "The launch stopped before .NET was ready. Try starting again.",
+                cx,
+            );
+        }
     }
 
     fn refuse(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

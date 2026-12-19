@@ -410,7 +410,7 @@ pub(crate) enum Unstarted {
     NoScript,
     PlayersFailed,
     ScriptBroken(Option<String>),
-    DotnetUnavailable(String),
+    DotnetUnavailable(scripting::RuntimeFailure),
     NeedsInputs(Option<String>),
     InputsUnreadable(Option<String>),
     Conflicts(ruffle_view::ConflictingJobs),

@@ -430,6 +430,27 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 }
 
 #[test]
+fn snapshot_dotnet_failure() {
+    use crate::{
+        ruffle_view::dotnet::{Notice, test_runtime},
+        scripting::RuntimeState,
+    };
+    shoot_with(
+        "manager-dotnet-failed",
+        size(px(720.), px(420.)),
+        Scene::NotStarted,
+        None,
+        Notice::measure,
+        |manager, window, cx| {
+            test_runtime(RuntimeState::Failed(
+                "Couldn’t download .NET from GitHub. Check your connection: HTTP status server error (503 Service Unavailable)".into(),
+            ), cx);
+            manager.dotnet = Notice::watch(window, cx, |manager| &mut manager.dotnet);
+        },
+    );
+}
+
+#[test]
 fn snapshot_a_setup_before_during_and_after_a_run() {
     shoot_with(
         "manager-not-started",
@@ -2228,6 +2249,14 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         dir.join("cache"),
         dir.join("private"),
     );
+    let runtime = dir.join("private");
+    let saved = dir.join("saved-runtime");
+    fs::rename(&runtime, &saved).unwrap();
+    fs::write(&runtime, "blocked").unwrap();
+    cx.update(|cx| {
+        crate::ruffle_view::dotnet::init(cx);
+        cx.set_reduce_motion(true);
+    });
     let script = dir.join("Farm.cs");
     fs::write(&script, "public class Farm {}").unwrap();
     let farm = scheduled.farm;
@@ -2236,27 +2265,93 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     assert_eq!(scheduled.saved(farm, "through"), "2026-12-10T05:02:00Z");
     assert_eq!(scheduled.saved(farm, "last")["result"], "dotnetUnavailable");
 
-    let manager = cx.new(|cx| {
-        Manager::new(
+    let handle = cx.add_window(|window, cx| {
+        window.activate_window();
+        let mut manager = Manager::new(
             dir.join("accounts.json"),
             HeaderValue::from_static("test"),
             cx,
-        )
+        );
+        manager.dotnet =
+            crate::ruffle_view::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+        manager
     });
-    for setup in [true, false] {
-        manager.update(&mut cx, |manager, cx| {
-            manager.notice = None;
+    let manager = cx.update(|cx| handle.entity(cx).unwrap());
+    let mut window = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    window.simulate_accessibility_activation();
+    let launch = |setup: bool, cx: &mut gpui::TestAppContext| {
+        manager.update(cx, |manager, cx| {
             if setup {
                 manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
             } else {
                 manager.run(accounts(manager, &["alt2"]), script.clone(), cx);
             }
         });
-        assert_warlord_farm_never_starts(&scheduled, &mut cx);
-        manager.read_with(&cx, |manager, _| {
-            let message = &manager.notice.as_ref().unwrap().text;
-            assert!(message.contains("Mira/dotnet/"), "{message}");
+        assert_warlord_farm_never_starts(&scheduled, cx);
+    };
+    for setup in [true, false] {
+        launch(setup, &mut cx);
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert!(
+            accessibility_tree(&mut window)
+                .to_string()
+                .contains("Retry")
+        );
+        assert_eq!(notice(&manager, &mut window), None);
+    }
+    let host = dir.join("Resources/skua/Mira.Skua.dll");
+    fs::rename(&host, dir.join("host")).unwrap();
+    for key in ["f6", "tab", "enter"] {
+        window.simulate_keystrokes(key);
+        window.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
+    }
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(1));
+    window.run_until_parked();
+    let screen = accessibility_tree(&mut window).to_string();
+    assert!(screen.contains("Reinstall Mira"), "{screen}");
+    fs::rename(dir.join("host"), &host).unwrap();
+
+    let search = window.update(|window, cx| {
+        let search = manager.read(cx).search.focus_handle(cx);
+        window.focus(&search, cx);
+        search
+    });
+    window.simulate_keystrokes("f6");
+    assert!(!window.update(|window, _| search.is_focused(window)));
+    manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
+    fs::remove_file(&runtime).unwrap();
+    fs::rename(&saved, &runtime).unwrap();
+    futures::executor::block_on(crate::scripting::install_skua_runtime()).unwrap();
+    window.executor().advance_clock(Duration::from_secs(1));
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+    let screen = accessibility_tree(&mut window).to_string();
+    assert!(!screen.contains("Retry"));
+    assert!(screen.contains("Unrelated error"));
+    assert!(window.update(|window, _| search.is_focused(window)));
+
+    // A later C# script can restore the runtime before Manager receives the first failure.
+    manager.update(&mut cx, |manager, cx| {
+        manager.runtime_failed(
+            crate::scripting::RuntimeFailure::Setup("Offline".into()),
+            cx,
+        );
+    });
+    assert!(
+        notice(&manager, &mut window)
+            .unwrap()
+            .contains("Try starting again")
+    );
+    assert_warlord_farm_never_starts(&scheduled, &mut cx);
+
+    for setup in [true, false] {
+        manager.update(&mut cx, |manager, _| manager.notice = None);
+        launch(setup, &mut cx);
+        let message = notice(&manager, &mut window).unwrap();
+        assert!(message.contains("Mira/dotnet/"), "{message}");
     }
 
     let mut sent = cx.update(|cx| {
