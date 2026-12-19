@@ -108,7 +108,8 @@ export type Script = typeof Script.Type;
 
 const Catalog = Schema.Struct({ scripts: Schema.Array(Script) });
 const Paired = Schema.Struct({ token: Schema.String });
-const Problem = Schema.Struct({ error: Schema.Literals(["script", "broken", "inputs"]) });
+const ScriptProblem = Schema.Literals(["script", "broken", "inputs", "dotnet"]);
+const Problem = Schema.Struct({ error: ScriptProblem });
 
 export const decodeSnapshot = Schema.decodeUnknownExit(Schema.fromJsonString(Snapshot));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
@@ -118,7 +119,7 @@ const decodeProblem = Schema.decodeUnknownExit(Problem);
 const SetupProblem = Schema.Union([
   Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
   Schema.Struct({
-    error: Schema.Literals(["script", "broken", "inputs", "players", "window", "accounts"]),
+    error: Schema.Union([ScriptProblem, Schema.Literals(["players", "window", "accounts"])]),
   }),
 ]);
 const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);
@@ -173,9 +174,7 @@ export type Sent =
   | "gone"
   | "notNow"
   | "stale"
-  | "script"
-  | "broken"
-  | "inputs"
+  | typeof ScriptProblem.Type
   | "failed";
 
 export async function command(
@@ -236,7 +235,7 @@ export type SetupOrder =
 
 export type SetupSent =
   | { kind: "sent" | "signedOut" | "gone" | "stale" | "failed" }
-  | { kind: "script" | "broken" | "inputs" | "players" | "window" | "accounts" }
+  | { kind: Exclude<(typeof SetupProblem.Type)["error"], "conflicts"> }
   | { kind: "conflicts"; names: readonly string[] };
 
 export async function setupCommand(

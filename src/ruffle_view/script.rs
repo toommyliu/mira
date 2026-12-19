@@ -178,13 +178,17 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Unready {
     Broken,
+    DotnetUnavailable,
     Inputs,
 }
 
 pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<Supplied, Unready> {
     let definition = read
         .as_ref()
-        .map_err(|_| Unready::Broken)?
+        .map_err(|error| match error {
+            inputs_form::InputError::DotnetUnavailable(_) => Unready::DotnetUnavailable,
+            inputs_form::InputError::Script(..) => Unready::Broken,
+        })?
         .inputs
         .as_ref()
         .map_err(|_| Unready::Broken)?;
@@ -355,7 +359,7 @@ impl RuffleView {
             let inputs = match ready_to_run(&read.0, &saved) {
                 Ok(inputs) => Some(inputs),
                 Err(Unready::Inputs) => None,
-                Err(Unready::Broken) => Some(saved),
+                Err(Unready::Broken | Unready::DotnetUnavailable) => Some(saved),
             };
             this.script_event(Event::Checked { id, inputs }, cx);
             if this.script.jobs.asking(id) {
@@ -814,8 +818,9 @@ mod tests {
     #[test]
     fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
         let read = |source: &str| -> Read {
-            scripting::extract("hunt.ts", Path::new("hunt.ts"), source)
-                .map_err(|error| ("This script has an error", error.into_message()))
+            scripting::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
+                inputs_form::InputError::Script("This script has an error", error.into_message())
+            })
         };
         let saved = |kills: Option<u64>| {
             let values = kills
@@ -825,9 +830,17 @@ mod tests {
         };
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
+        let runtime = inputs_form::InputError::DotnetUnavailable("Offline".into());
+        assert_eq!(
+            ready_to_run(&Err(runtime), &saved(None)),
+            Err(Unready::DotnetUnavailable)
+        );
         assert_eq!(
             ready_to_run(
-                &Err(("This script can't be read", String::new())),
+                &Err(inputs_form::InputError::Script(
+                    "This script can't be read",
+                    String::new()
+                )),
                 &saved(None)
             ),
             Err(Unready::Broken)
