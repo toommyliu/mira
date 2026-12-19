@@ -8,9 +8,12 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{calls::Reply, events::Group};
+use super::{
+    calls::{OperationError, Reply},
+    events::Group,
+};
 use crate::{
-    bridge::{CallError, Drained, Event, Queue, UnboundedSubscription},
+    bridge::{Drained, Event, Queue, UnboundedSubscription},
     domain::events::Kind,
 };
 
@@ -174,7 +177,8 @@ pub(super) async fn serve(feeds: &Feeds, request: Request) -> Reply {
     match request {
         Request::Next { id } => {
             let feed = feeds.open.borrow().get(&id).cloned();
-            let Drained { events, lagged } = feed.ok_or(CallError::Closed)?.matches.drain().await;
+            let Drained { events, lagged } =
+                feed.ok_or(OperationError::Closed)?.matches.drain().await;
             Ok(Value::Object(Map::from_iter([
                 ("items".into(), Value::Array(events)),
                 ("lagged".into(), Value::Bool(lagged)),

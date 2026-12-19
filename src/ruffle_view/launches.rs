@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{client::Attention, jobs::Queue, queue::EntryId};
-use crate::{accounts::AccountId, roster::TabId};
+use crate::{accounts::AccountId, ids::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
 const JITTER: Duration = Duration::from_millis(250);
@@ -165,7 +165,7 @@ impl Launches {
 }
 
 pub(super) fn jitter() -> Duration {
-    crate::jitter::up_to(JITTER)
+    crate::domain::auth::jitter_up_to(JITTER)
 }
 
 #[cfg(test)]

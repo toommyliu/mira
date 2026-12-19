@@ -8,13 +8,13 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Launch, Level, Limit, Limits, Outcome, Run, Supplied, ToPlayer, Values,
+    Launch, Level, Limit, Limits, OperationError, Outcome, Run, Supplied, ToPlayer, Values,
     auth::Request as A,
     automation::{
         Change, ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
     },
     bank::Request as B,
-    calls::{Call, Reply, Request, RunId},
+    calls::{Call, Reply, Request},
     combat::Request as C,
     dialog::{Dialog, Request as DG, ToDialogs},
     drops::Request as D,
@@ -39,8 +39,9 @@ use crate::{
         config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
         watchdog::Action,
     },
-    bridge::{CallError, Event, Events, Value, packets::Sender},
+    bridge::{BridgeError, Event, Events, Value, packets::Sender},
     domain::{rooms::Rooms, testing::FakeLoader},
+    ids::RunId,
 };
 
 struct Folder(PathBuf);
@@ -3195,10 +3196,11 @@ export default function* () {
                 Request::Player(P::Mp) => "player.getMp",
                 _ => return None,
             };
-            Some(Err(CallError::Threw {
+            Some(Err(BridgeError::Threw {
                 callback,
                 message: "boom".into(),
-            }))
+            }
+            .into()))
         }),
     )
     .finish();
@@ -3234,10 +3236,11 @@ export default function* () {
         "main.ts",
         Limits::default(),
         player.answering(|_, _| {
-            Some(Err(CallError::Threw {
+            Some(Err(BridgeError::Threw {
                 callback: "army.sync",
                 message: "boom".into(),
-            }))
+            }
+            .into()))
         }),
     )
     .finish();
@@ -6316,7 +6319,7 @@ export default function* () {
                 held.pop()
                     .unwrap()
                     .reply
-                    .send(Err(CallError::Refused("move failed")));
+                    .send(Err(OperationError::Refused("move failed")));
                 Some(Ok(json!(null)))
             }
             other => panic!("unexpected {other:?}"),

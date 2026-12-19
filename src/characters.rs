@@ -208,7 +208,7 @@ mod tests {
     use crate::{
         automation::game_settings::RenderingMode,
         domain::rooms::{PrivateRoom, Rooms},
-        scripting::RunId,
+        ids::RunId,
     };
 
     fn temporary_folder() -> PathBuf {
@@ -558,5 +558,44 @@ mod tests {
         assert_eq!(profile(&bob).as_deref(), Some("Raid"));
         assert_eq!(profile(&carol), None);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_minimal_account_keeps_its_login_rate_until_the_world_is_ready() {
+        use crate::automation::game_settings::tests::{drain, frame_rates, set, stage, ticks};
+        use tokio::task::LocalSet;
+
+        LocalSet::new()
+            .run_until(async {
+                for saved in [2, 15] {
+                    let (sent, automation) = frame_rates(|| true);
+                    automation.set_online(false);
+                    let options: Options = from_value(json!({
+                        "game": { "rendering": "minimal" }, "frameRate": saved
+                    }))
+                    .unwrap();
+                    automation.observe_frame_rate(24.0);
+                    options.apply_to(&automation);
+                    ticks(24).await;
+                    assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
+                    assert_eq!(automation.frame_rate(), Some(24));
+                    automation.set_online(true);
+                    tokio::task::yield_now().await;
+                    assert_eq!(
+                        drain(&sent),
+                        [if saved == 2 { set(2.0) } else { stage(2.0) }]
+                    );
+                    automation.set_online(false);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                    automation.set_online(true);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(2));
+                    automation.update_game_settings(|settings| settings.rendering.resume());
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                }
+            })
+            .await;
     }
 }

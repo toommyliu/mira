@@ -23,7 +23,7 @@ use super::{
     world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
+    self, BridgeError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
     Value, packets::wire,
 };
 
@@ -74,7 +74,7 @@ pub(crate) enum Target {
     Player(RoomPlayer),
 }
 
-pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, CallError> {
+pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, BridgeError> {
     let target = bridge::combat::get_target(loader)?;
     let Value::Object(fields) = &target else {
         return Ok(None);
@@ -94,7 +94,7 @@ pub(crate) async fn attack(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
     query: &MonsterQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     loader.moves().calm().await;
     match world::available_mon_map_id(loader, query)? {
         Some(id) if !counter_attacks.countering(id) => attack_id(loader, id),
@@ -105,7 +105,7 @@ pub(crate) async fn attack(
 pub(crate) fn targets_countering(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(counter_attacks.any()
         && matches!(target(loader)?, Some(Target::Monster(monster)) if counter_attacks.countering(monster.mon_map_id)))
 }
@@ -114,7 +114,7 @@ pub(crate) fn fight_any(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
     fighter: &mut Fighter,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     if loader.moves().moving() || !auth::in_game(loader)? {
         return Ok(());
     }
@@ -141,11 +141,11 @@ pub(crate) fn fight_any(
     Ok(())
 }
 
-pub(super) fn targeting(loader: &impl Loader, id: f64) -> Result<bool, CallError> {
+pub(super) fn targeting(loader: &impl Loader, id: f64) -> Result<bool, BridgeError> {
     Ok(matches!(target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == id))
 }
 
-fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, CallError> {
+fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
     let Value::List(ids) = bridge::world::get_available_monster_map_ids(loader)? else {
         return Ok(false);
     };
@@ -158,7 +158,7 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
     }
 }
 
-pub(super) fn attack_id(loader: &impl Loader, id: f64) -> Result<bool, CallError> {
+pub(super) fn attack_id(loader: &impl Loader, id: f64) -> Result<bool, BridgeError> {
     bridge::combat::attack_monster(loader, selector("monsterMapId", Value::Number(id)))
 }
 
@@ -167,7 +167,7 @@ pub(crate) async fn hunt(
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     query: &MonsterQuery,
     most_matches: bool,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let Sought::Found { here, prey } = wait_for_target(
         loader,
         subscribe(target_changes),
@@ -213,7 +213,7 @@ async fn wait_for_target(
     changes: Subscription,
     query: &MonsterQuery,
     search: TargetSearch,
-) -> Result<Sought, CallError> {
+) -> Result<Sought, BridgeError> {
     let mut calm = loader.moves().calm().await;
     changes.clear();
     if !auth::in_game(loader)? {
@@ -316,7 +316,7 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     })
 }
 
-pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, BridgeError> {
     match player::state(loader)? {
         Some(State::Idle) => return Ok(true),
         Some(State::Combat) => {}
@@ -362,7 +362,7 @@ fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<Strin
     cells
 }
 
-async fn settle(loader: &impl Loader) -> Result<Option<bool>, CallError> {
+async fn settle(loader: &impl Loader) -> Result<Option<bool>, BridgeError> {
     let mut idle_since = None;
     poll(POLL, EXIT_TIMEOUT, || {
         if !has_avatar(loader)? || !player::alive(loader)? {
@@ -386,7 +386,7 @@ pub(crate) async fn use_skill(
     target: Option<&MonsterQuery>,
     force: bool,
     wait_until_ready: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if wait_until_ready && !ready(loader, skill).await? {
         return Ok(false);
     }
@@ -427,14 +427,14 @@ pub(crate) async fn use_skill(
         .is_some())
 }
 
-fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, CallError> {
+fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, BridgeError> {
     Ok(
         inventory::row(bridge::combat::get_consumable_skill_item(loader)?)
             .and_then(|row| row.positive("itemId")),
     )
 }
 
-async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, CallError> {
+async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, BridgeError> {
     loop {
         if !has_avatar(loader)? {
             return Ok(false);
@@ -550,7 +550,7 @@ pub(crate) async fn kill(
     mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Sought::Found { prey, .. } =
         wait_for_target(loader, subscribe(target_changes), query, TargetSearch::Cell).await?
     else {
@@ -596,7 +596,7 @@ pub(crate) async fn farm(
     mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<Farmed, CallError> {
+) -> Result<Farmed, BridgeError> {
     loader.moves().calm().await;
     let Some(start) = bridge::player::get_cell(loader)? else {
         return Ok(Farmed::Interrupted);
@@ -682,7 +682,7 @@ impl<L: Loader> Tally<'_, L> {
         ours
     }
 
-    fn recount(&mut self) -> Result<Option<Farmed>, CallError> {
+    fn recount(&mut self) -> Result<Option<Farmed>, BridgeError> {
         let Some(held) = items::held(self.loader, self.item)? else {
             return Ok(Some(Farmed::Interrupted));
         };
@@ -700,7 +700,7 @@ impl<L: Loader> Tally<'_, L> {
     async fn take(
         &mut self,
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    ) -> Result<Option<Farmed>, CallError> {
+    ) -> Result<Option<Farmed>, BridgeError> {
         if drops::accept(self.loader, subscribe, self.item).await? {
             return Ok(None);
         }
@@ -716,7 +716,7 @@ impl<L: Loader> Tally<'_, L> {
         &mut self,
         event: Result<Event, Lagged>,
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    ) -> Result<Option<Farmed>, CallError> {
+    ) -> Result<Option<Farmed>, BridgeError> {
         let Ok(Event::ExtensionResponse { packet }) = event else {
             if event.is_err() {
                 if let Some(done) = self.recount()? {
@@ -770,7 +770,7 @@ struct Farming<'a, L, S> {
 }
 
 impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
-    async fn round(&self, fighter: &mut Fighter) -> Result<Option<Farmed>, CallError> {
+    async fn round(&self, fighter: &mut Fighter) -> Result<Option<Farmed>, BridgeError> {
         let (loader, goal) = (self.loader, self.goal);
         if goal.search == TargetSearch::Cell && !self.at_start()? {
             return self.recover().await;
@@ -809,7 +809,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
         }
     }
 
-    async fn recover(&self) -> Result<Option<Farmed>, CallError> {
+    async fn recover(&self) -> Result<Option<Farmed>, BridgeError> {
         let loader = self.loader;
         loader.moves().calm().await;
         if !auth::in_game(loader)? || !player::respawned(loader).await? {
@@ -824,7 +824,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
         Ok((!back).then_some(Farmed::Interrupted))
     }
 
-    fn at_start(&self) -> Result<bool, CallError> {
+    fn at_start(&self) -> Result<bool, BridgeError> {
         Ok(bridge::player::get_cell(self.loader)?
             .is_some_and(|cell| cell.eq_ignore_ascii_case(self.start)))
     }
@@ -835,7 +835,7 @@ fn wanted(
     counter_attacks: &CounterAttacks,
     id: f64,
     priority: &[MonsterQuery],
-) -> Result<Option<f64>, CallError> {
+) -> Result<Option<f64>, BridgeError> {
     Ok(
         world::first_available_mon_map_id(loader, priority, |other| {
             !counter_attacks.countering(other)
@@ -852,7 +852,7 @@ async fn fight(
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let fights = Packets::<CtPacket>::subscribe(subscribe);
     let mut calm = loader.moves().calm().await;
     let Some(cell) = bridge::player::get_cell(loader)? else {
@@ -1976,7 +1976,7 @@ mod tests {
                 let died = dies_after.is_some_and(|after| at.2 >= after);
                 let logged_out = logs_out_after.is_some_and(|after| at.2 >= after);
                 if logged_out && matches!(callback, "player.getState" | "player.getHp") {
-                    return Err(CallError::Threw {
+                    return Err(BridgeError::Threw {
                         callback,
                         message: "myAvatar is null".into(),
                     });
@@ -2189,7 +2189,7 @@ mod tests {
         events: &Events,
         quantity: i32,
         search: TargetSearch,
-    ) -> Result<Farmed, CallError> {
+    ) -> Result<Farmed, BridgeError> {
         let (monster, item) = (named("Frogzard"), ItemQuery::Name("frog tooth".into()));
         let counter_attacks = CounterAttacks::default();
         let farmed = farm(

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::{Reply, RunId};
+use super::calls::Reply;
 use crate::{
     automation::{
         auto_relogin,
@@ -10,6 +10,7 @@ use crate::{
         watchdog::{Action, Rule},
     },
     domain::rooms::Rooms,
+    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

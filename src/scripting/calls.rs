@@ -19,14 +19,12 @@ use super::{
 use crate::{
     army::Armies,
     automation::settings::Automation,
-    bridge::{Bridge, CallError},
+    bridge::{Bridge, BridgeError},
     domain::{CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::Library},
+    ids::RunId,
     roster::Viewer,
 };
 use tokio::sync::watch;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RunId(pub(crate) u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CallId(pub(super) u64);
@@ -67,7 +65,29 @@ pub(crate) enum Request {
     Skua(skua::Request),
 }
 
-pub(crate) type Reply = Result<serde_json::Value, CallError>;
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub(crate) enum OperationError {
+    #[error(transparent)]
+    Bridge(#[from] BridgeError),
+    #[error("the subscription is closed")]
+    Closed,
+    #[error("Mira doesn't expose {0} to Skua scripts")]
+    NotExposed(String),
+    #[error("Flash.{method}({path:?}) failed: {message}")]
+    Flash {
+        method: &'static str,
+        path: String,
+        message: String,
+    },
+    #[error(transparent)]
+    Army(#[from] crate::army::ArmyError),
+    #[error("{0}")]
+    Refused(&'static str),
+    #[error(transparent)]
+    Profile(#[from] crate::domain::profiles::ProfileError),
+}
+
+pub(crate) type Reply = Result<serde_json::Value, OperationError>;
 
 pub(crate) enum ToPlayer {
     Call(Call),
@@ -111,7 +131,7 @@ impl Drop for Replier {
         // A panic inside the call unwinds this reply before the player can
         // report its failure. Let that failure stop the script.
         if self.commands.is_some() && !std::thread::panicking() {
-            self.deliver(Err(CallError::Stopped));
+            self.deliver(Err(BridgeError::Stopped.into()));
         }
     }
 }
@@ -491,6 +511,6 @@ mod tests {
             panic!("the dropped call replied");
         };
         assert_eq!(id, CallId(7));
-        assert_eq!(reply, Err(CallError::Stopped));
+        assert_eq!(reply, Err(BridgeError::Stopped.into()));
     }
 }

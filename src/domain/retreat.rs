@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use super::{POLL, auth, house, packets, player, poll, ready, rooms::Rooms};
-use crate::bridge::{self, CallError, Event, Loader, Subscription};
+use crate::bridge::{self, BridgeError, Event, Loader, Subscription};
 
 const ATTEMPTS: u32 = 3;
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -18,7 +18,7 @@ pub(crate) async fn retreat(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     rooms: Rooms,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !super::wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -58,17 +58,17 @@ pub(crate) async fn retreat(
     Ok(false)
 }
 
-fn has_house(loader: &impl Loader) -> Result<bool, CallError> {
+fn has_house(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(house::items(loader)?
         .iter()
         .any(|item| item.equipped && item.category == "House"))
 }
 
-fn in_own_house(loader: &impl Loader) -> Result<bool, CallError> {
+fn in_own_house(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(bridge::flash::call_game_function0(loader, "world.isMyHouse")?.as_deref() == Some("true"))
 }
 
-async fn visit_house(loader: &impl Loader, username: &str) -> Result<bool, CallError> {
+async fn visit_house(loader: &impl Loader, username: &str) -> Result<bool, BridgeError> {
     if !player::ready_to_transfer(loader).await? {
         return Ok(false);
     }
@@ -82,7 +82,7 @@ async fn visit_house(loader: &impl Loader, username: &str) -> Result<bool, CallE
     )
 }
 
-fn home(loader: &impl Loader) -> Result<bool, CallError> {
+fn home(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(in_own_house(loader)? && ready(loader)?)
 }
 
@@ -94,7 +94,7 @@ struct ReturnInfo<'a, L: Loader> {
 }
 
 impl<'a, L: Loader> ReturnInfo<'a, L> {
-    fn clear(loader: &'a L) -> Result<Self, CallError> {
+    fn clear(loader: &'a L) -> Result<Self, BridgeError> {
         let saved = if bridge::flash::is_null(loader, RETURN_INFO)? {
             None
         } else {
@@ -222,7 +222,7 @@ mod tests {
         }
     }
 
-    async fn retreat_with(client: &Rc<RefCell<Client>>, rooms: Rooms) -> Result<bool, CallError> {
+    async fn retreat_with(client: &Rc<RefCell<Client>>, rooms: Rooms) -> Result<bool, BridgeError> {
         let events = Events::default();
         retreat(&loader(client), &|wants| events.subscribe(wants), rooms).await
     }

@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::calls::Reply;
 use crate::{
-    bridge::{self, CallError, Event, Loader, Packets, Subscription},
+    bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self, auras, auth,
         follow::{self, Here, Step},
@@ -138,7 +138,7 @@ impl Request {
     }
 }
 
-fn here(loader: &impl Loader) -> Result<Here, CallError> {
+fn here(loader: &impl Loader) -> Result<Here, BridgeError> {
     Ok(Here {
         server: auth::current_server(loader)?.unwrap_or_default(),
         map: bridge::player::get_map(loader)?.unwrap_or_default(),
@@ -518,7 +518,7 @@ mod tests {
                 "player.getHp" => Value::Number(if lying.get() { 0.0 } else { 100.0 }),
                 "player.getState" => Value::Number(1.0),
                 "player.goToPlayer" => {
-                    return Err(CallError::Threw {
+                    return Err(BridgeError::Threw {
                         callback: "player.goToPlayer",
                         message: "sent /goto".into(),
                     });

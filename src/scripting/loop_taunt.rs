@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until};
 
+use super::OperationError;
 use crate::{
     army::{
         Answer, ArmyError, Assignment, Lease, Member, Offer, On, Orchestrator, Seen, Sighting,
         Taunter,
     },
-    bridge::{CallError, Drained, Event, Loader, Packets, Subscription},
+    bridge::{Drained, Event, Loader, Packets, Subscription},
     domain::{
         events::{GameEvent, Kind, KnownPlayer, TargetType},
         taunt::{self, Readiness, Sighted},
@@ -68,7 +69,7 @@ pub(super) async fn join(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     plan: Vec<Vec<Target>>,
     timeout: Option<Duration>,
-) -> Result<Taunting, CallError> {
+) -> Result<Taunting, OperationError> {
     check(&plan, member.size())?;
     member.sync("loopTaunt", timeout).await?;
     let events = subscribe(watched);
@@ -234,7 +235,7 @@ impl Taunting {
         loader: &impl Loader,
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         mut answered: Option<Answered>,
-    ) -> Result<Option<Offer>, CallError> {
+    ) -> Result<Option<Offer>, OperationError> {
         let player = self.taunter.player();
         let mut changes = self.taunter.changes();
         loop {
@@ -288,7 +289,7 @@ impl Taunting {
         loader: &impl Loader,
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         lease: Lease,
-    ) -> Result<(), CallError> {
+    ) -> Result<(), OperationError> {
         let player = self.taunter.player();
         let Some(mon_map_id) = self.taunter.with(|taunt| taunt.cast(player, lease))? else {
             return Ok(());
@@ -300,18 +301,18 @@ impl Taunting {
             Answer::Passed
         };
         self.answer(lease, answer)?;
-        landed.map(drop)
+        landed?;
+        Ok(())
     }
 
-    fn answer(&self, lease: Lease, answer: Answer) -> Result<(), CallError> {
+    fn answer(&self, lease: Lease, answer: Answer) -> Result<(), ArmyError> {
         let player = self.taunter.player();
         let now = Instant::now();
-        Ok(self
-            .taunter
-            .with(|taunt| taunt.answer(player, lease, answer, now))?)
+        self.taunter
+            .with(|taunt| taunt.answer(player, lease, answer, now))
     }
 
-    fn observe(&self, loader: &impl Loader, drained: Drained) -> Result<bool, CallError> {
+    fn observe(&self, loader: &impl Loader, drained: Drained) -> Result<bool, OperationError> {
         let mut seen = Vec::new();
         for event in &drained.events {
             for kind in WATCHED.iter().filter(|kind| kind.wants(event)) {

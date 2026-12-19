@@ -4,8 +4,6 @@ mod generated;
 #[cfg(test)]
 mod loader_tests;
 mod moves;
-#[cfg(test)]
-pub(crate) mod packet_bench;
 pub(crate) mod packets;
 
 use std::{
@@ -67,11 +65,9 @@ pub(crate) fn to_json(value: Value) -> serde_json::Value {
 pub(crate) const MAILBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub(crate) enum CallError {
+pub(crate) enum BridgeError {
     #[error("the loader hasn't registered {0}")]
     Unavailable(&'static str),
-    #[error("Mira doesn't expose {0} to Skua scripts")]
-    NotExposed(String),
     #[error("{0} ran before the loader was ready")]
     NotReady(&'static str),
     #[error("{callback} threw: {message}")]
@@ -79,26 +75,12 @@ pub(crate) enum CallError {
         callback: &'static str,
         message: String,
     },
-    #[error("Flash.{method}({path:?}) failed: {message}")]
-    Flash {
-        method: &'static str,
-        path: String,
-        message: String,
-    },
     #[error("{0} was called while the player was running")]
     Reentrant(&'static str),
     #[error("the player has stopped")]
     Stopped,
-    #[error("the subscription is closed")]
-    Closed,
     #[error(transparent)]
     Decode(#[from] DecodeError),
-    #[error(transparent)]
-    Army(#[from] crate::army::ArmyError),
-    #[error("{0}")]
-    Refused(&'static str),
-    #[error(transparent)]
-    Profile(#[from] crate::domain::profiles::ProfileError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -106,7 +88,7 @@ pub(crate) enum CallError {
 pub(crate) struct Lagged;
 
 pub(crate) trait Loader {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError>;
+    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError>;
 
     fn moves(&self) -> &Moves;
 }
@@ -186,6 +168,11 @@ impl Events {
     }
 
     #[cfg(test)]
+    pub(crate) fn mailbox_capacity(&self) -> usize {
+        self.0.borrow().capacity()
+    }
+
+    #[cfg(test)]
     pub(crate) fn subscribers(&self) -> usize {
         self.0
             .borrow()
@@ -207,23 +194,28 @@ impl Events {
 }
 
 impl Loader for Bridge {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
-        let player = self.0.player.borrow().upgrade().ok_or(CallError::Stopped)?;
+    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+        let player = self
+            .0
+            .player
+            .borrow()
+            .upgrade()
+            .ok_or(BridgeError::Stopped)?;
         let mut player = player.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => CallError::Reentrant(callback),
-            TryLockError::Poisoned(_) => CallError::Stopped,
+            TryLockError::WouldBlock => BridgeError::Reentrant(callback),
+            TryLockError::Poisoned(_) => BridgeError::Stopped,
         })?;
         player.mutate_with_update_context(|context| {
             let function = context
                 .external_interface
                 .get_callback(callback)
-                .ok_or(CallError::Unavailable(callback))?;
+                .ok_or(BridgeError::Unavailable(callback))?;
             function
                 .call_result(context, callback, args)
                 .map_err(|error| match error {
-                    CallbackError::NotReady => CallError::NotReady(callback),
+                    CallbackError::NotReady => BridgeError::NotReady(callback),
                     CallbackError::Thrown(message) | CallbackError::ReplyConversion(message) => {
-                        CallError::Threw { callback, message }
+                        BridgeError::Threw { callback, message }
                     }
                 })
         })
@@ -425,7 +417,7 @@ pub(crate) mod tests {
     }
 
     impl Loader for Recorder {
-        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
+        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
             self.calls.borrow_mut().push((callback, args));
             Ok(self.reply.clone())
         }
@@ -501,11 +493,11 @@ pub(crate) mod tests {
         assert_eq!(flash::get_conn_mc_text(&replying(Value::Null)), Ok(None));
         assert!(matches!(
             auth::is_logged_in(&replying(Value::String("yes".into()))),
-            Err(CallError::Decode(_))
+            Err(BridgeError::Decode(_))
         ));
         assert!(matches!(
             bank::get_slots(&replying(Value::Number(1.5))),
-            Err(CallError::Decode(_))
+            Err(BridgeError::Decode(_))
         ));
     }
 
@@ -661,7 +653,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn as3_fixture(source: &str, output: &str) -> (Arc<Mutex<Player>>, Bridge) {
+    pub(crate) fn as3_fixture(source: &str, output: &str) -> (Arc<Mutex<Player>>, Bridge) {
         let sdk = std::env::var_os("AS3_SDK")
             .or_else(|| std::env::var_os("FLEX_HOME"))
             .unwrap();
@@ -680,24 +672,6 @@ pub(crate) mod tests {
         let (player, bridge) = unloaded_fixture(&std::fs::read(output).unwrap());
         player.lock().unwrap().run_frame();
         (player, bridge)
-    }
-
-    #[test]
-    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
-    fn player_position_is_absent_until_the_avatar_is_drawn() {
-        use serde_json::json;
-
-        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/position.swf");
-        let position = || crate::domain::player::position(&bridge);
-        let set_world = |world| bridge.call("setWorld", vec![from_json(world)]).unwrap();
-
-        assert_eq!(position(), Ok(None));
-        set_world(json!({"myAvatar": {"pMC": null}}));
-        assert_eq!(position(), Ok(None));
-        set_world(json!({"myAvatar": {"pMC": {"x": 10.5, "y": 20}}}));
-        assert_eq!(position(), Ok(Some((10.5, 20.0))));
-        set_world(json!(null));
-        assert_eq!(position(), Ok(None));
     }
 
     #[test]
@@ -729,49 +703,6 @@ pub(crate) mod tests {
         assert_eq!(available(), Ok(false));
         set_world(json!({"lock": {"equipItem": {"ts": 0, "cd": 1500}}}));
         assert_eq!(available(), Ok(true));
-    }
-
-    #[test]
-    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
-    fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
-        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
-        let world = serde_json::json!({"monsters": [
-            {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
-            null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 4}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 5, "strFrame": "ÉA"}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 6, "strFrame": ""}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1"}}
-        ]});
-        bridge.call("setWorld", vec![from_json(world)]).unwrap();
-        let ids = |cell| {
-            let rows = to_json(world::get_monsters(&bridge, cell).unwrap());
-            rows.as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["monMapId"].as_f64().unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(None), [1.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-        assert_eq!(ids(Some("R1")), [7.0]);
-        assert_eq!(ids(Some("")), [4.0, 6.0]);
-        assert!(ids(Some("É")).is_empty());
-
-        let matches = |cell| {
-            crate::domain::world::monsters(&bridge, Some(cell))
-                .unwrap()
-                .into_iter()
-                .map(|monster| monster.mon_map_id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(matches("ÉA"), [1.0, 5.0]);
-        assert_eq!(matches("éa"), [3.0]);
-
-        bridge
-            .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
-            .unwrap();
-        assert_eq!(matches("\u{fffd}"), [1.0]);
     }
 
     #[test]
@@ -827,14 +758,14 @@ pub(crate) mod tests {
         );
         assert_eq!(
             bridge.call("probe.throw", vec![]),
-            Err(CallError::Threw {
+            Err(BridgeError::Threw {
                 callback: "probe.throw",
                 message: "boom".into()
             })
         );
         assert_eq!(
             bridge.call("probe.missing", vec![]),
-            Err(CallError::Unavailable("probe.missing"))
+            Err(BridgeError::Unavailable("probe.missing"))
         );
     }
 
@@ -845,7 +776,7 @@ pub(crate) mod tests {
         let mut context = Context::from_waker(Waker::noop());
         assert_eq!(
             bridge.call("probe.echo", vec!["hello".into()]),
-            Err(CallError::Unavailable("probe.echo"))
+            Err(BridgeError::Unavailable("probe.echo"))
         );
         assert!(waiting.as_mut().poll(&mut context).is_pending());
 
@@ -864,32 +795,8 @@ pub(crate) mod tests {
         drop(player);
         assert_eq!(
             bridge.call("probe.echo", vec!["hello".into()]),
-            Err(CallError::Stopped)
+            Err(BridgeError::Stopped)
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn immediate_combat_exits_do_not_accumulate_mailboxes_between_packets() {
-        let events = Events::default();
-        let listener = events.subscribe(|_| true);
-        let initial_capacity = events.0.borrow().capacity();
-        let loader = crate::domain::testing::FakeLoader::new(|callback, _| match callback {
-            "player.hasAvatar" => Ok(Value::Bool(true)),
-            "player.getState" => Ok(Value::Number(1.0)),
-            other => panic!("unexpected call {other}"),
-        });
-        for _ in 0..4096 {
-            let exit = crate::domain::player::wait_for_combat_exit(
-                &loader,
-                |wants| events.subscribe(wants),
-                None,
-            );
-            assert_eq!(exit.await, Ok(true));
-        }
-        assert_eq!(loader.total_calls(), 8192);
-        assert_eq!(events.0.borrow().capacity(), initial_capacity);
-        events.publish(&Event::Loaded);
-        assert_eq!(listener.next().await, Ok(Event::Loaded));
     }
 
     #[test]
@@ -913,36 +820,6 @@ pub(crate) mod tests {
         );
         assert_eq!(ready(connections.next()), None);
         assert_eq!(ready(debug.next()), None);
-    }
-
-    #[test]
-    fn a_move_the_game_sends_during_a_call_has_stopped_fights_when_the_call_returns() {
-        let (_player, bridge) = fixture();
-        let subscriber = bridge.clone();
-        let mut landing = Box::pin(crate::domain::player::land_moves(
-            bridge.clone(),
-            move |wants| subscriber.subscribe(wants),
-        ));
-        assert!(
-            landing
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        let send = |packet: &str| {
-            bridge
-                .call(
-                    "probe.send",
-                    vec![format!("[Sending - STR]: {packet}\n").into()],
-                )
-                .unwrap();
-        };
-        send("%xt%zm%afk%1%true%");
-        assert!(!bridge.moves().moving());
-        send("%xt%zm%moveToCell%1%r2%Left%");
-        assert!(bridge.moves().moving());
-        drop(landing);
-        assert!(!bridge.moves().moving());
     }
 
     #[test]

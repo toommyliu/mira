@@ -14,7 +14,7 @@ use super::{
     world::{self, Drop, Monster, MonsterDropsPacket, MonsterQuery},
 };
 use crate::bridge::{
-    self, CallError, Event, Loader, Packets, Subscription,
+    self, BridgeError, Event, Loader, Packets, Subscription,
     packets::{Format, wire},
 };
 
@@ -35,7 +35,7 @@ const HOLDINGS: [&str; 12] = [
     "loadBank",
 ];
 
-pub(crate) type Reply<T> = async_channel::Sender<Result<T, CallError>>;
+pub(crate) type Reply<T> = async_channel::Sender<Result<T, BridgeError>>;
 
 #[derive(Clone)]
 pub(crate) enum Job {
@@ -431,7 +431,7 @@ async fn watch(
     }
 }
 
-async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, CallError> {
+async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, BridgeError> {
     match load {
         Load::Shop(shop_id) => shops::load(loader, shop_id).await,
         Load::Quests(quest_ids) => Ok(quests::load_batch(loader, &quest_ids, false)
@@ -447,7 +447,7 @@ async fn act(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     action: Action,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     match action {
         Action::Buy { shop_item_id } => {
             shops::buy(
@@ -480,7 +480,7 @@ async fn act(
     }
 }
 
-async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, CallError> {
+async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
@@ -551,7 +551,7 @@ async fn drops(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     mon_map_id: f64,
-) -> Result<Option<Group>, CallError> {
+) -> Result<Option<Group>, BridgeError> {
     let Some(drops) = world::monster_drops(
         loader,
         Packets::<MonsterDropsPacket>::subscribe(subscribe),
@@ -717,14 +717,14 @@ pub(crate) fn percent(value: f64) -> String {
     format!("{}%", (value * 100.0).round() / 100.0)
 }
 
-fn items(loader: &impl Loader) -> Result<Option<Vec<Item>>, CallError> {
+fn items(loader: &impl Loader) -> Result<Option<Vec<Item>>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
     inventory::items(loader).map(Some)
 }
 
-fn raw(loader: &impl Loader, source: Source) -> Result<Option<String>, CallError> {
+fn raw(loader: &impl Loader, source: Source) -> Result<Option<String>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
@@ -758,7 +758,7 @@ impl Holdings {
     }
 }
 
-async fn holdings(loader: &impl Loader) -> Result<Holdings, CallError> {
+async fn holdings(loader: &impl Loader) -> Result<Holdings, BridgeError> {
     let mut held = Holdings::default();
     for item in inventory::items(loader)? {
         held.add_item(&item, |holding| &mut holding.inventory);
@@ -1004,7 +1004,7 @@ struct Pattern {
 }
 
 impl Patterns {
-    fn read(loader: &impl Loader) -> Result<Self, CallError> {
+    fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
         let patterns: Vec<Pattern> = bridge::flash::get_game_object(loader, "world.enhp")?
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();

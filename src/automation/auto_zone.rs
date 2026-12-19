@@ -6,7 +6,7 @@ use tokio::{
 };
 
 use super::game_settings;
-use crate::bridge::{self, CallError, Loader, Packets};
+use crate::bridge::{self, BridgeError, Loader, Packets};
 use crate::domain::{auras, player, world::EventPacket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +165,7 @@ pub(crate) async fn run(
     }
 }
 
-fn current_room(loader: &impl Loader) -> Result<Option<Room>, CallError> {
+fn current_room(loader: &impl Loader) -> Result<Option<Room>, BridgeError> {
     Ok(bridge::player::get_map(loader)?
         .as_deref()
         .and_then(Room::of))
@@ -175,7 +175,7 @@ fn move_to_zone(
     loader: &impl Loader,
     pending: &Pending,
     pick: &impl Fn(&Area) -> (i32, i32),
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     if current_room(loader)? != Some(pending.room) {
         tracing::debug!(room = ?pending.room, "auto zone left the room before it moved");
         return Ok(());
@@ -195,7 +195,7 @@ fn move_to_zone(
     Ok(())
 }
 
-fn charge(loader: &impl Loader) -> Result<Charge, CallError> {
+fn charge(loader: &impl Loader) -> Result<Charge, BridgeError> {
     let auras = auras::player(loader)?;
     Ok(
         if auras::has_any(&auras, &["Positive Charge", "Negative Charge?"]) {

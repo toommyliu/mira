@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::calls::Reply;
-use crate::bridge::{self, CallError, Loader};
+use super::{OperationError, calls::Reply};
+use crate::bridge::{self, BridgeError, Loader};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
@@ -45,18 +45,18 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
         }
     };
     reply.map_err(|error| match error {
-        CallError::Threw { message, .. } => CallError::Flash {
+        BridgeError::Threw { message, .. } => OperationError::Flash {
             method,
             path,
             message,
         },
-        other => other,
+        other => other.into(),
     })
 }
 
-fn parse(json: Option<String>) -> Result<Json, CallError> {
+fn parse(json: Option<String>) -> Result<Json, BridgeError> {
     json.map_or(Ok(Json::Null), |json| {
-        serde_json::from_str(&json).map_err(|error| CallError::Threw {
+        serde_json::from_str(&json).map_err(|error| BridgeError::Threw {
             callback: "flash",
             message: format!("sent {json:?}, which isn't JSON ({error})"),
         })
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn game_errors_name_the_method_and_path() {
         let loader = FakeLoader::new(|callback, _| {
-            Err(CallError::Threw {
+            Err(BridgeError::Threw {
                 callback,
                 message: "TypeError: Error #1006: moveTo is not a function.".into(),
             })
@@ -151,7 +151,7 @@ mod tests {
             failure.to_string(),
             r#"Flash.call("world.moveTo") failed: TypeError: Error #1006: moveTo is not a function."#
         );
-        let stopped = FakeLoader::new(|_, _| Err(CallError::Stopped));
+        let stopped = FakeLoader::new(|_, _| Err(BridgeError::Stopped));
         assert_eq!(
             serve(
                 &stopped,
@@ -159,7 +159,7 @@ mod tests {
                     path: "world".into()
                 }
             ),
-            Err(CallError::Stopped)
+            Err(BridgeError::Stopped.into())
         );
     }
 }

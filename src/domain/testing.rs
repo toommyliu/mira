@@ -8,9 +8,9 @@ use std::{
 
 use tracing_subscriber::{Layer, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
-use crate::bridge::{CallError, Loader, Moves, Value};
+use crate::bridge::{BridgeError, Loader, Moves, Value};
 
-type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, CallError>>;
+type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, BridgeError>>;
 
 pub(crate) struct FakeLoader {
     handler: RefCell<Handler>,
@@ -20,7 +20,7 @@ pub(crate) struct FakeLoader {
 
 impl FakeLoader {
     pub(crate) fn new(
-        handler: impl FnMut(&'static str, &[Value]) -> Result<Value, CallError> + 'static,
+        handler: impl FnMut(&'static str, &[Value]) -> Result<Value, BridgeError> + 'static,
     ) -> Self {
         Self {
             handler: RefCell::new(Box::new(handler)),
@@ -49,7 +49,7 @@ impl FakeLoader {
 pub(crate) use crate::bridge::from_json as value;
 
 impl<L: Loader> Loader for std::rc::Rc<L> {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
+    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
         (**self).call(callback, args)
     }
 
@@ -59,7 +59,7 @@ impl<L: Loader> Loader for std::rc::Rc<L> {
 }
 
 impl Loader for FakeLoader {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, CallError> {
+    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
         self.calls.borrow_mut().push(callback);
         (self.handler.borrow_mut())(callback, &args)
     }

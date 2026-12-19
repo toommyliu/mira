@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription,
+    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription,
 };
 use events::{Kind, Myself, own_state};
 
@@ -62,7 +62,7 @@ impl State {
     }
 }
 
-pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, BridgeError> {
     bridge::player::has_avatar(loader)
 }
 
@@ -75,7 +75,7 @@ pub(crate) enum Readiness {
 }
 
 impl Readiness {
-    pub(crate) fn read(loader: &impl Loader) -> Result<Self, CallError> {
+    pub(crate) fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
         Ok(match bridge::player::get_readiness(loader)? {
             ..=0 => Readiness::Offline,
             1 => Readiness::Connected,
@@ -85,11 +85,11 @@ impl Readiness {
     }
 }
 
-pub(crate) fn ready(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) fn ready(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(Readiness::read(loader)? == Readiness::Ready)
 }
 
-pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, BridgeError> {
     let mut first = Some(Readiness::read(loader)?);
     if first == Some(Readiness::Offline) {
         return Ok(false);
@@ -108,7 +108,7 @@ pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, CallE
 pub(crate) async fn wait_for_action(
     loader: &impl Loader,
     action: GameAction,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(poll(POLL, ACTION_TIMEOUT, || {
         Ok(bridge::world::is_action_available(loader, action)?.then_some(()))
     })
@@ -175,8 +175,8 @@ impl CombatCooldown {
 pub(crate) async fn retry_after_combat(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
-    mut attempt: impl AsyncFnMut() -> Result<bool, CallError>,
-) -> Result<bool, CallError> {
+    mut attempt: impl AsyncFnMut() -> Result<bool, BridgeError>,
+) -> Result<bool, BridgeError> {
     cooldown.settle().await;
     let deadline = Instant::now() + AFTER_COMBAT_LIMIT;
     loop {
@@ -198,8 +198,8 @@ pub(crate) async fn retry_after_combat(
 pub(crate) async fn arrive(
     loader: &impl Loader,
     within: Duration,
-    mut arrived: impl FnMut(Readiness) -> Result<Option<bool>, CallError>,
-) -> Result<bool, CallError> {
+    mut arrived: impl FnMut(Readiness) -> Result<Option<bool>, BridgeError>,
+) -> Result<bool, BridgeError> {
     let ended = poll(POLL, within, || match Readiness::read(loader)? {
         Readiness::Offline => Ok(Some(false)),
         readiness => arrived(readiness),
@@ -211,8 +211,8 @@ pub(crate) async fn arrive(
 pub(crate) async fn poll<T>(
     every: Duration,
     within: Duration,
-    mut check: impl FnMut() -> Result<Option<T>, CallError>,
-) -> Result<Option<T>, CallError> {
+    mut check: impl FnMut() -> Result<Option<T>, BridgeError>,
+) -> Result<Option<T>, BridgeError> {
     let deadline = Instant::now() + within;
     loop {
         if let Some(value) = check()? {
