@@ -1,0 +1,1081 @@
+use super::*;
+use crate::{
+    bridge::BridgeError,
+    scripting::{auth::Request as A, player::Request as P},
+};
+
+#[test]
+fn every_run_starts_with_fresh_globals() {
+    let folder = Folder::new(&[
+        (
+            "leak.js",
+            "globalThis.leaked = 1;\nexport default function* () {}\n",
+        ),
+        (
+            "check.js",
+            "export default function* () { if (typeof leaked !== \"undefined\") throw new Error(\"leaked\"); }\n",
+        ),
+    ]);
+    assert_eq!(
+        run_in(&folder, "leak.js", Limits::default()).outcome,
+        Outcome::Completed
+    );
+    assert_eq!(
+        run_in(&folder, "check.js", Limits::default()).outcome,
+        Outcome::Completed
+    );
+}
+
+#[test]
+fn effect_promises_get_a_signal_that_aborts_when_interrupted() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  const aborted = yield* Effect.promise((signal) => Promise.resolve(signal.aborted));
+  const timedOut = yield* Effect.promise(
+    (signal) => new Promise<void>(() => signal.addEventListener("abort", () => console.log("aborted"))),
+  ).pipe(Effect.timeoutOption("20 millis"));
+  console.log(aborted, timedOut._tag);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["aborted", "false None"]);
+}
+
+#[test]
+fn an_abort_listener_removed_during_abort_does_not_run() {
+    let finished = run(&[(
+        "main.js",
+        r#"export default function* () {
+  const controller = new AbortController();
+  const later = () => console.log("removed listener ran");
+  controller.signal.addEventListener("abort", () => controller.signal.removeEventListener("abort", later));
+  controller.signal.addEventListener("abort", later);
+  controller.signal.onabort = () =>
+    controller.signal.addEventListener("abort", () => console.log("added listener ran"));
+  controller.abort();
+  console.log(`aborted ${controller.signal.aborted}`);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["aborted true"]);
+}
+
+#[test]
+fn stopping_aborts_the_script_signal_before_cleanup() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  console.log(`running, aborted ${Script.signal.aborted}`);
+  Script.signal.addEventListener("abort", () => {
+    throw new Error("listener boom");
+  });
+  Script.signal.addEventListener("abort", () => console.log("abort event"));
+  yield* Effect.never.pipe(
+    Effect.ensuring(Effect.sync(() => console.log(`cleanup, aborted ${Script.signal.aborted}`))),
+  );
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    let [running, thrown, event, cleanup] = finished.logs.as_slice() else {
+        panic!("logs were {:?}", finished.logs);
+    };
+    assert_eq!(running, "running, aborted false");
+    assert!(
+        thrown.starts_with("error: Error: listener boom"),
+        "{thrown}"
+    );
+    assert_eq!(event, "abort event");
+    assert_eq!(cleanup, "cleanup, aborted true");
+}
+
+#[test]
+fn stopping_runs_finalizers_then_finally_blocks() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    console.log("waiting");
+    yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => console.log("cleaned up"))));
+  } catch {
+    console.log("caught");
+  } finally {
+    yield* Script.sleep("1 millis");
+    console.log(`finally, aborted ${Script.signal.aborted}`);
+  }
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(
+        finished.logs,
+        ["waiting", "cleaned up", "finally, aborted true"]
+    );
+}
+
+#[test]
+fn a_script_that_throws_while_stopping_is_stopped_and_logs_the_error() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  console.log("waiting");
+  yield* Effect.never.pipe(
+    Effect.ensuring(
+      Effect.andThen(
+        Effect.sync(() => setTimeout(() => {
+          throw new Error("cleanup broke");
+        })),
+        Effect.sleep("1 second"),
+      ),
+    ),
+  );
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs.len(), 2, "{:?}", finished.logs);
+    assert!(
+        finished.logs[1].starts_with("error: cleanup broke"),
+        "{:?}",
+        finished.logs
+    );
+}
+
+#[test]
+fn exiting_runs_cleanup_and_cannot_be_caught() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit();
+    console.log("after exit");
+  } catch {
+    console.log("caught");
+  } finally {
+    console.log(`cleanup, aborted ${Script.signal.aborted}`);
+  }
+}
+"#,
+    )]);
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: false
+        }
+    );
+    assert_eq!(finished.logs, ["cleanup, aborted true"]);
+}
+
+#[test]
+fn capturing_the_effect_result_cannot_resume_a_script_after_exit() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Effect.exit(Script.exit());
+    console.log("after exit");
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+    )]);
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(finished.logs, ["cleanup"]);
+}
+
+#[test]
+fn exiting_respects_an_explicit_return_from_a_cleanup_generator() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* cleanup() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield* Script.sleep(1);
+    return "recovered";
+  }
+}
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(yield* cleanup());
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recovered"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_while_stopping_finishes_outer_cleanup_and_keeps_the_tab_open() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    try {
+      console.log("waiting");
+      yield* Effect.never;
+    } finally {
+      yield* Script.exit({ closeTab: true });
+      console.log("after exit");
+    }
+  } finally {
+    console.log("outer cleanup");
+  }
+}
+"#,
+    )]);
+    let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["waiting", "outer cleanup"]);
+}
+
+#[test]
+fn exiting_fails_when_cleanup_throws() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    yield* Script.sleep(1);
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_in_finally_preserves_the_error_and_skips_logout() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  const __pending0 = "script failed";
+  try {
+    throw new Error(__pending0);
+  } finally {
+    try {
+      yield* Script.exit({ logout: true, closeTab: true });
+    } finally {
+      yield* Script.sleep(1);
+      console.log("cleanup finished");
+    }
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.logs, ["cleanup finished"]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "script failed");
+    assert!(stack.contains("main.ts:6:"), "{stack}");
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn exiting_again_preserves_an_error_raised_during_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      throw new Error("cleanup failed");
+    } finally {
+      try {
+        yield* Script.exit();
+      } finally {
+        yield* Script.sleep(1);
+        try {
+          yield* Effect.fail(new Error("recoverable"));
+        } catch (error) {
+          console.log(error.message);
+        }
+      }
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["recoverable"]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_does_not_override_a_catch_after_a_delegate_finishes_cleanup() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* finish() {
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Script.sleep(1);
+  }
+}
+
+export default function* () {
+  try {
+    try {
+      throw new Error("handled");
+    } finally {
+      yield* finish();
+    }
+  } catch (error) {
+    console.log(error.message);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_ignores_errors_suppressed_by_independent_iterators() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+function* other() {
+  try {
+    throw new Error("suppressed");
+  } finally {
+    yield 1;
+    return 42;
+  }
+}
+
+export default function* () {
+  const iterator = other();
+  const closed = other();
+  console.log(iterator.next().value, closed.next().value);
+  try {
+    yield* Script.exit();
+  } finally {
+    console.log(iterator.next().value, closed.return(7).value);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["1 1", "42 7"]);
+    assert!(
+        matches!(finished.outcome, Outcome::Exited { .. }),
+        "{:?}",
+        finished.outcome
+    );
+}
+
+#[test]
+fn exiting_from_a_fork_cannot_hide_a_root_cleanup_failure() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(Script.exit({ closeTab: true }));
+  try {
+    yield* Effect.never;
+  } finally {
+    throw new Error("cleanup failed");
+  }
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+}
+
+#[test]
+fn exiting_still_closes_the_tab_when_cleanup_handles_an_error() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    try {
+      try {
+        throw new Error("handled");
+      } finally {
+        yield* Script.sleep(1);
+      }
+    } catch (error) {
+      console.log(error.message);
+    }
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.logs, ["handled"]);
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: true
+        }
+    );
+}
+
+#[test]
+fn exiting_from_a_fork_logs_out_after_cleanup() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Auth, Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(
+    Effect.andThen(Effect.sleep("10 millis"), Script.exit({ logout: true, closeTab: true })),
+  );
+  yield* Effect.never.pipe(Effect.ensuring(Auth.isLoggedIn()));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(true)))),
+    )
+    .finish();
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: true,
+            close_tab: true
+        }
+    );
+    assert!(
+        finished.elapsed >= Duration::from_secs(1),
+        "{:?}",
+        finished.elapsed
+    );
+    let requests: Vec<Request> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests, [A::LoggedIn, A::Logout].map(Request::Auth));
+}
+
+#[test]
+fn a_run_refusing_game_calls_stops_without_its_cleanup_reaching_the_game() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Auth } from "mira";
+
+export default function* () {
+  console.log("running");
+  yield* Effect.never.pipe(Effect.ensuring(Effect.ignore(Auth.logout())));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.refuse_game_calls();
+    started.run.stop();
+    assert_eq!(started.finish().outcome, Outcome::Stopped);
+    assert!(
+        !player
+            .seen()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Call(_, Request::Auth(A::Logout)))),
+        "the cleanup logged out"
+    );
+}
+
+#[test]
+fn stopping_during_the_exit_logout_still_reports_the_exit() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  yield* Script.exit({ logout: true, closeTab: true });
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Auth(A::Logout) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.held.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the logout was sent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    for call in player.held.lock().unwrap().drain(..) {
+        call.reply.send(Ok(json!(null)));
+    }
+    assert_eq!(
+        started.finish().outcome,
+        Outcome::Exited {
+            logout: true,
+            close_tab: true
+        }
+    );
+}
+
+#[test]
+fn stopping_during_exit_cleanup_still_logs_out() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Auth, Script } from "mira";
+
+export default function* () {
+  yield* Effect.forkChild(
+    Effect.andThen(Effect.sleep("10 millis"), Script.exit({ logout: true })),
+  );
+  yield* Effect.never.pipe(Effect.ensuring(Auth.isLoggedIn()));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Auth(A::LoggedIn) => None,
+            _ => Some(Ok(json!(null))),
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.held.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "cleanup started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.run.stop();
+    for call in player.held.lock().unwrap().drain(..) {
+        call.reply.send(Ok(json!(true)));
+    }
+    assert_eq!(
+        started.finish().outcome,
+        Outcome::Exited {
+            logout: true,
+            close_tab: false
+        }
+    );
+    assert!(
+        player
+            .seen()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Call(_, Request::Auth(A::Logout)))),
+        "logged out"
+    );
+}
+
+#[test]
+fn exiting_wins_over_a_root_the_abort_ends() {
+    for resumed in ["Effect.void", r#"Effect.die(new Error("aborted"))"#] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Effect }} from "effect";
+import {{ Script }} from "mira";
+
+export default function* () {{
+  yield* Effect.forkChild(
+    Effect.andThen(Effect.sleep("10 millis"), Script.exit({{ logout: true, closeTab: true }})),
+  );
+  yield* Effect.callback<void>((resume) => {{
+    Script.signal.addEventListener("abort", () => resume({resumed}));
+  }});
+}}
+"#
+            ),
+        )]);
+        let player = FakePlayer::default();
+        let finished = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            player.answering(|_, _| Some(Ok(json!(null)))),
+        )
+        .finish();
+        assert_eq!(
+            finished.outcome,
+            Outcome::Exited {
+                logout: true,
+                close_tab: true
+            },
+            "{resumed}"
+        );
+        assert!(
+            player
+                .seen()
+                .contains(&Seen::Call(1, Request::Auth(A::Logout))),
+            "{resumed} logged out"
+        );
+    }
+}
+
+#[test]
+fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
+    for script in [
+        r#"import { Effect } from "effect";
+        export default function* () {
+            console.log("ready");
+            yield* Effect.never;
+        }"#,
+        r#"for (;;) new Promise(() => { console.log("ready"); for (;;) {} });"#,
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let (entered, ready) = mpsc::channel();
+        let (resume, stalled) = mpsc::channel();
+        let (finished, outcome) = mpsc::channel();
+        let (run, _, worker) = Run::start(
+            ScriptExecution {
+                launch: Launch {
+                    entry: folder.0.join("main.js"),
+                    inputs: Supplied::Values(Values::new()),
+                },
+                packages: folder.0.join("packages"),
+                limits: Limits::default(),
+                log: Box::new(move |_, _| {
+                    entered.send(()).unwrap();
+                    stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+                }),
+                player: Box::new(drop),
+                dialogs: Box::new(drop),
+            },
+            move |result| finished.send(result).unwrap(),
+        )
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(run);
+        resume.send(()).unwrap();
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(5)),
+            Ok(Outcome::Stopped)
+        );
+        futures::executor::block_on(worker.join());
+    }
+}
+
+#[test]
+fn stopping_interrupts_a_loop_that_never_yields() {
+    for script in [
+        "export default function* () { console.log(\"looping\"); while (true) {} }\n",
+        "console.log(\"looping\");\nwhile (true) {}\nexport default function* () {}\n",
+        "console.log(\"looping\"); for (;;) new Promise(() => { for (;;) {} });",
+    ] {
+        let folder = Folder::new(&[("main.js", script)]);
+        let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.logs.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the script started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = Instant::now();
+        started.run.stop();
+        assert_eq!(started.finish().outcome, Outcome::Stopped, "{script}");
+        assert!(
+            stopped.elapsed() < Duration::from_millis(1500),
+            "took {:?}",
+            stopped.elapsed()
+        );
+    }
+}
+
+#[test]
+fn interrupting_an_inner_finally_still_runs_the_outer_finally() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+
+export default function* () {
+  try {
+    try {
+      yield* Effect.interrupt;
+    } finally {
+      console.log("inner");
+      yield* Effect.interrupt;
+    }
+  } finally {
+    console.log("outer");
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.logs, ["inner", "outer"]);
+}
+
+#[test]
+fn a_generator_that_throws_during_interruption_is_closed_only_once() {
+    let finished = run(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Wait } from "mira";
+
+export default function* () {
+  const condition = (function* () { yield* Effect.interrupt; })();
+  condition.return = () => {
+    console.log("closing");
+    throw new Error("cleanup failed");
+  };
+  yield* Wait.until(() => condition);
+}
+"#,
+    )]);
+    assert_eq!(failure(&finished.outcome).0, "cleanup failed");
+    assert_eq!(finished.logs, ["closing"]);
+}
+
+#[test]
+fn catch_sees_failed_calls_and_callbacks_and_an_uncaught_failure_runs_every_finally() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player, Wait } from "mira";
+
+export default function* () {
+  try {
+    yield* Wait.until(function* () {
+      throw new Error("the condition threw");
+    });
+  } catch (error) {
+    console.log(`caught ${(error as Error).message}`);
+  }
+  try {
+    try {
+      yield* Player.getHp();
+    } catch (error) {
+      console.log(`caught ${(error as Error).message}`);
+    } finally {
+      console.log("finally");
+      yield* Player.getMp();
+      console.log("after the failed cleanup call");
+    }
+  } finally {
+    console.log("outer finally");
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            let callback = match request {
+                Request::Player(P::Hp) => "player.getHp",
+                Request::Player(P::Mp) => "player.getMp",
+                _ => return None,
+            };
+            Some(Err(BridgeError::Threw {
+                callback,
+                message: "boom".into(),
+            }
+            .into()))
+        }),
+    )
+    .finish();
+    assert_eq!(
+        finished.logs,
+        [
+            "caught the condition threw",
+            "caught player.getHp threw: boom",
+            "finally",
+            "outer finally"
+        ]
+    );
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "player.getMp threw: boom");
+    let main = fs::canonicalize(folder.0.join("main.ts")).unwrap();
+    assert_eq!(stack, format!("    at default ({}:18:21)", main.display()));
+}
+
+#[test]
+fn a_failed_call_with_no_script_frame_keeps_the_runtime_stack() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Army } from "mira";
+
+export default function* () {
+  yield* Army.joinMap("bossmap");
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| {
+            Some(Err(BridgeError::Threw {
+                callback: "army.sync",
+                message: "boom".into(),
+            }
+            .into()))
+        }),
+    )
+    .finish();
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "army.sync threw: boom");
+    assert!(stack.contains("internal:/"), "stack was {stack}");
+}
+
+#[test]
+fn interrupting_a_fiber_cancels_its_pending_call() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Player } from "mira";
+
+export default function* () {
+  const result = yield* Player.joinMap("yulgar").pipe(Effect.timeoutOption("50 millis"));
+  console.log(result._tag);
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| None),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["None"]);
+    assert_eq!(
+        player.seen(),
+        [
+            Seen::Call(
+                1,
+                Request::Player(P::JoinMap {
+                    map: "yulgar".into(),
+                    cell: None,
+                    pad: None,
+                    rooms: None
+                })
+            ),
+            Seen::Cancel(1),
+            Seen::Ended,
+        ]
+    );
+}
+
+#[test]
+fn a_reply_after_a_run_stops_never_reaches_the_next_run() {
+    let folder = Folder::new(&[
+        (
+            "travel.ts",
+            "import { Player } from \"mira\";\nexport default function* () { yield* Player.joinMap(\"yulgar\"); }\n",
+        ),
+        (
+            "read.ts",
+            "import { Player } from \"mira\";\nexport default function* () { console.log(yield* Player.getMap()); }\n",
+        ),
+    ]);
+    let player = FakePlayer::default();
+    let travelling = start(
+        &folder,
+        "travel.ts",
+        Limits::default(),
+        player.answering(|_, _| None),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.held.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the join reached the player");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    travelling.run.stop();
+    assert_eq!(travelling.finish().outcome, Outcome::Stopped);
+    assert_eq!(player.seen().last(), Some(&Seen::Ended));
+    let reading = start(
+        &folder,
+        "read.ts",
+        Limits::default(),
+        player.answering(|_, held| {
+            for late in held.drain(..) {
+                late.reply.send(Ok(json!("late")));
+            }
+            Some(Ok(json!("battleon")))
+        }),
+    )
+    .finish();
+    assert_eq!(reading.outcome, Outcome::Completed);
+    assert_eq!(reading.logs, ["battleon"]);
+}
+
+#[test]
+fn cleanup_refuses_background_work_before_registering_with_the_player() {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Army, Player, Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.exit();
+  } finally {
+    for (const start of [
+      () => Player.follow("Leader"),
+      () => Army.takeTurns("turns", { players: [1], turn: function* () {} }),
+      () => Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+    ]) {
+      try {
+        yield* start();
+      } catch (error) {
+        console.log(error instanceof Error);
+      }
+    }
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(true)))),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(player.seen(), [Seen::Ended]);
+    assert_eq!(finished.logs, ["true"; 3]);
+}
+
+#[test]
+fn a_panic_on_the_script_thread_fails_the_run_and_ends_it_on_the_player() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Auth } from "mira";
+
+export default function* () {
+  yield* Auth.isLoggedIn();
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| panic!("the player broke")),
+    )
+    .finish();
+    let (message, _) = failure(&finished.outcome);
+    assert!(message.contains("the player broke"), "{message}");
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [Seen::Call(_, Request::Auth(A::LoggedIn)), Seen::Ended]
+        ),
+        "{seen:?}"
+    );
+}
