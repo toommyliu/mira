@@ -16,6 +16,8 @@ mod domain;
 mod file_panel;
 mod jitter;
 mod logging;
+#[cfg(test)]
+mod migrations;
 mod net;
 mod packages;
 mod quit;
@@ -31,8 +33,8 @@ mod setups;
 mod shared_objects;
 mod shortcuts;
 mod single_window;
-#[cfg(any(test, feature = "storyboard"))]
-mod storyboard;
+#[cfg(test)]
+mod test_support;
 mod updates;
 mod worker;
 
@@ -40,10 +42,7 @@ use std::{iter, path::PathBuf};
 
 use gpui::AppContext as _;
 
-#[cfg_attr(feature = "storyboard", allow(unreachable_code))]
 fn main() -> anyhow::Result<()> {
-    #[cfg(feature = "storyboard")]
-    return storyboard::run();
     let logging = logging::init();
     let data = dirs::data_dir()
         .ok_or_else(|| anyhow::anyhow!("No application data directory"))?

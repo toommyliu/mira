@@ -2065,7 +2065,7 @@ mod tests {
 
     #[test]
     fn snapshot_scrolled_source() {
-        let folder = crate::storyboard::scratch("grabber-scrolled");
+        let folder = crate::test_support::scratch("grabber-scrolled");
         for written in mira_ui::snapshot_with(
             "grabber-scrolled",
             gpui::size(px(WIDTH), px(HEIGHT)),
@@ -2205,7 +2205,7 @@ mod tests {
 
     #[test]
     fn snapshot_loaded_shop() {
-        let folder = crate::storyboard::scratch("grabber-shop");
+        let folder = crate::test_support::scratch("grabber-shop");
         for written in mira_ui::snapshot_with(
             "grabber-shop",
             gpui::size(px(WIDTH), px(HEIGHT)),
@@ -2351,7 +2351,7 @@ mod tests {
     #[test]
     fn snapshot_quest_and_drops() {
         const LINE_Y: f32 = 300.0;
-        let folder = crate::storyboard::scratch("grabber-records");
+        let folder = crate::test_support::scratch("grabber-records");
         let tab = || {
             let automation = Automation::default();
             automation.update_drops(|state| {
@@ -2528,7 +2528,7 @@ mod tests {
     fn a_quick_read_shows_no_spinner_and_a_slow_one_waits_before_showing_it() {
         use std::time::Duration;
         let ms = Duration::from_millis;
-        let folder = crate::storyboard::scratch("grabber-spinner");
+        let folder = crate::test_support::scratch("grabber-spinner");
         let recording = mira_ui::record(
             "grabber-spinner",
             gpui::size(px(WIDTH), px(HEIGHT)),

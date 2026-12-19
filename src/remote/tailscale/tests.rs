@@ -10,7 +10,7 @@ const TARGET: &str = "http://127.0.0.1:47613";
 const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":["studio.example.ts.net"]}"#;
 
 fn scratch(name: &str) -> PathBuf {
-    let folder = crate::storyboard::scratch(&format!("tailscale-{name}"));
+    let folder = crate::test_support::scratch(&format!("tailscale-{name}"));
     fs::create_dir_all(&folder).unwrap();
     folder
 }
@@ -25,12 +25,11 @@ fn stand_in(folder: &Path, body: &str) -> Cli {
     }
 }
 
-pub(in crate::remote) fn answering(name: &str, status: &str, serve: &str) -> Cli {
-    let folder = scratch(name);
+pub(in crate::remote) fn answering(folder: &Path, status: &str, serve: &str) -> Cli {
     fs::write(folder.join("status.json"), status).unwrap();
     fs::write(folder.join("serve.json"), serve).unwrap();
     stand_in(
-        &folder,
+        folder,
         &format!(
             r#"case "$1" in status) cat '{0}/status.json';; serve) cat '{0}/serve.json';; esac"#,
             folder.display()
@@ -81,7 +80,7 @@ async fn each_tailscale_state_gets_its_own_answer() {
     ];
     for (name, status, serve, expected) in cases {
         assert_eq!(
-            answering(name, status, serve).check(TARGET).await,
+            answering(&scratch(name), status, serve).check(TARGET).await,
             expected,
             "{name}"
         );
@@ -102,7 +101,7 @@ async fn mira_waits_for_its_last_route_to_clear_before_serving_again() {
     );
     assert_eq!(cli.check(TARGET).await, Ok(NAME.to_owned()));
 
-    let stuck = answering("stuck", RUNNING, &ours(""));
+    let stuck = answering(&scratch("stuck"), RUNNING, &ours(""));
     assert_eq!(stuck.check(TARGET).await, Err(Problem::PortTaken));
 }
 

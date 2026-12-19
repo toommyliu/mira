@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file() {
-        let root = crate::storyboard::scratch("remote-catalog");
+        let root = crate::test_support::scratch("remote-catalog");
         let (built_in, added, packages) = (
             root.join("scripts"),
             root.join("added"),

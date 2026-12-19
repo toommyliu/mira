@@ -130,7 +130,7 @@ fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{data_file, storyboard::scratch};
+    use crate::{data_file, test_support::scratch};
 
     #[test]
     fn saving_keeps_a_file_that_couldnt_be_read_in_full() {
