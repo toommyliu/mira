@@ -1751,7 +1751,7 @@ mod tests {
         let settings = folder.join(format!("settings-{:x}.json", u64::from_ne_bytes(random)));
         cx.update(|cx| {
             mira_ui::init(cx);
-            settings::init(settings, |_| {}, cx);
+            settings::init(settings, cx);
         });
         let (grabber, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();

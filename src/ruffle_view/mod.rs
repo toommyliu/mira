@@ -30,6 +30,7 @@ mod script_form;
 mod script_log;
 mod script_names;
 mod scripts;
+pub(crate) mod settings;
 mod shown_tab;
 mod stats;
 mod text_input;
@@ -90,7 +91,7 @@ pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
     bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
-    open_launch_window, open_tabs, show as show_client, tabs, window_bar,
+    open_launch_window, open_tabs, refresh_clients, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,

@@ -470,7 +470,7 @@ mod tests {
             )
         });
         cx.update(|cx| {
-            crate::settings::init(root.join("settings.json"), |_| {}, cx);
+            crate::settings::init(root.join("settings.json"), cx);
             cx.set_global(Shared(packages.clone()));
             start(cx);
         });
@@ -524,7 +524,7 @@ mod tests {
                 )
             });
             cx.update(|cx| {
-                crate::settings::init(root.join("settings.json"), |_| {}, cx);
+                crate::settings::init(root.join("settings.json"), cx);
                 cx.set_global(Shared(packages.clone()));
                 start(cx);
             });

@@ -127,6 +127,8 @@ pub struct Client {
     replacing: Option<Replacing>,
     clock: Option<Task<()>>,
     customizing: Option<Customizing>,
+    #[cfg(test)]
+    renders: usize,
     _activation: Subscription,
     _visibility: Subscription,
     _focus_lost: Subscription,
@@ -796,6 +798,15 @@ pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
     live(cx).map(|(_, client)| client).collect()
 }
 
+pub(crate) fn refresh_clients(cx: &mut App) {
+    cx.defer(|cx| {
+        let windows: Vec<_> = live(cx).map(|(game, _)| game.handle).collect();
+        for window in windows {
+            let _ = window.update(cx, |_, window, _| window.refresh());
+        }
+    });
+}
+
 pub(super) fn presences_across(
     clients: &[&Client],
     accounts: impl IntoIterator<Item = AccountId>,
@@ -1212,6 +1223,8 @@ impl Client {
                 replacing: None,
                 clock: None,
                 customizing: None,
+                #[cfg(test)]
+                renders: 0,
                 _visibility: cx.observe_window_visibility(
                     window,
                     |this: &mut Self, visibility, _, cx| {
@@ -1282,6 +1295,8 @@ impl Client {
                 replacing: None,
                 clock: None,
                 customizing: None,
+                #[cfg(test)]
+                renders: 0,
                 _activation: Subscription::new(|| {}),
                 _visibility: Subscription::new(|| {}),
                 _focus_lost: Subscription::new(|| {}),
@@ -2063,8 +2078,9 @@ impl Client {
             TabHeight::ALL.iter().position(|choice| *choice == height),
         )
         .captioned()
-        .on_select(move |index, _, cx| {
+        .on_select(move |index, window, cx| {
             settings::set_tab_height(TabHeight::ALL[index], cx);
+            window.refresh();
         });
         let id = |fact: TabFact| TabFact::ALL.iter().position(|other| *other == fact);
         let lanes = Lanes::new(
@@ -2080,9 +2096,10 @@ impl Client {
             |fact| TabFact::ALL[fact].label().into(),
         )
         .accepts(|fact, line| TabFact::ALL[fact].fits(TabLine::ALL[line]))
-        .on_move(move |fact, line, index, _, cx| {
+        .on_move(move |fact, line, index, window, cx| {
             let rows = settings::tab_rows(cx).moved(TabFact::ALL[fact], TabLine::ALL[line], index);
             settings::set_tab_rows(rows, cx);
+            window.refresh();
         });
         let dismiss = client.clone();
         Some(
@@ -2115,9 +2132,9 @@ impl Client {
                 .footer_start_slot(
                     Button::new("customize-tabs-reset", "Reset")
                         .disabled(rows == TabRows::default() && height == TabHeight::default())
-                        .on_click(move |_, _, cx| {
-                            settings::set_tab_rows(TabRows::default(), cx);
-                            settings::set_tab_height(TabHeight::default(), cx);
+                        .on_click(move |_, window, cx| {
+                            settings::reset_tab_layout(cx);
+                            window.refresh();
                         }),
                 )
                 .default_action(
@@ -2971,6 +2988,10 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         if self.expanding.is_some() && !self.needs_full_frame(window, cx) {
             self.layout = Layout::Single;
             self.show(window, cx);
@@ -3169,7 +3190,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(mira_ui::init);
         let client = cx.update(|cx| {
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             Client::empty_for_tests(&folder, cx)
         });
         let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
@@ -4608,7 +4629,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4628,6 +4649,86 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn tab_layout_changes_refresh_client_windows_without_notifying_observers_or_other_windows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Unrelated(Rc<std::cell::Cell<usize>>);
+        impl Render for Unrelated {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div()
+            }
+        }
+
+        let folder = crate::test_support::scratch("client-tab-layout-refresh");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            bind_keys(cx);
+            settings::load(folder.join("settings.json"), crate::settings_changed, cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+        });
+        let first = cx
+            .update(|cx| open(Home::Shared, false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let second = cx
+            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let unrelated_renders = Rc::new(std::cell::Cell::new(0));
+        cx.add_window(|_, _| Unrelated(unrelated_renders.clone()));
+        let notifications = Rc::new(std::cell::Cell::new(0));
+        let _subscriptions: Vec<_> = cx.update(|cx| {
+            clients(cx)
+                .into_iter()
+                .map(|client| {
+                    let notified = notifications.clone();
+                    cx.observe(&client, move |_, _| notified.set(notified.get() + 1))
+                })
+                .collect()
+        });
+        let renders = |cx: &mut gpui::TestAppContext| {
+            [first, second].map(|window| cx.update(|cx| window.root(cx).unwrap().read(cx).renders))
+        };
+        cx.run_until_parked();
+        let unrelated_before = unrelated_renders.get();
+        let before = renders(cx);
+
+        cx.update(|cx| {
+            settings::set_tab_rows(TabRows::default().without_activity(), cx);
+        });
+        cx.run_until_parked();
+        let after_rows = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_rows[0] > before[0] && after_rows[1] > before[1]);
+
+        cx.update(|cx| {
+            settings::set_tab_height(TabHeight::Same, cx);
+        });
+        cx.run_until_parked();
+        let after_height = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_height[0] > after_rows[0] && after_height[1] > after_rows[1]);
+
+        cx.update(settings::reset_tab_layout);
+        cx.run_until_parked();
+        let after_reset = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_reset[0] > after_height[0] && after_reset[1] > after_height[1]);
+
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn a_setup_renamed_while_its_window_opens_names_that_window(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4635,7 +4736,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4668,7 +4769,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::shortcuts::apply(cx);
             crate::settings::set_sidebar(false, cx);
             init(
@@ -4712,7 +4813,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4755,7 +4856,7 @@ mod tests {
         .unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::shortcuts::apply(cx);
             crate::packages::init(
                 folder.join("packages"),
@@ -4915,7 +5016,7 @@ mod tests {
             "client-dotnet",
             size(px(920.), px(566.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 test_runtime(
                     RuntimeState::Downloading {
                         received: 11_000_000,
@@ -4941,7 +5042,7 @@ mod tests {
             "hotkey-status",
             gpui::size(px(640.0), px(300.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.show_status("Infinite range", true, cx)
@@ -4961,7 +5062,7 @@ mod tests {
         ] {
             let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.closing = Some(if window {
@@ -5025,7 +5126,7 @@ mod tests {
     }
 
     fn customizing(folder: &Path, cx: &mut App) -> Entity<Shown> {
-        crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+        crate::settings::init(folder.join("settings.json"), cx);
         settings::set_tab_rows(TabRows::default(), cx);
         settings::set_tab_height(TabHeight::default(), cx);
         let client = Client::empty_for_tests(folder, cx);
@@ -5053,7 +5154,7 @@ mod tests {
             "client-customize-tabs",
             TABS_DIALOG,
             |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = Sidebar::Full);
                 cx.new(|_| Shown(client))
@@ -5306,7 +5407,7 @@ mod tests {
             "client-replace-running-script",
             gpui::size(px(720.0), px(420.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.replacing = Some(Replacing {
@@ -5367,7 +5468,7 @@ mod tests {
                 &format!("client-update-{state}"),
                 gpui::size(px(720.0), px(360.0)),
                 move |_, cx| {
-                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    crate::settings::init(folder.join("settings.json"), cx);
                     cx.set_global(update(state));
                     let client = Client::empty_for_tests(&folder, cx);
                     if state != "collapsed" {
@@ -5389,7 +5490,7 @@ mod tests {
             "client-update-card",
             gpui::size(px(720.0), px(360.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 cx.set_global(Updates::available_preview(
                     semver::Version::new(0, 2, 0),
                     None,
@@ -5941,7 +6042,7 @@ mod tests {
                 name,
                 size,
                 |_, cx| {
-                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    crate::settings::init(folder.join("settings.json"), cx);
                     let client = Client::empty_for_tests(&folder, cx);
                     client.update(cx, |client, _| client.sidebar = sidebar);
                     cx.new(|_| Shown(client))
@@ -5996,7 +6097,7 @@ mod tests {
             "player-frame",
             gpui::size(px(960.0), px(588.0)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, received) = Runtime::observed();
                 messages.replace(Some(received));
@@ -6042,7 +6143,7 @@ mod tests {
             "grid-focus",
             size(px(960.), px(600.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.sidebar = Sidebar::Full;
@@ -6117,7 +6218,7 @@ mod tests {
             "stage-detail",
             size(px(960.), px(600.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, messages) = Runtime::observed();
                 client.update(cx, |client, cx| {
@@ -6211,7 +6312,7 @@ mod tests {
         let update = || Updates::available_preview(semver::Version::new(0, 2, 0), None);
         let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
             move |_: &mut Window, cx: &mut App| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 crate::updates::init(cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = sidebar);
@@ -6276,7 +6377,7 @@ mod tests {
         ] {
             let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 cx.new(|_| CollapsedBar(client, unsettled))
             }) {
@@ -6384,7 +6485,7 @@ mod tests {
             "client-tab-menu",
             gpui::size(px(480.0), px(260.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 bind_keys(cx);
                 crate::shortcuts::apply(cx);
                 cx.new(|_| TabMenu {
@@ -6418,7 +6519,7 @@ mod tests {
             "client-tab-menu-long",
             gpui::size(px(480.0), px(400.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 bind_keys(cx);
                 crate::shortcuts::apply(cx);
                 cx.new(|_| TabMenu {
@@ -6535,7 +6636,7 @@ mod tests {
             "unavailable-frame",
             size(px(700.), px(380.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, _) = crate::ruffle::Runtime::observed();
                 client.update(cx, |client, cx| {
@@ -7030,7 +7131,7 @@ mod tests {
             size(px(921.), px(569.)),
             mira_ui::FRAME * 5,
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     let active = hold_player(client, player, window, cx);
@@ -7140,7 +7241,7 @@ mod tests {
         .unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::script_inputs::init(folder.join("script-inputs.json"), cx);
             init(
                 folder.clone(),

@@ -2604,7 +2604,6 @@ mod tests {
     fn options_fixture_with(rendering: RenderingMode, live: bool, cx: &mut App) -> Scene {
         crate::settings::init(
             std::env::temp_dir().join("mira-options-snapshot-settings.json"),
-            |_| {},
             cx,
         );
         shortcuts::apply(cx);
@@ -2711,7 +2710,6 @@ mod tests {
             |_, cx| {
                 crate::settings::init(
                     std::env::temp_dir().join("mira-skua-menu-settings.json"),
-                    |_| {},
                     cx,
                 );
                 shortcuts::apply(cx);
@@ -2727,7 +2725,7 @@ mod tests {
             "game-windows-menu",
             gpui::size(px(320.0), px(260.0)),
             move |_, cx| {
-                crate::settings::init(settings.clone(), |_| {}, cx);
+                crate::settings::init(settings.clone(), cx);
                 shortcuts::apply(cx);
                 cx.new(|_| TestMenu::Windows)
             },

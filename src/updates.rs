@@ -15,14 +15,13 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSView};
 use objc2_foundation::{NSString, ns_string};
 use semver::Version;
-use serde::{Deserialize, Serialize};
 
 use bundle::Staged;
 use release::Update;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::packages::packages;
+use crate::{packages::packages, settings::Channel};
 
 actions!(mira, [CheckForUpdates]);
 
@@ -32,12 +31,10 @@ const COOLDOWN: Duration = Duration::from_secs(30);
 static CURRENT: LazyLock<Version> =
     LazyLock::new(|| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"));
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Channel {
-    #[default]
-    Stable,
-    Nightly,
+pub(crate) fn channel(cx: &App) -> Channel {
+    crate::settings::get(cx)
+        .update_channel
+        .unwrap_or_else(Channel::running)
 }
 
 impl Channel {
@@ -423,7 +420,7 @@ impl Updates {
             cx.set_global(Self::Checking);
         }
         InFlight::begin(manual, cx);
-        let channel = crate::settings::update_channel(cx);
+        let channel = channel(cx);
         let task = cx.background_spawn(async move {
             block_on(release::latest(
                 &github.client()?,

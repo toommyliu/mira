@@ -2237,7 +2237,7 @@ export default function* () {
         let folder = scratch("live-client");
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
