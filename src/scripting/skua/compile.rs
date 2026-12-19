@@ -56,6 +56,7 @@ pub(crate) enum Described {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Halt {
     Stopped,
+    Runtime(String),
     Failed(String),
 }
 
@@ -96,7 +97,9 @@ pub(super) fn compile(
     if !setup.bundle.join(super::HOST).is_file() {
         return Err(Halt::unavailable());
     }
-    setup.runtime.wait(stopped)?;
+    setup
+        .runtime
+        .wait(discovery == Discovery::Explicit, stopped)?;
     // Even an external entry can read managed data through ClientFileSources at run time.
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
@@ -242,16 +245,14 @@ fn build(
     if stopped() {
         return Err(Halt::Stopped);
     }
-    let mut child = process
-        .spawn()
-        .map_err(|error| Halt::Failed(super::not_started(error)))?;
+    let mut child = process.spawn().map_err(super::not_started)?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let status = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
-        return Err(Halt::Failed(super::startup_failure(status, &stderr)));
+        return Err(super::startup_failure(status, &stderr));
     }
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
