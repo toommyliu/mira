@@ -15,7 +15,10 @@ use super::{
     schedule::{Kind, Part},
 };
 use crate::{
-    accounts::{Account, AccountId, Accounts},
+    accounts::{
+        Account, AccountId, Accounts, account_settings,
+        setups::{Assignment, Member, Setup, SetupId},
+    },
     data_file::block_replacement,
     ruffle_view::{
         Login, ScriptPhase, ScriptState, Summary,
@@ -23,7 +26,6 @@ use crate::{
         account_card::{Presence, Waits},
         client::{self, Attention, Home},
     },
-    setups::SetupId,
 };
 
 const ROSTER: [(&str, &str, u32, &str); 10] = [
@@ -1328,7 +1330,7 @@ fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
         let hunt = dir.join("warlord.ts");
         cx.update(|_, cx| {
             cx.set_global(client::DetachedTabs);
-            crate::characters::init(dir.join("characters"), cx);
+            account_settings::init(dir.join("characters"), cx);
             crate::script_inputs::save(&hunt, kills(1), cx);
         });
         let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
@@ -1377,7 +1379,7 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
     };
     manager.update(cx, |manager, cx| {
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         cx.global_mut::<Fake>().presences.clear();
         crate::script_inputs::save(&hunt, kills(500), cx);
         manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
@@ -1479,7 +1481,7 @@ fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         manager.launch(accounts(manager, &["main"]), cx);
     });
     cx.run_until_parked();
@@ -1505,7 +1507,7 @@ fn a_later_manual_run_supersedes_an_unfinished_check_for_the_same_account(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         for script in ["daily.ts", "hunt.ts"] {
             manager.run(accounts(manager, &["main"]), dir.join(script), cx);
         }
@@ -1528,7 +1530,7 @@ fn a_manual_run_on_an_idle_tab_goes_before_a_paused_job_missing_inputs(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         manager.launch(accounts(manager, &["main"]), cx);
     });
     cx.run_until_parked();
@@ -1569,7 +1571,7 @@ fn a_manual_account_queue_freezes_untouched_defaults_before_a_setup_joins(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         let setup = manager.id_of("Warlord farm");
         manager.change_setup(setup, cx, |s| s.members.truncate(1));
         manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
@@ -1613,7 +1615,7 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
             if change_default {
                 changed.set_script(Some(dir.join("hunt.ts")));
             } else {
-                changed.members[0].assignment = Some(crate::setups::Assignment {
+                changed.members[0].assignment = Some(Assignment {
                     script: dir.join("hunt.ts"),
                     preset: None,
                 });
@@ -1920,7 +1922,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     let created = cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
             manager.delete_setup(deleted, window, cx);
-            let members = ["main", "alt2"].map(|username| crate::setups::Member {
+            let members = ["main", "alt2"].map(|username| Member {
                 assignment: None,
                 username: username.into(),
             });
@@ -1951,7 +1953,7 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
     };
     manager.update(cx, |m, cx| {
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         cx.global_mut::<Fake>().presences = HashMap::from([
             (id("main"), running("hunt.ts")),
             (id("alt2"), running("warlord.ts")),
@@ -2034,7 +2036,7 @@ fn a_setup_with_eight_logins_reads_an_unchanged_accounts_file_once(cx: &mut gpui
     cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
     });
     cx.run_until_parked();
     let before = READS.get();
@@ -2855,7 +2857,7 @@ fn customized_schedules_keep_the_reason_a_member_could_not_start() {
         std::fs::write(&script, source).unwrap();
         accounts
             .edit_setup(scheduled.farm, |setup| {
-                setup.members[0].assignment = Some(crate::setups::Assignment {
+                setup.members[0].assignment = Some(Assignment {
                     script,
                     preset: None,
                 });
@@ -3076,7 +3078,7 @@ fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
     cx.update(|cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(scheduled.dir.join("characters"), cx);
+        account_settings::init(scheduled.dir.join("characters"), cx);
         let phone = [("Phone", "https://phone.test", 0)];
         crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
     });
@@ -3387,7 +3389,7 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
     let farm = saved.setup_named("Warlord farm").unwrap().id();
     saved
         .edit_setup(farm, |setup| {
-            setup.members[0].assignment = Some(crate::setups::Assignment {
+            setup.members[0].assignment = Some(Assignment {
                 script: dir.join("hunt.ts"),
                 preset: None,
             });
@@ -3397,7 +3399,7 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(saved.setup(farm).unwrap(), &saved, cx);
         super::join_saved_setup(farm, cx).unwrap()
     });
@@ -3444,7 +3446,7 @@ fn a_preset_edit_during_opening_does_not_reuse_the_old_inputs(cx: &mut gpui::Tes
     let farm = manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         crate::script_inputs::edit(&script, cx, |i| i.create("Daily", kills(500)));
         let preset = crate::script_inputs::inputs(&script, cx)
             .unwrap()
@@ -3481,7 +3483,7 @@ fn a_superseded_opening_does_not_launch_a_removed_member(cx: &mut gpui::TestAppC
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(&farm, &saved, cx);
         let first = super::join_saved_setup(farm.id(), cx).unwrap().reached;
         farm.members.truncate(1);
@@ -4388,7 +4390,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
 fn saving_a_skua_schedule_checks_member_presets_without_inspecting_options(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{script_inputs, setups::Assignment};
+    use crate::script_inputs;
     let (manager, cx, dir) = open_manager("schedule-skua-presets", None, cx);
     let script = dir.join("Farm.cs");
     std::fs::write(&script, "public class Farm {}").unwrap();
@@ -5230,7 +5232,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
 async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_removed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{characters, shared_objects, worker::Worker};
+    use crate::{shared_objects, worker::Worker};
     use std::{fs, sync::mpsc};
 
     cx.executor().allow_parking();
@@ -5240,7 +5242,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     let (finish, pending) = mpsc::channel();
     let (released, joined) = tokio::sync::oneshot::channel::<()>();
     cx.update(|_, cx| {
-        characters::init(root.clone(), cx);
+        account_settings::init(root.clone(), cx);
         let folder = storage.clone();
         Worker::spawn("player", move || {
             pending.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -5277,19 +5279,14 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
 fn overlapping_setups(
     name: &str,
     cx: &mut gpui::TestAppContext,
-    check: impl FnOnce(
-        &[crate::setups::Setup; 2],
-        &Accounts,
-        &gpui::Entity<Manager>,
-        &mut gpui::VisualTestContext,
-    ),
+    check: impl FnOnce(&[Setup; 2], &Accounts, &gpui::Entity<Manager>, &mut gpui::VisualTestContext),
 ) {
     let (manager, cx, dir) = open_manager(name, Some("Daily"), cx);
     init_client(&dir, cx);
     cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         client::open(Home::Shared, false, Attention::Front, cx).detach();
     });
     cx.run_until_parked();
@@ -5304,7 +5301,7 @@ fn overlapping_setups(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn start_one(setup: &crate::setups::Setup, saved: &Accounts, cx: &mut gpui::App) {
+fn start_one(setup: &Setup, saved: &Accounts, cx: &mut gpui::App) {
     let started = super::start_saved_setup(
         setup,
         saved,
@@ -5630,7 +5627,7 @@ fn setup_stop_before_a_second_start_reads_accounts_does_not_cancel_the_new_run(
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(farm, &saved, cx);
         let first = super::join_saved_setup(farm.id(), cx).unwrap().reached;
         super::stop_saved_setup(farm, cx);
@@ -5688,7 +5685,7 @@ fn snapshot_setup_assignments_min() {
             .selected_preset_id;
         manager.change_setup(id, cx, |setup| {
             setup.preset = preset;
-            setup.members[1].assignment = Some(crate::setups::Assignment {
+            setup.members[1].assignment = Some(Assignment {
                 script: script("hunt.ts"),
                 preset: None,
             });
@@ -5733,7 +5730,7 @@ fn snapshot_setup_assignments_min() {
 fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{script_inputs, setups::Assignment};
+    use crate::script_inputs;
     let (manager, cx, dir) = open_manager("member-presets", Some("Warlord farm"), cx);
     init_client(&dir, cx);
     let farm = dir.join("warlord.ts");
@@ -5752,7 +5749,7 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
     let alt = manager.update(cx, |m, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         for (script, count) in [(&farm, 500), (&hunt, 300)] {
             script_inputs::edit(script, cx, |i| i.create("Daily", kills(count)));
             script_inputs::save(script, kills(750), cx);

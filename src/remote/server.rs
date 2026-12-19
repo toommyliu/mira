@@ -41,9 +41,9 @@ use super::{
     setups,
 };
 use crate::{
+    accounts::setups::SetupId,
     ruffle_view::{LogCursor, LogLine, LogPage},
     scripting::Level,
-    setups::SetupId,
 };
 
 const HOST: &str = "127.0.0.1:47613";

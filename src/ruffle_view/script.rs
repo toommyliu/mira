@@ -813,7 +813,10 @@ mod tests {
         *,
     };
     use crate::{
-        accounts::Account,
+        accounts::{
+            Account, account_settings,
+            setups::{Assignment, Member, Setup, SetupId},
+        },
         automation::watchdog::Trigger,
         domain::player::Identity,
         scripting::{self, Values},
@@ -975,7 +978,7 @@ export default function* () {
         let folder = scratch("tab-script");
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });
@@ -2220,7 +2223,7 @@ export default function* () {
         cx.update(|cx| {
             mira_ui::init(cx);
             crate::settings::init(folder.join("settings.json"), |_| {}, cx);
-            crate::characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
@@ -2708,8 +2711,7 @@ export default function* () {
         }
     }
 
-    fn setup_for_main(n: u64, script: &Path) -> crate::setups::Setup {
-        use crate::setups::{Member, Setup, SetupId};
+    fn setup_for_main(n: u64, script: &Path) -> Setup {
         Setup::new(
             SetupId::numbered(n),
             format!("Setup {n}"),
@@ -2731,7 +2733,7 @@ export default function* () {
 
     fn start_setup(
         accounts: &crate::accounts::Accounts,
-        setup: &crate::setups::Setup,
+        setup: &Setup,
         start: crate::ruffle_view::SetupStart,
         cx: &mut App,
     ) {
@@ -2912,7 +2914,7 @@ export default function* () {
 
     async fn continue_saved_setup(
         saved: &crate::accounts::Accounts,
-        id: crate::setups::SetupId,
+        id: SetupId,
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::{
@@ -2934,7 +2936,7 @@ export default function* () {
     async fn setup_job_continue_keeps_completed_overrides_until_their_effective_inputs_change(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{ruffle_view, setups::Assignment};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let mut saved = main_accounts(&folder);

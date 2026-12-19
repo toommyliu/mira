@@ -47,12 +47,15 @@ use std::{
 };
 
 use crate::{
-    accounts::AccountId,
+    accounts::{
+        AccountId,
+        account_settings::{self, GameOptions},
+    },
     automation::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
         settings::Automation,
     },
-    characters::{self, Options},
+    combat_profiles::CombatProfileStore,
     ruffle::{
         Msg, Output, PlayerLaunch, Runtime, Surface,
         context_menu::MenuSelection,
@@ -287,7 +290,7 @@ impl RuffleView {
                         .update(cx, |this: &mut Self, cx| {
                             if let Some(account) = &this.settings_account {
                                 let options = this.automation.scripts();
-                                characters::change(account, cx, |settings| {
+                                account_settings::change(account, cx, |settings| {
                                     settings.scripts = options
                                 });
                             }
@@ -308,7 +311,7 @@ impl RuffleView {
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
             let subscriptions = [
-                cx.observe_global::<crate::combat_profiles::Store>(|this: &mut Self, cx| {
+                cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
                     this.follow_moved_profile(cx);
                     cx.notify();
                 }),
@@ -893,7 +896,7 @@ impl RuffleView {
         if self.settings_account.as_ref() == Some(&account) {
             return;
         }
-        let settings = characters::get(&account, cx);
+        let settings = account_settings::get(&account, cx);
         settings.options.apply_to(&self.automation);
         self.automation
             .update_scripts(|scripts| *scripts = settings.scripts);
@@ -901,9 +904,9 @@ impl RuffleView {
         cx.notify();
     }
 
-    fn save_options(&self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn save_options(&self, edit: impl FnOnce(&mut GameOptions), cx: &mut Context<Self>) {
         if let Some(account) = &self.settings_account {
-            characters::change(account, cx, |settings| edit(&mut settings.options));
+            account_settings::change(account, cx, |settings| edit(&mut settings.options));
         }
     }
 
@@ -946,7 +949,7 @@ impl RuffleView {
     }
 
     fn follow_moved_profile(&mut self, cx: &mut Context<Self>) {
-        let store = cx.global::<crate::combat_profiles::Store>();
+        let store = cx.global::<CombatProfileStore>();
         if let Some(name) = self.automation.auto_attack().profile
             && let Some(to) = store.moved_to(&name)
         {

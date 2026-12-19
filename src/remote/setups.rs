@@ -6,10 +6,12 @@ use tokio::sync::oneshot;
 
 use super::{Remote, devices::DeviceId, now};
 use crate::{
-    accounts::Accounts,
+    accounts::{
+        Accounts,
+        setups::{Setup, SetupId},
+    },
     ruffle_view::{self, Attention, SetupConflicts, SetupStart},
     schedules::{self, Request, SavedSetup, Unstarted},
-    setups::{Setup, SetupId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -252,7 +254,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::setups::Member;
+    use crate::accounts::setups::Member;
 
     #[gpui::test]
     fn a_setup_whose_script_would_fail_to_start_is_refused_before_anything_runs(

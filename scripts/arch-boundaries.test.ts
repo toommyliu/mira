@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const PROD = [
-  "accounts -> setups",
   "packages -> script_inputs",
   "packages -> scripting",
   "packages -> settings",
@@ -39,7 +38,6 @@ const PROD = [
   "settings -> ruffle_view",
   "settings -> shortcuts",
   "settings -> updates",
-  "setups -> accounts",
   "shortcuts -> ruffle_view",
   "shortcuts -> settings",
   "updates -> packages",
