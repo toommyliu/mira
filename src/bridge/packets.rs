@@ -302,7 +302,7 @@ pub(crate) mod wire {
     }
 
     pub(crate) fn whole<T: TryFrom<i64>>(number: f64) -> Option<T> {
-        if number.fract() != 0.0 {
+        if !(i64::MIN as f64..i64::MAX as f64).contains(&number) || number.fract() != 0.0 {
             return None;
         }
         T::try_from(number as i64).ok()
@@ -387,6 +387,29 @@ pub(crate) mod wire {
 mod tests {
     use super::*;
     use crate::bridge::Events;
+
+    #[test]
+    fn whole_rejects_fractions_and_saturating_casts() {
+        let min = i64::MIN as f64;
+        let end = i64::MAX as f64;
+        assert_eq!(wire::whole(min), Some(i64::MIN));
+        assert_eq!(wire::whole(end.next_down()), Some(i64::MAX - 1023));
+        assert_eq!(wire::whole::<i64>(-0.0), Some(0));
+        for number in [
+            min.next_down(),
+            end,
+            1e30,
+            -1e30,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.5,
+            -0.25,
+        ] {
+            assert_eq!(wire::whole::<i64>(number), None, "{number}");
+        }
+        assert_eq!(wire::whole::<u8>(256.0), None);
+    }
 
     #[derive(Debug, PartialEq, Deserialize)]
     struct WavePacket {
