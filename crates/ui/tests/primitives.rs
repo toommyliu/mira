@@ -279,6 +279,75 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     );
 }
 
+struct Presets {
+    focus: FocusHandle,
+}
+
+impl Render for Presets {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::px;
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("presets")
+                    .width(px(200.0))
+                    .max_height(px(180.0))
+                    .trigger(Button::new("presets", "Presets"))
+                    .items(|_, _| {
+                        ["Daily", "Weekly"]
+                            .map(|name| {
+                                MenuItem::action(name, |_, _| {}).preview(move |_| {
+                                    div()
+                                        .child(
+                                            div()
+                                                .h(px(40.0))
+                                                .debug_selector(move || format!("{name}-top")),
+                                        )
+                                        .children((0..12).map(|_| div().h(px(40.0))))
+                                        .into_any_element()
+                                })
+                            })
+                            .into()
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn highlighting_another_preset_shows_its_preview_from_the_top(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px, size};
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Presets { focus }
+    });
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    press(cx, "tab");
+    press(cx, "enter");
+    let top = cx.debug_bounds("Daily-top").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: top.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+        ..Default::default()
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("Daily-top").unwrap().top(),
+        top.top() - px(20.0)
+    );
+
+    press(cx, "down");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("Weekly-top").unwrap().top(), top.top());
+}
+
 struct SessionRow;
 
 impl Render for SessionRow {
@@ -2049,7 +2118,9 @@ fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestA
     let invoked = Rc::new(Cell::new(false));
     let action = invoked.clone();
     cx.update(|_, cx| {
-        let toast = Toast::new("Saved").action("Undo", move |_, _| action.set(true));
+        let toast = Toast::new("Saved")
+            .on_dismiss(|_, _| panic!("Undo was treated as a dismissal"))
+            .action("Undo", move |_, _| action.set(true));
         Toaster::push(&host.read(cx).stack.clone(), toast, cx);
     });
     cx.run_until_parked();
@@ -2103,6 +2174,41 @@ fn a_loading_toast_stays_until_its_result_replaces_it(cx: &mut TestAppContext) {
     assert_ne!(renewed, loading);
     settle(cx, std::time::Duration::ZERO);
     assert!(cx.debug_bounds("toast: Again").is_some());
+}
+
+#[gpui::test]
+fn a_loading_toast_keeps_its_action_until_its_result_replaces_it(cx: &mut TestAppContext) {
+    use mira_ui::primitives::{Toast, Toaster};
+    cx.update(mira_ui::init);
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.focus_handle();
+        window.activate_window();
+        window.focus(&editor, cx);
+        Host {
+            editor,
+            stack: Toaster::new(window, cx),
+            renders: Rc::default(),
+        }
+    });
+    let cancelled = Rc::new(Cell::new(false));
+    let cancel = cancelled.clone();
+    cx.update(|_, cx| {
+        let toast = Toast::new("Installing")
+            .loading()
+            .action("Cancel", move |_, _| cancel.set(true));
+        Toaster::push(&host.read(cx).stack.clone(), toast, cx);
+    });
+    cx.run_until_parked();
+    press(cx, "f6");
+    press(cx, "escape");
+    assert!(cx.debug_bounds("toast: Installing").is_some());
+    press(cx, "tab");
+    press(cx, "tab");
+    assert!(cx.update(|window, cx| host.read(cx).editor.is_focused(window)));
+    press(cx, "f6");
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cancelled.get());
 }
 
 #[gpui::test]

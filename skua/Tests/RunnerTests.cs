@@ -11,6 +11,54 @@ public class RunnerTests
     [ModuleInitializer]
     internal static void ContainFaults() => RunContext.ContainFaults();
 
+    [Theory]
+    [InlineData("void SkuaVersionChecker(string version)", "SkuaVersionChecker(\"1.3\")")]
+    [InlineData("async Task SkuaVersionCheckerAsync()", "SkuaVersionCheckerAsync().GetAwaiter().GetResult()")]
+    public void CoreBots_can_read_the_version_without_running_its_update_check(string checker, string call)
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-run-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "CoreBots.cs"), $$"""
+                public class CoreBots
+                {
+                    public void SetOptions(IScriptInterface bot)
+                    {
+                        {{call}};
+                        bot.Log(bot.Version.ToString());
+                    }
+
+                    private {{checker}} => throw new InvalidOperationException("Outdated Skua");
+                    private void AprilFools() { }
+                    private void UserSpecificMessages() { }
+                    private void CollectData() { }
+                    private void AutoReport() { }
+                }
+                """);
+            File.WriteAllText(Path.Combine(scripts, "Daily.cs"), """
+                //cs_include Scripts/CoreBots.cs
+                public class Daily
+                {
+                    public void ScriptMain(IScriptInterface bot) => new CoreBots().SetOptions(bot);
+                }
+                """);
+
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Daily.cs");
+
+            var game = new Offline();
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), compiled["core"]!.ToString(), compiled["class"]!.ToString(), "Daily.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("completed", outcome.Kind);
+            Assert.Contains(("info", "0.0.0.0"), game.Logs);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void A_script_starts_after_its_game_events_are_subscribed()
     {
@@ -243,6 +291,60 @@ public class RunnerTests
     }
 
     [Fact]
+    public void A_script_can_wait_for_combat_and_stop_without_blocking_cleanup()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-wait-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Rest.cs"), """
+                public class Rest
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        bot.Events.ScriptStopping += _ =>
+                        {
+                            int checks = 0;
+                            bool Check() { checks++; return false; }
+                            var sync = bot.Wait.ForTrue(Check, 4, 0);
+                            var asyncResult = bot.Wait.ForTrueAsync(Check, 4, 0).GetAwaiter().GetResult();
+                            bot.Log($"waits {sync} {asyncResult} {checks}");
+                            bot.Hunt.Monster("Missing");
+                            bot.Kill.ForItem("Missing", "Gem", 1);
+                            if (bot.Wait.ForCombatExit(timeout: -1) && bot.Player.IsMember)
+                                bot.Log("cleanup");
+                            return true;
+                        };
+                        bot.Wait.WAIT_SLEEP = 20;
+                        if (!bot.Wait.ForCombatExit(timeout: 5))
+                            bot.Stop();
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Rest.cs");
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return key switch { "player.waitForCombatExit" => false, "player.member" => true, _ => null };
+            });
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Rest.cs", "{}"u8.ToArray()), game);
+
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.Equal(["waits True True 2", "cleanup"], game.Logs.Select(log => log.Text));
+            Assert.DoesNotContain(game.Calls, call => call["function"]?.ToString() is "skua.getMonsters" or "skua.hasItem");
+            var wait = Assert.Single(game.Calls, call => call["op"]?.ToString() == "waitForCombatExit");
+            Assert.Single(game.Calls, call => call["op"]?.ToString() == "member");
+            Assert.Equal(100, wait["timeoutMs"]?.GetValue<int>());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void A_thread_from_the_run_cannot_sleep_while_stop_handlers_run()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-run-");
@@ -445,7 +547,7 @@ public class RunnerTests
     }
 
     [Fact]
-    public void A_finished_run_sends_script_values_as_System_Text_Json_writes_them_and_releases_its_scripts()
+    public void A_finished_run_preserves_System_Text_Json_and_Newtonsoft_Json_output_and_releases_its_scripts()
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-run-");
         try
@@ -454,12 +556,29 @@ public class RunnerTests
             var skills = Path.Combine(root.FullName, "AdvancedSkills.json");
             File.WriteAllText(skills, """{"ArchMage":{"Base":{"skillUseMode":"WaitForCooldown","skills":[{"skillId":1}]}}}""");
             File.WriteAllText(Path.Combine(scripts, "Prober.cs"), $$"""
+                using System.ComponentModel;
+                using System.ComponentModel.DataAnnotations;
+                using System.Data;
                 using System.Net.Http.Json;
                 using System.Text.Json;
                 using Stj = System.Text.Json.Serialization;
 
                 public class Prober
                 {
+                    public Prober()
+                    {
+                        CheckType(typeof(DataTable), "system.data");
+                        var settings = new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All };
+                        var current = JsonConvert.SerializeObject(new List<DataTable>(), settings);
+                        const string legacy = "{\"$type\":\"System.Collections.Generic.List`1[[System.Data.DataTable, System.Data]], mscorlib\",\"$values\":[]}";
+                        foreach (var json in new[] { current, legacy })
+                        {
+                            if (JsonConvert.DeserializeObject<object>(json, settings) is not List<DataTable> ||
+                                JsonConvert.DeserializeObject<List<DataTable>>(json, settings)?.Count != 0)
+                                throw new InvalidOperationException($"Could not restore the script's generic type from {json}.");
+                        }
+                    }
+
                     public void ScriptMain(IScriptInterface bot)
                     {
                         bot.Map.Join("battleon");
@@ -467,6 +586,27 @@ public class RunnerTests
                             throw new InvalidOperationException("The JSON helper changed the enum value.");
                         using var content = JsonContent.Create(new { ItemId = 7 }, options: new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         bot.Log(content.ReadAsStringAsync().GetAwaiter().GetResult());
+                        bot.Log(JsonConvert.SerializeObject(new { Sequence = 42 }));
+                        CheckType(typeof(ColorConverter), "system.drawing");
+                        CheckType(typeof(TypeConverter), "system");
+                        CheckType(typeof(TypeDescriptor), "NETSTANDARD");
+                        CheckType(typeof(System.Data.DataRowExtensions), "system.data.datasetextensions");
+                        CheckType(typeof(RequiredAttribute), "system.componentmodel.dataannotations");
+                        RoundTrip(Color.Red, "Red");
+                        RoundTrip(new Point(3, 4), "3, 4");
+                        RoundTrip(new Size(5, 6), "5, 6");
+                        RoundTrip(new SizeF(2.5f, 7), "2.5, 7");
+                        RoundTrip(new Rectangle(1, 2, 3, 4), "1, 2, 3, 4");
+                        if (TypeDescriptor.GetConverter(typeof(Component)) is not ComponentConverter)
+                            throw new InvalidOperationException("Component lost its converter.");
+                        CheckType(typeof(TypeDescriptor), "netstandard");
+                        CheckType(typeof(DataTable), "System.Data");
+                        CheckType(typeof(System.Data.DataRowExtensions), "System.Data.DataSetExtensions");
+                        CheckType(typeof(RequiredAttribute), "System.ComponentModel.DataAnnotations");
+                        object rows = new System.Data.DataView();
+                        object metadata = new AssociatedMetadataTypeTypeDescriptionProvider(typeof(Drop));
+                        if (rows is not IBindingList || metadata is not TypeDescriptionProvider)
+                            throw new InvalidOperationException("Data views and annotations must share the script's component model.");
                         IDictionary<string, object> expando = new ExpandoObject();
                         expando["Zone"] = "Yulgar";
                         bot.Flash.CallGameFunction("world.probe",
@@ -476,6 +616,21 @@ public class RunnerTests
                             Mode.Second);
                         if (new Mira.Skua.Bot.AdvancedSkills(@"{{skills}}").LoadedSkills.Count != 1)
                             throw new InvalidOperationException("The class rotations didn't load.");
+                    }
+
+                    private static void RoundTrip<T>(T expected, string text)
+                    {
+                        var json = $"\"{text}\"";
+                        var value = JsonConvert.DeserializeObject<T>(json);
+                        if (!Equals(expected, value) || JsonConvert.SerializeObject(value) != json)
+                            throw new InvalidOperationException($"Could not round-trip {json} as {typeof(T)}.");
+                    }
+
+                    private static void CheckType(Type type, string assembly)
+                    {
+                        var name = $"{type.FullName}, {assembly}";
+                        if (Type.GetType(name) != type || JsonConvert.DeserializeObject<Type>(JsonConvert.SerializeObject(name)) != type)
+                            throw new InvalidOperationException($"Could not resolve {name} to the script's type.");
                     }
                 }
 
@@ -508,6 +663,7 @@ public class RunnerTests
                 public enum Mode { First, Second }
                 """);
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Prober.cs");
+            Assert.Null(compiled["options"]!["unread"]);
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Prober.cs", "{}"u8.ToArray());
             var game = new Offline((key, _) =>
             {
@@ -529,10 +685,92 @@ public class RunnerTests
             Assert.Equal("completed", second.Kind);
             Assert.Equal(2, game.Calls.Count(call => call["op"]?.ToString() == "joinMap"));
             Assert.Equal(2, game.Logs.Count(log => log.Level == "info" && log.Text == """{"itemId":7}"""));
+            Assert.Equal(2, game.Logs.Count(log => log.Level == "info" && log.Text == """{"Sequence":42}"""));
             const string probe = """["world.probe",{"id":7,"name":"GEM","rare":true},[{"2026-12-01T00:00:00":[1,2]}],{"Zone":"Yulgar"},1]""";
             Assert.Equal(
                 [probe, probe],
                 game.Calls.Where(call => call["function"]?.ToString() == "flash.callGameFunction").Select(call => call["args"]!.ToJsonString()));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_script_can_edit_a_linked_row_and_leave_the_loop_early(bool rejectWrite)
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-flash-");
+        try
+        {
+            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
+            File.WriteAllText(Path.Combine(scripts, "Labels.cs"), """
+                using Skua.Core.Flash;
+
+                public class Labels
+                {
+                    public void ScriptMain(IScriptInterface bot)
+                    {
+                        IFlashUtil flash = bot.Flash;
+                        using var rows = (FlashArray<object>)flash.CreateFlashObject<object>("labels").ToArray();
+                        FlashObject<object> visited = null;
+                        foreach (var row in rows)
+                        {
+                            visited = row;
+                            using var name = row.GetChild<string>("name");
+                            name.Value = name.Value.ToUpperInvariant();
+                            break;
+                        }
+                        try
+                        {
+                            visited.Value = null;
+                            throw new Exception("The row was still open.");
+                        }
+                        catch (InvalidOperationException) { }
+                        using var refresh = flash.CreateFlashObject<object>("refresh");
+                        flash.Call("lnkCall", refresh.ID);
+                        flash.CallGameFunction("notify", 5, true);
+                    }
+                }
+                """);
+            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Labels.cs");
+            var game = new Offline((key, _) =>
+            {
+                if (key == "feeds.next")
+                    Thread.Sleep(10);
+                return key switch
+                {
+                    "flash.setGameObject:labels.0.name" when rejectWrite => throw new MiraException("Read-only label"),
+                    "flash.getGameObject:labels.length" => 3,
+                    "flash.getGameObject:labels.0.name" => "\"amber\"",
+                    _ => null,
+                };
+            });
+
+            var outcome = Run(
+                new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Labels.cs", "{}"u8.ToArray()), game);
+
+            var expected = new List<string>
+            {
+                """flash.getGameObject:["labels.length"]""",
+                """flash.getGameObject:["labels.0.name"]""",
+                """flash.setGameObject:["labels.0.name","AMBER"]""",
+            };
+            if (rejectWrite)
+            {
+                Assert.Equal("failed", outcome.Kind);
+                Assert.Equal("Read-only label", outcome.Message);
+            }
+            else
+            {
+                Assert.Equal(Outcome.Completed, outcome);
+                expected.Add("""flash.callGameFunction0:["refresh"]""");
+                expected.Add("""flash.callGameFunction:["notify",5,true]""");
+            }
+            Assert.Equal(expected, game.Calls.Where(call => call["function"] is not null)
+                .Select(call => $"{call["function"]}:{call["args"]!.ToJsonString()}"));
         }
         finally
         {

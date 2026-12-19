@@ -10,9 +10,9 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../vendor/Skua/Skua.Core.Interfaces/**/*.cs" Exclude="../vendor/Skua/Skua.Core.Interfaces/bin/**;../vendor/Skua/Skua.Core.Interfaces/obj/**" />
+    <Compile Include="*.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <ProjectReference Include="../Models/Skua.Core.Models.csproj" />
-    <ProjectReference Include="../Utils/Skua.Core.Utils.csproj" />
+    <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
   </ItemGroup>
 </Project>

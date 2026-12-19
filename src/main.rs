@@ -16,6 +16,7 @@ mod domain;
 mod file_panel;
 mod jitter;
 mod logging;
+mod migrations;
 mod net;
 mod packages;
 mod quit;
@@ -31,8 +32,8 @@ mod setups;
 mod shared_objects;
 mod shortcuts;
 mod single_window;
-#[cfg(any(test, feature = "storyboard"))]
-mod storyboard;
+#[cfg(test)]
+mod test_support;
 mod updates;
 mod worker;
 
@@ -40,10 +41,7 @@ use std::{iter, path::PathBuf};
 
 use gpui::AppContext as _;
 
-#[cfg_attr(feature = "storyboard", allow(unreachable_code))]
 fn main() -> anyhow::Result<()> {
-    #[cfg(feature = "storyboard")]
-    return storyboard::run();
     let logging = logging::init();
     let data = dirs::data_dir()
         .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
@@ -58,7 +56,7 @@ fn main() -> anyhow::Result<()> {
     let types = data.join("types");
     let installed_packages = files.join("packages");
     let app = mira_platform::application();
-    app.on_reopen(|cx| ruffle_view::open_launch_window(cx).detach());
+    app.on_reopen(migrations::reopen);
     app.with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
@@ -69,22 +67,26 @@ fn main() -> anyhow::Result<()> {
                 .detach();
             mira_ui::init(cx);
             app_menu::init(cx);
-            quit::init(cx);
-            updates::init(cx);
             cx.spawn(async move |cx| {
                 if updates::offer_move(cx) {
                     cx.update(|cx| cx.quit());
                     return;
                 }
-                cx.update(move |cx| {
+                let legacy = data.join("script-inputs.json");
+                let inputs = files.join("inputs");
+                cx.update(|cx| {
+                    settings::load(data.join("settings.json"), settings_changed, cx);
+                    quit::init(cx);
                     ruffle_view::bind_keys(cx);
+                });
+                let launch = move |cx: &mut gpui::App| {
+                    settings::bind_actions(cx);
+                    updates::init(cx);
                     ruffle_view::bind_profile_keys(cx);
-                    settings::init(data.join("settings.json"), settings_changed, cx);
                     shortcuts::apply(cx);
                     cx.on_keyboard_layout_change(settings_changed).detach();
                     characters::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
-                    script_inputs::init(data.join("script-inputs.json"), cx);
                     packages::init(
                         installed_packages.clone(),
                         files.join("skua"),
@@ -92,15 +94,15 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     scripting::init_files(files.join("data"));
-                    scripting::init_skua(scripting::SkuaSetup {
-                        runner: packages::resources()
-                            .unwrap_or_default()
-                            .join("skua/Mira.Skua.dll"),
-                        home: files.join("skua"),
-                        cache: dirs::cache_dir()
-                            .unwrap_or_else(|| data.clone())
-                            .join("Mira/skua"),
-                    });
+                    scripting::init_skua_runner(
+                        packages::resources(),
+                        files.join("skua"),
+                        installed_packages.clone(),
+                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                        data.join("dotnet"),
+                        packages::packages(cx).read(cx).github(),
+                    );
+                    cx.background_spawn(async { scripting::update_skua_runtime() }).detach();
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
                         if state.read(cx).activity().is_none() {
@@ -133,13 +135,6 @@ fn main() -> anyhow::Result<()> {
                     ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
                     schedules::init(saved_schedules, accounts.clone(), chrono::Utc::now, cx);
                     schedules::wake_on_system_changes(cx);
-                    let launched = ruffle_view::open_launch_window(cx);
-                    cx.spawn(async move |cx| {
-                        if !launched.await {
-                            cx.update(|cx| cx.quit());
-                        }
-                    })
-                    .detach();
                     ruffle_view::init_tools(scripts, types, cx);
                     cx.on_action(|_: &ruffle_view::OpenClient, cx| {
                         cx.defer(ruffle_view::show_client);
@@ -154,7 +149,9 @@ fn main() -> anyhow::Result<()> {
                         });
                     });
                     cx.activate(true);
-                });
+                    ruffle_view::open_initial_window(cx)
+                };
+                cx.update(|cx| migrations::start(legacy, inputs, launch, cx));
             })
             .detach();
         });

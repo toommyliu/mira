@@ -1,6 +1,6 @@
 [package]
 name = "mira"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -40,11 +40,13 @@ futures = "0.3"
 getrandom = "0.2"
 hex = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
+httpdate = "1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
 gpui_platform_apple.workspace = true
 libc = "0.2"
+lru = "0.18"
 mira-platform.workspace = true
 mira-ui.workspace = true
 objc2 = "0.6"
@@ -67,20 +69,18 @@ ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "3d85c7dd74
 ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "3d85c7dd746f52b88382ed07a0e987e3c84cd2ea" }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros", "process", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
+uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "8", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
-
-[features]
-storyboard = []
 
 [lints]
 workspace = true

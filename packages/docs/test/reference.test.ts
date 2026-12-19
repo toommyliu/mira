@@ -5,8 +5,11 @@ import { test } from "node:test";
 import {
   commentMarkdown,
   commentText,
+  defaultMarkdown,
   deprecationMarkdown,
   isDeprecated,
+  returnsMarkdown,
+  summaryMarkdown,
 } from "../src/reference/comment.ts";
 import { failure, reference } from "../src/reference/model.ts";
 import { convert, load } from "../src/reference/project.ts";
@@ -121,6 +124,24 @@ test("a member shows what yield* gives back and how it fails", () => {
   );
 });
 
+test("a member separates summary, @returns, and @defaultValue tags cleanly", () => {
+  const kill = page("combat").members.find((member) => member.path === "kill");
+  assert.ok(kill?.comment);
+  assert.equal(summaryMarkdown(kill.comment, links), "Fights a matching monster until it dies.");
+  assert.equal(returnsMarkdown(kill.comment, links), "`false` if interrupted.");
+  assert.equal(
+    commentText(kill.comment),
+    "Fights a matching monster until it dies. Returns false if interrupted.",
+  );
+
+  const options = page("combat").types.find((type) => type.name === "KillOptions");
+  assert.ok(options?.body.kind === "shape");
+  const retries = options.body.properties.find((field) => field.path === "retries");
+  assert.ok(retries?.comment);
+  assert.equal(summaryMarkdown(retries.comment, links), "");
+  assert.equal(defaultMarkdown(retries.comment, links), "`3`");
+});
+
 test("a member names each way its overloads fail once", () => {
   const fails = (path: string) => {
     const member = page("combat").members.find((candidate) => candidate.path === path);
@@ -149,11 +170,11 @@ test("a deprecated alias links to its replacement and keeps the migration search
   assert.ok(alias?.comment);
   assert.equal(
     deprecationMarkdown(alias.comment, links),
-    "**Deprecated** since 1.2.0. Use [`World.cells.list`](/reference/world/#cells.list) before removal in 2.0.0.",
+    "**Deprecated** Since 1.2.0. Use [`World.cells.list`](/reference/world/#cells.list) before removal in 2.0.0.",
   );
   assert.equal(
     commentText(alias.comment),
-    "Deprecated since 1.2.0. Use World.cells.list before removal in 2.0.0.",
+    "Deprecated Since 1.2.0. Use World.cells.list before removal in 2.0.0.",
   );
   const replacement = world.members.find((member) => member.path === "cells.list");
   assert.ok(replacement);
@@ -210,6 +231,17 @@ test("a vendored package's generator shows what yield* gives back", () => {
     "yield* Dailies.wheelOfDoom(): Spin",
   );
   assert.ok([...links.values()].includes("/reference/packages/dailies/#Spin"));
+});
+
+test("documented fields inside intersection and union aliases are surfaced", async () => {
+  const runtime = await load();
+  const http = runtime.pages.find((candidate) => candidate.slug === "http");
+  const options = http?.types.find((type) => type.name === "Options");
+  assert.ok(options?.body.kind === "alias");
+  assert.deepEqual(
+    options.body.properties.map((field) => field.path),
+    ["method", "timeout", "json"],
+  );
 });
 
 test("script signatures show the yielded result and omit the scope supplied by Mira", async () => {

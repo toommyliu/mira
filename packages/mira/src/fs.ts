@@ -1,8 +1,8 @@
 /**
- * Paths are relative to `~/Mira/data`, shared by all scripts and tabs.
- * Names can't start with a dot.
+ * Read and write UTF-8 files under `~/Mira/data`, shared across all scripts and tabs.
  *
- * UTF-8 text, up to 8 MiB per call. Writes create missing folders.
+ * Paths are relative, cannot contain dot-prefixed names, and each call handles up to 8 MiB.
+ * Missing parent folders are created automatically when writing.
  *
  * @module mira/fs
  */
@@ -16,7 +16,7 @@ import type { ParseError } from "./schema.ts";
 export type Entry = {
   readonly name: string;
   readonly kind: "file" | "folder";
-  /** Bytes, or `0` for folders. */
+  /** Size in bytes, or `0` for folders. */
   readonly size: number;
   /** Unix time in milliseconds. */
   readonly modified: number;
@@ -61,11 +61,16 @@ const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Eff
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
+/**
+ * Reads a UTF-8 file.
+ * @returns The file contents, or `undefined` if it doesn't exist.
+ */
 export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
   run<string | null>("read", path).pipe(Effect.map(found));
 
 /**
- * A schema mismatch fails with `invalidShape`.
+ * Reads and parses a JSON file, validating against `schema` when provided.
+ * @returns The parsed value, or `undefined` if the file doesn't exist.
  *
  * @example
  * ```ts
@@ -116,7 +121,7 @@ export function readJson(
   );
 }
 
-/** Other tabs never see a partial write. */
+/** Writes UTF-8 text atomically. */
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("write", path, { text }).pipe(Effect.asVoid);
 
@@ -136,11 +141,11 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
       }),
   }).pipe(Effect.flatMap((text) => write(path, text)));
 
-/** Concurrent appends don't interleave. Files can grow past the 8 MiB read limit. */
+/** Appends UTF-8 text to a file, which may grow past the 8 MiB limit on {@link read}. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
   run<null>("append", path, { text }).pipe(Effect.asVoid);
 
-/** Fails with `tooManyEntries` above 1,000 entries. */
+/** Lists entries in a folder (up to 1,000 entries). */
 export const list = (path?: string): Effect.Effect<readonly Entry[], FileError> =>
   run<readonly Entry[]>("list", path);
 
@@ -150,6 +155,6 @@ export const stat = (path: string): Effect.Effect<Entry | undefined, FileError> 
 export const exists = (path: string): Effect.Effect<boolean, FileError> =>
   stat(path).pipe(Effect.map((entry) => entry !== undefined));
 
-/** Folders must be empty. */
+/** Removes a file or an empty folder. */
 export const remove = (path: string): Effect.Effect<void, FileError> =>
   run<null>("remove", path).pipe(Effect.asVoid);

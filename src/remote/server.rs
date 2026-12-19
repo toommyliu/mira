@@ -508,6 +508,7 @@ async fn command(
         Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
         Some(Err(Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
         Some(Err(Refusal::Script)) => unprocessable("script"),
+        Some(Err(Refusal::DotnetUnavailable)) => unprocessable("dotnet"),
         Some(Err(Refusal::Broken)) => unprocessable("broken"),
         Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
@@ -571,8 +572,13 @@ async fn setup(
             },
             accepted,
         ),
+        Some(Err(setups::Refusal::DotnetUnavailable)) => {
+            problem(StatusCode::UNPROCESSABLE_ENTITY, "dotnet")
+        }
         Some(Err(setups::Refusal::Broken)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "broken"),
-        Some(Err(setups::Refusal::Inputs)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs"),
+        Some(Err(setups::Refusal::Inputs | setups::Refusal::InputsUnreadable)) => {
+            problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs")
+        }
         Some(Err(setups::Refusal::Window)) => problem(StatusCode::INTERNAL_SERVER_ERROR, "window"),
         Some(Err(setups::Refusal::Unreadable)) => {
             problem(StatusCode::INTERNAL_SERVER_ERROR, "accounts")

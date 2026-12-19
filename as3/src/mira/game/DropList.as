@@ -7,6 +7,7 @@ package mira.game {
   public class DropList {
     private static const DROP_FRAME:String = "DFrame2MC";
     private static const NAME_AND_COUNT:RegExp = /^(.*?)(?:\s+x(\d+))?$/;
+    private static const PADDING:RegExp = /^\s+|\s+$/g;
 
     private static function itemNamed(name:String):Object {
       var wanted:String = name.toLowerCase();
@@ -19,14 +20,22 @@ package mira.game {
       return null;
     }
 
+    internal static function isDropFrame(frame:*):Boolean {
+      return getQualifiedClassName(frame).indexOf(DROP_FRAME) != -1;
+    }
+
+    internal static function nameAndCount(label:String):Array {
+      return NAME_AND_COUNT.exec(label.replace(PADDING, ""));
+    }
+
     // DFrame2MC keeps its item in an internal field this package cannot read, so the frame's text is read instead.
     [BridgeIgnore]
     public static function frameEntry(frame:*):Object {
-      if (getQualifiedClassName(frame).indexOf(DROP_FRAME) == -1 || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
+      if (!isDropFrame(frame) || !frame.cnt || !frame.mouseChildren || !frame.cnt.ybtn.mouseEnabled) {
         return null;
       }
 
-      var shown:Array = NAME_AND_COUNT.exec(String(frame.cnt.strName.text).replace(/^\s+|\s+$/g, ""));
+      var shown:Array = nameAndCount(String(frame.cnt.strName.text));
       var item:Object = shown ? itemNamed(shown[1]) : null;
       return item ? {item: item, quantity: shown[2] ? int(shown[2]) : 1, frame: frame} : null;
     }
@@ -36,34 +45,52 @@ package mira.game {
       return {item: item, quantity: int(Main.Game.cDropsUI.itemCount[item.dID]), frame: null};
     }
 
-    private static function entries():Array {
-      var game:Object = Main.Game;
-      var found:Array = [];
-      if (game.cDropsUI) {
-        for each (var item:Object in game.cDropsUI.invTree) {
-          found.push(customEntry(item));
-        }
+    private static function matches(item:Object, query:*):Boolean {
+      if (int(item.ItemID) <= 0) {
+        return false;
       }
-
-      for (var index:int = 0; index < game.ui.dropStack.numChildren; index++) {
-        var entry:Object = frameEntry(game.ui.dropStack.getChildAt(index));
-        if (entry) {
-          found.push(entry);
-        }
+      if (query is String) {
+        return String(item.sName).replace(PADDING, "").toLowerCase() == query;
       }
-
-      return found;
+      return query === null || Number(item.ItemID) == query;
     }
 
-    private static function find(selector:Object):Object {
-      var all:Array = entries();
-      var items:Array = [];
-      for each (var entry:Object in all) {
-        items.push(entry.item);
+    // A list request collects rows. A lookup stops at the first matching drop.
+    private static function find(selector:Object, rows:Array = null, quantity:int = 0):Object {
+      var game:Object = Main.Game;
+      var query:* = null;
+      if (selector) {
+        query = selector.name is String ? selector.name.toLowerCase() : ItemLookup.toItemId(selector);
+      }
+      if (game.cDropsUI) {
+        for each (var item:Object in game.cDropsUI.invTree) {
+          if (!item) {
+            continue;
+          }
+          if (rows) {
+            rows.push(row(customEntry(item)));
+          } else if (matches(item, query)) {
+            var custom:Object = customEntry(item);
+            if (custom.quantity >= quantity) {
+              return custom;
+            }
+          }
+        }
       }
 
-      var item:Object = ItemLookup.find(items, selector);
-      return item ? all[items.indexOf(item)] : null;
+      var stack:Object = game.ui.dropStack;
+      for (var i:int = 0; i < stack.numChildren; ++i) {
+        var entry:Object = frameEntry(stack.getChildAt(i));
+        if (!entry) {
+          continue;
+        }
+        if (rows) {
+          rows.push(row(entry));
+        } else if (entry.quantity >= quantity && matches(entry.item, query)) {
+          return entry;
+        }
+      }
+      return null;
     }
 
     [BridgeIgnore]
@@ -76,11 +103,13 @@ package mira.game {
     [BridgeExport]
     public static function getItems():Array {
       var rows:Array = [];
-      for each (var entry:Object in entries()) {
-        rows.push(row(entry));
-      }
-
+      find(null, rows);
       return rows;
+    }
+
+    [BridgeExport]
+    public static function contains(selector:Object, quantity:int):Boolean {
+      return Player.hasAvatar() && find(selector, null, quantity) != null;
     }
 
     [BridgeExport]

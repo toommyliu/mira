@@ -22,7 +22,27 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
     public List<string> Cells => flash.SelectArrayObjects<string>("world.map.currentScene.labels", "name");
     public List<string>? PlayerNames => paths.Get<List<string>>("world.areaUsers", []);
     public List<PlayerInfo>? Players => paths.Get<Dictionary<string, PlayerInfo>?>("world.uoTree", null)?.Values.ToList();
-    public List<PlayerInfo>? CellPlayers => Players?.FindAll(other => other.Cell == bot().Player.Cell);
+
+    public List<PlayerInfo>? CellPlayers
+    {
+        get
+        {
+            List<PlayerInfo>? players;
+            try
+            {
+                players = flash.Call<List<PlayerInfo>>("cellPlayers");
+            }
+            catch
+            {
+                return null;
+            }
+
+            // Skua dereferences each player after the tree read succeeds.
+            if (players?.Contains(null!) == true)
+                throw new NullReferenceException();
+            return players;
+        }
+    }
 
     public void Reload() => paths.Call("world.reloadCurrentMap");
 
@@ -39,7 +59,8 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
     public void Jump(string cell, string pad, bool autoCorrect = true, bool clientOnly = false)
     {
         flash.Call("jumpCorrectRoom", cell, pad, autoCorrect, clientOnly);
-        bot().Sleep(Options.ActionDelay);
+        using (var call = game.BeginCall())
+            MiraBot.Sleep(Options.ActionDelay, call.Token);
         bot().Wait.ForCellChange(cell);
     }
 

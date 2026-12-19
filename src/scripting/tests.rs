@@ -3084,11 +3084,10 @@ async fn scripts_can_list_factions_read_one_and_check_rank_requirements() {
 
 export default function* () {
   const all = yield* Player.factions.getAll();
-  const legacy = yield* Player.getFactions();
-  console.log(all[0].factionId, legacy[0].id, legacy[0].name);
+  console.log(all[0].factionId, all[0].name);
   const faction = yield* Player.factions.get("  ArCanGrove ");
   if (!faction) throw new Error("Expected Arcangrove");
-  console.log(faction.factionId, faction.id, faction.name, faction.rank, faction.rep);
+  console.log(faction.factionId, faction.name, faction.rank, faction.rep);
   const query = { factionId: faction.factionId };
   console.log(yield* Player.factions.getRank(query), yield* Player.factions.getRep(query));
   for (const rank of [6, 7, 8]) console.log(yield* Player.factions.hasRank(query, rank));
@@ -3142,8 +3141,8 @@ export default function* () {
     assert_eq!(
         finished.logs,
         [
-            "8 8 Good",
-            "20 20 Arcangrove 7 80000",
+            "8 Good",
+            "20 Arcangrove 7 80000",
             "7 80000",
             "true",
             "true",
@@ -3151,8 +3150,8 @@ export default function* () {
             "null false"
         ]
     );
-    assert_eq!(loader.count("player.getFactions"), 2);
-    assert_eq!(loader.total_calls(), 10);
+    assert_eq!(loader.count("player.getFactions"), 1);
+    assert_eq!(loader.total_calls(), 9);
 }
 
 #[test]
@@ -4819,7 +4818,7 @@ export default function* () {
             D::Items,
             D::Item { query: id(45230) },
             D::Contains {
-                query: name("Gem"),
+                query: Some(name("Gem")),
                 quantity: Some(2),
             },
             D::Accept { query: name("Gem") },

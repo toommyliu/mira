@@ -129,6 +129,7 @@ pub struct Button {
     selected: Option<bool>,
     expanded: Option<bool>,
     tooltip: Option<SharedString>,
+    description: Option<SharedString>,
     focus: Option<gpui::FocusHandle>,
     focusable: bool,
     invalid: bool,
@@ -163,6 +164,7 @@ impl Button {
             selected: None,
             expanded: None,
             tooltip: None,
+            description: None,
             focus: None,
             focusable: true,
             invalid: false,
@@ -244,6 +246,11 @@ impl Button {
         self
     }
 
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
         self
@@ -297,7 +304,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn focus(mut self, focus: gpui::FocusHandle) -> Self {
+    pub fn focus(mut self, focus: gpui::FocusHandle) -> Self {
         self.focus = Some(focus);
         self
     }
@@ -431,7 +438,9 @@ impl RenderOnce for Button {
         let icon_only = self.icon.is_some() && self.children.is_empty();
         let icon_size = self.icon_size.unwrap_or(self.size.icon_size());
         let tip = self.tooltip.clone();
-        let describe = tip.clone().filter(|tip| *tip != self.label);
+        let describe = self
+            .description
+            .or_else(|| tip.clone().filter(|tip| *tip != self.label));
         let glyph = self.icon.map(|glyph| {
             icon(glyph, fg)
                 .size(icon_size)

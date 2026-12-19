@@ -1,46 +1,154 @@
 using Skua.Core.Interfaces;
-using Skua.Core.Scripts;
+using Skua.Core.Models;
+using Skua.Core.Models.Monsters;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Hunt(
-    Game game,
-    Func<IScriptInterface> bot,
-    Lazy<IScriptOption> options,
-    Lazy<IScriptCombat> combat,
-    Lazy<IScriptPlayer> player,
-    Lazy<IScriptMonster> monsters,
-    Lazy<IScriptDrop> drops,
-    Lazy<IScriptInventory> inventory,
-    Lazy<IScriptTempInv> tempInv,
-    Lazy<IScriptManager> manager,
-    Lazy<IScriptMap> map,
-    Lazy<IScriptKill> kill,
-    ILogService logger)
-    : ScriptHunt(options, combat, player, monsters, drops, inventory, tempInv, manager, map, kill, logger), IScriptHunt
+internal sealed class Hunt(Game game, MiraBot bot, Kill kill) : Farming(game, bot), IScriptHunt
 {
-    public new void Monster(int id) => Monster(id, null);
+    private long? lastJump;
 
-    public new void Monster(int id, CancellationToken? token)
+    public void Monster(int id) => Monster(id, null);
+    public void Monster(int id, CancellationToken? token) =>
+        Run(token, run => Search(run, [], id, HuntPriorities.None, checkMapId: true));
+
+    public void Monster(string name) => Monster(name, null);
+    public void Monster(string name, CancellationToken? token) => WithPriority(name, HuntPriorities.None, token);
+    public void Monster(Monster monster) => Monster(monster, null);
+    public void Monster(Monster monster, CancellationToken? token) => Run(token, run => BySpawn(monster.MapID, run));
+
+    public void WithPriority(Monster monster, HuntPriorities priority) => Monster(monster);
+    public void WithPriority(Monster monster, HuntPriorities priority, CancellationToken? token) => Monster(monster, token);
+    public void WithPriority(int id, HuntPriorities priority) => WithPriority(id, priority, null);
+    public void WithPriority(int id, HuntPriorities priority, CancellationToken? token) =>
+        Run(token, run => Search(run, [], id, priority));
+    public void WithPriority(string name, HuntPriorities priority) => WithPriority(name, priority, null);
+    public void WithPriority(string name, HuntPriorities priority, CancellationToken? token) =>
+        Run(token, run => Search(run, name.Split('|'), null, priority));
+
+    protected override bool StayInCell => false;
+    protected override void Farm(string[] names, CombatRun run) => Search(run, names, null, HuntPriorities.None);
+
+    private void BySpawn(int spawn, CombatRun run)
     {
-        var cancel = token ?? CancellationToken.None;
-        if (cancel.IsCancellationRequested)
-            return;
-        if (!bot().Monsters.MapMonsters.Exists(monster => monster.MapID == id))
+        Game.Request("combat", "hunt", new { query = new { monMapId = spawn } }, run.Token);
+        kill.ById(spawn, MonsterIdKind.Spawn, run);
+    }
+
+    private void Search(CombatRun run, string[] names, int? id, HuntPriorities priority, bool checkMapId = false)
+    {
+        while (run.Continue())
         {
-            base.Monster(id, token);
-            return;
+            var map = Bot.Flash.Call<List<Monster>>("getMonsters") ?? [];
+            if (!run.Continue())
+                return;
+            if (checkMapId && id is int spawn && map.Exists(m => m.MapID == spawn))
+            {
+                BySpawn(spawn, run);
+                return;
+            }
+            checkMapId = false;
+            var attacked = priority == HuntPriorities.None
+                ? VisitCells(map, names, id, run)
+                : Prioritize(map, names, id, priority, run);
+            if (attacked && !run.Farming)
+                return;
+            if (!attacked && !run.Delay(200))
+                return;
         }
-        using var calls = CancellationTokenSource.CreateLinkedTokenSource(game.Calls, cancel);
-        try
+    }
+
+    private bool VisitCells(List<Monster> map, string[] names, int? id, CombatRun run)
+    {
+        var cells = Cells(map, names, id, run.Farming);
+        if (cells.Count == 0)
+            return false;
+        var here = Bot.Player.Cell;
+        var local = cells.FindIndex(cell => SameCell(cell, here));
+        if (local > 0)
         {
-            game.Request("combat", "hunt", new { query = new { monMapId = id } }, calls.Token);
+            cells.RemoveAt(local);
+            cells.Insert(0, here);
         }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+
+        var attacked = false;
+        foreach (var cell in cells)
         {
-            return;
+            if (!run.Continue() || !Move(here, cell, run))
+                break;
+            here = cell;
+            if (TryCell(names, id, run))
+            {
+                attacked = true;
+                if (!run.Farming)
+                    break;
+            }
         }
-        if (!cancel.IsCancellationRequested)
-            bot().Kill.Monster(id, token);
+        return attacked;
+    }
+
+    private static List<string> Cells(List<Monster> map, string[] names, int? id, bool farm)
+    {
+        var alive = map.Where(m => m.Alive);
+        if (id.HasValue)
+            return alive.Where(m => m.ID == id).Select(m => m.Cell).Distinct().ToList();
+
+        var cells = names.SelectMany(name => alive.Where(m => Kill.Matches(m, name)))
+            .Select(m => m.Cell).Distinct().ToList();
+        if (farm)
+            cells.Reverse();
+        return cells;
+    }
+
+    private bool TryCell(string[] names, int? id, CombatRun run)
+    {
+        var available = Available;
+        if (id.HasValue)
+            return Combat.Select(available, id.Value, MonsterIdKind.Species) is { } target && kill.Attack(target, run);
+        foreach (var name in names)
+            if (available.Find(m => m.Alive && Kill.Matches(m, name)) is { } match && kill.Attack(match, run))
+                return true;
+        return false;
+    }
+
+    private bool Prioritize(List<Monster> map, string[] names, int? id, HuntPriorities priority, CombatRun run)
+    {
+        var candidates = map.Where(m => m.Alive && (id.HasValue ? m.ID == id : names.Any(n => Kill.Matches(m, n))));
+        string? here = null;
+        List<Monster>? available = null;
+        int Health(Monster m) => priority.HasFlag(HuntPriorities.HighHP) ? -m.HP : priority.HasFlag(HuntPriorities.LowHP) ? m.HP : 0;
+        bool Remote(Monster m) => priority.HasFlag(HuntPriorities.Close) && !SameCell(here ??= Bot.Player.Cell, m.Cell);
+        foreach (var target in candidates.OrderBy(Remote).ThenBy(Health))
+        {
+            if (!SameCell(here ??= Bot.Player.Cell, target.Cell))
+            {
+                if (!Move(here, target.Cell, run))
+                    return false;
+                here = target.Cell;
+                available = null;
+            }
+            available ??= Available;
+            if (available.Exists(m => m.MapID == target.MapID && m.Alive) && kill.Attack(target, run))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool SameCell(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private bool Move(string here, string cell, CombatRun run)
+    {
+        if (SameCell(here, cell))
+            return run.Continue();
+        var delay = lastJump is long last ? Bot.Options.HuntDelay - (Environment.TickCount64 - last) : 0;
+        if (!run.Delay((int)Math.Max(0, delay)))
+            return false;
+        Bot.Flash.Call("jumpCorrectRoom", cell, "Left", true, false);
+        if (!run.Delay(Bot.Options.ActionDelay))
+            return false;
+        var retries = Bot.Wait.OverrideTimeout ? Bot.Wait.MapActionTimeout : Bot.Wait.WAIT_SLEEP / 4;
+        run.WaitWhilePlaying(Bot, () => SameCell(Bot.Player.Cell, cell), retries);
+        lastJump = Environment.TickCount64;
+        return run.Continue();
     }
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import {
   rootChangelog,
   withRelease,
   withVersion,
+  withoutReverts,
 } from "./release.ts";
 
 const manifest = `[package]
@@ -92,7 +93,8 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
 });
 
-test("notes are short bullets under New, then Bugfixes and improvements", () => {
+test("notes are short bullets under Breaking changes, New, then Bugfixes and improvements", () => {
+  const breaking = "### Breaking changes\n- Faction.id is removed in favor of factionId.";
   const fixes = "### Bugfixes and improvements\n- Fixes a crash.";
   const notes = `### New\n- **Sidebar updates.** Click to download.\n- Scripts can follow tabs.\n${fixes}`;
   assert.equal(
@@ -100,6 +102,20 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
     notes.replace("\n### Bugfixes", "\n\n### Bugfixes"),
   );
   assert.equal(checkNotes(fixes), fixes);
+  assert.equal(checkNotes(`${breaking}\n${fixes}`), `${breaking}\n\n${fixes}`);
+  assert.equal(checkNotes(`${breaking}\n${notes}`).split("\n")[3], "### New");
+  assert.throws(
+    () => checkNotes(`### New\n- Scripts can follow tabs.\n${breaking}`),
+    /Sections are/,
+  );
+  assert.throws(
+    () => checkNotes("### Breaking changes\n- **Faction.id is removed.** Use factionId."),
+    /Only ### New notes lead with bold/,
+  );
+  assert.throws(
+    () => checkNotes("### Bugfixes and improvements\n- **Background tabs.** They run at 8 FPS."),
+    /Only ### New notes lead with bold/,
+  );
   assert.throws(() => checkNotes(""));
   assert.throws(() => checkNotes("- Fixes a crash."));
   assert.throws(() => checkNotes("### New"));
@@ -131,6 +147,36 @@ test("notes are short bullets under New, then Bugfixes and improvements", () => 
   assert.equal(checkNotes(ruffle), ruffle);
   assert.throws(() => checkNotes(ruffle.replace("for better performance", "to its latest build")));
   assert.throws(() => checkNotes("### New\n- Ruffle keeps the game sharp."));
+});
+
+test("a change reverted before the release pairs with its revert", () => {
+  const changes = parseChanges(
+    [
+      'h8\x1fReapply "feat!: remove Faction.id" (#18)\x1f\x1e',
+      'e5\x1fRevert "Revert "fix: keep tabs sharp"" (#16)\x1f\x1e',
+      'd4\x1fRevert "feat: read large text files in UTF-8 chunks" (#14)\x1f\x1e',
+      'c3\x1fRevert "fix: keep tabs sharp" (#13)\x1f\x1e',
+      'i9\x1fRevert "feat!: remove Faction.id"\x1f\x1e',
+      'b2\x1fRevert "fix: retry failed logins (#2)"\x1f\x1e',
+      "g7\x1ffix: retry failed logins (#12)\x1f\x1e",
+      "a1\x1ffeat: read large text files in UTF-8 chunks (#10)\x1f\x1e",
+      "j0\x1ffeat!: remove Faction.id (#11)\x1f\x1e",
+      "f6\x1ffix: keep tabs sharp (#9)\x1f\x1e",
+    ].join("\n"),
+  );
+  const { kept, reverted } = withoutReverts(changes);
+  assert.deepEqual(
+    kept.map((change) => change.sha),
+    ["b2", "g7", "j0", "f6"],
+  );
+  assert.deepEqual(
+    reverted.map(({ original, revert }) => [original.sha, revert.sha]),
+    [
+      ["i9", "h8"],
+      ["c3", "e5"],
+      ["a1", "d4"],
+    ],
+  );
 });
 
 test("a release adds its notes above the previous one in the docs changelog", () => {
@@ -265,7 +311,34 @@ test("a nightly diffs from the newest release and waits six hours unless a stabl
   assert.throws(() => plan([], "042"));
 });
 
-test("nightlies reuse notices only from CI on the selected main commit", (t) => {
+test("release nightly dispatches the default branch without stable release inputs", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-dispatch-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  writeFileSync(join(repo, "Cargo.toml"), manifest);
+  writeFileSync(
+    join(repo, "gh"),
+    `#!/bin/sh
+case "$*" in
+  "api repos/toommyliu/mira --jq .default_branch") echo trunk ;;
+  "workflow run "*) echo "$*" > dispatch ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  execFileSync(process.execPath, ["scripts/release.ts", "nightly"], {
+    cwd: repo,
+    env: { ...process.env, PATH: repo },
+  });
+  assert.equal(
+    readFileSync(join(repo, "dispatch"), "utf8").trim(),
+    "workflow run release.yml --repo toommyliu/mira --ref trunk -f channel=nightly",
+  );
+});
+
+test("manual nightlies skip only the cooldown and reuse the same CI checks as automatic runs", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-nightly-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(join(repo, "scripts"));
@@ -290,6 +363,8 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
     ).trim();
   git("init", "--quiet", "-b", "main");
   git("remote", "add", "origin", ".");
+  git("commit", "--quiet", "--allow-empty", "-m", "chore: start");
+  git("tag", "v0.1.3-nightly.20261127.40");
   writeFileSync(join(repo, "Cargo.toml"), manifest);
   git("add", "Cargo.toml");
   git("commit", "--quiet", "-m", "feat: add updates");
@@ -300,7 +375,7 @@ test("nightlies reuse notices only from CI on the selected main commit", (t) => 
 case "$*" in
   "run list "*"--commit $GREEN_SHA "*) echo '[{"databaseId":17,"conclusion":"success","status":"completed"}]' ;;
   "run list "*) echo '[]' ;;
-  "api "*/releases?page=*) echo '[]' ;;
+  "api "*/releases?page=*) echo "$RELEASES" ;;
   "api "*/actions/runs/*) echo '2026-11-28T00:00:00Z' ;;
   *) exit 1 ;;
 esac
@@ -309,7 +384,7 @@ esac
   );
   const output = join(repo, "output");
   const summary = join(repo, "summary");
-  function check(event: string, sha: string) {
+  function check(event: string, sha: string, env: Record<string, string> = {}) {
     writeFileSync(output, "");
     writeFileSync(summary, "");
     execFileSync(process.execPath, ["scripts/nightly.ts", "check"], {
@@ -327,6 +402,8 @@ esac
         GITHUB_RUN_NUMBER: "42",
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
+        RELEASES: "[]",
+        ...env,
       },
     });
     return readFileSync(output, "utf8");
@@ -340,5 +417,137 @@ esac
     readFileSync(summary, "utf8"),
     new RegExp(`${green.slice(0, 8)}.*main no longer points to this commit`),
   );
-  assert.equal(check("schedule", git("rev-parse", "HEAD")), "ready=true\nlicense_run=\n");
+  const head = git("rev-parse", "HEAD");
+  assert.equal(check("schedule", head), "ready=true\nlicense_run=\n");
+  assert.throws(() => check("workflow_dispatch", green), { status: 1 });
+  assert.match(readFileSync(summary, "utf8"), /main no longer points to this commit/);
+  assert.throws(() => check("workflow_dispatch", head, { GREEN_SHA: "" }), { status: 1 });
+  assert.match(readFileSync(summary, "utf8"), /No push CI run/);
+
+  const justPublished = (tag: string) =>
+    JSON.stringify([
+      { tag_name: tag, draft: false, prerelease: true, published_at: new Date().toISOString() },
+    ]);
+  const recent = { RELEASES: justPublished("v0.1.3-nightly.20261127.40") };
+  assert.equal(check("schedule", head, recent), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /Nightly cooldown until/);
+  assert.equal(check("workflow_run", head, recent), "ready=false\n");
+  assert.equal(check("workflow_dispatch", head, recent), "ready=true\nlicense_run=\n");
+
+  git("tag", "v0.1.3-nightly.20261128.41");
+  const shipped = { RELEASES: justPublished("v0.1.3-nightly.20261128.41") };
+  assert.equal(check("workflow_dispatch", head, shipped), "ready=false\n");
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Already published as v0\.1\.3-nightly\.20261128\.41/,
+  );
+});
+
+test("stable and nightly releases ship the pinned runtime, matching runners and verified deltas", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  mkdirSync(join(repo, "skua"));
+  writeFileSync(join(repo, "skua/runtime.json"), JSON.stringify({ version: "10.0.16" }));
+  const command = (name: string, body: string) =>
+    writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+  for (const name of ["scripts/package-app", "codesign", "hdiutil"]) {
+    command(name, "exit 0");
+  }
+  command("plutil", 'case "$*" in */previous/*) echo "$BASE" ;; *) echo "$VERSION" ;; esac');
+  command(
+    "ditto",
+    `
+    /bin/mkdir -p "$4/Mira.app/Contents/MacOS"
+    case "$4:$STALE" in
+      */previous:missing) exit 0 ;;
+      */previous:different) echo older > "$4/Mira.app/Contents/MacOS/BinaryDelta"; exit 0 ;;
+    esac
+    /bin/cp BinaryDelta "$4/Mira.app/Contents/MacOS/"
+  `,
+  );
+  command(
+    "BinaryDelta",
+    `
+    case "$1" in
+      create) echo patch > "$5" ;;
+      apply) test "$STALE" != patch ;;
+      *) exit 1 ;;
+    esac
+  `,
+  );
+  command("diff", "exit 0");
+  command(
+    "scripts/smoke-skua",
+    `test "$2" = "$PWD/target/releases/$VERSION/dotnet-runtime-10.0.16-osx-arm64.tar.gz"
+case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
+  );
+  command("git", 'echo "$*" >> actions');
+  command("gh", 'echo "$*" >> actions');
+  const actions = join(repo, "actions");
+  for (const kind of ["stable", "nightly"]) {
+    const version = kind === "stable" ? "0.6.0" : "0.6.0-nightly.20261211.1";
+    const base = kind === "stable" ? "0.5.5" : "0.5.6-nightly.20261210.99";
+    const out = join(repo, "target/releases", version);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "Mira.zip"), "full archive");
+    function publish(stale: string, existing: { draft: boolean; assets: string[] } | null = null) {
+      writeFileSync(actions, "");
+      return spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+        import { publishAssets } from "./scripts/release.ts";
+        await publishAssets("owner/mira", "abc", process.env.VERSION, "notes",
+          ${JSON.stringify(existing && { ...existing, target: "abc", prerelease: kind === "nightly" })},
+          { kind: "${kind}", remote: "origin", branch: "main", previous: "v" + process.env.BASE });
+      `,
+        ],
+        {
+          cwd: repo,
+          encoding: "utf8",
+          env: { PATH: repo, VERSION: version, BASE: base, STALE: stale },
+        },
+      );
+    }
+    for (const asset of ["mira-zip-", "mira-dmg-"]) {
+      const result = publish(asset);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Wrong Skua build/);
+      assert.equal(readFileSync(actions, "utf8"), "");
+    }
+    for (const problem of ["missing", "different", "patch"]) {
+      const fallback = publish(problem);
+      assert.equal(fallback.status, 0, fallback.stderr);
+      assert.match(
+        readFileSync(actions, "utf8"),
+        /release create .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n$/,
+      );
+    }
+    const result = publish("no stale runner");
+    assert.equal(result.status, 0, result.stderr);
+    const log = readFileSync(actions, "utf8");
+    assert.ok(log.startsWith(`release download v${base} `));
+    assert.equal(log.includes("\npush "), kind === "stable");
+    const delta = `Mira-from-${base}.delta`;
+    assert.ok(log.endsWith(`/${delta}\n`));
+
+    const retry = publish("patch", { draft: true, assets: ["Mira.zip", delta] });
+    assert.equal(retry.status, 0, retry.stderr);
+    const actionsAfterRetry = readFileSync(actions, "utf8");
+    assert.match(
+      actionsAfterRetry,
+      /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n/,
+    );
+    assert.ok(actionsAfterRetry.includes(`release delete-asset v${version} ${delta} `));
+    assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+
+    const repair = publish("none", { draft: false, assets: ["Mira.dmg", delta] });
+    assert.equal(repair.status, 1);
+    assert.match(repair.stderr, /Cannot rebuild Mira.zip/);
+    assert.equal(readFileSync(actions, "utf8"), "");
+  }
 });

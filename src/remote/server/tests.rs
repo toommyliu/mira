@@ -385,6 +385,7 @@ fn a_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
         Request::Command { command, reply } => {
             let _ = reply.send(match (command.tab, command.order) {
                 (1, _) if command.revision != revision => Err(Refusal::Stale),
+                (1, Order::Run(script)) if script == "farm.cs" => Err(Refusal::DotnetUnavailable),
                 (1, Order::Run(script)) if script == "needs-inputs" => Err(Refusal::Inputs),
                 (1, _) => {
                     revision += 1;
@@ -459,6 +460,14 @@ fn a_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
     );
     assert_eq!(refused.status, 422);
     assert_eq!(refused.body, br#"{"error":"inputs"}"#);
+    let refused = send_as(
+        run,
+        &controller,
+        LOOPBACK,
+        r#"{"revision":6,"script":"farm.cs"}"#,
+    );
+    assert_eq!(refused.status, 422);
+    assert_eq!(refused.body, br#"{"error":"dotnet"}"#);
     assert_eq!(
         post(
             run,
@@ -565,6 +574,7 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
                 ("Farm", _) => Ok(()),
                 ("Empty", _) => Err(setups::Refusal::NoScript),
                 ("Locked", _) => Err(setups::Refusal::Inputs),
+                ("Skua", _) => Err(setups::Refusal::DotnetUnavailable),
                 ("Broken", _) => Err(setups::Refusal::Broken),
                 ("Offline", _) => Err(setups::Refusal::PlayersFailed),
                 _ => Err(setups::Refusal::Gone),
@@ -638,6 +648,9 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         (broken.status, broken.body),
         (422, br#"{"error":"broken"}"#.to_vec())
     );
+    let skua = start(r#"{"id":14,"name":"Skua","mode":"fresh"}"#);
+    assert_eq!(skua.status, 422);
+    assert_eq!(skua.body, br#"{"error":"dotnet"}"#);
     let offline = start(r#"{"id":13,"name":"Offline","mode":"fresh"}"#);
     assert_eq!(
         (offline.status, offline.body),

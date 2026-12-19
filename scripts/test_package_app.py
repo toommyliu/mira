@@ -1,0 +1,217 @@
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+class PackageAppTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="Mira build ")
+        self.addCleanup(work.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(work.name)
+        self.env = dict(
+            PATH=f"{work.name}/bin:/usr/bin:/bin", HOME=work.name, SHELL=f"{work.name}/bin/login",
+            MIRA_LICENSE_DIR=work.name, CARGO_PKG_VERSION="0.6.0", TMPDIR=work.name,
+        )
+        Path("bin").mkdir()
+        for notice in ["THIRD_PARTY_LICENSES.md", "LICENSE"]:
+            Path(notice).touch()
+        Path("skua").mkdir()
+        archive = b"private runtime"
+        self.runtime = "dotnet-runtime-10.0.16-osx-arm64.tar.gz"
+        Path("skua/runtime.json").write_text(json.dumps({
+            "version": "10.0.16", "size": len(archive), "sha512": hashlib.sha512(archive).hexdigest(),
+        }))
+        Path("target").mkdir()
+        (Path("target") / self.runtime).write_bytes(archive)
+        Path("skua/runner-notice.txt").write_text("Skua fixture")
+        Path("scripts").mkdir()
+        for script in ["build-app", "bundle-app", "run-dev", "build-skua", "package-app", "package_mira.py"]:
+            shutil.copy(SCRIPTS / script, "scripts")
+        for profile in ["debug", "release"]:
+            directory = Path("target") / profile
+            directory.mkdir(parents=True)
+            self.command(directory / "mira", 'test "$*" = arg')
+        self.command("bin/cargo", 'if [ "$1" = pkgid ]; then echo "mira@$CARGO_PKG_VERSION"; fi')
+        self.command("bin/xcrun", "exit 0")
+        self.command("bin/git", "exit 1")
+        self.command("bin/login", "touch probed; exit 1")
+        self.command("bin/swift", "exit 0")
+        self.command("bin/node", 'test "$1" = scripts/licenses.ts; echo generated > "$2"')
+        self.command("scripts/bundle-sparkle", '''
+            echo "Sparkle license" > "$1/LICENSE"
+            touch "$1/Mira.app/Contents/MacOS/BinaryDelta"
+            chmod +x "$1/Mira.app/Contents/MacOS/BinaryDelta"
+        ''')
+        self.command("bin/codesign", 'test -f "${5:-$4}/Contents/Resources/skua/Mira.Skua.dll"')
+        self.command("bin/uvx", '''
+            while [ "$1" != Mira ]; do
+                case $1 in app=*) app=${1#app=} ;; esac
+                shift
+            done
+            ditto -c -k --norsrc --keepParent "$app" "$2"
+        ''')
+        self.command("bin/dotnet", '''
+            echo "$@" >> dotnet.log
+            test "$1" = publish
+            case "$*" in *"--self-contained false"*) ;; *) exit 1 ;; esac
+            while [ "$#" -gt 0 ]; do
+                case $1 in
+                    --artifacts-path) build=$2 ;;
+                    -o) runner=$2 ;;
+                    -p:MiraVersion=*) test "${1#*=}" = "$CARGO_PKG_VERSION" ;;
+                esac
+                shift
+            done
+            mkdir -p "$runner/notices" "$build/obj/Mira.Skua"
+            echo "${LABEL:-local}" > "$runner/Mira.Skua.dll"
+            echo '{}' > "$build/obj/Mira.Skua/project.assets.json"
+            echo '{"libraries":{}}' > "$runner/Mira.Skua.deps.json"
+        ''')
+        self.command("scripts/smoke-skua", r'''
+            test -f "$1/Mira.Skua.dll"
+            test "$(cat "$2")" = "private runtime"
+            printf '{"name":"Mira.Skua","build":"%s+%040d","rid":"osx-arm64","protocol":1,"runtime":"10.0.16"}' \
+                "${VERSION:-$CARGO_PKG_VERSION}" 1
+        ''')
+
+    def command(self, path, script):
+        path = Path(path)
+        path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+        path.chmod(0o755)
+
+    def test_development_uses_only_explicit_local_builds(self):
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        local = Path("target/Resources/skua")
+        bundle = Path("target/Mira.app/Contents/Resources/skua")
+        link = Path("target/debug/Mira (Dev).app/Contents/Resources/skua")
+        link.mkdir(parents=True)
+        (link / "Mira.Skua.dll").touch()
+        subprocess.run(dev, env=self.env, check=True)
+        subprocess.run(["scripts/build-app"], env=self.env, check=True)
+        self.assertFalse(link.exists())
+        self.assertFalse(bundle.exists())
+        self.assertFalse(Path("dotnet.log").exists())
+        self.assertFalse(Path("probed").exists())
+
+        subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        subprocess.run(dev, env=self.env, check=True)
+        subprocess.run(["scripts/build-app"], env=self.env, check=True)
+        self.assertTrue(link.samefile(local))
+        self.assertEqual((bundle / "Mira.Skua.dll").read_text(), "local\n")
+        self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
+        self.assertFalse(Path("probed").exists())
+
+    def test_copied_dev_app_uses_its_own_worktree_runner(self):
+        subprocess.run(["scripts/run-dev", "target/debug/mira", "arg"], env=self.env, check=True)
+        shutil.copytree("target/debug", "other/target/debug", symlinks=True)
+        link = Path("other/target/debug/Mira (Dev).app/Contents/Resources/skua")
+        subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        self.assertFalse(link.exists())
+
+        local = Path("other/target/Resources/skua")
+        subprocess.run(["scripts/build-skua", local], env=self.env, check=True)
+        self.assertTrue(link.samefile(local))
+
+    def test_packages_embed_a_fresh_runner_for_both_channels(self):
+        subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        Path("THIRD_PARTY_LICENSES.md").write_text("cached\n")
+        for version in ["0.6.0", "0.6.0-nightly.20261211.123"]:
+            env = dict(self.env, CARGO_PKG_VERSION=version, LABEL=version)
+            if "nightly" not in version:
+                del env["MIRA_LICENSE_DIR"]
+            subprocess.run(["scripts/package-app"], env=env, check=True)
+            out = Path("target/releases") / version
+            self.assertEqual({p.name for p in out.iterdir()}, {"Mira.zip", "Mira.dmg", self.runtime})
+            self.assertEqual((out / self.runtime).read_bytes(), b"private runtime")
+            for filename in ["Mira.zip", "Mira.dmg"]:
+                with ZipFile(out / filename) as bundle:
+                    self.assertTrue(bundle.getinfo("Mira.app/Contents/MacOS/BinaryDelta").external_attr >> 16 & 0o111)
+                    notices = bundle.read("Mira.app/Contents/Resources/THIRD_PARTY_LICENSES.md")
+                    self.assertIn(b"cached" if "nightly" in version else b"generated", notices)
+                    self.assertEqual(notices.count(b"Sparkle license"), 1)
+                    folder = "Mira.app/Contents/Resources/skua/"
+                    self.assertEqual(bundle.read(folder + "Mira.Skua.dll").decode().strip(), version)
+                    self.assertNotIn(folder + "Mira.Skua", bundle.namelist())
+                    self.assertFalse(any(name.endswith(self.runtime) for name in bundle.namelist()))
+                    self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
+        self.assertEqual(Path("target/Resources/skua/Mira.Skua.dll").read_text(), "local\n")
+
+    def test_build_recovers_from_a_bad_cache_and_rejects_unverified_downloads(self):
+        cached = Path("target") / self.runtime
+        cached.write_bytes(b"damaged runtime")
+        self.command("bin/curl", '''
+            echo "$4" >> downloads
+            case "$4" in
+                https://github.com/*) printf 'garbled runtime' > "$6" ;;
+                https://builds.dotnet.microsoft.com/*) printf '%s' "$RUNTIME" > "$6" ;;
+                *) exit 1 ;;
+            esac
+        ''')
+        def build(runtime):
+            return subprocess.run(["scripts/build-skua"], env=dict(self.env, RUNTIME=runtime))
+
+        self.assertNotEqual(build("another runtime").returncode, 0)
+        self.assertFalse(Path("target/Resources/skua").exists())
+        self.assertEqual(build("private runtime").returncode, 0)
+        self.assertEqual(cached.read_bytes(), b"private runtime")
+        self.assertEqual(build("unavailable").returncode, 0)
+        self.assertEqual(len(Path("downloads").read_text().splitlines()), 4)
+
+    def test_successful_build_steps_cannot_leave_writers_in_the_package(self):
+        with Path("bin/uvx").open("a") as mock:
+            mock.write('(sleep 0.5; printf late >&3) 3>>"$2" &\n')
+        with Path("scripts/smoke-skua").open("a") as mock:
+            mock.write('(sleep 0.5; printf late) &\n')
+        subprocess.run(["scripts/package-app"], env=self.env, check=True, stdout=subprocess.PIPE, timeout=30)
+        out = Path("target/releases") / self.env["CARGO_PKG_VERSION"]
+        self.assertFalse((out / "Mira.dmg").read_bytes().endswith(b"late"))
+
+    def test_parent_interrupt_stops_workers_before_cleanup_and_preserves_previous_set(self):
+        out = Path("target/releases") / self.env["CARGO_PKG_VERSION"]
+        subprocess.run(["scripts/package-app"], env=self.env, check=True)
+        previous = {p.name: p.read_bytes() for p in out.iterdir()}
+        env = dict(self.env, LABEL="retry")
+        for command, sig in [("cargo", signal.SIGINT), ("dotnet", signal.SIGHUP), ("uvx", signal.SIGTERM)]:
+            with self.subTest(command=command):
+                path = Path("bin") / command
+                original = path.read_text()
+                self.command(path, '''
+                    trap '' HUP INT TERM
+                    (echo ready; sleep 10; touch survived) &
+                    wait
+                ''')
+                with subprocess.Popen(["scripts/package-app"], env=env, stdout=subprocess.PIPE) as parent:
+                    try:
+                        self.assertTrue(select.select([parent.stdout], [], [], 5)[0])
+                        self.assertEqual(parent.stdout.readline(), b"ready\n")
+                        parent.send_signal(sig)
+                        parent.communicate(timeout=3)
+                        self.assertEqual(parent.returncode, 128 + sig)
+                    finally:
+                        path.write_text(original)
+                self.assertFalse(Path("survived").exists())
+                self.assertEqual(previous, {p.name: p.read_bytes() for p in out.iterdir()})
+                self.assertEqual(list(out.parent.iterdir()), [out])
+
+        invalid = dict(env, VERSION="0.6.0-nightly.20261211.123")
+        self.assertNotEqual(subprocess.run(["scripts/package-app"], env=invalid).returncode, 0)
+        self.assertEqual(previous, {p.name: p.read_bytes() for p in out.iterdir()})
+        subprocess.run(["scripts/package-app"], env=env, check=True)
+        self.assertNotEqual((out / "Mira.zip").read_bytes(), previous["Mira.zip"])
+        self.assertEqual(list(out.parent.iterdir()), [out])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@ mod account_card;
 mod client;
 mod clock;
 mod core_bots;
+mod dotnet;
 mod environment;
 mod form;
 mod game_bar;
@@ -33,6 +34,7 @@ mod shown_tab;
 mod stats;
 mod text_input;
 mod tools;
+mod window_drag;
 
 #[path = "macos.rs"]
 mod native;
@@ -84,14 +86,16 @@ pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updat
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
-    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window,
-    open_tabs, show as show_client, tabs, window_bar,
+    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
+    open_launch_window, open_tabs, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::read as read_inputs;
+pub(crate) use inputs_form::{
+    InputError, Read as InputRead, read_for_start as read_inputs_for_start,
+};
 #[cfg(test)]
 pub(crate) use jobs::ScriptStatus;
 pub(crate) use jobs::{ScriptPhase, Shown};
@@ -100,10 +104,10 @@ use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
+    ConflictingJobs, Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
     Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_saved_setup, saved_setups, setup_activity, setup_done,
-    stop_accounts, stop_saved_setup,
+    open_manager_entity, prepare_with_inputs, saved_setups, setup_activity, setup_done,
+    setup_script_label, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
@@ -111,8 +115,6 @@ pub(crate) use profiles::{
 pub(crate) use script::{Unready, ready_to_run};
 pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use script_names::{Names as ScriptNames, name as script_name};
-#[cfg(any(test, feature = "storyboard"))]
-pub(crate) use scripts::board as scripts_board;
 pub(crate) use scripts::{LoadScript, runnable_scripts};
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};

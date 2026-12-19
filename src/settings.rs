@@ -601,9 +601,18 @@ const SETTINGS_HEIGHT: f32 = 600.0;
 const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
 
+#[cfg(test)]
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
+    load(path, on_change, cx);
+    bind_actions(cx);
+}
+
+pub(crate) fn load(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
     cx.set_global(Store::open(path, on_change));
     apply(cx);
+}
+
+pub(crate) fn bind_actions(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-,", OpenSettings, None)]);
     cx.on_action(|_: &OpenSettings, cx| cx.defer(open));
     cx.on_action(|_: &UseSystemAppearance, cx| choose(Appearance::System, cx));
@@ -2085,7 +2094,7 @@ mod tests {
 
     #[gpui::test]
     fn locating_a_script_folder_keeps_its_place_without_duplicates(cx: &mut gpui::TestAppContext) {
-        let dir = crate::storyboard::scratch("locate-script-folder");
+        let dir = crate::test_support::scratch("locate-script-folder");
         let path = dir.join("settings.json");
         let usb = Path::new("/Volumes/USB/bots");
         let moved = Path::new("/Volumes/Backup/bots");
@@ -2367,7 +2376,7 @@ mod tests {
 
     #[gpui::test]
     fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::TestAppContext) {
-        let dir = crate::storyboard::scratch("settings-page-scroll");
+        let dir = crate::test_support::scratch("settings-page-scroll");
         cx.update(|cx| {
             mira_ui::init(cx);
             init(dir.join("settings.json"), |_| {}, cx);
@@ -2511,7 +2520,7 @@ mod tests {
 
     #[gpui::test]
     fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestAppContext) {
-        let dir = crate::storyboard::scratch("quit-shortcut-setting");
+        let dir = crate::test_support::scratch("quit-shortcut-setting");
         let path = dir.join("settings.json");
         cx.update(|cx| {
             mira_ui::init(cx);
@@ -2571,7 +2580,7 @@ mod tests {
 
     #[test]
     fn opening_writes_the_full_settings_and_moves_an_unreadable_file_aside() {
-        let folder = crate::storyboard::scratch("settings-open");
+        let folder = crate::test_support::scratch("settings-open");
         let path = folder.join("settings.json");
         assert_eq!(
             *Store::open(path.clone(), |_| {}).settings,
@@ -2606,7 +2615,7 @@ mod tests {
     ) {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let folder = crate::storyboard::scratch("settings-unreadable");
+        let folder = crate::test_support::scratch("settings-unreadable");
         let path = folder.join("settings.json");
         let original = r#"{"appearance":"dark"}"#;
         fs::write(&path, original).unwrap();
@@ -2628,7 +2637,7 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_startup_write_retries_the_loaded_settings(cx: &mut gpui::TestAppContext) {
-        let folder = crate::storyboard::scratch("settings-rewrite");
+        let folder = crate::test_support::scratch("settings-rewrite");
         let path = folder.join("settings.json");
         let blocked = folder.join("settings.json.tmp");
         fs::write(&path, r#"{"appearance":"dark"}"#).unwrap();
@@ -2649,7 +2658,7 @@ mod tests {
         struct Changes(usize);
         impl Global for Changes {}
 
-        let folder = crate::storyboard::scratch("settings-retry");
+        let folder = crate::test_support::scratch("settings-retry");
         let path = folder.join("settings.json");
         cx.update(|cx| {
             cx.set_global(Changes(0));
@@ -2710,7 +2719,7 @@ mod tests {
 
     #[gpui::test]
     fn the_update_footer_keeps_its_place_in_every_state(cx: &mut gpui::TestAppContext) {
-        let dir = crate::storyboard::scratch("update-footer-layout");
+        let dir = crate::test_support::scratch("update-footer-layout");
         cx.update(|cx| {
             mira_ui::init(cx);
             init(dir.join("settings.json"), |_| {}, cx);
@@ -2752,7 +2761,7 @@ mod tests {
                     });
                     let found = update_states().into_iter().find(|(s, _)| *s == state);
                     cx.set_global(found.unwrap().1);
-                    let dir = crate::storyboard::scratch(&format!("settings-update-{state}"));
+                    let dir = crate::test_support::scratch(&format!("settings-update-{state}"));
                     packages::init(
                         dir.join("packages"),
                         dir.join("skua"),
@@ -2820,7 +2829,7 @@ mod tests {
                 true,
             ),
         ] {
-            let dir = crate::storyboard::scratch(name);
+            let dir = crate::test_support::scratch(name);
             mira_ui::snapshot(
                 name,
                 size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
@@ -2861,7 +2870,7 @@ mod tests {
     fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
         cx: &mut gpui::TestAppContext,
     ) {
-        let dir = crate::storyboard::scratch("settings-pair-here");
+        let dir = crate::test_support::scratch("settings-pair-here");
         cx.update(|cx| {
             mira_ui::init(cx);
             cx.set_global(Store {
@@ -2907,7 +2916,7 @@ mod tests {
     fn turning_tailscale_off_ends_its_pairing_link_and_leaves_the_dashboard_and_its_links(
         cx: &mut gpui::TestAppContext,
     ) {
-        let dir = crate::storyboard::scratch("settings-tailscale-switch");
+        let dir = crate::test_support::scratch("settings-tailscale-switch");
         let tailscale = "https://studio.example.ts.net:8443";
         cx.update(|cx| {
             mira_ui::init(cx);
@@ -2991,7 +3000,7 @@ mod tests {
         first: &mut gpui::TestAppContext,
         second: &mut gpui::TestAppContext,
     ) {
-        let dir = crate::storyboard::scratch("settings-remote-handoff");
+        let dir = crate::test_support::scratch("settings-remote-handoff");
         let on = |cx: &App| remote::status(cx) == remote::Status::On;
         let refused = |cx: &App| matches!(remote::status(cx), remote::Status::Failed(_));
 
@@ -3020,7 +3029,7 @@ mod tests {
         first: &mut gpui::TestAppContext,
         second: &mut gpui::TestAppContext,
     ) {
-        let dir = crate::storyboard::scratch("settings-remote-quit");
+        let dir = crate::test_support::scratch("settings-remote-quit");
         launch_with_the_dashboard_on(&dir, first);
         until("the first copy serves", first, |cx| {
             remote::status(cx) == remote::Status::On
@@ -3041,7 +3050,7 @@ mod tests {
         first: &mut gpui::TestAppContext,
         second: &mut gpui::TestAppContext,
     ) {
-        let dir = crate::storyboard::scratch("settings-remote-stopped-waiting");
+        let dir = crate::test_support::scratch("settings-remote-stopped-waiting");
         let on = |cx: &App| remote::status(cx) == remote::Status::On;
         launch_with_the_dashboard_on(&dir, first);
         until("the first copy serves", first, on);
@@ -3062,7 +3071,7 @@ mod tests {
 
     #[gpui::test]
     fn the_dashboard_keeps_its_devices_when_it_is_turned_off_and_on(cx: &mut gpui::TestAppContext) {
-        let dir = crate::storyboard::scratch("settings-remote-off-and-on");
+        let dir = crate::test_support::scratch("settings-remote-off-and-on");
         launch_with_the_dashboard_on(&dir, cx);
         until("the dashboard serves", cx, |cx| {
             remote::status(cx) == remote::Status::On
@@ -3082,7 +3091,7 @@ mod tests {
 
     #[test]
     fn snapshot_settings_sidebar_hover() {
-        let dir = crate::storyboard::scratch("settings-sidebar-hover");
+        let dir = crate::test_support::scratch("settings-sidebar-hover");
         mira_ui::snapshot_with(
             "settings-sidebar-hover",
             size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
@@ -3120,7 +3129,7 @@ mod tests {
     fn find_focuses_the_search_and_typing_replaces_the_query() {
         use gpui::Focusable as _;
 
-        let dir = crate::storyboard::scratch("settings-find");
+        let dir = crate::test_support::scratch("settings-find");
         mira_ui::snapshot_with(
             "settings-find",
             size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
@@ -3327,7 +3336,7 @@ mod tests {
 
     #[test]
     fn snapshot_quit_overlay() {
-        let dir = crate::storyboard::scratch("quit-overlay-snapshots");
+        let dir = crate::test_support::scratch("quit-overlay-snapshots");
         for (name, mode) in [
             ("quit-hold", QuitShortcut::Hold),
             ("quit-double-press", QuitShortcut::DoublePress),

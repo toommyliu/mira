@@ -17,6 +17,7 @@ impl AssetSource for Assets {
             "icons/arrow-up-right.svg" => include_str!("../assets/icons/lucide/arrow-up-right.svg"),
             "icons/bell.svg" => include_str!("../assets/icons/lucide/bell.svg"),
             "icons/bell-ring.svg" => include_str!("../assets/icons/lucide/bell-ring.svg"),
+            "icons/bookmark.svg" => include_str!("../assets/icons/lucide/bookmark.svg"),
             "icons/check.svg" => include_str!("../assets/icons/lucide/check.svg"),
             "icons/spinner-track.svg" => include_str!("../assets/icons/spinner-track.svg"),
             "icons/spinner-arc.svg" => include_str!("../assets/icons/spinner-arc.svg"),
@@ -51,6 +52,7 @@ impl AssetSource for Assets {
             "icons/x.svg" => include_str!("../assets/icons/lucide/x.svg"),
             "icons/circle-dot.svg" => include_str!("../assets/icons/lucide/circle-dot.svg"),
             "icons/clock.svg" => include_str!("../assets/icons/lucide/clock.svg"),
+            "icons/copy.svg" => include_str!("../assets/icons/lucide/copy.svg"),
             "icons/file-plus-2.svg" => include_str!("../assets/icons/lucide/file-plus-2.svg"),
             "icons/gallery-vertical-end.svg" => {
                 include_str!("../assets/icons/lucide/gallery-vertical-end.svg")

@@ -9,12 +9,15 @@ on:
     - cron: "8,38 * * * *"
   workflow_dispatch:
     inputs:
+      channel:
+        description: Release channel (nightly skips the six-hour cooldown)
+        type: choice
+        options: [stable, nightly]
+        default: stable
       version:
-        description: Version to release, like 0.2.0
-        required: true
+        description: Stable version to release, like 0.2.0
       notes:
-        description: Release notes, "- " bullets under "### New" then "### Bugfixes and improvements"
-        required: true
+        description: Stable release notes, "- " bullets under "### Breaking changes", "### New" then "### Bugfixes and improvements"
 
 permissions:
   contents: read
@@ -23,10 +26,17 @@ permissions:
 env:
   NIGHTLY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+# Check eligibility after earlier nightlies finish, without dropping pending requests.
+concurrency:
+  group: release-${{ inputs.channel || 'nightly' }}
+  queue: ${{ inputs.channel == 'stable' && 'single' || 'max' }}
+
 jobs:
   plan:
     if: |
       github.event_name == 'schedule' || (
+        inputs.channel == 'nightly' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      ) || (
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository
@@ -58,30 +68,38 @@ jobs:
 
   release:
     needs: plan
-    concurrency:
-      group: release-${{ github.event_name == 'workflow_run' && 'schedule' || github.event_name }}
-      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
     name: Release
     if: |
       !cancelled() && (
-        (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+        (inputs.channel == 'stable' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
         (needs.plan.result == 'success' && needs.plan.outputs.ready == 'true')
       )
     runs-on: macos-26
     timeout-minutes: 90
     steps:
+      - name: Check the stable release inputs
+        if: inputs.channel == 'stable' && (inputs.version == '' || inputs.notes == '')
+        run: |
+          echo "::error::A stable release needs a version and notes"
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || env.NIGHTLY_SHA }}
+          ref: ${{ inputs.channel == 'stable' && github.ref || env.NIGHTLY_SHA }}
           fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
       - run: pnpm install --frozen-lockfile --filter mira --filter @mira/runtime --filter @mira/web
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 10.0.x
+          skip-lts-prepass: true
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fetch --locked
@@ -103,17 +121,17 @@ jobs:
       - run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - if: github.event_name != 'workflow_dispatch'
+      - if: inputs.channel != 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/nightly.ts publish
       - name: Rebuild the docs changelog with this nightly
-        if: github.event_name != 'workflow_dispatch'
+        if: inputs.channel != 'stable'
         continue-on-error: true
         env:
           DOCS_DEPLOY_HOOK: ${{ secrets.DOCS_DEPLOY_HOOK }}
         run: curl -fsS -X POST -o /dev/null "$DOCS_DEPLOY_HOOK"
-      - if: github.event_name == 'workflow_dispatch'
+      - if: inputs.channel == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}

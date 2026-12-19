@@ -7,6 +7,11 @@ namespace Mira.Skua.Bot;
 public sealed class Game
 {
     private readonly IConnection connection;
+    private readonly AsyncLocal<(CancellationToken? Worker, CallScope? Wait)> calls = new();
+    private readonly ThreadLocal<Pace> threads = new(() => new(TimeProvider.System));
+    private readonly Pace pooled = new(TimeProvider.System);
+    private CancellationToken scriptCalls;
+    private int warned;
 
     public Game(IConnection connection, CancellationToken stopping)
     {
@@ -19,20 +24,145 @@ public sealed class Game
 
     public CancellationToken Stopping { get; }
 
-    public CancellationToken Calls { get; set; }
-
-    public JsonNode? Request(string domain, string op, object? fields = null) => Request(domain, op, fields, Calls);
-
-    public JsonNode? Request(string domain, string op, object? fields, CancellationToken cancel)
+    public CancellationToken Calls
     {
-        cancel.ThrowIfCancellationRequested();
+        get
+        {
+            var (worker, wait) = calls.Value;
+            return wait?.Current ?? worker ?? scriptCalls;
+        }
+        set => scriptCalls = value;
+    }
+
+    internal CancellationToken? WorkerCalls
+    {
+        get => calls.Value.Worker;
+        set => calls.Value = (value, null);
+    }
+
+    internal void DetachWait()
+    {
+        if (calls.Value.Wait is not null)
+            calls.Value = (WorkerCalls, null);
+    }
+
+    internal CallScope? ScopeCalls(CancellationToken token)
+    {
+        var (worker, wait) = calls.Value;
+        var root = worker ?? scriptCalls;
+        using var call = BeginCall();
+        var parent = call.Token;
+        CancellationTokenSource linked;
+        if (parent != root)
+        {
+            // A nested async wait can outlive its parent and still needs to wake on shutdown.
+            linked = token.CanBeCanceled && token != parent && token != root
+                ? CancellationTokenSource.CreateLinkedTokenSource(root, parent, token)
+                : CancellationTokenSource.CreateLinkedTokenSource(root, parent);
+        }
+        else
+        {
+            if (!token.CanBeCanceled || token == root)
+                return null;
+            linked = CancellationTokenSource.CreateLinkedTokenSource(root, token);
+        }
+        var scope = new CallScope(this, wait, linked);
+        calls.Value = (worker, scope);
+        return scope;
+    }
+
+    internal sealed class CallScope(Game game, CallScope? previous, CancellationTokenSource linked) : IDisposable
+    {
+        internal CancellationToken Token { get; } = linked.Token;
+        private volatile bool active = true;
+        private int users = 1;
+
+        internal CancellationToken? Current => active ? Token : null;
+
+        internal CancellationToken? Acquire()
+        {
+            lock (linked)
+            {
+                if (!active)
+                    return null;
+                users++;
+                return Token;
+            }
+        }
+
+        internal void Release()
+        {
+            lock (linked)
+            {
+                if (--users == 0)
+                    linked.Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            active = false;
+            game.calls.Value = (game.WorkerCalls, previous);
+            Release();
+        }
+    }
+
+    internal readonly ref struct PendingCall(CancellationToken token, CallScope? scope)
+    {
+        internal CancellationToken Token { get; } = token;
+        public void Dispose() => scope?.Release();
+    }
+
+    internal PendingCall BeginCall(CancellationToken? cancel = null)
+    {
+        var (worker, wait) = calls.Value;
+        if (cancel is { } supplied && supplied != wait?.Token)
+            return new(supplied, null);
+        return wait?.Acquire() is { } token ? new(token, wait) : new(worker ?? scriptCalls, null);
+    }
+
+    public JsonNode? Request(string domain, string op, object? fields = null) =>
+        Send(domain, op, fields, null);
+
+    public JsonNode? Request(string domain, string op, object? fields, CancellationToken cancel) =>
+        Send(domain, op, fields, cancel);
+
+    private JsonNode? Send(string domain, string op, object? fields, CancellationToken? cancel)
+    {
+        using var call = BeginCall(cancel);
+        call.Token.ThrowIfCancellationRequested();
         var request = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields, Json.Options)!.AsObject();
         request["domain"] = domain;
         request["op"] = op;
-        return Json.Parse(connection.Call(Json.Bytes(request), cancel));
+        byte[] asked = Json.Bytes(request);
+        if (calls.Value.Worker is not null)
+            return Json.Parse(connection.Call(asked, call.Token));
+
+        var pace = Thread.CurrentThread.IsThreadPoolThread ? pooled : threads.Value!;
+        var delay = pace.Delay();
+        if (delay > TimeSpan.Zero)
+        {
+            if (pace.Slowed && Interlocked.Exchange(ref warned, 1) == 0)
+                Warn("This script polls the game too fast, so Mira is slowing it down.");
+            if (call.Token.WaitHandle.WaitOne(delay))
+                throw new OperationCanceledException(call.Token);
+        }
+        byte[]? reply = null;
+        try
+        {
+            return Json.Parse(reply = connection.Call(asked, call.Token));
+        }
+        finally
+        {
+            pace.Answered(asked, reply);
+        }
     }
 
-    public JsonNode? Ask(JsonObject dialog) => Json.Parse(connection.Ask(Json.Bytes(dialog), Calls));
+    public JsonNode? Ask(JsonObject dialog)
+    {
+        using var call = BeginCall();
+        return Json.Parse(connection.Ask(Json.Bytes(dialog), call.Token));
+    }
 
     public JsonNode? Loader(string callback, IEnumerable<object?> args) =>
         Request("skua", "call", new { function = callback, args = args.Select(Json.Node).ToArray() });

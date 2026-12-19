@@ -1,34 +1,59 @@
-#!/bin/sh
-set -eu
-cd "$(dirname "$0")/.."
-if [ "$(uname -sm)" != "Darwin arm64" ]; then
-    echo 'Package Mira on an Apple silicon Mac.' >&2
-    exit 1
-fi
-scripts/build-app --release
-app=target/Mira.app
-if [ -n "${MIRA_LICENSE_DIR:-}" ]; then
-    cp "$MIRA_LICENSE_DIR/THIRD_PARTY_LICENSES.md" "$app/Contents/Resources/"
-else
-    node scripts/licenses.ts "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
-fi
-version=$(plutil -extract MiraReleaseVersion raw -o - "$app/Contents/Info.plist")
-out="target/releases/$version"
-rm -rf "$out"
-mkdir -p "$out"
-codesign --force --deep --sign - "$app"
-ditto -c -k --keepParent "$app" "$out/Mira.zip"
-art=$(mktemp -d)
-trap 'rm -rf "$art"' EXIT
-swift scripts/dmg-background.swift "$art"
-attempt=1
-until uvx dmgbuild==1.6.7 -s scripts/dmg-settings.py -D app="$app" -D background="$art/background.png" Mira "$out/Mira.dmg"; do
-    rm -f "$out/Mira.dmg"
-    if [ "$attempt" -eq 5 ]; then
-        exit 1
-    fi
-    echo "dmgbuild failed on attempt $attempt, retrying" >&2
-    attempt=$((attempt + 1))
-    sleep $((attempt * 5))
-done
-echo "Packaged Mira $version in $out"
+#!/usr/bin/env python3
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from package_mira import build_app, handle_interrupts, publish, run, runtime_archive, smoke, workspace
+
+
+def package(work):
+    version = build_app(work, release=True)
+    run(["scripts/bundle-sparkle", work])
+    app = work / "Mira.app"
+    resources = app / "Contents/Resources"
+    notices = resources / "THIRD_PARTY_LICENSES.md"
+    if licenses := os.environ.get("MIRA_LICENSE_DIR"):
+        shutil.copyfile(Path(licenses) / notices.name, notices)
+    else:
+        run(["node", "scripts/licenses.ts", notices])
+    with notices.open("a") as output:
+        output.write("\n## Sparkle and its dependencies\n\n- BinaryDelta\n\n```\n")
+        output.write((work / "LICENSE").read_text())
+        output.write("```\n")
+    staged = work / "assets"
+    staged.mkdir()
+    archive = runtime_archive()
+    shutil.copyfile(archive, staged / archive.name)
+    run(["codesign", "--force", "--deep", "--sign", "-", app])
+    run(["codesign", "--verify", "--deep", "--strict", app])
+    smoke(resources / "skua", version, staged / archive.name)
+    run(["ditto", "-c", "-k", "--norsrc", "--keepParent", app, staged / "Mira.zip"])
+    run(["swift", "scripts/dmg-background.swift", work])
+    dmg = staged / "Mira.dmg"
+    for attempt in range(1, 6):
+        result = run([
+            "uvx", "dmgbuild==1.6.7", "-s", "scripts/dmg-settings.py",
+            "-D", f"app={app}", "-D", f"background={work}/background.png", "Mira", dmg,
+        ], check=False)
+        if result.returncode == 0:
+            break
+        if attempt == 5 or result.returncode < 0:
+            result.check_returncode()
+        dmg.unlink(missing_ok=True)
+        print(f"dmgbuild failed on attempt {attempt}, retrying", file=sys.stderr)
+        time.sleep((attempt + 1) * 5)
+    if not dmg.stat().st_size or not (staged / "Mira.zip").stat().st_size:
+        sys.exit("Incomplete app package.")
+    out = work.parent / version
+    publish(staged, out)
+    print(f"Packaged Mira {version} in {out}")
+
+
+if os.uname().sysname != "Darwin" or os.uname().machine != "arm64":
+    sys.exit("Package Mira on an Apple silicon Mac.")
+os.chdir(Path(__file__).resolve().parent.parent)
+handle_interrupts()
+with workspace(Path("target/releases")) as work:
+    package(work)

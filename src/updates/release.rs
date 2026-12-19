@@ -1,20 +1,22 @@
-use std::{fs::File, io, path::Path, sync::LazyLock};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+};
 
 use anyhow::{Context as _, Result, ensure};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Channel, version_label};
-use crate::packages::github::{GitHub, GitHubError};
+use super::{
+    Channel,
+    bundle::{self, Archive, Staged},
+    version_label,
+};
+use crate::packages::github::{GitHub, GitHubError, REPOSITORY};
 
-pub(super) const ZIP: &str = "Mira.zip";
-static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
-    env!("CARGO_PKG_REPOSITORY")
-        .strip_prefix("https://github.com/")
-        .and_then(|path| path.split_once('/'))
-        .expect("the package repository is on GitHub")
-});
+const ZIP: &str = "Mira.zip";
 
 #[derive(Deserialize)]
 struct Release {
@@ -40,6 +42,12 @@ pub(crate) struct Update {
     pub(crate) version: Version,
     pub(crate) notes: Option<String>,
     pub(crate) page: String,
+    zip: Download,
+    delta: Option<Download>,
+}
+
+#[derive(Clone)]
+struct Download {
     id: u64,
     size: u64,
     sha256: String,
@@ -47,7 +55,7 @@ pub(crate) struct Update {
 
 impl Update {
     pub(crate) fn size(&self) -> u64 {
-        self.size
+        self.delta.as_ref().unwrap_or(&self.zip).size
     }
 
     #[cfg(test)]
@@ -62,9 +70,8 @@ impl Update {
                 env!("CARGO_PKG_REPOSITORY")
             ),
             version,
-            id: 0,
-            size: 18_000_000,
-            sha256: String::new(),
+            zip: Download { id: 0, size: 18_000_000, sha256: String::new() },
+            delta: None,
         }
     }
 }
@@ -78,13 +85,13 @@ impl Release {
         (Channel::of(&version) == Some(channel)).then_some(version)
     }
 
-    fn update(self, version: Version) -> Result<Update> {
+    fn asset(&self, name: &str, version: &Version) -> Result<Download> {
         let asset = self
             .assets
-            .into_iter()
-            .find(|a| a.name == ZIP)
+            .iter()
+            .find(|a| a.name == name)
             .with_context(|| {
-                format!("Mira {} has no {ZIP} to download", version_label(&version))
+                format!("Mira {} has no {name} to download", version_label(version))
             })?;
         let sha256 = asset
             .digest
@@ -96,8 +103,21 @@ impl Release {
         ensure!(
             asset.size > 0,
             "The download for Mira {} is empty",
-            version_label(&version)
+            version_label(version)
         );
+        Ok(Download {
+            id: asset.id,
+            size: asset.size,
+            sha256,
+        })
+    }
+
+    fn update(self, version: Version, current: &Version) -> Result<Update> {
+        let zip = self.asset(ZIP, &version)?;
+        let delta = self
+            .asset(&format!("Mira-from-{current}.delta"), &version)
+            .ok()
+            .filter(|patch| patch.size < zip.size);
         Ok(Update {
             version,
             notes: self
@@ -105,9 +125,8 @@ impl Release {
                 .map(|b| b.trim().to_owned())
                 .filter(|b| !b.is_empty()),
             page: self.html_url,
-            id: asset.id,
-            size: asset.size,
-            sha256,
+            zip,
+            delta,
         })
     }
 }
@@ -116,6 +135,7 @@ pub(super) async fn latest(
     github: &GitHub,
     current: &Version,
     channel: Channel,
+    app: Option<&Path>,
 ) -> Result<Option<Update>> {
     let newest = match channel {
         Channel::Stable => github
@@ -127,7 +147,13 @@ pub(super) async fn latest(
     .context("Couldn’t check GitHub for updates")?;
     newest
         .filter(|(v, _)| v > current)
-        .map(|(v, r)| r.update(v))
+        .map(|(v, r)| {
+            let mut update = r.update(v, current)?;
+            if update.delta.is_some() && !app.is_some_and(bundle::can_patch) {
+                update.delta = None;
+            }
+            Ok(update)
+        })
         .transpose()
 }
 
@@ -147,9 +173,45 @@ async fn newest_nightly(github: &GitHub) -> Result<Option<(Version, Release)>, G
     }
 }
 
-pub(super) async fn download(
+impl Update {
+    pub(super) async fn stage(
+        &mut self,
+        github: &GitHub,
+        target: &Path,
+        mut progress: impl FnMut(f32),
+    ) -> Result<Staged> {
+        loop {
+            let dir = Staged::workspace(target)?;
+            let file = dir.join("download");
+            let (asset, archive) = match &self.delta {
+                Some(delta) => (delta, Archive::Delta(&file)),
+                None => (&self.zip, Archive::Zip(&file)),
+            };
+            let result = download(github, asset, &file, &mut progress)
+                .await
+                .with_context(|| format!("Couldn’t download Mira {}", version_label(&self.version)))
+                .and_then(|()| {
+                    Staged::unpack(
+                        target.to_owned(),
+                        dir.clone(),
+                        archive,
+                        self.version.clone(),
+                    )
+                });
+            let Err(error) = result else { return result };
+            let _ = fs::remove_dir_all(&dir);
+            if self.delta.take().is_none() {
+                return Err(error);
+            }
+            tracing::warn!(%error, "delta update failed, downloading the full app");
+            progress(0.0);
+        }
+    }
+}
+
+async fn download(
     github: &GitHub,
-    update: &Update,
+    asset: &Download,
     to: &Path,
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
@@ -157,17 +219,16 @@ pub(super) async fn download(
         .download_asset(
             REPOSITORY.0,
             REPOSITORY.1,
-            update.id,
+            asset.id,
             to,
-            update.size,
-            |bytes| progress(bytes as f32 / update.size as f32),
+            asset.size,
+            |bytes| progress(bytes as f32 / asset.size as f32),
         )
-        .await
-        .with_context(|| format!("Couldn’t download Mira {}", version_label(&update.version)))?;
+        .await?;
     let mut hash = Sha256::new();
     let size = io::copy(&mut File::open(to)?, &mut hash)?;
     ensure!(
-        size == update.size && hex::encode(hash.finalize()) == update.sha256,
+        size == asset.size && hex::encode(hash.finalize()) == asset.sha256,
         "The download didn’t match GitHub’s checksum"
     );
     Ok(())
@@ -197,9 +258,9 @@ mod tests {
     fn offers_only_a_newer_stable_zip_with_a_github_checksum() {
         let current = Version::new(0, 1, 1);
         let version = release("v0.1.2").version(Channel::Stable).unwrap();
-        let update = release("v0.1.2").update(version.clone()).unwrap();
+        let update = release("v0.1.2").update(version.clone(), &current).unwrap();
         assert_eq!(update.version, Version::new(0, 1, 2));
-        assert_eq!(update.sha256, "ab".repeat(32));
+        assert_eq!(update.zip.sha256, "ab".repeat(32));
         for tag in ["v0.1.0", "v0.1.1", "v0.1.2-beta.1", "0.1.2", "unversioned"] {
             assert!(
                 release(tag)
@@ -210,10 +271,32 @@ mod tests {
         }
         let mut unverified = release("v0.1.2");
         unverified.assets[0].digest = None;
-        assert!(unverified.update(version.clone()).is_err());
+        assert!(unverified.update(version.clone(), &current).is_err());
         let mut missing = release("v0.1.2");
         missing.assets[0].name = "Mira-osx-arm64-Portable.zip".into();
-        assert!(missing.update(version.clone()).is_err());
+        assert!(missing.update(version.clone(), &current).is_err());
+    }
+
+    #[test]
+    fn only_a_smaller_verified_delta_for_this_exact_build_changes_the_download_size() {
+        let current = Version::parse("0.5.6-nightly.20261217.189").unwrap();
+        let size = |from: &str, size, digest| {
+            let mut next = release("v0.5.6");
+            next.assets.push(Asset {
+                id: 18,
+                name: format!("Mira-from-{from}.delta"),
+                size,
+                digest,
+            });
+            next.update(Version::new(0, 5, 6), &current).unwrap().size()
+        };
+        let valid = || Some(format!("sha256:{}", "ab".repeat(32)));
+        let from = current.to_string();
+        assert_eq!(size(&from, 40, valid()), 40);
+        assert_eq!(size("0.5.6-nightly.20261217.188", 40, valid()), 512);
+        assert_eq!(size(&from, 40, None), 512);
+        assert_eq!(size(&from, 0, valid()), 512);
+        assert_eq!(size(&from, 513, valid()), 512);
     }
 
     #[tokio::test]
@@ -231,7 +314,7 @@ mod tests {
         };
         let version = |text: &str| Version::parse(text).unwrap();
         let offered = async |current: &str, channel: Channel| {
-            latest(&github, &version(current), channel)
+            latest(&github, &version(current), channel, None)
                 .await
                 .unwrap()
                 .map(|update| update.version.to_string())
@@ -306,7 +389,7 @@ mod tests {
             ),
         );
         let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
-        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable)
+        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable, None)
             .await
             .unwrap();
         assert_eq!(update.map(|u| u.version), Some(Version::new(0, 2, 1)));

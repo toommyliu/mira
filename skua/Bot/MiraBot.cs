@@ -1,8 +1,6 @@
 using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Models;
-using Skua.Core.Scripts;
-using Skua.Core.Skills;
 
 namespace Mira.Skua.Bot;
 
@@ -25,18 +23,19 @@ public sealed class MiraBot : IScriptInterface
         EventSource = new Events(() => this);
         Services = new Services(this, game, dialogs);
         Options = new Members.Options(game, paths, flash, () => (Members.Drops)Drops!);
-        Combat = new Members.Combat(game, flash, paths, () => Monsters!);
-        Player = new Members.Player(game, paths, flash, () => Inventory!);
+        var combat = new Members.Combat(game, flash, paths, () => Monsters!);
+        Combat = combat;
+        Player = new Members.Player(game, paths, flash);
         Map = new Members.Map(game, paths, flash, () => this);
-        Monsters = new ScriptMonster(new(() => Flash), new(() => Map), new(() => Player));
+        Monsters = new Members.Monsters(flash, Map, Player);
         Inventory = new Members.Inventory(game, flash, paths, () => this);
-        Bank = new Members.Bank(game, flash, paths, () => this);
-        TempInv = new ScriptTempInv(new(() => Flash));
-        House = new ScriptHouseInv(new(() => Flash), new(() => Send!), new(() => Options), new(() => Wait!), new(() => Map),
-            new(() => status), new(() => Player), new(() => Inventory));
-        InvHelper = new ScriptInventoryHelper(new(() => Inventory), new(() => House), new(() => TempInv), new(() => Bank));
-        Reputation = new ScriptFaction(new(() => Flash));
-        Lite = new ScriptLite(new(() => Flash));
+        var bank = new Members.Bank(game, flash, paths, () => this);
+        Bank = bank;
+        TempInv = new Members.TempInventory(flash);
+        House = new Members.House(flash, paths, this);
+        InvHelper = new Members.InventoryHelper(Inventory, bank, TempInv, House);
+        Reputation = new Members.Reputation(paths);
+        Lite = new Members.Lite(paths);
         Quests = new Members.Quests(game, paths, () => this);
         Send = new Members.Send(game, paths, game.Stopping);
         Shops = new Members.Shops(game, paths, () => this, EventSource);
@@ -48,14 +47,11 @@ public sealed class MiraBot : IScriptInterface
         UltraBossHelper = new Members.UltraBossHelper(game, () => Combat);
         Accounts = new Members.Accounts(() => Player);
         Handlers = HandlerSource;
-        Wait = new Members.Wait(new(() => Flash), new(() => Player), new(() => status), new(() => Map), new(() => Combat), new(() => Inventory),
-            new(() => Monsters), new(() => House), new(() => Quests), new(() => Drops), new(() => Skills!));
-        Kill = new ScriptKill(new(() => Wait), new(() => Options), new(() => Combat), new(() => Player), new(() => Drops),
-            new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), Services.Logs, new(() => Monsters));
-        Hunt = new Members.Hunt(game, () => this, new(() => Options), new(() => Combat), new(() => Player), new(() => Monsters), new(() => Drops),
-            new(() => Inventory), new(() => TempInv), new(() => status), new(() => Map), new(() => Kill), Services.Logs);
-        Skills = new ScriptSkill(AdvancedSkills.FromScripts(), new(() => Flash), new(() => Player), new(() => Self), new(() => Target),
-            new(() => Combat), new(() => Options), new(() => Inventory), new(() => Wait));
+        Wait = new Members.Wait(game, this);
+        var kill = new Members.Kill(game, this, combat);
+        Kill = kill;
+        Hunt = new Members.Hunt(game, this, kill);
+        Skills = new Members.Skills(this, AdvancedSkills.FromScripts(), game);
         Auto = new UnsupportedAuto();
         Stats = new UnsupportedStats();
         AuraMonitor = new UnsupportedAuraMonitor();
@@ -109,14 +105,15 @@ public sealed class MiraBot : IScriptInterface
     public IScriptAccounts Accounts { get; }
     public IScriptOptionContainer? Config { get; }
     public bool ShouldExit => status.ShouldExit;
-    public Version Version => null!;
+    public Version Version { get; } = new(0, 0, 0, 0);
     public Random Random { get; set; } = new();
 
     public void SellJunk() => throw Unsupported.Member("SellJunk");
 
-    public void Sleep(int ms)
+    public void Sleep(int ms) => Sleep(ms, Sleeps);
+
+    internal static void Sleep(int ms, CancellationToken token)
     {
-        var token = Sleeps;
         if (token.WaitHandle.WaitOne(Math.Max(ms, 0)))
             throw new OperationCanceledException(token);
     }
@@ -147,6 +144,7 @@ public sealed class MiraBot : IScriptInterface
     public Task Schedule(int delay, Action<IScriptInterface> action) =>
         Task.Run(async () =>
         {
+            game.DetachWait();
             await Task.Delay(delay, game.Stopping);
             action(this);
         }, game.Stopping);
@@ -154,6 +152,7 @@ public sealed class MiraBot : IScriptInterface
     public Task Schedule(int delay, Func<IScriptInterface, Task> function) =>
         Task.Run(async () =>
         {
+            game.DetachWait();
             await Task.Delay(delay, game.Stopping);
             await function(this);
         }, game.Stopping);

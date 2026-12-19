@@ -99,6 +99,7 @@ pub(crate) enum RunResult {
     AccountsUnreadable,
     NoScript,
     ScriptBroken,
+    DotnetUnavailable,
     NeedsInputs,
     InputsUnreadable,
     Unavailable,

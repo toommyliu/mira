@@ -203,10 +203,91 @@ public class BotTests
     }
 
     [Fact]
+    public void Current_class_reflects_equipment_changes_on_each_read()
+    {
+        var reply = """[{"sType":"Class","bEquip":1,"sName":"Mage"}]""";
+        var game = new Offline((_, _) => reply);
+        var player = game.Bot().Player;
+
+        Assert.Equal("Mage", player.CurrentClass?.Name);
+        reply = """[{"sType":" cLaSs ","bEquip":true,"sName":"Healer"}]""";
+        Assert.Equal("Healer", player.CurrentClass?.Name);
+        Assert.Equal(2, game.Calls.Count);
+    }
+
+    [Fact]
+    public void Current_class_reads_the_first_equipped_class_with_its_enhancement_in_one_call()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["skua.currentClassCandidates:"] = """
+                [{"sType":"Sword,Axe","bEquip":1},
+                 {"sType":" +014 ","bEquip":"TrUe","ItemID":8,"CharItemID":700,"sName":"  Mage  ",
+                  "iQty":0,"iLvl":6,"EnhLvl":7,"EnhPatternID":16,"ProcID":" 419 ","sMeta":"arcane"},
+                 {"sType":"Class","bEquip":true,"ItemID":9}]
+                """,
+        });
+
+        var item = game.Bot().Player.CurrentClass;
+
+        Assert.NotNull(item);
+        Assert.True(item.Equipped);
+        Assert.Equal(ItemCategory.Class, item.Category);
+        Assert.Equal((8, 700, "Mage", 0, "arcane"), (item.ID, item.CharItemID, item.Name, item.Quantity, item.Meta));
+        Assert.Equal((6, 7, 16, 419), (item.Level, item.EnhancementLevel, item.EnhancementPatternID, item.ProcID));
+        Assert.Single(game.Calls);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""[{"sType":"Class","bEquip":" 1 "},{"sType":"15","bEquip":1}]""")]
+    [InlineData("""[{"sType":"Class","bEquip":true,"sName":5}]""")]
+    [InlineData("broken")]
+    public void Current_class_is_null_for_missing_unmatched_or_unreadable_rows(string? reply)
+    {
+        var game = new Offline((_, _) => reply);
+
+        Assert.Null(game.Bot().Player.CurrentClass);
+
+        Assert.Equal("skua.currentClassCandidates", (string?)Assert.Single(game.Calls)["function"]);
+    }
+
+    [Fact]
+    public void Current_class_returns_null_on_game_failure_and_propagates_cancellation()
+    {
+        var game = new Offline((_, _) => throw new MiraException("The game isn't loaded."));
+        Assert.Null(game.Bot().Player.CurrentClass);
+        Assert.Single(game.Calls);
+
+        var cancelled = new Offline((_, _) => throw new OperationCanceledException());
+        Assert.Throws<OperationCanceledException>(() => cancelled.Bot().Player.CurrentClass);
+        Assert.Single(cancelled.Calls);
+    }
+
+    [Fact]
     public void The_player_is_not_loaded_when_mira_rejects_the_read()
     {
         Assert.True(Offline.Bot(new() { ["skua.isPlayerLoaded:"] = true }).Player.Loaded);
         Assert.False(new Offline((_, _) => throw new MiraException("The game isn't loaded.")).Bot().Player.Loaded);
+    }
+
+    [Theory]
+    [InlineData(true, "true")]
+    [InlineData(false, "false")]
+    public void Login_state_takes_one_request_and_the_flash_callback_still_returns_text(bool connected, string text)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.loggedIn"] = connected,
+            ["skua.isLoggedIn:"] = text,
+        });
+        var bot = game.Bot();
+
+        Assert.Equal(connected, bot.Player.LoggedIn);
+        var request = Assert.Single(game.Calls);
+        Assert.Equal("auth", (string?)request["domain"]);
+        Assert.Equal("loggedIn", (string?)request["op"]);
+        Assert.Equal(text, bot.Flash.Call("isLoggedIn"));
     }
 
     [Fact]
@@ -258,7 +339,7 @@ public class BotTests
             Item(4, "Class Boost! (60 min)", "cpboost::60"));
         var bot = new Offline((key, _) => key switch
         {
-            "skua.isLoggedIn:" => true,
+            "auth.loggedIn" => true,
             "flash.getGameObject:world.myAvatar.items" => items.ToJsonString(),
             _ => null,
         }).Bot();
@@ -300,6 +381,25 @@ public class BotTests
         var result = game.Bot().ShowMessageBox("Use tickets?", "Mode Selector", "Select Amount", "GO FOR BROKE!", "Just crunch the numbers");
 
         Assert.Equal(new global::Skua.Core.Models.DialogResult("Just crunch the numbers", 2), result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Relogin_uses_auth_to_select_the_server_by_name(bool accepted)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["auth.login"] = true,
+            ["auth.connect"] = new JsonObject { ["ok"] = accepted },
+        });
+        var servers = game.Bot().Servers;
+
+        Assert.Equal(accepted, servers.Relogin("Twilly"));
+        Assert.Equal(["auth.logout", "auth.login", "auth.connect"],
+            game.Calls.Select(call => $"{call["domain"]}.{call["op"]}"));
+        Assert.Equal("Twilly", (string?)game.Calls.Last()["server"]);
+        Assert.Equal(accepted ? "Twilly" : "", servers.LastName);
     }
 
     [Fact]

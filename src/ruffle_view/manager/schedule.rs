@@ -12,9 +12,8 @@ use mira_ui::{
 use super::{Manager, Topic, input};
 use crate::{
     clock::Hours,
-    ruffle_view::{self, Unready},
-    schedules::{self, Days, Planned, RunResult, Trigger},
-    script_inputs,
+    ruffle_view,
+    schedules::{self, Days, NextRun, Planned, RunResult, Trigger},
     setups::{Setup, SetupId},
 };
 
@@ -84,6 +83,13 @@ impl ScheduleForm {
 
     pub(super) fn next_reset(&self, hours: Hours, cx: &App) -> Option<String> {
         let days = Days::of(self.days).filter(|_| self.kind == Kind::Reset)?;
+        if cx
+            .global::<crate::script_inputs::Store>()
+            .open_error()
+            .is_some()
+        {
+            return Some("Schedules paused until saved inputs are available.".into());
+        }
         let next = schedules::next(Trigger::Reset { days }, cx)?;
         Some(format!(
             "Next run {}",
@@ -163,6 +169,7 @@ fn result_word(result: RunResult) -> &'static str {
         RunResult::NoSetup => "Setup not found",
         RunResult::AccountsUnreadable => "Accounts unreadable",
         RunResult::NoScript => "No script",
+        RunResult::DotnetUnavailable => ".NET unavailable",
         RunResult::ScriptBroken => "Script broken",
         RunResult::NeedsInputs => "Needs inputs",
         RunResult::InputsUnreadable => "Inputs unreadable",
@@ -175,7 +182,12 @@ pub(super) type CardRow = (&'static str, String, Tone);
 pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
     let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
     if let Some(next) = planned.next {
-        rows.push(("Next run", when(next, now, hours), Tone::Neutral));
+        let (text, tone) = match next {
+            NextRun::At(at) => (when(at, now, hours), Tone::Neutral),
+            NextRun::Paused => ("Paused".into(), Tone::Warning),
+            NextRun::Overdue => ("Overdue · After recovery".into(), Tone::Warning),
+        };
+        rows.push(("Next run", text, tone));
     }
     if let Some(last) = planned.last {
         let tone = match last.result {
@@ -264,31 +276,47 @@ impl Manager {
             return self.close_schedule(cx);
         };
         let checked = form.trigger(cx).and_then(|trigger| {
-            let script = setup.script.clone().ok_or((Part::Setup, NO_SCRIPT))?;
-            Ok((trigger, script))
+            setup.script.as_ref().ok_or((Part::Setup, NO_SCRIPT))?;
+            Ok(trigger)
         });
-        let (trigger, script) = match checked {
+        let trigger = match checked {
             Ok(checked) => checked,
             Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
         };
         if let Some(shared) = self.sharing_a_start(setup, trigger, cx) {
             return self.refuse_schedule(Part::When, shared, cx);
         }
-        let read = ruffle_view::read_inputs(script.clone(), cx);
+        let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let mut definitions = schedules::Definitions::default();
+            while let Some(script) = definitions.next(&setup) {
+                let read = cx
+                    .update(|cx| ruffle_view::inputs_form::read_static(script.clone(), cx))
+                    .await;
+                definitions.insert(script, read);
+            }
             this.update(cx, |this, cx| {
-                let refused =
-                    match ruffle_view::ready_to_run(&read, &script_inputs::saved(&script, cx)) {
-                        Err(Unready::Broken) => Some(SCRIPT_BROKEN),
-                        Err(Unready::Inputs) => Some(INPUTS_UNREADY),
-                        Ok(()) if script_inputs::unreadable(cx) => Some(INPUTS_UNREADABLE),
-                        Ok(()) => None,
-                    };
-                match refused {
-                    Some(message) => this.refuse_schedule(Part::Setup, message.into(), cx),
-                    None => this.store_schedule(trigger, cx),
+                use schedules::Unstarted;
+                if this.setup_by(setup.id()) != Some(&setup) {
+                    return this.refuse_schedule(
+                        Part::Setup,
+                        "The setup changed. Save the schedule again.".into(),
+                        cx,
+                    );
                 }
+                let message = match definitions.resolve(&setup, schedules::Check::Schedule, cx) {
+                    Err(Unstarted::ScriptBroken(detail)) => {
+                        detail.map_or_else(|| SCRIPT_BROKEN.into(), Into::into)
+                    }
+                    Err(Unstarted::InputsUnreadable(detail)) => {
+                        detail.map_or_else(|| INPUTS_UNREADABLE.into(), Into::into)
+                    }
+                    Err(Unstarted::DotnetUnavailable(error)) => error.into_message().into(),
+                    Err(Unstarted::NeedsInputs(Some(message))) => message.into(),
+                    Err(_) => INPUTS_UNREADY.into(),
+                    Ok(_) => return this.store_schedule(trigger, cx),
+                };
+                this.refuse_schedule(Part::Setup, message, cx)
             })
             .ok();
         });

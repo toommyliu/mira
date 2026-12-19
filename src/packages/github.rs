@@ -1,8 +1,11 @@
 use std::{
     fs::File,
     io::Write as _,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,7 +18,14 @@ use url::Url;
 
 use super::{PackagePath, Sha};
 
-pub(crate) const API: &str = "https://api.github.com";
+pub(crate) static REPOSITORY: LazyLock<(&str, &str)> = LazyLock::new(|| {
+    env!("CARGO_PKG_REPOSITORY")
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once('/'))
+        .expect("the package repository is on GitHub")
+});
+
+const API: &str = "https://api.github.com";
 const USER_AGENT: &str = concat!("Mira/", env!("CARGO_PKG_VERSION"));
 const JSON: &str = "application/vnd.github+json";
 const RAW: &str = "application/vnd.github.raw";
@@ -30,7 +40,7 @@ pub(crate) struct Locator {
 }
 
 impl Locator {
-    pub(crate) fn parse(link: &str, branch: &str) -> Result<Self, String> {
+    pub(crate) fn parse(link: &str) -> Result<Self, String> {
         let unusable = || "Use a link like github.com/owner/repo.".to_owned();
         let link = link.trim();
         let link = link.split(['?', '#']).next().unwrap_or_default();
@@ -68,19 +78,9 @@ impl Locator {
             }
             Some(_) => return Err(unusable()),
         };
-        let typed = branch.trim();
-        let (branch, path) = match (typed.is_empty(), tree.as_slice()) {
-            (true, []) => (None, String::new()),
-            (true, [branch, path @ ..]) => (Some(branch.clone()), path.join("/")),
-            (false, []) => (Some(typed.to_owned()), String::new()),
-            (false, tree) => {
-                let tree = tree.join("/");
-                let path = tree
-                    .strip_prefix(typed)
-                    .and_then(|rest| rest.strip_prefix('/').or(rest.is_empty().then_some("")))
-                    .ok_or("The link's branch doesn't match the branch you entered.")?;
-                (Some(typed.to_owned()), path.to_owned())
-            }
+        let (branch, path) = match tree.as_slice() {
+            [] => (None, String::new()),
+            [branch, path @ ..] => (Some(branch.clone()), path.join("/")),
         };
         if let Some(branch) = &branch
             && !valid_branch(branch)
@@ -177,25 +177,124 @@ struct Token {
     rejected: AtomicBool,
 }
 
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct Account {
+    token_path: PathBuf,
+    api: String,
+    repository: String,
+}
+
+impl Account {
+    pub(super) fn new(token_path: PathBuf) -> Self {
+        Self {
+            token_path,
+            api: API.into(),
+            repository: env!("CARGO_PKG_REPOSITORY").into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn against(api: String, token_path: PathBuf) -> Self {
+        Self {
+            repository: api.clone(),
+            api,
+            token_path,
+        }
+    }
+
+    pub(super) fn token(&self) -> Option<String> {
+        super::token::load(&self.token_path).unwrap_or_else(|error| {
+            tracing::warn!(%error, "couldn’t read the GitHub token");
+            None
+        })
+    }
+
+    pub(super) fn save_token(&self, text: &str) -> std::io::Result<()> {
+        super::token::save(&self.token_path, text)
+    }
+
+    pub(crate) fn client(&self) -> Result<GitHub, GitHubError> {
+        GitHub::build(self, Requests::Api)
+    }
+
+    pub(crate) async fn download_release_asset(
+        &self,
+        version: &str,
+        name: &str,
+        to: &Path,
+        max: u64,
+        progress: impl FnMut(u64),
+    ) -> Result<(), GitHubError> {
+        let github = GitHub::build(self, Requests::PublicAsset)?;
+        let tag = format!("v{version}");
+        let response = if github.auth() == Auth::Token
+            && let Ok(response) = github.tagged_asset(&tag, name).await
+        {
+            response
+        } else {
+            let url = format!("{}/releases/download/{tag}/{name}", self.repository);
+            let response = github
+                .fetch(Url::parse(&url).map_err(|_| GitHubError::Unexpected)?, None)
+                .await?;
+            if !response.status().is_success() {
+                return Err(GitHubError::Status(response.status()));
+            }
+            response
+        };
+        GitHub::save_response(response, to, max, progress).await
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Requests {
+    Api,
+    PublicAsset,
+}
+
 pub(crate) struct GitHub {
     client: reqwest::Client,
     api: Url,
     token: Option<Token>,
+    requests: Requests,
 }
 
 impl GitHub {
+    #[cfg(test)]
     pub(crate) fn at(api: &str, token: Option<String>) -> Result<Self, GitHubError> {
-        let client = reqwest::Client::builder()
+        let dir = tempfile::tempdir()?;
+        let account = Account::against(api.into(), dir.path().join("github-token"));
+        if let Some(token) = token {
+            account.save_token(&token)?;
+        }
+        account.client()
+    }
+
+    fn build(account: &Account, requests: Requests) -> Result<Self, GitHubError> {
+        let api = Url::parse(&account.api).map_err(|_| GitHubError::Unexpected)?;
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .build()?;
-        let api = Url::parse(api).map_err(|_| GitHubError::Unexpected)?;
-        let token = token.map(|secret| Token {
+            .https_only(api.scheme() == "https")
+            .redirect(reqwest::redirect::Policy::none());
+        let client = match requests {
+            Requests::Api => builder
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300)),
+            Requests::PublicAsset => builder
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(30)),
+        }
+        .build()?;
+        let token = account.token().map(|secret| Token {
             secret,
             rejected: AtomicBool::new(false),
         });
-        Ok(Self { client, api, token })
+        Ok(Self {
+            client,
+            api,
+            token,
+            requests,
+        })
     }
 
     pub(crate) fn auth(&self) -> Auth {
@@ -378,6 +477,46 @@ impl GitHub {
         }
     }
 
+    async fn tagged_asset(&self, tag: &str, name: &str) -> Result<Response, GitHubError> {
+        #[derive(Deserialize)]
+        struct Release {
+            tag_name: String,
+            assets: Vec<Asset>,
+        }
+        #[derive(Deserialize)]
+        struct Asset {
+            id: u64,
+            name: String,
+        }
+        let (owner, repo) = *REPOSITORY;
+        let release: Release = self
+            .json(&["repos", owner, repo, "releases", "tags", tag], None)
+            .await?;
+        if release.tag_name != tag {
+            return Err(GitHubError::Unexpected);
+        }
+        let asset = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == name)
+            .ok_or(GitHubError::NotFound)?;
+        self.asset_response(owner, repo, asset.id).await
+    }
+
+    async fn asset_response(
+        &self,
+        owner: &str,
+        repo: &str,
+        id: u64,
+    ) -> Result<Response, GitHubError> {
+        self.send(
+            &["repos", owner, repo, "releases", "assets", &id.to_string()],
+            None,
+            "application/octet-stream",
+        )
+        .await
+    }
+
     pub(crate) async fn download_asset(
         &self,
         owner: &str,
@@ -387,13 +526,7 @@ impl GitHub {
         max: u64,
         progress: impl FnMut(u64),
     ) -> Result<(), GitHubError> {
-        let response = self
-            .send(
-                &["repos", owner, repo, "releases", "assets", &id.to_string()],
-                None,
-                "application/octet-stream",
-            )
-            .await?;
+        let response = self.asset_response(owner, repo, id).await?;
         Self::save_response(response, to, max, progress).await
     }
 
@@ -430,6 +563,40 @@ impl GitHub {
         serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
     }
 
+    async fn fetch(
+        &self,
+        mut url: Url,
+        mut api: Option<(&str, Option<&Token>)>,
+    ) -> Result<Response, GitHubError> {
+        for _ in 0..=10 {
+            let mut request = self.client.get(url);
+            if let Some((accept, token)) = api {
+                request = request
+                    .header(header::ACCEPT, accept)
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                if let Some(token) = token {
+                    request = request.bearer_auth(&token.secret);
+                }
+            }
+            let response = request.send().await?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            url = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| response.url().join(location).ok())
+                .ok_or(GitHubError::Unexpected)?;
+            // Renamed repositories still need the API headers, including the
+            // asset media type. Once we leave the API, keep all later hops public.
+            if url.origin() != self.api.origin() {
+                api = None;
+            }
+        }
+        Err(GitHubError::Unexpected)
+    }
+
     async fn send(
         &self,
         segments: &[&str],
@@ -444,27 +611,17 @@ impl GitHub {
         if let Some((key, value)) = query {
             url.query_pairs_mut().append_pair(key, value);
         }
-        let request = |token: Option<&Token>| {
-            let request = self
-                .client
-                .get(url.clone())
-                .header(header::ACCEPT, accept)
-                .header("X-GitHub-Api-Version", "2022-11-28");
-            match token {
-                Some(token) => request.bearer_auth(&token.secret),
-                None => request,
-            }
-        };
         let token = self
             .token
             .as_ref()
             .filter(|token| !token.rejected.load(Ordering::Relaxed));
-        let mut response = request(token).send().await?;
-        if let Some(token) = token
+        let mut response = self.fetch(url.clone(), Some((accept, token))).await?;
+        if self.requests == Requests::Api
+            && let Some(token) = token
             && response.status() == StatusCode::UNAUTHORIZED
         {
             token.rejected.store(true, Ordering::Relaxed);
-            response = request(None).send().await?;
+            response = self.fetch(url, Some((accept, None))).await?;
         }
         match response.status() {
             status if status.is_success() => Ok(response),
@@ -513,10 +670,6 @@ mod tests {
     const ROOT_TREE: &str = "1111111111111111111111111111111111111111";
     const FOLDER_TREE: &str = "2222222222222222222222222222222222222222";
 
-    fn locator(link: &str, branch: &str) -> Result<Locator, String> {
-        Locator::parse(link, branch)
-    }
-
     fn located(owner: &str, repo: &str, branch: Option<&str>, path: &str) -> Locator {
         Locator {
             owner: owner.into(),
@@ -536,16 +689,13 @@ mod tests {
             "https://github.com/toommyliu/mira?tab=readme#install",
         ] {
             assert_eq!(
-                locator(link, ""),
+                Locator::parse(link),
                 Ok(located("toommyliu", "mira", None, "")),
                 "{link}"
             );
         }
         assert_eq!(
-            locator(
-                "https://github.com/toommyliu/mira/tree/main/script-packages/dailies",
-                ""
-            ),
+            Locator::parse("https://github.com/toommyliu/mira/tree/main/script-packages/dailies"),
             Ok(located(
                 "toommyliu",
                 "mira",
@@ -554,63 +704,40 @@ mod tests {
             ))
         );
         assert_eq!(
-            locator(
-                "github.com/toommyliu/mira/tree/feat/x/script-packages/dailies",
-                "feat/x"
-            ),
-            Ok(located(
-                "toommyliu",
-                "mira",
-                Some("feat/x"),
-                "script-packages/dailies"
-            ))
-        );
-        assert_eq!(
-            locator("github.com/o/r/tree/main/my%20scripts/d%C3%A9j%C3%A0", ""),
+            Locator::parse("github.com/o/r/tree/main/my%20scripts/d%C3%A9j%C3%A0"),
             Ok(located("o", "r", Some("main"), "my scripts/déjà"))
         );
         assert_eq!(
-            locator("github.com/toommyliu/mira", "dev"),
+            Locator::parse("github.com/toommyliu/mira/tree/dev"),
             Ok(located("toommyliu", "mira", Some("dev"), ""))
         );
-        for (link, branch, problem) in [
+        for (link, problem) in [
             (
                 "https://gitlab.com/a/b",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/toommyliu",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/a/b/issues",
-                "",
                 "Use a link like github.com/owner/repo.",
             ),
             (
                 "github.com/a/b/blob/main/package.json",
-                "",
                 "That's a link to a file. Link to the package's folder.",
             ),
             (
-                "github.com/a/b/tree/main/x",
-                "dev",
-                "The link's branch doesn't match the branch you entered.",
-            ),
-            (
                 "github.com/a/b/tree/main/../x",
-                "",
                 "That link points outside the repository.",
             ),
             (
-                "github.com/a/b",
-                "bad..name",
+                "github.com/a/b/tree/bad..name",
                 "\u{201c}bad..name\u{201d} isn't a valid branch name.",
             ),
         ] {
-            assert_eq!(locator(link, branch), Err(problem.into()), "{link}");
+            assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");
         }
     }
 
@@ -663,6 +790,41 @@ mod tests {
             github.head("o", "r", "gone", &PackagePath::default()).await,
             Err(GitHubError::NoBranch)
         ));
+    }
+
+    #[tokio::test]
+    async fn private_repository_redirects_keep_credentials_only_within_the_api() {
+        let api = Fake::start();
+        let other = Fake::start();
+        let renamed = Reply::json(
+            r#"{"id":7,"name":"renamed","owner":{"login":"o"},"default_branch":"main"}"#,
+        );
+        api.route(
+            "/repos/o/old",
+            Reply::status(301).header("location", "/repositories/7"),
+        );
+        api.route("/repositories/7", renamed.clone());
+        let github = GitHub::at(&api.url(), Some("private-token".into())).unwrap();
+        assert_eq!(github.repository("o", "old").await.unwrap().name, "renamed");
+        let requests = api.requests();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            assert!(request.contains("authorization: Bearer private-token\r\n"));
+            assert!(request.contains("accept: application/vnd.github+json\r\n"));
+        }
+
+        api.route(
+            "/repos/o/moved",
+            Reply::status(302).header("location", &format!("{}/away", other.url())),
+        );
+        other.route(
+            "/away",
+            Reply::status(302).header("location", &format!("{}/back", api.url())),
+        );
+        api.route("/back", renamed);
+        github.repository("o", "moved").await.unwrap();
+        assert!(!other.requests()[0].contains("authorization:"));
+        assert!(!api.requests().last().unwrap().contains("authorization:"));
     }
 
     #[tokio::test]

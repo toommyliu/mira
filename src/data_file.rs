@@ -113,7 +113,7 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
 
 #[test]
 fn recovery_moves_an_unexpected_directory_with_its_contents() {
-    let folder = crate::storyboard::scratch("backup-directory");
+    let folder = crate::test_support::scratch("backup-directory");
     let path = folder.join("script-inputs.json");
     fs::create_dir(&path).unwrap();
     fs::write(path.join("keep"), "original").unwrap();
@@ -125,7 +125,7 @@ fn recovery_moves_an_unexpected_directory_with_its_contents() {
 
 #[test]
 fn failed_backups_remove_only_their_reservation() {
-    let folder = crate::storyboard::scratch("backup-failure");
+    let folder = crate::test_support::scratch("backup-failure");
     let path = folder.join("missing.json");
     let existing = folder.join("missing-0.json.bad");
     fs::write(&existing, "previous").unwrap();
@@ -141,7 +141,7 @@ fn failed_backups_remove_only_their_reservation() {
 
 #[test]
 fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
-    let folder = crate::storyboard::scratch("backup-versions");
+    let folder = crate::test_support::scratch("backup-versions");
     let path = folder.join("schedules.json");
     let link = folder.join("schedules-0.json.bad");
     let target = folder.join("missing");

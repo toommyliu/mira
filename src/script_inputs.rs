@@ -1,88 +1,801 @@
+mod migration;
+mod recovery;
+
+pub(crate) use migration::dismiss_conflict;
+pub(crate) use recovery::{Problem, Recovery, started_fresh};
+
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use gpui::{App, Global};
+use futures::{FutureExt as _, future::Shared};
+use gpui::{App, AppContext as _, Global, Task};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 use crate::{
-    data_file,
+    data_file, packages,
     scripting::{Supplied, Values},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Identity {
+    Package {
+        repository: u64,
+        package: String,
+        path: PathBuf,
+    },
+    Loose {
+        path: PathBuf,
+    },
+}
+
+impl Identity {
+    fn filename(&self) -> io::Result<PathBuf> {
+        let (Self::Loose { path } | Self::Package { path, .. }) = self;
+        let stem: String = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(48)
+            .collect();
+        let hash = Sha256::digest(serde_json::to_vec(self)?);
+        Ok(format!("{stem}-{}.json", hex::encode(&hash[..16])).into())
+    }
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Inputs {
+    pub(crate) current: Values,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_preset_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) presets: Vec<Preset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Preset {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) values: Values,
+}
+
+pub(crate) const MAX_PRESET_NAME: usize = 32;
+
+fn preset_name(name: &str) -> &str {
+    let name = name.trim();
+    name.char_indices()
+        .nth(MAX_PRESET_NAME)
+        .map_or(name, |(end, _)| name[..end].trim_end())
+}
+
+impl Inputs {
+    pub(crate) fn preset(&self, id: Uuid) -> Option<&Preset> {
+        self.presets.iter().find(|preset| preset.id == id)
+    }
+
+    pub(crate) fn selected(&self) -> Option<&Preset> {
+        self.selected_preset_id.and_then(|id| self.preset(id))
+    }
+
+    pub(crate) fn name_available(&self, name: &str, except: Option<Uuid>) -> bool {
+        let name = preset_name(name);
+        !name.is_empty()
+            && !self
+                .presets
+                .iter()
+                .any(|p| Some(p.id) != except && p.name.eq_ignore_ascii_case(name))
+    }
+
+    fn shorten_preset_names(&mut self) {
+        let mut next_suffix = HashMap::new();
+        for index in 0..self.presets.len() {
+            let preset = &self.presets[index];
+            let base = preset_name(&preset.name);
+            if base == preset.name {
+                continue;
+            }
+            let mut name = base.to_owned();
+            let number = next_suffix.entry(base.to_ascii_lowercase()).or_insert(2);
+            while !self.name_available(&name, Some(preset.id)) {
+                let suffix = format!(" {number}");
+                let prefix: String = base.chars().take(MAX_PRESET_NAME - suffix.len()).collect();
+                name = format!("{}{suffix}", prefix.trim_end());
+                *number += 1;
+            }
+            self.presets[index].name = name;
+        }
+    }
+
+    pub(crate) fn create(&mut self, name: &str, values: Values) {
+        let id = Uuid::new_v4();
+        self.current = values.clone();
+        self.presets.push(Preset {
+            id,
+            name: preset_name(name).to_owned(),
+            values,
+        });
+        self.selected_preset_id = Some(id);
+    }
+
+    pub(crate) fn rename(&mut self, id: Uuid, name: &str) {
+        if let Some(preset) = self.presets.iter_mut().find(|p| p.id == id) {
+            preset_name(name).clone_into(&mut preset.name);
+        }
+    }
+
+    pub(crate) fn delete(&mut self, id: Uuid) {
+        self.presets.retain(|preset| preset.id != id);
+        if self.selected_preset_id == Some(id) {
+            self.selected_preset_id = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct File {
+    version: u32,
+    script: Identity,
+    #[serde(flatten)]
+    inputs: Inputs,
+}
+
+impl File {
+    fn read(path: &Path) -> Result<Self, Problem> {
+        Self::parse(path, &fs::read(path)?)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Problem> {
+        let mut file: Self = recovery::decode(bytes)?;
+        let mut ids = HashSet::new();
+        if file.version != 1
+            || path.file_name() != file.script.filename()?.file_name()
+            || !file
+                .inputs
+                .presets
+                .iter()
+                .all(|p| ids.insert(p.id) && !p.name.trim().is_empty())
+        {
+            return Err(Problem::corrupt(bytes));
+        }
+        file.inputs.shorten_preset_names();
+        file.inputs.selected_preset_id =
+            file.inputs.selected_preset_id.filter(|id| ids.contains(id));
+        Ok(file)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Packages(HashMap<PathBuf, (u64, String)>);
+
+impl Packages {
+    fn read(home: &Path) -> Self {
+        let mut packages = Self::default();
+        for directory in ["packages", "skua"] {
+            let Ok(entries) = fs::read_dir(home.join(directory)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let root = entry.path();
+                if let Ok(Some(receipt)) = packages::Receipt::read(&root) {
+                    packages.0.insert(
+                        canonical(&root),
+                        (receipt.repository, receipt.path.as_str().to_owned()),
+                    );
+                }
+            }
+        }
+        packages
+    }
+
+    fn identify(&self, script: &Path) -> Identity {
+        let path = canonical(script);
+        for root in path.ancestors().skip(1) {
+            if let Some((repository, package)) = self.0.get(root) {
+                return Identity::Package {
+                    repository: *repository,
+                    package: package.clone(),
+                    path: path.strip_prefix(root).unwrap().to_owned(),
+                };
+            }
+        }
+        Identity::Loose { path }
+    }
+}
+
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn lock(folder: &Path) -> io::Result<fs::File> {
+    let home = folder.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(home)?;
+    let lock = fs::File::open(home)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DiskChange {
+    Modified,
+    Deleted,
+    Damaged,
+    Newer,
+    Unavailable,
+}
+
+impl From<Problem> for DiskChange {
+    fn from(error: Problem) -> Self {
+        match error {
+            Problem::Corrupt(_) => Self::Damaged,
+            Problem::Unsupported => Self::Newer,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum SaveFailure {
+    Retry(Option<Arc<File>>),
+    Reload(DiskChange),
+}
+
+type Write = Shared<Task<Result<Arc<File>, SaveFailure>>>;
+
+fn read_saved(path: &Path) -> Result<Option<File>, Problem> {
+    read_optional(path)?
+        .map(|bytes| File::parse(path, &bytes))
+        .transpose()
+}
+
+// Both ordinary saves and retries during package installation hold the store lock.
+fn save_if_unchanged(
+    path: &Path,
+    expected: Option<Arc<File>>,
+    file: Arc<File>,
+) -> Result<Arc<File>, SaveFailure> {
+    let retry = |error: io::Error| {
+        tracing::error!(%error, path = %path.display(), "couldn't save inputs");
+        SaveFailure::Retry(expected.clone())
+    };
+    let saved = read_saved(path).map_err(|error| match error {
+        Problem::Io(error) => retry(error),
+        other => SaveFailure::Reload(other.into()),
+    })?;
+    if saved.as_ref() != expected.as_deref() {
+        return Err(SaveFailure::Reload(if saved.is_some() {
+            DiskChange::Modified
+        } else {
+            DiskChange::Deleted
+        }));
+    }
+    data_file::write_json(path, &*file).map_err(retry)?;
+    Ok(file)
+}
+
+struct Adoption {
+    failure: Option<SaveFailure>,
+    old: PathBuf,
+    loose: Arc<File>,
+    key: PathBuf,
+    file: Arc<File>,
+}
+
+enum Publication {
+    Published(Vec<u8>),
+    AlreadyAdopted(File),
+}
+
+impl Adoption {
+    fn new(
+        old: PathBuf,
+        loose: Arc<File>,
+        key: PathBuf,
+        script: Identity,
+        existing: Option<Arc<File>>,
+        failure: Option<SaveFailure>,
+    ) -> Self {
+        let file = existing.unwrap_or_else(|| {
+            Arc::new(File {
+                script,
+                ..(*loose).clone()
+            })
+        });
+        Self {
+            failure,
+            old,
+            loose,
+            key,
+            file,
+        }
+    }
+
+    fn publish(&self, folder: &Path) -> io::Result<Publication> {
+        let changed = || io::Error::other("Saved package inputs changed. Reopen Mira.");
+        let source = folder.join(&self.old);
+        let target = folder.join(&self.key);
+        let saved = read_saved(&target).map_err(io::Error::other)?;
+        if let Some(SaveFailure::Retry(expected)) = &self.failure
+            && (saved.is_none() || source.try_exists()?)
+            && read_saved(&source).map_err(io::Error::other)?.as_ref() != Some(&self.loose)
+        {
+            save_if_unchanged(&source, expected.clone(), self.loose.clone())
+                .map_err(|_| changed())?;
+        }
+        let Some(bytes) = read_optional(&source)? else {
+            return saved.map(Publication::AlreadyAdopted).ok_or_else(changed);
+        };
+        if File::parse(&source, &bytes).as_ref().ok() != Some(&self.loose) {
+            return Err(changed());
+        }
+        match saved {
+            Some(file) if file == *self.file => {}
+            None if self.loose.inputs == self.file.inputs => {
+                migration::publish_file(&target, &self.file, None)?;
+            }
+            _ => return Err(changed()),
+        }
+        Ok(Publication::Published(bytes))
+    }
+}
+
+struct Key {
+    filename: PathBuf,
+    script: Identity,
+}
+
+#[derive(PartialEq)]
+enum RetryState {
+    Idle,
+    Reading,
+    PackagesChanged,
+}
+
 pub(crate) struct Store {
-    path: PathBuf,
-    saved: Option<BTreeMap<PathBuf, Values>>,
-    unsaved: bool,
+    legacy: PathBuf,
+    folder: PathBuf,
+    packages: Packages,
+    keys: RefCell<HashMap<PathBuf, Arc<Key>>>,
+    files: HashMap<PathBuf, Arc<File>>,
+    damaged: HashMap<PathBuf, Arc<Problem>>,
+    conflicts: HashMap<PathBuf, PathBuf>,
+    failed: HashMap<PathBuf, SaveFailure>,
+    unavailable: Option<Arc<Problem>>,
+    retry: RetryState,
+    fresh: bool,
+    reset: HashSet<PathBuf>,
+    writes: RefCell<HashMap<PathBuf, Write>>,
 }
 
 impl Global for Store {}
 
 impl Store {
-    fn open(path: PathBuf) -> Self {
-        let saved = data_file::read_json(&path)
-            .inspect_err(|error| {
-                tracing::error!(%error, path = %path.display(), "couldn't read saved script inputs");
-            })
-            .ok()
-            .map(Option::unwrap_or_default);
+    pub(crate) fn open(legacy: PathBuf, folder: PathBuf) -> Self {
+        Self::open_with_progress(legacy, folder, |_, _| {})
+    }
+
+    pub(crate) fn open_with_progress(
+        legacy: PathBuf,
+        folder: PathBuf,
+        progress: impl FnMut(usize, usize),
+    ) -> Self {
+        let result = lock(&folder)
+            .map_err(Problem::from)
+            .and_then(|_lock| Self::load(legacy.clone(), folder.clone(), progress));
+        result.unwrap_or_else(|error| {
+            tracing::error!(%error, "couldn't open script inputs");
+            Self {
+                unavailable: Some(Arc::new(error)),
+                ..Self::empty(legacy, folder)
+            }
+        })
+    }
+
+    fn empty(legacy: PathBuf, folder: PathBuf) -> Self {
         Self {
-            path,
-            saved,
-            unsaved: false,
+            legacy,
+            folder,
+            packages: Packages::default(),
+            keys: RefCell::default(),
+            files: HashMap::new(),
+            damaged: HashMap::new(),
+            conflicts: HashMap::new(),
+            failed: HashMap::new(),
+            unavailable: None,
+            retry: RetryState::Idle,
+            fresh: false,
+            reset: HashSet::new(),
+            writes: RefCell::default(),
         }
+    }
+
+    pub(crate) fn open_error(&self) -> Option<&Problem> {
+        self.unavailable.as_deref()
+    }
+
+    fn load(
+        legacy: PathBuf,
+        folder: PathBuf,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Self, Problem> {
+        let mut store = Self::empty(legacy, folder);
+        store.packages = Packages::read(store.folder.parent().unwrap_or(Path::new(".")));
+        fs::create_dir_all(&store.folder)?;
+        for entry in fs::read_dir(&store.folder)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let key = PathBuf::from(path.file_name().unwrap());
+            match File::read(&path) {
+                Ok(file) => {
+                    store.files.insert(key, Arc::new(file));
+                }
+                Err(error) => {
+                    tracing::error!(%error, path = %path.display(), "couldn't read script inputs");
+                    store.damaged.insert(key, Arc::new(error));
+                }
+            }
+        }
+        store.migrate(progress)?;
+        Ok(store)
+    }
+
+    fn adoptions(&self, installed: Option<(&packages::Installed, &Path)>) -> Vec<Adoption> {
+        let mut moves: Vec<_> = self
+            .files
+            .iter()
+            .filter_map(|(old, loose)| {
+                let Identity::Loose { path } = &loose.script else {
+                    return None;
+                };
+                let script = match installed {
+                    Some((package, root)) => Identity::Package {
+                        repository: package.repository,
+                        package: package.path.as_str().to_owned(),
+                        path: path
+                            .strip_prefix(root)
+                            .or_else(|_| path.strip_prefix(&package.root))
+                            .ok()?
+                            .to_owned(),
+                    },
+                    None => {
+                        let identity = self.packages.identify(path);
+                        // Loose identities are canonical. A link at that path
+                        // now points elsewhere and must not inherit this file.
+                        if matches!(identity, Identity::Package { .. }) && path.is_symlink() {
+                            return None;
+                        }
+                        identity
+                    }
+                };
+                if !matches!(script, Identity::Package { .. }) {
+                    return None;
+                }
+                let key = script.filename().ok()?;
+                if self.damaged.contains_key(&key) {
+                    return None;
+                }
+                let existing = self.files.get(&key).cloned();
+                Some(Adoption::new(
+                    old.clone(),
+                    loose.clone(),
+                    key,
+                    script,
+                    existing,
+                    self.failed.get(old).cloned(),
+                ))
+            })
+            .collect();
+        moves.sort_unstable_by(|a, b| (&a.key, &a.old).cmp(&(&b.key, &b.old)));
+        for aliases in moves.chunk_by_mut(|a, b| a.key == b.key) {
+            let (first, rest) = aliases.split_first_mut().unwrap();
+            for alias in rest {
+                alias.file = first.file.clone();
+            }
+        }
+        moves
+    }
+
+    fn finish_adoptions(
+        &mut self,
+        moves: &[Adoption],
+        result: Result<migration::Adopted, Problem>,
+    ) {
+        let mut adopted = result.unwrap_or_else(|error| {
+            tracing::error!(%error, "couldn't move saved package inputs");
+            migration::Adopted {
+                errors: moves
+                    .iter()
+                    .map(|item| (item.old.clone(), io::Error::other(error.to_string())))
+                    .collect(),
+                ..Default::default()
+            }
+        });
+        for item in moves {
+            if let Some(error) = adopted.errors.remove(&item.old) {
+                if self
+                    .files
+                    .get(&item.key)
+                    .is_none_or(|f| Arc::ptr_eq(f, &item.file))
+                {
+                    self.damaged.insert(
+                        item.key.clone(),
+                        Arc::new(Problem::Adoption(item.old.clone(), error)),
+                    );
+                }
+                continue;
+            }
+            self.files.remove(&item.old);
+            self.failed.remove(&item.old);
+            self.conflicts.remove(&item.old);
+            let file = self
+                .files
+                .entry(item.key.clone())
+                .or_insert_with(|| item.file.clone());
+            if Arc::ptr_eq(file, &item.file)
+                && let Some(saved) = adopted.completed.remove(&item.key)
+            {
+                *file = Arc::new(saved);
+            }
+        }
+        self.conflicts.extend(adopted.conflicts);
+    }
+
+    fn key(&self, script: &Path) -> Option<Arc<Key>> {
+        if self.open_error().is_some() {
+            return None;
+        }
+        if let Some(key) = self.keys.borrow().get(script) {
+            return Some(key.clone());
+        }
+        let identity = self.packages.identify(script);
+        let filename = identity.filename().ok()?;
+        if self
+            .files
+            .get(&filename)
+            .is_some_and(|file| file.script != identity)
+        {
+            return None;
+        }
+        let key = Arc::new(Key {
+            filename,
+            script: identity,
+        });
+        self.keys
+            .borrow_mut()
+            .insert(script.to_owned(), key.clone());
+        Some(key)
+    }
+
+    fn inputs(&self, script: &Path) -> Option<&Inputs> {
+        let key = self.key(script)?;
+        self.lookup(&key)
+    }
+
+    fn lookup(&self, key: &Key) -> Option<&Inputs> {
+        if self.damaged.contains_key(&key.filename) {
+            return None;
+        }
+        static EMPTY: std::sync::LazyLock<Inputs> = std::sync::LazyLock::new(Inputs::default);
+        Some(
+            self.files
+                .get(&key.filename)
+                .map_or(&EMPTY, |file| &file.inputs),
+        )
+    }
+
+    fn refresh_key(&self, script: &Path) -> Option<Arc<Key>> {
+        self.keys.borrow_mut().remove(script);
+        self.key(script)
+    }
+
+    fn for_launch(&self, script: &Path) -> Option<&Inputs> {
+        self.lookup(self.refresh_key(script)?.as_ref())
     }
 
     fn saved(&self, script: &Path) -> Supplied {
-        match &self.saved {
-            Some(saved) => {
-                Supplied::Values(saved.get(&canonical(script)).cloned().unwrap_or_default())
-            }
-            None => Supplied::StoreUnreadable,
-        }
-    }
-
-    fn save(&mut self, script: &Path, values: Values) -> io::Result<()> {
-        let Some(saved) = &mut self.saved else {
-            return Err(io::Error::other("saved script inputs couldn't be read"));
-        };
-        let script = canonical(script);
-        if !self.unsaved && saved.get(&script) == Some(&values) {
-            return Ok(());
-        }
-        saved.insert(script, values);
-        let written = data_file::write_json(&self.path, saved);
-        self.unsaved = written.is_err();
-        written
-    }
-
-    fn unsaved(&self) -> bool {
-        self.unsaved
-    }
-
-    fn start_fresh(&mut self) -> io::Result<()> {
-        if self.saved.is_some() {
-            return Ok(());
-        }
-        match data_file::move_aside(&self.path) {
-            Ok(backup) => {
-                tracing::warn!(backup = %backup.display(), "moved unreadable script inputs aside");
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        self.saved = Some(BTreeMap::new());
-        Ok(())
+        self.for_launch(script)
+            .map_or(Supplied::StoreUnreadable, |i| {
+                Supplied::Values(i.current.clone())
+            })
     }
 }
 
-fn canonical(script: &Path) -> PathBuf {
-    fs::canonicalize(script).unwrap_or_else(|_| script.to_owned())
+pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
+    let Some(store) = cx
+        .try_global::<Store>()
+        .filter(|s| !s.keys.borrow().is_empty())
+    else {
+        return Task::ready(Vec::new());
+    };
+    let keys = store.keys.borrow().clone();
+    let packages = store.packages.clone();
+    cx.background_spawn(async move {
+        keys.into_iter()
+            .filter_map(|(path, key)| (packages.identify(&path) != key.script).then_some(path))
+            .collect()
+    })
 }
 
+pub(crate) fn refresh_paths(paths: Vec<PathBuf>, cx: &mut App) {
+    if !paths.is_empty() {
+        let store = cx.global_mut::<Store>();
+        for path in paths {
+            store.refresh_key(&path);
+        }
+    }
+}
+
+pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task<()> {
+    if !cx.has_global::<Store>() {
+        return Task::ready(());
+    }
+    let executor = cx.background_executor().clone();
+    let store = cx.global_mut::<Store>();
+    if store.recovering() {
+        store.retry = RetryState::PackagesChanged;
+        return Task::ready(());
+    }
+    store.packages.0.insert(
+        root.clone(),
+        (package.repository, package.path.as_str().to_owned()),
+    );
+    store.keys.get_mut().retain(
+        |_, key| !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root) || path.starts_with(&package.root)),
+    );
+    let mut moves = store.adoptions(Some((package, &root)));
+    if moves.is_empty() {
+        return Task::ready(());
+    }
+    let legacy = store.legacy.clone();
+    let folder = store.folder.clone();
+    let writes: Vec<_> = moves
+        .iter()
+        .map(|item| {
+            let writes = store.writes.get_mut();
+            (
+                writes.get(&item.old).cloned(),
+                writes.get(&item.key).cloned(),
+            )
+        })
+        .collect();
+    let mut completions = Vec::new();
+    for group in moves.chunk_by(|left, right| left.key == right.key) {
+        let item = &group[0];
+        let (done, pending) = futures::channel::oneshot::channel();
+        completions.push(done);
+        store.files.insert(item.key.clone(), item.file.clone());
+        if let Some(backup) = store.conflicts.get(&item.old) {
+            store.conflicts.insert(item.key.clone(), backup.clone());
+        }
+        let write = executor
+            .spawn(async move {
+                pending
+                    .await
+                    .unwrap_or(Err(SaveFailure::Reload(DiskChange::Unavailable)))
+            })
+            .shared();
+        store.writes.get_mut().insert(item.key.clone(), write);
+    }
+    let job = cx.background_spawn(async move {
+        for (item, (source, target)) in moves.iter_mut().zip(writes) {
+            if let Some(write) = source {
+                item.failure = write.await.err();
+            }
+            if let Some(write) = target {
+                let _ = write.await;
+            }
+        }
+        let result = lock(&folder)
+            .map_err(Problem::from)
+            .and_then(|_lock| migration::adopt(&legacy, &folder, &moves));
+        for (group, done) in moves
+            .chunk_by(|left, right| left.key == right.key)
+            .zip(completions)
+        {
+            let item = &group[0];
+            let committed = result.as_ref().is_ok_and(|adopted| {
+                group
+                    .iter()
+                    .all(|step| !adopted.errors.contains_key(&step.old))
+                    && adopted
+                        .completed
+                        .get(&item.key)
+                        .is_none_or(|saved| saved == &*item.file)
+            });
+            let _ = done.send(if committed {
+                Ok(item.file.clone())
+            } else {
+                Err(SaveFailure::Reload(DiskChange::Modified))
+            });
+        }
+        (moves, result)
+    });
+    cx.spawn(async move |cx| {
+        let (moves, result) = job.await;
+        cx.update(|cx| {
+            let store = cx.global_mut::<Store>();
+            for item in &moves {
+                if store
+                    .files
+                    .get(&item.key)
+                    .is_some_and(|f| Arc::ptr_eq(f, &item.file))
+                {
+                    store.writes.get_mut().remove(&item.key);
+                }
+            }
+            store.finish_adoptions(&moves, result);
+        });
+    })
+}
+
+pub(crate) fn uninstalled(root: &Path, cx: &mut App) {
+    if !cx.has_global::<Store>() {
+        return;
+    }
+    let store = cx.global_mut::<Store>();
+    if store.recovering() {
+        store.retry = RetryState::PackagesChanged;
+        return;
+    }
+    if let Some((repo, directory)) = store.packages.0.remove(root) {
+        store.keys.get_mut().retain(|_, key| {
+            !matches!(&key.script, Identity::Package { repository, package, .. }
+                if *repository == repo && *package == directory)
+        });
+    }
+}
+
+pub(crate) fn install(store: Store, cx: &mut App) {
+    cx.set_global(store);
+    cx.on_app_quit(|cx| {
+        let writes = cx.global::<Store>().writes.take();
+        let executor = cx.foreground_executor().clone();
+        async move {
+            executor.block_on(futures::future::join_all(writes.into_values()));
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
 pub(crate) fn init(path: PathBuf, cx: &mut App) {
-    cx.set_global(Store::open(path));
+    let folder = path.with_extension("d");
+    cx.set_global(Store::open(path, folder));
+}
+
+pub(crate) fn accounts_path(cx: &App) -> PathBuf {
+    cx.global::<Store>().legacy.with_file_name("accounts.json")
+}
+
+pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+    cx.global::<Store>().inputs(script)
+}
+
+pub(crate) fn cached_inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+    let store = cx.try_global::<Store>()?;
+    store.lookup(store.keys.borrow().get(script)?)
+}
+
+pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+    cx.global::<Store>().for_launch(script)
 }
 
 pub(crate) fn saved(script: &Path, cx: &App) -> Supplied {
@@ -102,176 +815,153 @@ pub(crate) fn values(script: &Path, cx: &App) -> anyhow::Result<Values> {
     }
 }
 
-pub(crate) fn unreadable(cx: &App) -> bool {
-    cx.global::<Store>().saved.is_none()
+pub(crate) fn unreadable(script: &Path, cx: &App) -> bool {
+    inputs(script, cx).is_none()
 }
 
-pub(crate) fn unsaved(cx: &App) -> bool {
-    cx.global::<Store>().unsaved()
+pub(crate) fn conflict<'a>(script: &Path, cx: &'a App) -> Option<&'a Path> {
+    let store = cx.global::<Store>();
+    store
+        .conflicts
+        .get(&store.key(script)?.filename)
+        .map(PathBuf::as_path)
+}
+
+pub(crate) fn unsaved(script: &Path, cx: &App) -> bool {
+    let store = cx.global::<Store>();
+    store
+        .key(script)
+        .is_some_and(|key| store.failed.contains_key(&key.filename))
+}
+
+pub(crate) fn disk_change(script: &Path, cx: &App) -> Option<DiskChange> {
+    let store = cx.global::<Store>();
+    match store.failed.get(&store.key(script)?.filename)? {
+        SaveFailure::Reload(change) => Some(*change),
+        SaveFailure::Retry(_) => None,
+    }
+}
+
+pub(crate) fn reload(script: &Path, cx: &mut App) {
+    let store = cx.global::<Store>();
+    let Some(key) = store.keys.borrow().get(script).cloned() else {
+        return;
+    };
+    let name = key.filename.clone();
+    let Some(SaveFailure::Reload(_)) = store.failed.get(&name) else {
+        return;
+    };
+    let Some(local) = store.files.get(&name).cloned() else {
+        return;
+    };
+    let path = store.folder.join(&name);
+    let read = cx.background_spawn(async move {
+        let _lock = lock(path.parent().unwrap())?;
+        read_saved(&path)
+    });
+    cx.spawn(async move |cx| {
+        let result = read.await;
+        cx.update(|cx| {
+            let store = cx.global_mut::<Store>();
+            if !store
+                .files
+                .get(&name)
+                .is_some_and(|latest| Arc::ptr_eq(latest, &local))
+            {
+                return;
+            }
+            match result {
+                Ok(Some(file)) => {
+                    store.files.insert(name.clone(), Arc::new(file));
+                }
+                Ok(None) => {
+                    store.files.remove(&name);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "couldn't reload script inputs");
+                    store.failed.insert(name, SaveFailure::Reload(error.into()));
+                    return;
+                }
+            }
+            store.failed.remove(&name);
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)) {
+    let store = cx.global::<Store>();
+    let Some(key) = store.key(script) else { return };
+    let Some(old) = store.lookup(&key) else {
+        return;
+    };
+    let mut inputs = old.clone();
+    change(&mut inputs);
+    if &inputs == old && !store.failed.contains_key(&key.filename) {
+        return;
+    }
+    let file = Arc::new(File {
+        version: 1,
+        script: key.script.clone(),
+        inputs,
+    });
+    let key = key.filename.clone();
+    let expected = match store.failed.get(&key) {
+        Some(SaveFailure::Reload(_)) => {
+            cx.global_mut::<Store>().files.insert(key, file);
+            return;
+        }
+        Some(SaveFailure::Retry(expected)) => expected.clone(),
+        None => store.files.get(&key).cloned(),
+    };
+    let path = store.folder.join(&key);
+    let previous = store.writes.borrow().get(&key).cloned();
+    let write = cx
+        .background_spawn({
+            let file = file.clone();
+            async move {
+                let expected = match previous {
+                    Some(previous) => match previous.await {
+                        Ok(saved) => Some(saved),
+                        Err(SaveFailure::Retry(expected)) => expected,
+                        Err(conflict) => return Err(conflict),
+                    },
+                    None => expected,
+                };
+                let _lock = lock(path.parent().unwrap())
+                    .map_err(|_| SaveFailure::Retry(expected.clone()))?;
+                save_if_unchanged(&path, expected, file)
+            }
+        })
+        .shared();
+    let store = cx.global_mut::<Store>();
+    store.files.insert(key.clone(), file.clone());
+    store.writes.get_mut().insert(key.clone(), write.clone());
+    cx.spawn(async move |cx| {
+        let written = write.await;
+        cx.update(|cx| {
+            let store = cx.global::<Store>();
+            if !store
+                .files
+                .get(&key)
+                .is_some_and(|latest| Arc::ptr_eq(latest, &file))
+            {
+                return;
+            }
+            store.writes.borrow_mut().remove(&key);
+            if let Err(error) = written {
+                cx.global_mut::<Store>().failed.insert(key, error);
+            } else if store.failed.contains_key(&key) {
+                cx.global_mut::<Store>().failed.remove(&key);
+            }
+        });
+    })
+    .detach();
 }
 
 pub(crate) fn save(script: &Path, values: Values, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().save(script, values) {
-        tracing::error!(%error, "couldn't save script inputs");
-    }
-}
-
-pub(crate) fn start_fresh(cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().start_fresh() {
-        tracing::error!(%error, "couldn't move unreadable script inputs aside");
-    }
+    edit(script, cx, |inputs| inputs.current = values);
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn scratch() -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder = std::env::temp_dir().join(format!(
-            "mira-script-inputs-{:x}",
-            u64::from_ne_bytes(random)
-        ));
-        fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
-    fn values(value: serde_json::Value) -> Values {
-        value.as_object().unwrap().clone()
-    }
-
-    #[test]
-    fn saved_inputs_survive_reopening_and_stay_with_their_script() {
-        let folder = scratch();
-        let path = folder.join("script-inputs.json");
-        let hunt = folder.join("hunt.ts");
-        let daily = folder.join("daily.ts");
-        fs::write(&hunt, "").unwrap();
-        fs::write(&daily, "").unwrap();
-        let mut store = Store::open(path.clone());
-        assert_eq!(store.saved(&hunt), Supplied::Values(Values::new()));
-
-        store.save(&hunt, values(json!({ "kills": 12 }))).unwrap();
-        store.save(&daily, values(json!({ "day": "All" }))).unwrap();
-        store
-            .save(
-                &folder.join(".").join("hunt.ts"),
-                values(json!({ "kills": 3, "buy": ["A"] })),
-            )
-            .unwrap();
-
-        let reopened = Store::open(path);
-        assert_eq!(
-            reopened.saved(&hunt),
-            Supplied::Values(values(json!({ "kills": 3, "buy": ["A"] })))
-        );
-        assert_eq!(
-            reopened.saved(&daily),
-            Supplied::Values(values(json!({ "day": "All" })))
-        );
-        assert_eq!(
-            reopened.saved(&folder.join("other.ts")),
-            Supplied::Values(Values::new())
-        );
-        fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn inputs_that_fail_to_save_apply_until_the_next_save_writes_them() {
-        let folder = scratch();
-        let path = folder.join("script-inputs.json");
-        let hunt = folder.join("hunt.ts");
-        let daily = folder.join("daily.ts");
-        fs::write(&hunt, "").unwrap();
-        fs::write(&daily, "").unwrap();
-        let mut store = Store::open(path.clone());
-        store.save(&hunt, values(json!({ "kills": 1 }))).unwrap();
-        let writable = fs::metadata(&folder).unwrap().permissions();
-        let mut locked = writable.clone();
-        locked.set_readonly(true);
-        fs::set_permissions(&folder, locked).unwrap();
-
-        assert!(store.save(&daily, values(json!({ "day": "All" }))).is_err());
-        assert!(store.unsaved());
-        assert_eq!(
-            store.saved(&daily),
-            Supplied::Values(values(json!({ "day": "All" })))
-        );
-        assert_eq!(
-            Store::open(path.clone()).saved(&daily),
-            Supplied::Values(Values::new())
-        );
-
-        fs::set_permissions(&folder, writable).unwrap();
-        store.save(&daily, values(json!({ "day": "All" }))).unwrap();
-        assert!(!store.unsaved());
-        let reopened = Store::open(path);
-        assert_eq!(
-            reopened.saved(&daily),
-            Supplied::Values(values(json!({ "day": "All" })))
-        );
-        assert_eq!(
-            reopened.saved(&hunt),
-            Supplied::Values(values(json!({ "kills": 1 })))
-        );
-        fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn an_unreadable_file_is_kept_until_the_user_starts_fresh() {
-        let folder = scratch();
-        let path = folder.join("script-inputs.json");
-        let hunt = folder.join("hunt.ts");
-        fs::write(&path, "{ \"oops\": ").unwrap();
-        let mut store = Store::open(path.clone());
-        assert_eq!(store.saved(&hunt), Supplied::StoreUnreadable);
-        assert!(store.save(&hunt, values(json!({ "kills": 1 }))).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"oops\": ");
-
-        store.start_fresh().unwrap();
-        assert_eq!(store.saved(&hunt), Supplied::Values(Values::new()));
-        assert!(!path.exists());
-        let backups: Vec<String> = fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".json.bad"))
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            fs::read_to_string(folder.join(&backups[0])).unwrap(),
-            "{ \"oops\": "
-        );
-
-        store.save(&hunt, values(json!({ "kills": 1 }))).unwrap();
-        assert_eq!(
-            Store::open(path).saved(&hunt),
-            Supplied::Values(values(json!({ "kills": 1 })))
-        );
-        fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn a_failed_backup_leaves_the_unreadable_file_alone() {
-        let folder = scratch();
-        let path = folder.join("script-inputs.json");
-        fs::write(&path, "[]").unwrap();
-        let mut store = Store::open(path.clone());
-        let writable = fs::metadata(&folder).unwrap().permissions();
-        let mut locked = writable.clone();
-        locked.set_readonly(true);
-        fs::set_permissions(&folder, locked).unwrap();
-
-        assert!(store.start_fresh().is_err());
-        assert_eq!(
-            store.saved(&folder.join("hunt.ts")),
-            Supplied::StoreUnreadable
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
-
-        fs::set_permissions(&folder, writable).unwrap();
-        fs::remove_dir_all(folder).unwrap();
-    }
-}
+mod tests;

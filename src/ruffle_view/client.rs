@@ -102,6 +102,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub struct Client {
+    dotnet: Option<super::dotnet::Notice>,
     data: PathBuf,
     accounts: PathBuf,
     device: reqwest::header::HeaderValue,
@@ -756,6 +757,7 @@ pub(crate) fn init(
     cx: &mut App,
 ) {
     super::script_names::init(cx);
+    super::dotnet::init(cx);
     cx.set_global(Game {
         shared: Shared {
             extras: Rc::new(extras::Store::new(settings::extras(cx))),
@@ -927,6 +929,10 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     if !cx.windows().is_empty() {
         return Task::ready(true);
     }
+    open_initial_window(cx)
+}
+
+pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     let Some(game) = cx.try_global::<Game>() else {
         return Task::ready(false);
     };
@@ -1177,6 +1183,7 @@ impl Client {
             cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
                 .detach();
             Client {
+                dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
                 extras,
                 data,
                 accounts,
@@ -1242,7 +1249,7 @@ impl Client {
         Ok(client)
     }
 
-    #[cfg(any(test, feature = "storyboard"))]
+    #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
         cx.new(|cx| {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
@@ -1250,6 +1257,7 @@ impl Client {
             cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
                 .detach();
             Client {
+                dotnet: None,
                 extras: Rc::new(extras::Store::new(Default::default())),
                 data: folder.to_path_buf(),
                 accounts: folder.join("accounts.json"),
@@ -2127,7 +2135,8 @@ impl Client {
         )
     }
 
-    fn shutdown(&self, cx: &mut App) {
+    fn shutdown(&mut self, cx: &mut App) {
+        self.dotnet = None;
         for session in &self.sessions {
             session.view.update(cx, |tab, _| tab.shutdown());
         }
@@ -2913,7 +2922,7 @@ pub(crate) fn drag_area() -> gpui::Div {
             if event.click_count == 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                super::window_drag::start(window);
             }
         })
 }
@@ -3095,6 +3104,11 @@ impl Client {
                     .children(status),
             )
             .child(self.bar_start(unsettled, window, cx))
+            .children(
+                self.dotnet
+                    .as_ref()
+                    .and_then(|notice| notice.layer(window, cx)),
+            )
             .children(self.close_dialog(cx))
             .children(self.replace_dialog(cx))
             .children(self.tabs_dialog(cx))
@@ -4732,18 +4746,9 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    #[gpui::test]
-    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::{
-            ruffle_view::{
-                environment::Environment, init_tools, loader_grabber::LoaderGrabber,
-                packets::Packets, scripts::ScriptsWindow,
-            },
-            single_window::shown,
-        };
-        let folder = std::env::temp_dir().join(format!("mira-tool-keys-{}", std::process::id()));
+    fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
+        use crate::ruffle_view::init_tools;
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("settings.json"),
@@ -4770,6 +4775,63 @@ mod tests {
             );
             init_tools(folder.join("scripts"), folder.join("types"), cx);
         });
+        folder
+    }
+
+    #[gpui::test]
+    async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ruffle_view::{dotnet::test_runtime, scripts::ScriptsWindow};
+        use crate::scripting::RuntimeState;
+        let folder = init_tool_windows(cx);
+        let progress = cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            test_runtime(RuntimeState::Idle, cx)
+        });
+        let client = cx
+            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let mut owner = gpui::VisualTestContext::from_window(client.into(), cx);
+        owner.simulate_accessibility_activation();
+        owner.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        let scripts = cx.update(|cx| crate::single_window::shown::<ScriptsWindow>(cx).unwrap());
+        owner.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        scripts.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+
+        progress.send_replace(RuntimeState::Failed("Offline".into()));
+        cx.run_until_parked();
+        let screen = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+        };
+        assert!(screen(&mut owner).contains("Retry"));
+        owner.simulate_keystrokes("f6 escape");
+        cx.run_until_parked();
+        assert!(!screen(&mut owner).contains("Retry"));
+        let mut scripts = gpui::VisualTestContext::from_window(scripts.into(), cx);
+        scripts.update(|window, _| window.activate_window());
+        scripts.simulate_accessibility_activation();
+        assert!(screen(&mut scripts).contains("Retry"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_client(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            ruffle_view::{
+                environment::Environment, loader_grabber::LoaderGrabber, packets::Packets,
+                scripts::ScriptsWindow,
+            },
+            single_window::shown,
+        };
+        let folder = init_tool_windows(cx);
         let client = cx
             .update(|cx| open(daily(), false, Attention::Front, cx))
             .await
@@ -4845,6 +4907,35 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_dotnet_download() {
+        use crate::{
+            ruffle_view::dotnet::{Notice, test_runtime},
+            scripting::RuntimeState,
+        };
+        let folder = crate::test_support::scratch("client-dotnet");
+        mira_ui::snapshot_with(
+            "client-dotnet",
+            size(px(920.), px(566.)),
+            |window, cx| {
+                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                test_runtime(
+                    RuntimeState::Downloading {
+                        received: 11_000_000,
+                        total: 33_000_000,
+                    },
+                    cx,
+                );
+                let client = Client::empty_for_tests(&folder, cx);
+                client.update(cx, |client, cx| {
+                    client.dotnet = Notice::watch(window, cx, |client| &mut client.dotnet);
+                });
+                client
+            },
+            Notice::measure,
+        );
+    }
+
+    #[test]
     fn snapshot_hotkey_status() {
         let folder = std::env::temp_dir().join("mira-hotkey-status-snapshot");
         std::fs::create_dir_all(&folder).unwrap();
@@ -4870,7 +4961,7 @@ mod tests {
             ("client-close-running-tab", false),
             ("client-close-window", true),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
@@ -4959,7 +5050,7 @@ mod tests {
 
     #[test]
     fn right_clicking_the_sidebar_space_leads_to_the_tab_layout() {
-        let folder = crate::storyboard::scratch("client-customize-tabs");
+        let folder = crate::test_support::scratch("client-customize-tabs");
         mira_ui::snapshot_with(
             "client-customize-tabs",
             TABS_DIALOG,
@@ -4998,7 +5089,7 @@ mod tests {
 
     #[test]
     fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-drop");
+        let folder = crate::test_support::scratch("client-customize-tabs-drop");
         let left = Some(MouseButton::Left);
         let (from, to) = (SERVER_CHIP, THIRD_LINE_START);
         mira_ui::snapshot_with(
@@ -5083,7 +5174,7 @@ mod tests {
             );
         };
 
-        let folder = crate::storyboard::scratch("client-customize-tabs-make-room");
+        let folder = crate::test_support::scratch("client-customize-tabs-make-room");
         let making_room = mira_ui::record(
             "client-customize-tabs-make-room",
             TABS_DIALOG,
@@ -5096,7 +5187,7 @@ mod tests {
         );
         eased("client-customize-tabs-make-room", &making_room);
 
-        let folder = crate::storyboard::scratch("client-customize-tabs-settle");
+        let folder = crate::test_support::scratch("client-customize-tabs-settle");
         let settling = mira_ui::record(
             "client-customize-tabs-settle",
             TABS_DIALOG,
@@ -5124,7 +5215,7 @@ mod tests {
 
     #[test]
     fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-wrapped");
+        let folder = crate::test_support::scratch("client-customize-tabs-wrapped");
         let crowded = |status: TabLine| {
             TabFact::ALL
                 .into_iter()
@@ -5177,7 +5268,7 @@ mod tests {
 
     #[test]
     fn a_preview_row_answers_the_pointer_like_a_sidebar_row() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-hover");
+        let folder = crate::test_support::scratch("client-customize-tabs-hover");
         mira_ui::snapshot_with(
             "client-customize-tabs-hover",
             TABS_DIALOG,
@@ -5273,7 +5364,7 @@ mod tests {
             "download-failed",
             "collapsed",
         ] {
-            let folder = crate::storyboard::scratch(&format!("client-update-{state}"));
+            let folder = crate::test_support::scratch(&format!("client-update-{state}"));
             for path in mira_ui::snapshot(
                 &format!("client-update-{state}"),
                 gpui::size(px(720.0), px(360.0)),
@@ -5295,7 +5386,7 @@ mod tests {
     #[test]
     fn snapshot_sidebar_update_card() {
         use crate::updates::Updates;
-        let folder = crate::storyboard::scratch("client-update-card");
+        let folder = crate::test_support::scratch("client-update-card");
         for path in mira_ui::snapshot_with(
             "client-update-card",
             gpui::size(px(720.0), px(360.0)),
@@ -5652,7 +5743,7 @@ mod tests {
 
     #[test]
     fn snapshot_large_text_in_the_tab_layout() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-large-text");
+        let folder = crate::test_support::scratch("client-customize-tabs-large-text");
         mira_ui::snapshot_with(
             "client-customize-tabs-large-text",
             gpui::size(px(860.0), px(640.0)),
@@ -5847,7 +5938,7 @@ mod tests {
                 gpui::size(px(920.0), px(566.0)),
             ),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             mira_ui::snapshot_with(
                 name,
                 size,
@@ -5901,7 +5992,7 @@ mod tests {
     #[test]
     fn snapshot_player_and_chrome_share_the_same_frame() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("player-frame");
+        let folder = crate::test_support::scratch("player-frame");
         let messages = std::cell::RefCell::new(None);
         mira_ui::snapshot_with(
             "player-frame",
@@ -5947,7 +6038,7 @@ mod tests {
     #[test]
     fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("grid-focus");
+        let folder = crate::test_support::scratch("grid-focus");
         let channels = std::cell::RefCell::new(Vec::new());
         mira_ui::snapshot_with(
             "grid-focus",
@@ -6022,7 +6113,7 @@ mod tests {
     #[test]
     fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("stage-detail");
+        let folder = crate::test_support::scratch("stage-detail");
         let channel = std::cell::RefCell::new(None);
         mira_ui::snapshot_with(
             "stage-detail",
@@ -6138,7 +6229,7 @@ mod tests {
                 name,
                 gpui::size(px(720.0), px(360.0)),
                 Duration::from_millis(400),
-                client_with(crate::storyboard::scratch(name), sidebar),
+                client_with(crate::test_support::scratch(name), sidebar),
                 |cx, _| cx.update(|cx| cx.set_global(update())),
             );
             let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
@@ -6155,7 +6246,7 @@ mod tests {
             gpui::size(px(720.0), px(360.0)),
             Duration::from_millis(400),
             client_with(
-                crate::storyboard::scratch("client-update-revealed"),
+                crate::test_support::scratch("client-update-revealed"),
                 Sidebar::Hidden,
             ),
             |cx, owner| {
@@ -6185,7 +6276,7 @@ mod tests {
             ("client-collapsed-bar", None),
             ("client-collapsed-bar-needs-you", Some(needs_you)),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
@@ -6290,7 +6381,7 @@ mod tests {
 
     #[test]
     fn snapshot_tab_menu() {
-        let folder = crate::storyboard::scratch("client-tab-menu");
+        let folder = crate::test_support::scratch("client-tab-menu");
         mira_ui::snapshot_with(
             "client-tab-menu",
             gpui::size(px(480.0), px(260.0)),
@@ -6324,7 +6415,7 @@ mod tests {
 
     #[test]
     fn snapshot_long_tab_menu() {
-        let folder = crate::storyboard::scratch("client-tab-menu-long");
+        let folder = crate::test_support::scratch("client-tab-menu-long");
         for path in mira_ui::snapshot(
             "client-tab-menu-long",
             gpui::size(px(480.0), px(400.0)),
@@ -6441,7 +6532,7 @@ mod tests {
 
     #[test]
     fn snapshot_unavailable_game_frame() {
-        let folder = crate::storyboard::scratch("unavailable-frame");
+        let folder = crate::test_support::scratch("unavailable-frame");
         mira_ui::snapshot(
             "unavailable-frame",
             size(px(700.), px(380.)),
@@ -6934,7 +7025,7 @@ mod tests {
     ) {
         use crate::ruffle::{Runtime, Surface};
         use ruffle_core::Color;
-        let folder = crate::storyboard::scratch("leaving-grid");
+        let folder = crate::test_support::scratch("leaving-grid");
         let (player, messages) = Runtime::observed();
         let recording = mira_ui::record(
             name,

@@ -1,3 +1,4 @@
+mod cache;
 mod http;
 
 use std::future::Future;
@@ -25,7 +26,8 @@ const TIMEOUTS: Timeouts = Timeouts {
 pub(crate) struct Net {
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
-    cookies: std::sync::Arc<reqwest::cookie::Jar>,
+    cookies: Arc<reqwest::cookie::Jar>,
+    cache: Option<Arc<cache::Cache>>,
     deadline: Duration,
     device: reqwest::header::HeaderValue,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -126,6 +128,7 @@ impl Net {
             rt,
             http,
             cookies: Default::default(),
+            cache: cache::Cache::shared(),
             deadline: timeouts.request,
             device,
             tasks: Mutex::new(Vec::new()),

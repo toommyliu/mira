@@ -36,15 +36,21 @@ pub(crate) use calls::{CallId, Calls, RunId, ToPlayer, answer};
 pub(crate) use dialog::{Dialog, Request as DialogRequest, ToDialogs};
 pub(crate) use fs::init as init_files;
 pub(crate) use inputs::{
-    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number, extract,
-    number, read_meta,
+    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number,
+    describe as describe_inputs, extract, number, read_meta,
 };
 pub(crate) use limits::Limits;
 pub(crate) use modules::runnable;
 pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run};
+#[cfg(test)]
+pub(crate) use skua::fake_runner as fake_skua_runner;
 pub(crate) use skua::{
-    Described as SkuaDescribed, Halt as SkuaHalt, Setup as SkuaSetup, describe as describe_skua,
-    init as init_skua, is_entry as is_skua,
+    Described as SkuaDescribed, Discovery as SkuaDiscovery, Halt as SkuaHalt, RuntimeFailure,
+    RuntimeState, SourceScan as SkuaSourceScan, Sources as SkuaSources, describe as describe_skua,
+    init as init_skua_runner, install_runtime as install_skua_runtime, is_entry as is_skua,
+    locate as locate_skua, prefetch_runtime as prefetch_skua_runtime,
+    retry_runtime as retry_skua_runtime, runtime_progress as skua_runtime_progress,
+    update_runtime as update_skua_runtime,
 };
 pub(crate) use typings::{install_types, link_packages, link_types};
 #[cfg(test)]

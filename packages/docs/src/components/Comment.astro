@@ -1,22 +1,35 @@
 ---
 import { icon, svgAttributes } from "../icons.ts";
 import { renderMarkdown } from "../markdown.ts";
-import { commentMarkdown, deprecationMarkdown } from "../reference/comment.ts";
-import type { Comment } from "../reference/model.ts";
+import {
+  defaultMarkdown,
+  deprecationMarkdown,
+  examplesMarkdown,
+  returnsMarkdown,
+  summaryMarkdown,
+} from "../reference/comment.ts";
+import type { Comment, TypeNode } from "../reference/model.ts";
+import { typeTokens } from "../reference/tokens.ts";
+import Code from "./Code.astro";
 
 interface Props {
   comment: Comment | undefined;
+  fails?: TypeNode | undefined;
   links: ReadonlyMap<number, string>;
 }
 
-const { comment, links } = Astro.props;
+const { comment, fails, links } = Astro.props;
 const html = async (markdown: string) => (markdown === "" ? "" : await renderMarkdown(markdown));
 const notice = await html(deprecationMarkdown(comment, links));
-const body = await html(comment === undefined ? "" : commentMarkdown(comment, links));
+const summary = await html(summaryMarkdown(comment, links));
+const defaultValue = await html(defaultMarkdown(comment, links));
+const returns = await html(returnsMarkdown(comment, links));
+const examples = await html(examplesMarkdown(comment, links));
+const hasMeta = defaultValue !== "" || returns !== "" || fails !== undefined;
 ---
 
 {
-  (notice !== "" || body !== "") && (
+  (notice !== "" || summary !== "" || hasMeta || examples !== "") && (
     <div class="comment">
       {notice !== "" && (
         <div class="deprecation">
@@ -28,7 +41,36 @@ const body = await html(comment === undefined ? "" : commentMarkdown(comment, li
           <Fragment set:html={notice} />
         </div>
       )}
-      <Fragment set:html={body} />
+      {summary !== "" && <Fragment set:html={summary} />}
+      {hasMeta && (
+        <dl class="comment-meta">
+          {defaultValue !== "" && (
+            <div>
+              <dt>Default</dt>
+              <dd>
+                <Fragment set:html={defaultValue} />
+              </dd>
+            </div>
+          )}
+          {returns !== "" && (
+            <div>
+              <dt>Returns</dt>
+              <dd>
+                <Fragment set:html={returns} />
+              </dd>
+            </div>
+          )}
+          {fails !== undefined && (
+            <div>
+              <dt>Fails with</dt>
+              <dd>
+                <Code inline tokens={typeTokens(fails, links)} />
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {examples !== "" && <Fragment set:html={examples} />}
     </div>
   )
 }

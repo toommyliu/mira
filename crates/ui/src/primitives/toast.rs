@@ -35,6 +35,7 @@ pub struct Toast {
     tone: Tone,
     loading: bool,
     action: Option<(SharedString, ActionHandler)>,
+    on_dismiss: Option<ActionHandler>,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +52,7 @@ impl Toast {
             tone: Tone::Neutral,
             loading: false,
             action: None,
+            on_dismiss: None,
         }
     }
 
@@ -75,6 +77,11 @@ impl Toast {
         f: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(f)));
+        self
+    }
+
+    pub fn on_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(f));
         self
     }
 
@@ -204,6 +211,9 @@ impl Toaster {
                 else {
                     return;
                 };
+                if active[current].toast.loading {
+                    return;
+                }
                 self.dismiss_card(active[current].id, window, cx);
             } else {
                 let stops: Vec<_> = active
@@ -212,7 +222,7 @@ impl Toaster {
                         [
                             Some(&s.focus),
                             s.toast.action.as_ref().map(|_| &s.action_focus),
-                            Some(&s.dismiss_focus),
+                            (!s.toast.loading).then_some(&s.dismiss_focus),
                         ]
                         .into_iter()
                         .flatten()
@@ -242,6 +252,17 @@ impl Toaster {
     }
 
     fn dismiss_card(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let dismissed = self
+            .present()
+            .find(|shown| shown.id == id)
+            .and_then(|shown| shown.toast.on_dismiss.clone());
+        self.close_card(id, window, cx);
+        if let Some(dismissed) = dismissed {
+            window.defer(cx, move |window, cx| dismissed(window, cx));
+        }
+    }
+
+    fn close_card(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self
             .present()
             .any(|shown| shown.id == id && shown.focus.contains_focused(window, cx));
@@ -289,6 +310,10 @@ impl Toaster {
             cx.notify();
             ToastId(id)
         })
+    }
+
+    pub fn close(stack: &Entity<Self>, id: ToastId, window: &mut Window, cx: &mut App) {
+        stack.update(cx, |toasts, cx| toasts.close_card(id.0, window, cx));
     }
 
     pub fn replace(stack: &Entity<Self>, id: ToastId, toast: Toast, cx: &mut App) -> ToastId {
@@ -657,7 +682,12 @@ fn natural_width(toast: &Toast, window: &Window, theme: &crate::Theme) -> Pixels
         .lead()
         .map_or(Pixels::ZERO, |_| ICON + theme.space(2.0));
     let chrome = theme.space(3.0) * 2.0 + px(2.0) + icon;
-    (chrome + text + action + gap + theme.layout.control_sm).ceil()
+    let dismiss = if toast.loading {
+        Pixels::ZERO
+    } else {
+        gap + theme.layout.control_sm
+    };
+    (chrome + text + action + dismiss).ceil()
 }
 
 fn rest(depth: usize, expanded: bool, before: Pixels, front: Pixels) -> Pixels {
@@ -797,19 +827,20 @@ fn card(
                                     if !stack.read(cx).present().any(|shown| shown.id == id) {
                                         return;
                                     }
-                                    stack.update(cx, |toasts, cx| {
-                                        toasts.dismiss_card(id, window, cx)
-                                    });
+                                    stack
+                                        .update(cx, |toasts, cx| toasts.close_card(id, window, cx));
                                     action(window, cx);
                                 }),
                         )
                     })
-                    .child(
-                        Button::icon("dismiss", Icon::X, "Dismiss")
-                            .focus(shown.dismiss_focus.clone())
-                            .size(Size::Small)
-                            .on_click(dismiss),
-                    ),
+                    .when(!toast.loading, |row| {
+                        row.child(
+                            Button::icon("dismiss", Icon::X, "Dismiss")
+                                .focus(shown.dismiss_focus.clone())
+                                .size(Size::Small)
+                                .on_click(dismiss),
+                        )
+                    }),
             )
         })
 }

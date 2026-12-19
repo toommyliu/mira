@@ -1,3 +1,4 @@
+pub(super) mod presets;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,27 +30,44 @@ use super::{
 };
 use crate::{
     script_inputs,
-    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Supplied, Values},
+    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
 };
 
-pub(crate) type Read = Result<Declared, (&'static str, String)>;
+#[derive(Debug)]
+pub(crate) enum InputError {
+    Script(&'static str, String),
+    DotnetUnavailable(scripting::RuntimeFailure),
+}
 
-fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Read> {
-    let described = match scripting::describe_skua(script, stopped) {
-        Ok(described) => Ok(described),
-        Err(scripting::SkuaHalt::Failed(message)) => Err(message),
-        Err(scripting::SkuaHalt::Stopped) => return None,
-    };
-    Some(skua_read(described).0)
+impl InputError {
+    pub(crate) fn invalid(message: String) -> Self {
+        Self::Script("This script's inputs are invalid", message)
+    }
+}
+
+pub(crate) type Read = Result<Declared, InputError>;
+pub(super) type Inspected = (Read, Option<SharedString>);
+
+fn read_skua(script: &Path, stopped: &dyn Fn() -> bool) -> Option<Inspected> {
+    match scripting::describe_skua(script, scripting::SkuaDiscovery::Explicit, stopped) {
+        Ok((described, _)) => Some(skua_read(Ok(described))),
+        Err(scripting::SkuaHalt::Failed(message)) => Some(skua_read(Err(message))),
+        Err(scripting::SkuaHalt::Runtime(message)) => {
+            Some((Err(InputError::DotnetUnavailable(message)), None))
+        }
+        Err(scripting::SkuaHalt::Stopped) => None,
+    }
 }
 
 pub(super) fn read_for_tab(
     script: PathBuf,
     exit: crate::ruffle::PlayerExit,
     cx: &mut App,
-) -> impl Future<Output = Option<Read>> + use<> {
+) -> impl Future<Output = Option<Inspected>> + use<> {
     if !scripting::is_skua(&script) {
-        return read(script, cx).map(Some).left_future();
+        return read_static(script, cx)
+            .map(|read| Some((read, None)))
+            .left_future();
     }
     let (send, result) = tokio::sync::oneshot::channel();
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
@@ -57,41 +75,65 @@ pub(super) fn read_for_tab(
     })
     .map(|worker| worker.track((), None, cx));
     async move {
-        let title = "This Skua script can't start";
         if let Err(error) = started {
-            return Some(Err((title, error.to_string())));
+            return Some(skua_read(Err(error.to_string())));
         }
-        result
-            .await
-            .unwrap_or_else(|_| Some(Err((title, "The input check stopped unexpectedly.".into()))))
+        result.await.unwrap_or_else(|_| {
+            Some(skua_read(Err(
+                "The input check stopped unexpectedly.".into()
+            )))
+        })
     }
     .right_future()
 }
 
-pub(crate) fn read(script: PathBuf, cx: &App) -> Task<Read> {
+pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<Read> {
+    if !scripting::is_skua(&script) {
+        return read_static(script, cx);
+    }
     cx.background_spawn(async move {
-        if scripting::is_skua(&script) {
-            return read_skua(&script, &|| false).expect("nothing stops this read");
-        }
+        read_skua(&script, &|| false)
+            .expect("nothing stops this read")
+            .0
+    })
+}
+
+pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
+    cx.background_spawn(async move {
         let display = file_name(&script);
-        let text = fs::read_to_string(&script).map_err(|error| {
-            (
+        let unreadable = |error| {
+            InputError::Script(
                 "This script can't be read",
                 format!("Couldn't read {display}: {error}"),
             )
-        })?;
+        };
+        if scripting::is_skua(&script) {
+            fs::File::open(&script).map_err(unreadable)?;
+            return Ok(Declared {
+                meta: Meta::default(),
+                inputs: Ok(None),
+            });
+        }
+        let text = fs::read_to_string(&script).map_err(unreadable)?;
         scripting::extract(&display, &script, &text).map_err(|error| match error {
-            ExtractError::Syntax(message) => ("This script has a syntax error", message),
-            ExtractError::Meta(message) => ("This script's meta is invalid", message),
+            ExtractError::Syntax(message) => {
+                InputError::Script("This script has a syntax error", message)
+            }
+            ExtractError::Meta(message) => {
+                InputError::Script("This script's meta is invalid", message)
+            }
         })
     })
 }
 
-pub(super) fn skua_read(
-    described: Result<scripting::SkuaDescribed, String>,
-) -> (Read, Option<SharedString>) {
+pub(super) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
     let (inputs, unread) = match described {
-        Err(message) => return (Err(("This Skua script can't start", message)), None),
+        Err(message) => {
+            return (
+                Err(InputError::Script("Couldn't load Skua options", message)),
+                None,
+            );
+        }
         Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
         Ok(scripting::SkuaDescribed::Unread(reason)) => (None, Some(reason.into())),
     };
@@ -119,13 +161,65 @@ pub(super) enum FormState {
     },
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct ScriptFile {
+    entry: PathBuf,
+    selected: PathBuf,
+}
+
+impl ScriptFile {
+    pub(super) fn new(entry: &Path, selected: Option<&Path>) -> Self {
+        Self {
+            entry: entry.to_owned(),
+            selected: selected.map_or_else(|| script_inputs::canonical(entry), Path::to_owned),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Source {
+    Saved(ScriptFile),
+    Queued(Option<ScriptFile>),
+}
+
+impl Source {
+    fn script(&self) -> Option<&Path> {
+        match self {
+            Self::Saved(file) => Some(&file.selected),
+            Self::Queued(_) => None,
+        }
+    }
+
+    fn current_script(&self) -> Option<&Path> {
+        self.script().filter(|_| self.current())
+    }
+
+    fn current(&self) -> bool {
+        match self {
+            Self::Saved(file) | Self::Queued(Some(file)) => {
+                script_inputs::canonical(&file.entry) == file.selected
+            }
+            Self::Queued(None) => false,
+        }
+    }
+}
+
 pub(super) struct InputsForm {
-    script: Option<PathBuf>,
+    source: Source,
     pub(super) meta: Meta,
     pub(super) state: FormState,
     saved: Option<Values>,
     touched: bool,
+    reload_requested: bool,
+    presets: presets::State,
     _store: Option<Subscription>,
+}
+
+pub(super) struct Unfinished {
+    source: Source,
+    definition: Definition,
+    drafts: Vec<FieldDraft>,
+    saved: Option<Values>,
 }
 
 pub(super) struct Edited(pub(super) Option<Values>);
@@ -138,47 +232,57 @@ impl EventEmitter<Submitted> for InputsForm {}
 
 impl InputsForm {
     pub(super) fn saved(
-        script: PathBuf,
+        file: ScriptFile,
         read: Read,
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let saved = saved_values(&script, cx);
+        let saved = saved_values(&file.selected, cx);
         let shown = saved.clone().unwrap_or_default();
-        let mut form = Self::new(read, unread, &shown, cx);
-        form.script = Some(script);
+        let mut form = Self::new(Source::Saved(file), read, unread, &shown, cx);
         form.saved = saved;
         form._store = Some(cx.observe_global::<script_inputs::Store>(Self::sync_saved));
         form
     }
 
+    pub(super) fn current(&self) -> bool {
+        self.source.current()
+    }
+
     pub(super) fn queued(
+        file: Option<ScriptFile>,
         values: &Values,
         read: Read,
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(read, unread, values, cx)
+        Self::new(Source::Queued(file), read, unread, values, cx)
     }
 
     fn new(
+        source: Source,
         read: Read,
         unread: Option<SharedString>,
         shown: &Values,
         cx: &mut Context<Self>,
     ) -> Self {
         let (meta, read) = match read {
-            Ok(Declared { meta, inputs }) => (
-                meta,
-                inputs.map_err(|message| ("This script's inputs are invalid", message)),
-            ),
-            Err(broken) => (Meta::default(), Err(broken)),
+            Ok(Declared { meta, inputs }) => (meta, inputs.map_err(InputError::invalid)),
+            Err(error) => (Meta::default(), Err(error)),
         };
         let state = match read {
-            Err((title, message)) => FormState::Broken {
-                title,
-                message: message.into(),
-            },
+            Err(error) => {
+                let (title, message) = match error {
+                    InputError::Script(title, message) => (title, message),
+                    InputError::DotnetUnavailable(error) => {
+                        (".NET unavailable", error.into_message())
+                    }
+                };
+                FormState::Broken {
+                    title,
+                    message: message.into(),
+                }
+            }
             Ok(None) => FormState::Plain { unread },
             Ok(Some(definition)) => {
                 let drafts = drafts(&definition, shown);
@@ -243,11 +347,13 @@ impl InputsForm {
             }
         };
         Self {
-            script: None,
+            source,
             meta,
             state,
             saved: None,
             touched: false,
+            reload_requested: false,
+            presets: presets::State::default(),
             _store: None,
         }
     }
@@ -268,12 +374,19 @@ impl InputsForm {
         }
     }
 
+    pub(super) fn current_values(&self, cx: &App) -> Option<Values> {
+        if !self.current() {
+            return None;
+        }
+        self.ready_values(cx)
+    }
+
     pub(super) fn ready_values(&self, cx: &App) -> Option<Values> {
         match &self.state {
             FormState::Broken { .. } => None,
             FormState::Plain { unread: None } => Some(Values::new()),
+            _ if self.unreadable(cx) => None,
             FormState::Plain { unread: Some(_) } => Some(self.saved.clone().unwrap_or_default()),
-            FormState::Fields { .. } if self.unreadable(cx) => None,
             FormState::Fields {
                 definition, drafts, ..
             } => values(definition, drafts),
@@ -444,10 +557,64 @@ impl InputsForm {
         self.touched && self.edited() != self.saved
     }
 
+    pub(super) fn detach(&mut self) -> Option<Unfinished> {
+        self._store = None;
+        self.presets = presets::State::default();
+        let FormState::Fields {
+            definition, drafts, ..
+        } = std::mem::replace(&mut self.state, FormState::Plain { unread: None })
+        else {
+            return None;
+        };
+        if !self.touched
+            || (self.source.script().is_none() || self.saved.is_some())
+                && values(&definition, &drafts).is_some()
+        {
+            return None;
+        }
+        Some(Unfinished {
+            source: std::mem::replace(&mut self.source, Source::Queued(None)),
+            definition,
+            drafts,
+            saved: self.saved.take(),
+        })
+    }
+
+    pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut Context<Self>) {
+        let recovered = unfinished.saved.is_none()
+            && self.saved.as_ref().is_some_and(Values::is_empty)
+            && self
+                .source
+                .script()
+                .is_some_and(|script| script_inputs::started_fresh(script, cx));
+        if let FormState::Fields {
+            definition,
+            drafts,
+            texts,
+            ..
+        } = &mut self.state
+            && self.source == unfinished.source
+            && *definition == unfinished.definition
+            && (self.saved == unfinished.saved || recovered)
+        {
+            *drafts = unfinished.drafts;
+            self.touched = true;
+            show_drafts(definition, drafts, texts, cx);
+            if recovered {
+                self.store(cx);
+            }
+        }
+    }
+
     fn store(&mut self, cx: &mut Context<Self>) {
+        self.reload_requested = false;
+        self.presets.undo = None;
+        if !self.current() {
+            return;
+        }
         let edited = self.edited();
-        if let (Some(script), Some(edited)) = (&self.script, &edited)
-            && !script_inputs::unreadable(cx)
+        if let (Some(script), Some(edited)) = (self.source.script(), &edited)
+            && !script_inputs::unreadable(script, cx)
         {
             script_inputs::save(script, edited.clone(), cx);
         }
@@ -456,15 +623,25 @@ impl InputsForm {
     }
 
     fn sync_saved(&mut self, cx: &mut Context<Self>) {
-        let Some(script) = &self.script else {
+        let Some(script) = self.source.script() else {
             return;
         };
         cx.notify();
         let saved = saved_values(script, cx);
-        if saved == self.saved {
+        let reloaded = self.reload_requested && !script_inputs::unsaved(script, cx);
+        if (!reloaded && saved == self.saved) || !self.current() {
             return;
         }
+        if reloaded {
+            self.reload_requested = false;
+            self.touched = false;
+        }
+        self.presets.undo = None;
+        let unfinished = self.holds_edits() && self.edited().is_none();
         let readable_before = std::mem::replace(&mut self.saved, saved.clone()).is_some();
+        if unfinished && readable_before {
+            return;
+        }
         let (
             Some(saved),
             FormState::Fields {
@@ -478,14 +655,14 @@ impl InputsForm {
             return;
         };
         let own = values(definition, shown);
-        if !readable_before {
+        if !readable_before && saved.is_empty() && script_inputs::started_fresh(script, cx) {
             if let Some(own) = own {
                 script_inputs::save(script, own, cx);
             }
             return;
         }
         let fresh = drafts(definition, &saved);
-        if own.as_ref() == Some(&saved) || fresh == *shown {
+        if (!reloaded && own.as_ref() == Some(&saved)) || fresh == *shown {
             return;
         }
         *shown = fresh;
@@ -493,7 +670,9 @@ impl InputsForm {
     }
 
     fn unreadable(&self, cx: &App) -> bool {
-        self.script.is_some() && script_inputs::unreadable(cx)
+        self.source
+            .script()
+            .is_some_and(|s| script_inputs::unreadable(s, cx))
     }
 
     fn leading(&self, cx: &App) -> (bool, bool) {
@@ -501,17 +680,17 @@ impl InputsForm {
             FormState::Fields { drafts, .. } => drafts.iter().any(|draft| draft.stale.is_some()),
             FormState::Broken { .. } | FormState::Plain { .. } => false,
         };
-        let store =
-            self.script.is_some() && (script_inputs::unreadable(cx) || script_inputs::unsaved(cx));
+        let store = self.source.script().is_some_and(|s| {
+            needs_script_recovery(s, cx)
+                || script_inputs::unsaved(s, cx)
+                || script_inputs::conflict(s, cx).is_some()
+        });
         (store, stale)
     }
 }
 
 fn saved_values(script: &std::path::Path, cx: &App) -> Option<Values> {
-    match script_inputs::saved(script, cx) {
-        Supplied::Values(values) => Some(values),
-        Supplied::StoreUnreadable => None,
-    }
+    script_inputs::inputs(script, cx).map(|inputs| inputs.current.clone())
 }
 
 fn show_drafts(
@@ -536,6 +715,68 @@ fn show_drafts(
     }
 }
 
+pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
+    cx.global::<script_inputs::Store>().open_error().is_none()
+        && script_inputs::unreadable(script, cx)
+}
+
+pub(super) fn global_alert(cx: &App) -> Option<Alert> {
+    let path = cx.global::<script_inputs::Store>().recovery_path()?;
+    Some(unreadable_alert(path.to_owned(), path, cx))
+}
+
+pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
+    let recovery = script_inputs::Recovery::shown(shown, cx);
+    use script_inputs::Problem;
+    use std::io::ErrorKind;
+    let (title, mut message, button) = match recovery.problem() {
+        Problem::Unsupported => {
+            return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
+                .body("Update Mira to read these inputs.");
+        }
+        Problem::Io(error) | Problem::Adoption(_, error) => (
+            "Inputs unavailable",
+            match error.kind() {
+                ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
+                ErrorKind::StorageFull => "Free up disk space and try again.".into(),
+                ErrorKind::IsADirectory | ErrorKind::NotADirectory => {
+                    "Check the files in your Mira folder.".into()
+                }
+                _ => error.to_string(),
+            },
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Record(path) => (
+            "Damaged migration record",
+            format!(
+                "Restore {} from backup.",
+                path.file_name().unwrap().display()
+            ),
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Corrupt(_) => (
+            "Damaged inputs",
+            "Back up and reset.".into(),
+            Button::new("inputs-start-fresh", "Start fresh"),
+        ),
+    };
+    if crate::schedules::paused_by(cx).is_some() {
+        if !message.ends_with(['.', '!', '?']) {
+            message.push('.');
+        }
+        message.push(' ');
+        message.push_str(crate::schedules::RECOVERY_WARNING);
+    }
+    Alert::new("inputs-unreadable", Tone::Warning, title)
+        .body(message)
+        .action(
+            button
+                .size(Size::Small)
+                .busy(cx.global::<script_inputs::Store>().recovering())
+                .on_click(move |_, _, cx| recovery.run(&entry, cx)),
+        )
+}
+
 pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
     let layout = theme.layout;
     let inputs = form.read(cx);
@@ -557,21 +798,81 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
         } => (definition, drafts, texts, picks),
     };
     let this = form.downgrade();
-    let saved = inputs.script.is_some();
+    let saved = inputs.source.script().is_some();
     let (store, stale) = inputs.leading(cx);
     let store = store.then(|| {
-        if script_inputs::unreadable(cx) {
-            Alert::new(
-                "inputs-unreadable",
-                Tone::Warning,
-                "Saved inputs couldn't be read",
-            )
-            .body("Start fresh to back up the file and use each script's defaults.")
-            .action(
-                Button::new("inputs-start-fresh", "Start fresh")
-                    .size(Size::Small)
-                    .on_click(|_, _, cx| script_inputs::start_fresh(cx)),
-            )
+        if let Source::Saved(file) = &inputs.source
+            && inputs.unreadable(cx)
+        {
+            unreadable_alert(file.entry.clone(), &file.selected, cx)
+        } else if let Some(script) = inputs.source.script()
+            && let Some(change) = script_inputs::disk_change(script, cx)
+        {
+            use script_inputs::DiskChange;
+            let (title, body) = match change {
+                DiskChange::Modified => (
+                    "Inputs changed on disk",
+                    "Reload discards unsaved inputs and preset changes.",
+                ),
+                DiskChange::Deleted => (
+                    "Saved inputs deleted",
+                    "Reload discards unsaved changes and restores defaults.",
+                ),
+                DiskChange::Damaged => (
+                    "Unsaved changes",
+                    "Repair the damaged inputs before reloading.",
+                ),
+                DiskChange::Newer => (
+                    "Unsaved changes",
+                    "Update Mira to read the newer input format.",
+                ),
+                DiskChange::Unavailable => (
+                    "Unsaved changes",
+                    "Couldn’t reload inputs. Check access to your Mira folder.",
+                ),
+            };
+            let this = this.clone();
+            Alert::new("inputs-unsaved", Tone::Warning, title)
+                .body(body)
+                .action(
+                    Button::new("inputs-reload", "Reload")
+                        .size(Size::Small)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |form, cx| {
+                                if let Some(script) = form.source.script() {
+                                    form.reload_requested = true;
+                                    script_inputs::reload(script, cx);
+                                }
+                            });
+                        }),
+                )
+        } else if let Some(script) = inputs.source.script()
+            && !script_inputs::unsaved(script, cx)
+            && let Some(backup) = script_inputs::conflict(script, cx)
+        {
+            let backup = backup.to_owned();
+            let shown = backup.clone();
+            let script = script.to_owned();
+            Alert::new("inputs-conflict", Tone::Warning, "Some saved inputs differ")
+                .body("Review the other values in Finder.")
+                .action(
+                    h_flex()
+                        .gap(layout.space(1.0))
+                        .child(
+                            Button::new("show-backup", "Show backup")
+                                .size(Size::Small)
+                                .on_click(move |_, _, cx| cx.reveal_path(&backup)),
+                        )
+                        .child(
+                            Button::icon("dismiss-conflict", Icon::X, "Dismiss warning")
+                                .variant(Variant::Ghost)
+                                .size(Size::Small)
+                                .tooltip("Dismiss warning and keep the backup")
+                                .on_click(move |_, _, cx| {
+                                    script_inputs::dismiss_conflict(&script, &shown, cx)
+                                }),
+                        ),
+                )
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
                 .body("They apply until Mira quits. Your next change tries saving them again.")
@@ -737,6 +1038,9 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
 pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
     match unread {
         None => div()
+            .id("no-inputs")
+            .role(gpui::Role::Status)
+            .aria_label("No inputs")
             .flex()
             .flex_1()
             .items_center()
@@ -748,7 +1052,7 @@ pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
             Tone::Warning,
             "Couldn't read this script's options",
         )
-        .body(format!("It runs with its defaults. {reason}"))
+        .body(format!("It runs with saved values and defaults. {reason}"))
         .into_any_element(),
     }
 }

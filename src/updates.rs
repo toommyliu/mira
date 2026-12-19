@@ -22,7 +22,7 @@ use release::Update;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::packages::github::{API, GitHub};
+use crate::packages::packages;
 
 actions!(mira, [CheckForUpdates]);
 
@@ -320,14 +320,6 @@ fn alert(
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-fn github(cx: &App) -> Result<GitHub> {
-    let token = crate::packages::packages(cx)
-        .read(cx)
-        .token()
-        .map(str::to_owned);
-    Ok(GitHub::at(API, token)?)
-}
-
 fn block_on<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -425,21 +417,21 @@ impl Updates {
             Some(Self::Available { .. }) => true,
             _ => return Task::ready(()),
         };
-        let github = match github(cx) {
-            Ok(github) => github,
-            Err(error) => {
-                cx.set_global(Self::Failed(message(&error)));
-                return Task::ready(());
-            }
-        };
+        let github = packages(cx).read(cx).github();
         let previous = cx.try_global::<Self>().cloned();
         if !offered {
             cx.set_global(Self::Checking);
         }
         InFlight::begin(manual, cx);
         let channel = crate::settings::update_channel(cx);
-        let task = cx
-            .background_spawn(async move { block_on(release::latest(&github, &CURRENT, channel)) });
+        let task = cx.background_spawn(async move {
+            block_on(release::latest(
+                &github.client()?,
+                &CURRENT,
+                channel,
+                bundle::packaged().as_deref(),
+            ))
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             let executor = cx.background_executor().clone();
@@ -485,21 +477,28 @@ impl Updates {
         };
         let update = update.clone();
         let generation = cx.default_global::<ChannelGeneration>().0;
-        let github = github(cx);
+        let github = packages(cx).read(cx).github();
         cx.set_global(Self::Downloading {
             update: update.clone(),
             progress: 0.0,
         });
         let (report, progress) = async_channel::unbounded();
-        let fetching = update.clone();
+        let mut fetching = update.clone();
         let task = cx.background_spawn(async move {
             let mut shown = 0.0;
-            block_on(fetch(github?, fetching, move |fraction| {
-                if fraction - shown >= 0.01 || fraction >= 1.0 {
+            let progress = move |fraction: f32| {
+                if fraction == 0.0 || fraction - shown >= 0.01 || fraction >= 1.0 {
                     shown = fraction;
                     let _ = report.try_send(fraction);
                 }
-            }))
+            };
+            let result = block_on(async {
+                let target = bundle::locate().map_err(|reason| {
+                    anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
+                })?;
+                fetching.stage(&github.client()?, &target, progress).await
+            });
+            (fetching, result)
         });
         cx.spawn(async move |cx| {
             while let Ok(progress) = progress.recv().await {
@@ -513,7 +512,7 @@ impl Updates {
                     })
                 });
             }
-            let result = task.await;
+            let (update, result) = task.await;
             cx.update(|cx| {
                 if cx.global::<ChannelGeneration>().0 != generation {
                     if let Ok(staged) = result {
@@ -522,11 +521,23 @@ impl Updates {
                     return;
                 }
                 cx.set_global(match result {
-                    Ok(staged) => Self::Ready {
-                        update,
-                        staged,
-                        error: None,
-                    },
+                    Ok(staged) => {
+                        let app = staged.app();
+                        let version = staged.version.clone();
+                        cx.background_spawn(async move {
+                            if let Err(error) =
+                                block_on(crate::scripting::prefetch_skua_runtime(&app, &version))
+                            {
+                                tracing::warn!(%error, "couldn’t prefetch .NET for the update");
+                            }
+                        })
+                        .detach();
+                        Self::Ready {
+                            update,
+                            staged,
+                            error: None,
+                        }
+                    }
                     Err(error) => Self::Available {
                         update,
                         error: Some(message(&error)),
@@ -564,23 +575,6 @@ impl Updates {
         })
         .detach();
     }
-}
-
-async fn fetch(github: GitHub, update: Update, progress: impl FnMut(f32)) -> Result<Staged> {
-    let target = bundle::locate().map_err(|reason| {
-        anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
-    })?;
-    let dir = Staged::workspace(&target)?;
-    let zip = dir.join(release::ZIP);
-    let staged = async {
-        release::download(&github, &update, &zip, progress).await?;
-        Staged::unpack(target, dir.clone(), &zip, update.version)
-    }
-    .await;
-    if staged.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    staged
 }
 
 #[cfg(test)]

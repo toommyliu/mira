@@ -1,25 +1,26 @@
 package mira.game {
+  import flash.display.MovieClip;
+  import flash.display.Sprite;
+  import flash.events.Event;
   import mira.Main;
   import mira.module.CustomName;
-  import mira.module.Modules;
+  import mira.module.AnimationLimiter;
+  import mira.module.DisableCollisions;
+  import mira.module.HideAds;
+  import mira.module.HidePlayers;
 
   [BridgeNamespace("settings")]
   public class Settings {
+    private static const ads:HideAds = new HideAds();
+    private static const collisions:DisableCollisions = new DisableCollisions();
+    private static const animations:AnimationLimiter = new AnimationLimiter();
+    private static const players:HidePlayers = new HidePlayers();
     private static const INFINITE_RANGE:int = 20000;
     private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
 
     private static function sanitizeText(value:String):String {
       return value ? value : "";
-    }
-
-    private static function setModuleEnabled(moduleName:String, enabled:Boolean):void {
-      if (enabled) {
-        Modules.enable(moduleName);
-      }
-      else {
-        Modules.disable(moduleName);
-      }
     }
 
     private static function applyWorldVisibility():void {
@@ -77,13 +78,75 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function skipCutscenes():void {
-      var game:* = Main.Game;
-      if (game.mcExtSWF == null || game.mcExtSWF.numChildren == 0) {
+    public static function setSkipCutscenes(enabled:Boolean):void {
+      var game:Object = Main.Game;
+      if (enabled) {
+        game.ldrMC.addEventListener(Event.ADDED, onMovieLoad);
+        if (game.mcExtSWF) {
+          game.mcExtSWF.addEventListener(Event.ADDED, onMovieLoad);
+        }
+        onMovieLoad();
+      } else {
+        game.ldrMC.removeEventListener(Event.ADDED, onMovieLoad);
+        if (game.mcExtSWF) {
+          game.mcExtSWF.removeEventListener(Event.ADDED, onMovieLoad);
+        }
+        stopWatchingMovie(game);
+      }
+    }
+
+    // AQW polls the overlay at priority zero. It must see a new child to enter the cutscene cell.
+    private static function onMovieLoad(event:Event = null):void {
+      var game:Object = Main.Game;
+      game.addEventListener(Event.ENTER_FRAME, supplyMovie, false, 1);
+      game.addEventListener(Event.ENTER_FRAME, dismissMovie, false, -1);
+    }
+
+    private static function stopWatchingMovie(game:Object):void {
+      game.removeEventListener(Event.ENTER_FRAME, supplyMovie);
+      game.removeEventListener(Event.ENTER_FRAME, dismissMovie);
+    }
+
+    private static function supplyMovie(event:Event):void {
+      var game:Object = Main.Game;
+      var world:Object = game.world;
+      var overlay:MovieClip = game.mcExtSWF;
+      if (!world || !overlay || overlay.numChildren || !game.ui || game.ui.visible || world.mapLoadInProgress) {
         return;
       }
-      game.clearExternamSWF();
-      applyWorldVisibility();
+      if (!world.cHandle || !world.cHandle.isPending()) {
+        return;
+      }
+
+      // A slow or failed download must still let AQW run the cell's frame script.
+      overlay.addChild(new Sprite());
+      var loader:Object = game.ldrMC;
+      loader.closeHistory(overlay);
+      // The loading bar also serves foreground map assets.
+      for (var file:String in loader.history) {
+        return;
+      }
+      if (loader.parent) {
+        loader.parent.removeChild(loader);
+      }
+    }
+
+    private static function dismissMovie(event:Event):void {
+      var game:Object = Main.Game;
+      var world:Object = game.world;
+      // Reusing a loading bar already on stage does not fire another ADDED.
+      if (!world || !game.ldrMC.parent) {
+        stopWatchingMovie(game);
+      }
+      if (!world || !game.mcExtSWF || (world.cHandle && world.cHandle.isPending())) {
+        return;
+      }
+      // Failed external loads can hide both layers without attaching a child.
+      if (game.mcExtSWF.numChildren || (worldVisible && world.visible === false &&
+          game.ui && game.ui.visible === false && !world.mapLoadInProgress)) {
+        game.clearExternamSWF();
+        applyWorldVisibility();
+      }
     }
 
     [BridgeExport]
@@ -135,22 +198,22 @@ package mira.game {
 
     [BridgeExport]
     public static function setAdsVisible(visible:Boolean):void {
-      setModuleEnabled("HideAds", !visible);
+      ads.enabled = !visible;
     }
 
     [BridgeExport]
     public static function setCollisionsEnabled(enabled:Boolean):void {
-      setModuleEnabled("DisableCollisions", !enabled);
+      collisions.enabled = !enabled;
     }
 
     [BridgeExport]
     public static function setAnimationsEnabled(enabled:Boolean):void {
-      setModuleEnabled("AnimationLimiter", !enabled);
+      animations.enabled = !enabled;
     }
 
     [BridgeExport]
     public static function setOtherPlayersVisible(visible:Boolean):void {
-      setModuleEnabled("HidePlayers", !visible);
+      players.enabled = !visible;
     }
 
     [BridgeExport]

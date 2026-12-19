@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    env, fs,
     os::unix::net::UnixStream,
     path::PathBuf,
     rc::Rc,
@@ -27,12 +28,49 @@ fn compiled() -> Compiled {
         assembly: PathBuf::from("/cache/entry.dll"),
         core: None,
         class: "FreeDailyBoost".into(),
+        sources: Default::default(),
+        source_hashes: None,
+        outputs: Default::default(),
         definition: Definition::new(Vec::new()),
         unread: None,
     }
 }
 
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let path = env::temp_dir().join(format!("mira-skua-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn in_use(&self) -> bool {
+        let in_use = |path: &Path| {
+            let home = fs::File::open(path).unwrap();
+            match home.try_lock() {
+                Ok(()) => {
+                    home.unlock().unwrap();
+                    false
+                }
+                Err(fs::TryLockError::WouldBlock) => true,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let home = in_use(&self.0);
+        assert_eq!(in_use(&self.0.join("packages/mixed")), home);
+        home
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Harness {
+    home: Home,
     session: Session,
     commands: mpsc::Receiver<Command>,
     inbox: mpsc::Sender<Command>,
@@ -59,8 +97,16 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
         dialogs: Rc::new(|_| {}),
         commands: inbox.clone(),
     };
+    let home = Home::new();
+    let packages = home.0.join("packages");
+    let entry = packages.join("mixed/test.cs");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, "").unwrap();
     Harness {
         session: Session {
+            files: Some(Arc::new(
+                SkuaScripts::acquire(&home.0, &packages, &entry).unwrap(),
+            )),
             worker,
             link,
             log: Box::new(move |_, text| {
@@ -68,6 +114,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
             }),
             grace,
         },
+        home,
         commands,
         inbox,
         calls,
@@ -106,10 +153,16 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
             json!({ "type": "call", "run": 7, "id": 4, "request": { "domain": "player", "op": "cell" } }),
         );
         let _cell = next(&mut theirs);
-        frame(
-            &mut theirs,
-            json!({ "type": "log", "run": 7, "level": "info", "text": "Bot Started" }),
-        );
+        for text in [
+            "[23:13:51] (SetOptions) Bot Started",
+            "[Quest] Reset at [00:00:00]",
+            "[1:2:3] Ratio",
+        ] {
+            frame(
+                &mut theirs,
+                json!({ "type": "log", "run": 7, "level": "info", "text": text }),
+            );
+        }
         frame(
             &mut theirs,
             json!({ "type": "ended", "run": 7, "outcome": { "kind": "completed" } }),
@@ -132,6 +185,7 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
     );
     let (start, reply, refused) = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Completed);
+    assert!(!harness.home.in_use());
     assert_eq!(
         start,
         json!({
@@ -156,7 +210,14 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
             calls::Request::Player(crate::scripting::player::Request::Cell),
         ]
     );
-    assert_eq!(harness.logs.try_iter().collect::<Vec<_>>(), ["Bot Started"]);
+    assert_eq!(
+        harness.logs.try_iter().collect::<Vec<_>>(),
+        [
+            "(SetOptions) Bot Started",
+            "[Quest] Reset at [00:00:00]",
+            "[1:2:3] Ratio",
+        ]
+    );
 }
 
 #[test]
@@ -365,6 +426,7 @@ fn a_stop_during_startup_never_sends_start_to_the_worker() {
         &harness.commands,
     );
     assert_eq!(outcome, Outcome::Stopped);
+    assert!(!harness.home.in_use());
     worker.send(&json!({"type": "next"})).unwrap();
     assert_eq!(next(&mut theirs), json!({"type": "next"}));
 }
@@ -381,6 +443,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
     let outcome = thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(next(&mut theirs)["type"], "start");
+            assert!(harness.home.in_use());
             clock.stop_now();
             harness.inbox.send(Command::Stop).unwrap();
         });
@@ -394,6 +457,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
     });
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
+    assert!(harness.home.in_use());
     frame(
         &mut theirs,
         json!({ "type": "call", "run": 7, "id": 5, "request": { "domain": "player", "op": "cell" } }),
@@ -405,8 +469,47 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
         &mut theirs,
         json!({ "type": "ended", "run": 7, "outcome": { "kind": "stopped" } }),
     );
-    let (other, _) = mpsc::channel();
+    let (other, received) = mpsc::channel();
     assert!(worker.admit(RunId(8), &other));
+    frame(
+        &mut theirs,
+        json!({ "type": "log", "run": 8, "level": "info", "text": "next" }),
+    );
+    received.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!harness.home.in_use());
+}
+
+#[test]
+fn a_panicking_session_keeps_scripts_until_its_worker_exits() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let worker = Worker::connected(ours);
+    let mut harness = harness(worker.clone(), STOP_GRACE);
+    let (other, received) = mpsc::channel();
+    assert!(worker.admit(RunId(8), &other));
+    harness.session.log = Box::new(|_, _| panic!("log failed"));
+    frame(
+        &mut theirs,
+        json!({ "type": "log", "run": 7, "level": "info", "text": "hello" }),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        harness.session.run(
+            &compiled(),
+            Path::new("/x.cs"),
+            Values::new(),
+            &Clock::new(),
+            &harness.commands,
+        )
+    }));
+    assert!(result.is_err());
+    assert!(harness.home.in_use());
+    assert_eq!(next(&mut theirs)["type"], "start");
+    assert_eq!(next(&mut theirs)["type"], "stop");
+    drop(theirs);
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(2)),
+        Ok(Command::Skua(Event::Lost(_)))
+    ));
+    assert!(!harness.home.in_use());
 }
 
 #[test]
@@ -457,6 +560,7 @@ fn losing_the_worker_fails_the_run() {
         &harness.commands,
     );
     fake.join().unwrap();
+    assert!(!harness.home.in_use());
     assert_eq!(
         outcome,
         Outcome::Failed {
@@ -547,6 +651,13 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     );
     tab.turn();
     events.publish(&LoaderEvent::Progress { percent: 40 });
+    events.publish(&LoaderEvent::Debug {
+        message: "ignored".into(),
+    });
+    events.publish(&LoaderEvent::Connection {
+        status: "OnConnectionLost".into(),
+    });
+    events.publish(&LoaderEvent::Loaded);
     events.publish(&LoaderEvent::ExtensionResponse {
         packet: r#"{"cmd":"ct"}"#.into(),
     });
@@ -558,6 +669,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     assert_eq!(
         feeds::serve(&feeds, next()).await,
         Ok(json!({ "lagged": false, "items": [
+            { "event": "loaded" },
+            { "event": "connection", "status": "OnConnectionLost" },
             { "event": "loaded" },
             { "event": "extensionResponse", "packet": r#"{"cmd":"ct"}"# },
             { "event": "smartFoxDebug", "line": "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%" },
@@ -839,14 +952,12 @@ async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn auto_attack_holds_its_fire_while_a_skua_jumps_corrected_pad_lands() {
+async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let fighting = Fighting::start().await;
             assert_eq!(fighting.skua(jump()), Ok(Json::Null));
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            fighting.room.borrow_mut().loading = false;
-            assert!(fighting.fires_again().await);
+            fighting.holds_fire_until_the_cell_is_ready().await;
 
             {
                 let mut room = fighting.room.borrow_mut();
@@ -874,23 +985,21 @@ async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
 }
 
 #[test]
-#[ignore = "needs dotnet, scripts/build-skua and MIRA_SKUA_TEST_HOME with a Scripts checkout"]
+#[ignore = "needs scripts/build-skua and MIRA_SKUA_TEST_HOME with a Scripts checkout"]
 fn free_daily_boost_runs_through_the_real_worker() {
     let home = PathBuf::from(std::env::var("MIRA_SKUA_TEST_HOME").unwrap());
-    let runner = std::env::current_dir()
-        .unwrap()
-        .join("target/Resources/skua/Mira.Skua.dll");
-    init(Setup {
-        runner,
-        home: home.clone(),
-        cache: home.join("../cache"),
-    });
+    let resources = env::current_dir().unwrap().join("target/Resources");
+    let runtimes = tempfile::tempdir().unwrap();
+    init(
+        Some(resources),
+        home.clone(),
+        home.join("../packages"),
+        home.join("../cache"),
+        runtimes.path().to_owned(),
+        Default::default(),
+    );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
-        "skua.isLoggedIn": true, "skua.isKicked": false,
-        "flash.getGameObject:world.myAvatar.items.length": "3",
-        "flash.getGameObject:world.mapLoadInProgress": "false",
-        "flash.callGameFunction0:world.myAvatar.pMC.artLoaded": "true",
-        "flash.getGameObject:world.myAvatar.dataLeaf.intHP": "2500",
+        "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
         "flash.getGameObject:world.strMapName": "\"battleon\"",
         "flash.getGameObject:world.myAvatar.items": "[]",
         "flash.getGameObject:world.myAvatar.houseitems": "[]",
@@ -973,85 +1082,229 @@ fn a_script_whose_options_could_not_be_read_gets_the_saved_values_as_they_are() 
     );
 }
 
+pub(crate) fn fake_runner(resources: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let bundle = resources.join("skua");
+    fs::create_dir_all(&bundle).unwrap();
+    for name in REQUIRED {
+        fs::write(bundle.join(name), "fixture").unwrap();
+    }
+    fs::write(bundle.join(HOST), script).unwrap();
+    let dir = resources
+        .parent()
+        .unwrap()
+        .join("private")
+        .join(dotnet::PIN.version.to_string());
+    fs::create_dir_all(&dir).unwrap();
+    dotnet::fake_libraries(&dir, &dotnet::PIN.version);
+    fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
+    let host = dir.join("dotnet");
+    fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
-fn the_first_dotnet_with_net_10_or_later_is_used_from_path_then_the_login_shell() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-dotnet-{:x}", u64::from_ne_bytes(random)));
-    let fake = |dir: &str, runtimes: &str| {
-        let dir = temp.join(dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dotnet = dir.join("dotnet");
-        std::fs::write(&dotnet, format!("#!/bin/sh\nprintf '{runtimes}'\n")).unwrap();
-        std::fs::set_permissions(&dotnet, std::fs::Permissions::from_mode(0o755)).unwrap();
-        dotnet
+fn external_runs_hold_shared_scripts_during_compile_and_worker_startup() {
+    const CHILD: &str = "MIRA_TEST_SCRIPT_HOME";
+    let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
+        let root = Home::new();
+        fake_runner(
+            &root.0.join("Resources"),
+            r#"#!/bin/sh
+MIRA_TEST_PHASE="$1" "$MIRA_TEST_BIN" --exact "$MIRA_TEST_CASE" >/dev/null || exit 1
+[ "$1" = compile ] && [ "$3" = "$MIRA_SKUA_DIR/Scripts" ] || exit 1
+echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}}'
+"#,
+        );
+        let binary = env::current_exe().unwrap();
+        let test = thread::current();
+        let name = test.name().unwrap();
+        let status = Process::new(&binary)
+            .args(["--exact", name])
+            .env(CHILD, &root.0)
+            .env("MIRA_TEST_BIN", &binary)
+            .env("MIRA_TEST_CASE", name)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
     };
-    let old = fake(
-        "old",
-        "Microsoft.AspNetCore.App 10.0.1 [/x]\\nMicrosoft.NETCore.App 8.0.11 [/x]\\n",
-    );
-    let current = fake("current", "Microsoft.NETCore.App 10.0.15 [/x]\\n");
-    let next = fake("next", "Microsoft.NETCore.App 11.0.0 [/x]\\n");
-    let path =
-        std::env::join_paths([temp.join("empty"), temp.join("old"), temp.join("current")]).unwrap();
-    assert_eq!(usable(on_path(Some(path)), &|| false), Some(current));
-    assert_eq!(usable([old.clone(), next.clone()], &|| false), Some(next));
-    assert_eq!(usable([old], &|| false), None);
-    let hung = temp.join("hung/dotnet");
-    std::fs::create_dir_all(hung.parent().unwrap()).unwrap();
-    std::fs::write(&hung, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let probing = Instant::now();
-    assert!(!runs_skua(&hung, Duration::from_millis(200), &|| false));
-    assert!(probing.elapsed() < Duration::from_secs(5));
-
-    let started = hung.with_extension("started");
-    std::fs::write(&hung, "#!/bin/sh\n: > \"$0.started\"\nexec sleep 30\n").unwrap();
-    for login_shell in [false, true] {
-        let (session, _) = crate::ruffle::Runtime::observed();
-        let exit = session.exit.clone();
-        let session = RefCell::new(session);
-        let stopped = || {
-            if started.exists() {
-                session.borrow_mut().stop();
-            }
-            exit.stopped()
-        };
-        let probing = Instant::now();
-        if login_shell {
-            assert!(from_login_shell(hung.as_os_str(), &stopped).is_empty());
-        } else {
-            assert!(usable([hung.clone(), temp.join("current/dotnet")], &stopped).is_none());
+    let home = root.join("skua");
+    let package = root.join("packages/mixed");
+    let links = root.join("packages/links");
+    if let Some(phase) = env::var_os("MIRA_TEST_PHASE") {
+        for path in [&home, &links, &package] {
+            let dir = fs::File::open(path).unwrap();
+            assert!(matches!(dir.try_lock(), Err(fs::TryLockError::WouldBlock)));
         }
-        assert!(session.borrow().closing());
-        assert!(probing.elapsed() < Duration::from_secs(2));
-        std::fs::remove_file(&started).unwrap();
+        fs::write(root.join(phase), "protected").unwrap();
+        return;
     }
 
-    let mise = temp.join("mise/dotnet-root");
-    std::fs::create_dir_all(&mise).unwrap();
-    std::fs::write(mise.join("dotnet"), "").unwrap();
-    std::fs::write(
-        temp.join(".zshrc"),
-        "path=(\"$ZDOTDIR/mise/dotnet-root\" $path)\nalias dotnet='dotnet --nologo'\necho 'from the rc files'\n",
-    )
-    .unwrap();
-    let shell = temp.join("zsh");
-    std::fs::write(
-        &shell,
-        format!(
-            "#!/bin/sh\nZDOTDIR='{}' exec /bin/zsh \"$@\"\n",
-            temp.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::set_permissions(mise.join("dotnet"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        from_login_shell(shell.as_os_str(), &|| false).first(),
-        Some(&mise.join("dotnet"))
+    fs::create_dir_all(home.join("Scripts")).unwrap();
+    fs::write(home.join("Scripts/CoreBots.cs"), "").unwrap();
+    init(
+        Some(root.join("Resources")),
+        home.clone(),
+        root.join("packages"),
+        root.join("cache"),
+        root.join("private"),
+        Default::default(),
     );
-    std::fs::remove_dir_all(temp).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    let entry = root.join("Example.cs");
+    fs::write(package.join("Example.cs"), "//cs_include CoreBots.cs").unwrap();
+    fs::create_dir(&links).unwrap();
+    std::os::unix::fs::symlink("../mixed/Example.cs", links.join("entry.cs")).unwrap();
+    std::os::unix::fs::symlink("packages/links/entry.cs", &entry).unwrap();
+    let change = fs::File::open(&home).unwrap();
+    change.try_lock().unwrap();
+    assert!(
+        matches!(describe(&entry, Discovery::Explicit, &|| false), Err(Halt::Failed(message)) if message.contains("Try again"))
+    );
+    assert!(!root.join("compile").exists());
+    change.unlock().unwrap();
+
+    let (inbox, commands) = mpsc::channel();
+    let outcome = execute(
+        &Launch {
+            entry,
+            inputs: Supplied::Values(Values::new()),
+        },
+        &Clock::new(),
+        &commands,
+        Box::new(|_, _| {}),
+        Link {
+            activity: tokio::sync::watch::Sender::new(None),
+            run: RunId(1),
+            player: Rc::new(|_| {}),
+            dialogs: Rc::new(|_| {}),
+            commands: inbox,
+        },
+        tokio::sync::oneshot::channel().0,
+        &Startup::default(),
+    );
+    assert!(matches!(outcome, Outcome::Failed { .. }));
+    assert!(root.join("compile").exists());
+    assert!(root.join("worker").exists());
+    change.try_lock().unwrap();
+    fs::File::open(links).unwrap().try_lock().unwrap();
+    fs::File::open(package).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CHILD: &str = "MIRA_TEST_BUNDLED";
+    let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
+        let root = Home::new();
+        let trap = root.0.join("dotnet");
+        fs::write(
+            &trap,
+            "#!/bin/sh\n: > \"$MIRA_TEST_BUNDLED/probed\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Process::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD, &root.0)
+            .env("PATH", &root.0)
+            .env("SHELL", trap)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!root.0.join("probed").exists());
+        return;
+    };
+
+    let resources = root.join("Resources");
+    let bundle = resources.join("skua");
+    let entry = root.join("Example.cs");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(&entry, "class Example {}").unwrap();
+    init(
+        Some(resources.clone()),
+        root.clone(),
+        root.join("packages"),
+        root.join("cache"),
+        root.join("private"),
+        Default::default(),
+    );
+    let check =
+        || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);
+    let unavailable = || {
+        assert!(matches!(check(), Err(Halt::Failed(message))
+            if message.contains("Reinstall Mira") && message.contains("scripts/build-skua")));
+    };
+    unavailable();
+    for status in [0, 147] {
+        fake_runner(&resources, &format!("#!/bin/sh\nexit {status}\n"));
+        unavailable();
+    }
+    for status in [131, 135, 150] {
+        fake_runner(&resources, &format!("#!/bin/sh\nexit {status}\n"));
+        assert!(
+            matches!(check(), Err(Halt::Runtime(RuntimeFailure::Runner(message)))
+            if message.contains(&format!("Mira/dotnet/{}", dotnet::PIN.version)))
+        );
+    }
+    fake_runner(
+        &resources,
+        r#"#!/bin/sh
+case "$1" in
+    compile) printf '{"ok":{"assembly":"%s/%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" "$MIRA_SKUA_COMPILER_ID" ;;
+    worker)
+        echo "$0" >> "$MIRA_SKUA_DIR/workers"
+        printf '\000\000\000\035{"type":"ready","protocol":1}' >&3
+        exec /bin/cat <&3 >&3 ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    assert_eq!(check(), Ok(Described::Inputs(None)));
+    let library = bundle.join("Microsoft.CodeAnalysis.CSharp.dll");
+    fs::remove_file(&library).unwrap();
+    unavailable();
+    fs::write(&library, "runtime").unwrap();
+    assert_eq!(check(), Ok(Described::Inputs(None)));
+
+    let (inbox, events) = mpsc::channel();
+    let attach = |runner, id| {
+        worker::attach(
+            runner,
+            RunId(id),
+            &inbox,
+            &Clock::new(),
+            &Startup::default(),
+        )
+    };
+    let (runner, a, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
+    let old = attach(runner.clone(), 1).unwrap();
+    fs::write(bundle.join("Mira.Skua.Bot.dll"), "updated").unwrap();
+    assert!(matches!(attach(runner, 4), Err(Halt::Failed(_))));
+    let (runner, b, _) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
+    assert_ne!(a.assembly, b.assembly);
+    let new = attach(runner, 2).unwrap();
+    fs::write(bundle.join(".DS_Store"), "created").unwrap();
+    let sibling = attach(
+        compile(&entry, Discovery::Explicit, &|| false).unwrap().0,
+        3,
+    )
+    .unwrap();
+    let workers = fs::read_to_string(root.join("workers")).unwrap();
+    assert_eq!(
+        workers.lines().map(PathBuf::from).collect::<Vec<_>>(),
+        [bundle.join(HOST), bundle.join(HOST)]
+    );
+    for (id, worker) in [(2, new), (1, old), (3, sibling)] {
+        worker
+            .send(&json!({"type":"ended","run":id,"outcome":{"kind":"completed"}}))
+            .unwrap();
+        assert!(
+            matches!(events.recv_timeout(Duration::from_secs(2)), Ok(Command::Skua(Event::Frame(Inbound::Ended { run, .. }))) if run == id)
+        );
+        worker.leave(RunId(id));
+    }
 }

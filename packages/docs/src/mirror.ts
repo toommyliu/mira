@@ -1,11 +1,18 @@
 import type { Route } from "./routes.ts";
-import { commentMarkdown, deprecationMarkdown } from "./reference/comment.ts";
+import {
+  defaultMarkdown,
+  deprecationMarkdown,
+  examplesMarkdown,
+  returnsMarkdown,
+  summaryMarkdown,
+} from "./reference/comment.ts";
 import {
   type Comment,
   type Declaration,
   failure,
   type Member,
   type Page,
+  type TypeNode,
 } from "./reference/model.ts";
 import { load } from "./reference/project.ts";
 import {
@@ -20,10 +27,20 @@ import { url } from "./version.ts";
 const text = (tokens: readonly Token[]) => tokens.map((token) => token.text).join("");
 const fence = (code: string) => `\`\`\`ts\n${code}\n\`\`\``;
 
-function comment(value: Comment | undefined, links: ReadonlyMap<number, string>): string[] {
+function comment(
+  value: Comment | undefined,
+  links: ReadonlyMap<number, string>,
+  error?: TypeNode,
+): string[] {
+  const defaultValue = defaultMarkdown(value, links);
+  const returns = returnsMarkdown(value, links);
   return [
     deprecationMarkdown(value, links),
-    value === undefined ? "" : commentMarkdown(value, links),
+    summaryMarkdown(value, links),
+    defaultValue === "" ? "" : `Default: ${defaultValue}`,
+    returns === "" ? "" : `Returns: ${returns}`,
+    error === undefined ? "" : `Fails with \`${text(typeTokens(error, links))}\`.`,
+    examplesMarkdown(value, links),
   ].filter((markdown) => markdown !== "");
 }
 
@@ -35,8 +52,7 @@ function member(entry: Member, owner: string | undefined, links: ReadonlyMap<num
       ? body.signatures.map((signature) => text(signatureTokens(path, signature, links))).join("\n")
       : text(valueTokens({ ...entry, path, body }, links));
   const error = body.kind === "call" ? failure(body.signatures) : undefined;
-  const fails = error === undefined ? [] : [`Fails with \`${text(typeTokens(error, links))}\`.`];
-  return [`### ${entry.path}`, fence(code), ...comment(entry.comment, links), ...fails];
+  return [`### ${entry.path}`, fence(code), ...comment(entry.comment, links, error)];
 }
 
 function fields(properties: readonly Member[], links: ReadonlyMap<number, string>): string[] {
@@ -65,7 +81,9 @@ function declaration(entry: Declaration, links: ReadonlyMap<number, string>) {
     ...head,
     fence(text(previewTokens(entry, links))),
     ...comment(entry.comment, links),
-    ...(entry.body.kind === "shape" ? fields(entry.body.properties, links) : []),
+    ...(entry.body.kind === "shape" || entry.body.kind === "alias"
+      ? fields(entry.body.properties, links)
+      : []),
   ];
 }
 

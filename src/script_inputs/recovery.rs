@@ -1,0 +1,258 @@
+use super::*;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Problem {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("{1}")]
+    Adoption(PathBuf, io::Error),
+    #[error("Invalid saved inputs")]
+    Corrupt(Corruption),
+    #[error("These inputs require a newer version of Mira")]
+    Unsupported,
+    #[error("Restore the damaged migration record at {0} from backup")]
+    Record(PathBuf),
+}
+
+#[derive(Debug)]
+pub(crate) struct Corruption {
+    digest: [u8; 32],
+    adoption: Option<PathBuf>,
+}
+
+impl Problem {
+    fn adoption(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Adoption(old, _) => Some(old),
+            Self::Corrupt(damage) => damage.adoption.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn corrupt(bytes: &[u8]) -> Self {
+        Self::Corrupt(Corruption {
+            digest: Sha256::digest(bytes).into(),
+            adoption: None,
+        })
+    }
+}
+
+pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
+    let json: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| Problem::corrupt(bytes))?;
+    if json.get("version").is_some_and(|v| v.is_number() && v != 1) {
+        return Err(Problem::Unsupported);
+    }
+    serde_json::from_value(json).map_err(|_| Problem::corrupt(bytes))
+}
+
+pub(crate) struct Recovery {
+    key: Option<Arc<Key>>,
+    problem: Arc<Problem>,
+}
+
+impl Store {
+    pub(crate) fn recovery_path(&self) -> Option<&Path> {
+        self.open_error().map(|_| self.legacy.as_path())
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.retry != RetryState::Idle
+    }
+
+    pub(crate) fn begin_retry(cx: &mut App) -> Option<(PathBuf, PathBuf)> {
+        let store = cx.global::<Self>();
+        if store.recovering() || store.open_error().is_none() {
+            return None;
+        }
+        let store = cx.global_mut::<Self>();
+        store.retry = RetryState::Reading;
+        Some((store.legacy.clone(), store.folder.clone()))
+    }
+
+    pub(crate) fn finish_retry(loaded: Self, cx: &mut App) {
+        // An install or removal can finish after the worker scanned package receipts.
+        // Keep schedules paused until a single read covers the current identities.
+        if cx.global::<Self>().retry == RetryState::PackagesChanged && loaded.open_error().is_none()
+        {
+            cx.global_mut::<Self>().retry = RetryState::Reading;
+            let job = cx.background_spawn(async move {
+                let mut updated = Self::open(loaded.legacy, loaded.folder);
+                updated.fresh = loaded.fresh;
+                updated
+            });
+            cx.spawn(async move |cx| {
+                let updated = job.await;
+                cx.update(|cx| Self::finish_retry(updated, cx));
+            })
+            .detach();
+        } else {
+            cx.set_global(loaded);
+        }
+    }
+
+    fn problem(&self, key: Option<&Key>) -> Option<&Arc<Problem>> {
+        self.unavailable
+            .as_ref()
+            .or_else(|| self.damaged.get(&key?.filename))
+    }
+}
+
+impl Recovery {
+    pub(crate) fn shown(script: &Path, cx: &App) -> Self {
+        let store = cx.global::<Store>();
+        let key = store.key(script);
+        let problem = store
+            .problem(key.as_deref())
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Problem::Io(io::Error::other("Couldn't identify script"))));
+        Self { key, problem }
+    }
+
+    pub(crate) fn problem(&self) -> &Problem {
+        &self.problem
+    }
+
+    pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
+        let store = cx.global::<Store>();
+        let key = self.key.clone();
+        if !store
+            .problem(key.as_deref())
+            .is_some_and(|p| Arc::ptr_eq(p, &self.problem))
+        {
+            return;
+        }
+        let entry = entry.to_owned();
+        let target = entry.clone();
+        let packages = store.packages.clone();
+        let problem = self.problem.clone();
+        let loose = problem.adoption().map(|old| {
+            (
+                old.clone(),
+                store.files.get(old).cloned(),
+                store.failed.get(old).cloned(),
+            )
+        });
+        let (legacy, folder) = if key.is_some() {
+            (store.legacy.clone(), store.folder.clone())
+        } else if let Some(paths) = Store::begin_retry(cx) {
+            paths
+        } else {
+            return;
+        };
+        let job = cx.background_spawn(async move {
+            let _lock = lock(&folder)?;
+            if let Some(key) = &key
+                && packages.identify(&target) != key.script
+            {
+                return Ok((Reload::Retargeted, false));
+            }
+            let path = key
+                .as_ref()
+                .map_or_else(|| legacy.clone(), |key| folder.join(&key.filename));
+            let mut fresh = false;
+            if let Problem::Corrupt(expected) = &*problem
+                && let Some(bytes) = read_optional(&path)?
+                && <[u8; 32]>::from(Sha256::digest(&bytes)) == expected.digest
+            {
+                data_file::move_aside(&path)?;
+                fs::File::open(path.parent().unwrap())?.sync_all()?;
+                fresh = true;
+            }
+            let result = if let Some(key) = key {
+                let file = read_optional(&path)?
+                    .map(|bytes| File::parse(&path, &bytes))
+                    .transpose()?;
+                if let Some((old, expected, failure)) = loose {
+                    let expected = expected.ok_or_else(|| {
+                        io::Error::other("Saved package inputs moved. Reopen Mira.")
+                    })?;
+                    let (item, result) = migration::retry_adoption(
+                        &legacy, &folder, &key, file, old, expected, failure,
+                    )?;
+                    Reload::Adopted(item, result)
+                } else {
+                    Reload::Single(file)
+                }
+            } else {
+                Reload::All(Box::new(Store::load(legacy, folder, |_, _| {})?))
+            };
+            Ok::<_, Problem>((result, fresh))
+        });
+        let key = self.key.clone();
+        let problem = self.problem.clone();
+        cx.spawn(async move |cx| {
+            let result = job.await;
+            cx.update(|cx| {
+                let store = cx.global_mut::<Store>();
+                if !store
+                    .problem(key.as_deref())
+                    .is_some_and(|p| Arc::ptr_eq(p, &problem))
+                {
+                    return;
+                }
+                match result {
+                    Ok((Reload::Retargeted, _)) => {
+                        store.keys.get_mut().remove(&entry);
+                    }
+                    Ok((Reload::All(mut new), fresh)) => {
+                        new.fresh = fresh;
+                        Store::finish_retry(*new, cx);
+                    }
+                    Ok((Reload::Adopted(item, result), _)) => {
+                        store.damaged.remove(&item.key);
+                        store.files.insert(item.key.clone(), item.file.clone());
+                        store.finish_adoptions(&[item], Ok(result));
+                    }
+                    Ok((Reload::Single(file), fresh)) => {
+                        let name = &key.unwrap().filename;
+                        store.damaged.remove(name);
+                        if let Some(file) = file {
+                            store.files.insert(name.clone(), Arc::new(file));
+                        } else {
+                            store.files.remove(name);
+                            if fresh {
+                                store.reset.insert(name.clone());
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "couldn't recover saved inputs");
+                        if let Some(key) = key {
+                            let error = match (problem.adoption(), error) {
+                                (Some(old), Problem::Io(error)) => {
+                                    Problem::Adoption(old.clone(), error)
+                                }
+                                (Some(old), Problem::Corrupt(mut damage)) => {
+                                    damage.adoption = Some(old.clone());
+                                    Problem::Corrupt(damage)
+                                }
+                                (_, error) => error,
+                            };
+                            store.damaged.insert(key.filename.clone(), Arc::new(error));
+                        } else {
+                            store.retry = RetryState::Idle;
+                            store.unavailable = Some(Arc::new(error));
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+enum Reload {
+    Retargeted,
+    All(Box<Store>),
+    Single(Option<File>),
+    Adopted(Adoption, migration::Adopted),
+}
+
+pub(crate) fn started_fresh(script: &Path, cx: &App) -> bool {
+    let store = cx.global::<Store>();
+    store.key(script).is_some_and(|key| {
+        !store.files.contains_key(&key.filename)
+            && (store.fresh || store.reset.contains(&key.filename))
+    })
+}

@@ -5,6 +5,14 @@ description: What's new and fixed in each release of Mira.
 contentsDepth: 2
 ---
 
+## 0.5.5
+
+December 17, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.5)
+
+### Bugfixes and improvements
+
+- Skua scripts that use older versions of CoreBots can now start.
+
 ## 0.5.4
 
 December 17, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.4)

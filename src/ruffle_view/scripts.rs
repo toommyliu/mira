@@ -4,11 +4,12 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io, iter, mem,
     ops::Range,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -35,6 +36,7 @@ use mira_ui::{
     theme::RING_ROOM,
     v_flex,
 };
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     file_panel::{self, Pick},
@@ -66,7 +68,7 @@ use crate::{
     },
     domain::rooms::{PrivateRoom, Rooms},
     packages::{self, Manifest, ManifestError, Origin, Status},
-    scripting::{self, Declared, Launch, Limit, Outcome, Supplied, Values},
+    scripting::{self, Declared, Launch, Limit, Outcome, SkuaDiscovery, Supplied, Values},
     settings::{self, CollapsedSources},
     shortcuts,
 };
@@ -90,7 +92,7 @@ const MIN_HEIGHT: f32 = 400.0;
 const QUEUE_RUN_WIDTH: Pixels = px(104.0);
 const QUALIFIER_SHRINK: f32 = 1000.0;
 const PATIENCE: Duration = Duration::from_millis(150);
-const SETTLE: Duration = Duration::from_millis(150);
+const SKUA_OPTIONS_DELAY: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
@@ -100,6 +102,7 @@ struct Entry {
     tags: Arc<[SharedString]>,
     folder: Option<SharedString>,
     source: Option<usize>,
+    discovery: SkuaDiscovery,
     searched: SharedString,
 }
 
@@ -128,6 +131,7 @@ impl Entry {
             tags,
             folder,
             source: None,
+            discovery: SkuaDiscovery::Explicit,
             searched,
         }
     }
@@ -138,6 +142,7 @@ impl Entry {
 }
 
 struct About {
+    discovery: SkuaDiscovery,
     name: SharedString,
     description: Option<SharedString>,
     tags: Arc<[SharedString]>,
@@ -269,35 +274,22 @@ pub(crate) struct Listed {
     pub(crate) source: Option<SharedString>,
 }
 
-pub(crate) fn runnable_scripts(built_in: &Path, added: &[PathBuf], packages: &Path) -> Vec<Listed> {
-    let Library { entries, sources } = scan_mira(built_in, added, packages);
-    entries
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(scripting::runnable)
-        })
-        .map(|entry| Listed {
-            source: entry.source.map(|index| sources[index].name.clone()),
-            path: entry.path,
-            name: entry.name,
-            folder: entry.folder,
-        })
-        .collect()
+pub(crate) fn runnable_scripts(
+    built_in: &Path,
+    added: &[PathBuf],
+    packages: &Path,
+    skua: &Path,
+) -> impl Iterator<Item = Listed> {
+    let Library { entries, sources } = scan_all(built_in, added, packages, skua);
+    entries.into_iter().map(move |entry| Listed {
+        source: entry.source.map(|index| sources[index].name.clone()),
+        path: entry.path,
+        name: entry.name,
+        folder: entry.folder,
+    })
 }
 
 fn scan_all(built_in: &Path, added: &[PathBuf], packages: &Path, skua: &Path) -> Library {
-    let mut library = scan_mira(built_in, added, packages);
-    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
-        library.add(source, scripts);
-    }
-    library
-}
-
-fn scan_mira(built_in: &Path, added: &[PathBuf], packages: &Path) -> Library {
     let mut library = Library::default();
     match scan(built_in) {
         Ok(entries) => library.entries = entries,
@@ -332,16 +324,28 @@ fn scan_mira(built_in: &Path, added: &[PathBuf], packages: &Path) -> Library {
     for (source, scripts) in package_roots(packages).into_iter().filter_map(package) {
         library.add(source, scripts);
     }
+    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
+        library.add(source, scripts);
+    }
     library
 }
 
 fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
-    let (origin, problem) = match packages::origin(&root) {
+    let (receipt, problem) = match packages::Receipt::read_with_bytes(&root) {
         Ok(None) => return None,
-        Ok(origin) => (origin, None),
+        Ok(receipt) => (receipt, None),
         Err(problem) => (None, Some(SharedString::from(problem))),
     };
-    let scripts = skua_entries(&root);
+    let origin = receipt.as_ref().map(|(receipt, _)| receipt.origin());
+    let package = receipt
+        .filter(|(receipt, _)| receipt.installed_skua(&root))
+        .map(|(receipt, bytes)| {
+            (
+                receipt,
+                SkuaDiscovery::Installed(Sha256::digest(bytes).into()),
+            )
+        });
+    let scripts = skua_entries(&root, package.as_ref());
     let source = Source {
         root,
         name: packages::SKUA_NAME.into(),
@@ -351,18 +355,27 @@ fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
     Some((source, scripts))
 }
 
-fn skua_entries(root: &Path) -> io::Result<Vec<Entry>> {
+fn skua_entries(
+    root: &Path,
+    package: Option<&(packages::Receipt, SkuaDiscovery)>,
+) -> io::Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = packages::skua_listed(root)?
         .into_iter()
         .filter_map(|listed| {
             let (folder, _) = listed.path.split_last()?;
-            Some(Entry::new(
+            let mut entry = Entry::new(
                 root.join(listed.path.as_str()),
                 listed.name.into(),
                 (!folder.is_root()).then(|| folder.to_string().into()),
                 listed.description.map(Into::into),
                 listed.tags.into_iter().map(SharedString::from).collect(),
-            ))
+            );
+            if let Some((receipt, discovery)) = package
+                && receipt.files.contains_key(&listed.path)
+            {
+                entry.discovery = *discovery;
+            }
+            Some(entry)
         })
         .collect();
     entries.sort_by_cached_key(|entry| {
@@ -390,8 +403,8 @@ fn package_roots(packages: &Path) -> Vec<PathBuf> {
 }
 
 fn package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
-    let (origin, problem) = match packages::origin(&root) {
-        Ok(origin) => (origin, None),
+    let (origin, problem) = match packages::Receipt::read(&root) {
+        Ok(receipt) => (receipt.map(|receipt| receipt.origin()), None),
         Err(problem) => (None, Some(SharedString::from(problem))),
     };
     let installed = origin.is_some() || problem.is_some();
@@ -652,8 +665,9 @@ pub(crate) fn open(
         |scripts| &scripts.client,
         move |scripts, window, cx| {
             scripts.retarget(target, cx);
-            scripts.rescan(cx);
-            window.focus(&scripts.search.focus_handle(cx), cx);
+            if window.is_window_active() && scripts.scanning.is_none() {
+                scripts.rescan(cx);
+            }
         },
         move |client, window, cx| {
             let scripts =
@@ -705,13 +719,11 @@ pub(super) struct ScriptsWindow {
     forms: HashMap<FormKey, Form>,
     generation: u64,
     loading: HashMap<FormKey, Task<()>>,
-    describing: Arc<AtomicU64>,
-    urgent: Arc<AtomicUsize>,
-    preloading: Option<(PathBuf, Arc<AtomicBool>)>,
+    skua_options: HashMap<PathBuf, Arc<SkuaOptions>>,
+    unfinished: HashMap<FormKey, inputs_form::Unfinished>,
+    load_button: Option<(FormKey, FocusHandle)>,
+    inspecting: Option<Inspection>,
     visible: Range<usize>,
-    settled: bool,
-    settle: Option<Task<()>>,
-    probes: HashMap<EntryId, Arc<AtomicBool>>,
     waiting: Option<(PathBuf, Instant, Task<()>)>,
     folder_scroll: ScrollHandle,
     package_scroll: ScrollHandle,
@@ -719,8 +731,9 @@ pub(super) struct ScriptsWindow {
     core_bots: Entity<CoreBotsPage>,
     log: Entity<LogPage>,
     toasts: Entity<Toaster>,
+    dotnet: Option<Entity<super::dotnet::Setup>>,
     _view_changes: Option<Vec<Subscription>>,
-    _subscriptions: [Subscription; 12],
+    _subscriptions: [Subscription; 13],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -730,9 +743,15 @@ enum FormKey {
 }
 
 struct Form {
-    generation: u64,
+    source: FormSource,
     inputs: Entity<InputsForm>,
     _watch: Vec<Subscription>,
+}
+
+enum FormSource {
+    Static(u64),
+    Skua(Arc<SkuaOptions>),
+    Unverified(SkuaDiscovery),
 }
 
 #[derive(Default)]
@@ -831,36 +850,53 @@ impl QueueNavigation {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Load {
-    Shown,
-    Ahead,
+enum Load<'a> {
+    Shown(&'a Path),
+    Ahead(&'a Path),
+    Queued(&'a queue::Entry),
 }
 
-enum Stop {
-    Superseded {
-        turn: u64,
-        latest: Arc<AtomicU64>,
-    },
-    Ahead {
-        cancelled: Arc<AtomicBool>,
-        urgent: Arc<AtomicUsize>,
-    },
-    Queued {
-        removed: Arc<AtomicBool>,
-        exit: crate::ruffle::PlayerExit,
-    },
+struct Inspection {
+    discovery: SkuaDiscovery,
+    script: PathBuf,
+    entry: Option<EntryId>,
+    cancelled: Arc<AtomicBool>,
+    recheck: Rc<Cell<bool>>,
+    _task: Task<()>,
 }
 
-impl Stop {
-    fn stopped(&self) -> bool {
-        match self {
-            Stop::Superseded { turn, latest } => latest.load(Ordering::SeqCst) != *turn,
-            Stop::Ahead { cancelled, urgent } => {
-                cancelled.load(Ordering::SeqCst) || urgent.load(Ordering::SeqCst) > 0
-            }
-            Stop::Queued { removed, exit } => removed.load(Ordering::SeqCst) || exit.stopped(),
+struct SkuaOptions {
+    entry: PathBuf,
+    root: SkuaRoot,
+    described: scripting::SkuaDescribed,
+    sources: scripting::SkuaSources,
+}
+
+#[derive(PartialEq, Eq)]
+struct SkuaRoot {
+    path: PathBuf,
+    directory: Option<(u64, u64)>,
+}
+
+impl SkuaRoot {
+    fn locate(entry: &Path, skua: &Path) -> Self {
+        let (path, _) = scripting::locate_skua(entry, skua);
+        Self {
+            path: path.to_owned(),
+            directory: fs::metadata(path).ok().map(|dir| (dir.dev(), dir.ino())),
         }
+    }
+}
+
+impl SkuaOptions {
+    fn unchanged<'a>(&'a self, skua: &Path, scan: &mut scripting::SkuaSourceScan<'a>) -> bool {
+        self.root == SkuaRoot::locate(&self.entry, skua) && self.sources.unchanged(scan)
+    }
+}
+
+impl Drop for Inspection {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
     }
 }
 
@@ -887,7 +923,9 @@ impl ScriptsWindow {
         let subscriptions = [
             cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&package_dialogs, |this, _, event: &PackageEvent, cx| {
-                if let PackageEvent::Installed(root) = event {
+                if let PackageEvent::Installed(root) = event
+                    && matches!(this.page, Page::Library(_))
+                {
                     this.set_page(Page::Library(Some(root.clone())), cx);
                 }
                 this.rescan(cx);
@@ -944,11 +982,12 @@ impl ScriptsWindow {
                 this.commit_minutes(WatchdogRule::Every, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
+                if window.is_window_active() && this.scanning.is_none() {
                     this.rescan(cx);
                 }
             }),
             cx.observe_global::<script_names::Names>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::script_inputs::Store>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
             client,
@@ -976,13 +1015,11 @@ impl ScriptsWindow {
             forms: HashMap::new(),
             generation: 0,
             loading: HashMap::new(),
-            describing: Arc::default(),
-            urgent: Arc::default(),
-            preloading: None,
+            skua_options: HashMap::new(),
+            unfinished: HashMap::new(),
+            load_button: None,
+            inspecting: None,
             visible: 0..0,
-            settled: false,
-            settle: None,
-            probes: HashMap::new(),
             waiting: None,
             folder_scroll: ScrollHandle::new(),
             package_scroll: ScrollHandle::new(),
@@ -990,6 +1027,7 @@ impl ScriptsWindow {
             core_bots,
             log: cx.new(LogPage::new),
             toasts,
+            dotnet: super::dotnet::Setup::current(cx),
             _view_changes: None,
             _subscriptions: subscriptions,
         };
@@ -1161,7 +1199,11 @@ impl ScriptsWindow {
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
+        if let Some(load) = &self.inspecting {
+            load.recheck.set(true);
+        }
+        let inputs = crate::script_inputs::changed_paths(cx);
+        let options: Vec<_> = self.skua_options.values().cloned().collect();
         let built_in = self.folder.clone();
         let added = settings::script_folders(cx).to_vec();
         let packages = self.packages.clone();
@@ -1177,11 +1219,45 @@ impl ScriptsWindow {
             let folders = iter::once(&built_in).chain(&added).chain(roots);
             scripting::link_types(folders.map(PathBuf::as_path), &types);
             scripting::link_packages(&types, &packages);
-            library
+            let mut stamps = scripting::SkuaSourceScan::default();
+            let mut changed = Vec::new();
+            for options in &options {
+                if !options.unchanged(&skua, &mut stamps) {
+                    changed.push(options.clone());
+                }
+            }
+            (library, changed)
         });
         self.scanning = Some(cx.spawn(async move |this, cx| {
-            let scanned = scanned.await;
+            let (scanned, changed) = scanned.await;
+            let retargeted = inputs.await;
             let _ = this.update(cx, |this, cx| {
+                this.scanning = None;
+                this.generation += 1;
+                crate::script_inputs::refresh_paths(retargeted, cx);
+                if !changed.is_empty() {
+                    for previous in changed {
+                        if this
+                            .skua_options
+                            .get(&previous.entry)
+                            .is_some_and(|current| Arc::ptr_eq(current, &previous))
+                        {
+                            this.skua_options.remove(&previous.entry);
+                        }
+                    }
+                    this.forms.retain(|key, form| {
+                        if let FormSource::Skua(options) = &form.source
+                            && !this.skua_options.contains_key(&options.entry)
+                        {
+                            if let Some(draft) = form.inputs.update(cx, |inputs, _| inputs.detach())
+                            {
+                                this.unfinished.insert(key.clone(), draft);
+                            }
+                            return false;
+                        }
+                        true
+                    });
+                }
                 script_names::learn(
                     scanned
                         .entries
@@ -2050,47 +2126,13 @@ impl ScriptsWindow {
         }
     }
 
-    fn saw(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        if range == self.visible {
-            return;
-        }
-        self.visible = range;
-        self.settled = false;
-        self.settle = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.settled = true;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
     fn preload(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         let end = self.visible.end.min(rows.len());
         let start = self.visible.start.min(end);
-        let mut skua = Vec::new();
-        for (index, row) in rows[start..end].iter().enumerate() {
-            let Row::Script(entry) = row else {
-                continue;
-            };
-            if scripting::is_skua(&entry.path) {
-                skua.push((start + index, entry.path.clone()));
-            } else {
-                let key = FormKey::Script(entry.path.clone());
-                self.load_form(key, &entry.path, Load::Ahead, cx);
+        for path in script_paths(&rows[start..end]) {
+            if !scripting::is_skua(path) {
+                self.load_form(Load::Ahead(path), cx);
             }
-        }
-        if !self.settled || self.preloading.is_some() || self.urgent.load(Ordering::SeqCst) > 0 {
-            return;
-        }
-        let selected = self.selection(rows, cx).unwrap_or(start);
-        let next = skua
-            .into_iter()
-            .filter(|(_, path)| self.needs_load(&FormKey::Script(path.clone())))
-            .min_by_key(|(index, _)| index.abs_diff(selected));
-        if let Some((_, path)) = next {
-            self.load_form(FormKey::Script(path.clone()), &path, Load::Ahead, cx);
         }
     }
 
@@ -2113,30 +2155,60 @@ impl ScriptsWindow {
             }
             FormKey::Entry(_) => true,
         });
-        if let Some((path, cancelled)) = &self.preloading
-            && !kept.contains(path.as_path())
+    }
+
+    fn load_form(&mut self, load: Load<'_>, cx: &mut Context<Self>) {
+        if let Load::Queued(entry) = load
+            && (!entry.waiting() || entry.frozen)
+            && scripting::is_skua(&entry.script)
         {
-            cancelled.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn needs_load(&self, key: &FormKey) -> bool {
-        let current = self
-            .forms
-            .get(key)
-            .is_some_and(|form| form.generation == self.generation);
-        !current && !self.loading.contains_key(key)
-    }
-
-    fn load_form(&mut self, key: FormKey, path: &Path, load: Load, cx: &mut Context<Self>) {
-        if !self.needs_load(&key) {
+            self.forms.remove(&FormKey::Entry(entry.id));
             return;
         }
-        let script = path.to_owned();
-        if scripting::is_skua(&script) {
-            return self.describe_skua(key, script, load, cx);
+        let (key, path, queued) = match load {
+            Load::Shown(path) | Load::Ahead(path) => (FormKey::Script(path.to_owned()), path, None),
+            Load::Queued(entry) => (
+                FormKey::Entry(entry.id),
+                entry.script.as_path(),
+                Some(entry),
+            ),
+        };
+        let current = self.forms.get(&key).is_some_and(|form| match &form.source {
+            FormSource::Static(generation) => *generation == self.generation,
+            FormSource::Skua(loaded) => self
+                .skua_options
+                .get(path)
+                .is_some_and(|options| Arc::ptr_eq(options, loaded)),
+            FormSource::Unverified(_) => !self.skua_options.contains_key(path),
+        });
+        if current || self.loading.contains_key(&key) {
+            return;
         }
-        let read = inputs_form::read(script, cx);
+        if scripting::is_skua(path) {
+            if let Some(options) = self.skua_options.get(path) {
+                let unfinished = matches!(options.described, scripting::SkuaDescribed::Inputs(_))
+                    .then(|| self.unfinished.remove(&key))
+                    .flatten();
+                let (read, unread) = inputs_form::skua_read(Ok(options.described.clone()));
+                self.loaded(
+                    key.clone(),
+                    FormSource::Skua(options.clone()),
+                    read,
+                    unread,
+                    queued,
+                    cx,
+                );
+                if let Some(draft) = unfinished {
+                    self.forms[&key]
+                        .inputs
+                        .update(cx, |form, cx| form.restore(draft, cx));
+                }
+            } else {
+                self.forms.remove(&key);
+            }
+            return;
+        }
+        let read = inputs_form::read_static(path.to_owned(), cx);
         let generation = self.generation;
         let task = cx.spawn({
             let key = key.clone();
@@ -2144,85 +2216,146 @@ impl ScriptsWindow {
                 let read = read.await;
                 let _ = this.update(cx, |this, cx| {
                     this.loading.remove(&key);
-                    this.loaded(key, generation, read, None, cx);
+                    let entry = match key {
+                        FormKey::Entry(id) => {
+                            this.queue(cx).into_iter().find(|entry| entry.id == id)
+                        }
+                        FormKey::Script(_) => None,
+                    };
+                    this.loaded(
+                        key,
+                        FormSource::Static(generation),
+                        read,
+                        None,
+                        entry.as_ref(),
+                        cx,
+                    );
                     cx.notify();
                 });
             }
         });
-        if let FormKey::Script(path) = &key
-            && load == Load::Shown
+        if let Load::Shown(path) = load
             && !self.forms.contains_key(&key)
         {
             let wake = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             });
-            self.waiting = Some((path.clone(), Instant::now(), wake));
+            self.waiting = Some((path.to_owned(), Instant::now(), wake));
         }
         self.loading.insert(key, task);
     }
 
-    fn describe_skua(&mut self, key: FormKey, script: PathBuf, load: Load, cx: &mut Context<Self>) {
-        let stop = match (&key, load) {
-            (FormKey::Script(_), Load::Shown) => Stop::Superseded {
-                turn: self.describing.fetch_add(1, Ordering::SeqCst) + 1,
-                latest: self.describing.clone(),
-            },
-            (FormKey::Script(_), Load::Ahead) => {
-                let cancelled = Arc::new(AtomicBool::new(false));
-                self.preloading = Some((script.clone(), cancelled.clone()));
-                Stop::Ahead {
-                    cancelled,
-                    urgent: self.urgent.clone(),
-                }
-            }
-            (FormKey::Entry(id), _) => {
-                let Some(tab) = &self.shown else {
-                    return;
-                };
-                let removed = Arc::new(AtomicBool::new(false));
-                self.probes.insert(*id, removed.clone());
-                Stop::Queued {
-                    removed,
-                    exit: tab.exit.clone(),
-                }
-            }
+    fn load_options(
+        &mut self,
+        key: FormKey,
+        script: PathBuf,
+        discovery: SkuaDiscovery,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = match key {
+            FormKey::Script(_) => None,
+            FormKey::Entry(id) => Some(id),
         };
-        let urgent = !matches!(stop, Stop::Ahead { .. });
-        if urgent {
-            self.urgent.fetch_add(1, Ordering::SeqCst);
-        }
-        let read = cx
-            .background_spawn(async move { scripting::describe_skua(&script, &|| stop.stopped()) });
-        let generation = self.generation;
+        let exit = entry.and_then(|_| self.shown.as_ref().map(|tab| tab.exit.clone()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let read = cx.background_spawn({
+            let script = script.clone();
+            let cancelled = cancelled.clone();
+            let skua = self.skua.clone();
+            let delay = (discovery != SkuaDiscovery::Explicit)
+                .then(|| cx.background_executor().timer(SKUA_OPTIONS_DELAY));
+            async move {
+                if let Some(delay) = delay {
+                    delay.await;
+                }
+                let root = SkuaRoot::locate(&script, &skua);
+                let (described, sources) = scripting::describe_skua(&script, discovery, &|| {
+                    cancelled.load(Ordering::SeqCst)
+                        || exit.as_ref().is_some_and(|exit| exit.stopped())
+                })?;
+                if root != SkuaRoot::locate(&script, &skua) {
+                    return Err(scripting::SkuaHalt::changed());
+                }
+                Ok(Arc::new(SkuaOptions {
+                    entry: script,
+                    root,
+                    described,
+                    sources,
+                }))
+            }
+        });
+        self.skua_options.remove(&script);
+        self.forms.remove(&key);
+        let recheck = Rc::new(Cell::new(false));
         let task = cx.spawn({
-            let key = key.clone();
+            let script = script.clone();
+            let skua = self.skua.clone();
+            let recheck = recheck.clone();
             async move |this, cx| {
-                let read = read.await;
+                let mut result = read.await;
+                while recheck.replace(false)
+                    && let Ok(options) = &result
+                {
+                    let options = options.clone();
+                    let skua = skua.clone();
+                    result = cx
+                        .background_spawn(async move {
+                            options
+                                .unchanged(&skua, &mut scripting::SkuaSourceScan::default())
+                                .then_some(options)
+                                .ok_or_else(scripting::SkuaHalt::changed)
+                        })
+                        .await;
+                }
                 let _ = this.update(cx, |this, cx| {
-                    this.loading.remove(&key);
-                    if urgent {
-                        this.urgent.fetch_sub(1, Ordering::SeqCst);
-                    } else {
-                        this.preloading = None;
-                    }
-                    if let FormKey::Entry(id) = &key {
-                        this.probes.remove(id);
-                    }
-                    let described = match read {
-                        Err(scripting::SkuaHalt::Stopped) => None,
-                        Err(scripting::SkuaHalt::Failed(message)) => Some(Err(message)),
-                        Ok(described) => Some(Ok(described)),
-                    };
-                    if let Some(described) = described {
-                        let (read, unread) = inputs_form::skua_read(described);
-                        this.loaded(key, generation, read, unread, cx);
-                    }
+                    use scripting::{RuntimeFailure, SkuaHalt};
+                    this.inspecting = None;
                     cx.notify();
+                    match result {
+                        Ok(options) => {
+                            this.skua_options.insert(script, options);
+                        }
+                        Err(error) => {
+                            let message = match error {
+                                SkuaHalt::Stopped => return,
+                                SkuaHalt::Runtime(RuntimeFailure::Setup(_)) => {
+                                    "Load options again to review this script’s inputs.".into()
+                                }
+                                SkuaHalt::Runtime(RuntimeFailure::Runner(message))
+                                | SkuaHalt::Failed(message) => message,
+                            };
+                            let (read, unread) = inputs_form::skua_read(match discovery {
+                                SkuaDiscovery::Installed(_) => {
+                                    Ok(scripting::SkuaDescribed::Unread(message))
+                                }
+                                SkuaDiscovery::Explicit => Err(message),
+                            });
+                            let queued = entry.and_then(|id| {
+                                this.queue(cx).into_iter().find(|item| item.id == id)
+                            });
+                            this.loaded(
+                                key,
+                                FormSource::Unverified(discovery),
+                                read,
+                                unread,
+                                queued.as_ref(),
+                                cx,
+                            );
+                        }
+                    }
                 });
             }
         });
-        self.loading.insert(key, task);
+        self.inspecting = Some(Inspection {
+            discovery,
+            script,
+            entry,
+            cancelled,
+            recheck,
+            _task: task,
+        });
+        cx.notify();
     }
 
     fn library_navigation(&self, cx: &App) -> Option<&LibraryNavigation> {
@@ -2236,9 +2369,10 @@ impl ScriptsWindow {
     }
 
     fn detail_entry(&mut self, source: &Option<PathBuf>, searching: bool, target: Entry) -> Entry {
-        let loaded = self
-            .forms
-            .contains_key(&FormKey::Script(target.path.clone()));
+        let loaded = scripting::is_skua(&target.path)
+            || self
+                .forms
+                .contains_key(&FormKey::Script(target.path.clone()));
         let waiting = self
             .waiting
             .as_ref()
@@ -2264,31 +2398,52 @@ impl ScriptsWindow {
     fn loaded(
         &mut self,
         key: FormKey,
-        generation: u64,
+        source: FormSource,
         read: Read,
         unread: Option<SharedString>,
+        queued: Option<&queue::Entry>,
         cx: &mut Context<Self>,
     ) {
+        if let FormKey::Script(path) = &key
+            && unread.is_none()
+            && match &source {
+                FormSource::Static(generation) => *generation == self.generation,
+                FormSource::Skua(_) => true,
+                FormSource::Unverified(_) => false,
+            }
+        {
+            super::SetupRuns::refresh_script(path, &read, cx);
+        }
         if let Some(form) = self.forms.get_mut(&key)
             && let Ok(Declared {
                 meta,
                 inputs: Ok(Some(definition)),
             }) = &read
             && form.inputs.read(cx).definition() == Some(definition)
+            && form.inputs.read(cx).current()
         {
-            form.generation = generation;
+            form.source = source;
             let meta = meta.clone();
             form.inputs.update(cx, |inputs, _| inputs.meta = meta);
             return;
         }
+        let selected = match &source {
+            FormSource::Skua(options) => Some(options.sources.selected.as_path()),
+            _ => None,
+        };
         let inputs = match &key {
             FormKey::Script(path) => {
-                let path = path.clone();
-                cx.new(|cx| InputsForm::saved(path, read, unread, cx))
+                let file = inputs_form::ScriptFile::new(path, selected);
+                cx.new(|cx| InputsForm::saved(file, read, unread, cx))
             }
-            FormKey::Entry(id) => {
-                let values = self.entry_values(*id, cx).unwrap_or_default();
-                cx.new(|cx| InputsForm::queued(&values, read, unread, cx))
+            FormKey::Entry(_) => {
+                let empty = Values::new();
+                let values = queued
+                    .and_then(|entry| entry.values.as_ref())
+                    .unwrap_or(&empty);
+                let file =
+                    queued.map(|entry| inputs_form::ScriptFile::new(&entry.script, selected));
+                cx.new(|cx| InputsForm::queued(file, values, read, unread, cx))
             }
         };
         let mut watch = vec![cx.observe(&inputs, |_, _, cx| cx.notify())];
@@ -2297,7 +2452,10 @@ impl ScriptsWindow {
                 let values = values.clone();
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
-            if inputs.read(cx).definition().is_some() {
+            if queued.is_some_and(|entry| {
+                entry.waiting() && !entry.frozen && !scripting::is_skua(&entry.script)
+            }) && inputs.read(cx).definition().is_some()
+            {
                 let values = inputs.read(cx).edited();
                 self.edit_queue(cx, |queue| queue.set_values(id, values));
             }
@@ -2305,7 +2463,7 @@ impl ScriptsWindow {
         self.forms.insert(
             key,
             Form {
-                generation,
+                source,
                 inputs,
                 _watch: watch,
             },
@@ -2316,26 +2474,38 @@ impl ScriptsWindow {
         self.forms.get(key).map(|form| &form.inputs)
     }
 
-    fn entry_values(&self, id: EntryId, cx: &App) -> Option<Values> {
-        let queue = self.view()?.read(cx).script.entries();
-        queue.into_iter().find(|entry| entry.id == id)?.values
-    }
-
-    fn launch_values(&self, path: &Path, cx: &App) -> Option<Values> {
-        self.inputs_form(&FormKey::Script(path.to_owned()))?
-            .read(cx)
-            .ready_values(cx)
+    fn draft_blocks_launch(&self, key: &FormKey, cx: &App) -> bool {
+        self.unfinished.contains_key(key)
+            && !matches!(
+                self.inputs_form(key).map(|form| &form.read(cx).state),
+                Some(FormState::Plain { unread: Some(_) })
+            )
     }
 
     fn launch(&self, cx: &App) -> Option<(PathBuf, Values)> {
         let entry = self.target(cx)?;
-        let values = self.launch_values(&entry.path, cx)?;
+        let key = FormKey::Script(entry.path.clone());
+        if self.draft_blocks_launch(&key, cx) {
+            return None;
+        }
+        let values = match self.inputs_form(&key) {
+            Some(form) => form.read(cx).current_values(cx)?,
+            None if scripting::is_skua(&entry.path) => {
+                crate::script_inputs::values(&entry.path, cx).ok()?
+            }
+            None => return None,
+        };
         Some((entry.path, values))
     }
 
-    fn entry_ready(&self, id: EntryId, cx: &App) -> bool {
-        self.inputs_form(&FormKey::Entry(id))
-            .is_some_and(|form| form.read(cx).ready_values(cx).is_some())
+    fn ready(&self, key: &FormKey, script: &Path, saved: bool, cx: &App) -> bool {
+        if self.draft_blocks_launch(key, cx) || (matches!(key, FormKey::Entry(_)) && !saved) {
+            return false;
+        }
+        match self.inputs_form(key) {
+            Some(form) => form.read(cx).ready_values(cx).is_some(),
+            None => scripting::is_skua(script) && saved,
+        }
     }
 
     fn queue(&self, cx: &App) -> Vec<queue::Entry> {
@@ -2382,6 +2552,31 @@ impl ScriptsWindow {
         self.edit_queue(cx, |queue| {
             queue.add(script, values);
         });
+    }
+
+    fn start_queue(&mut self, cx: &mut Context<Self>) {
+        for entry in self.queue(cx).iter().filter(|entry| entry.waiting()) {
+            if entry.values.is_none()
+                || self
+                    .inputs_form(&FormKey::Entry(entry.id))
+                    .is_some_and(|form| !form.read(cx).current())
+            {
+                return;
+            }
+        }
+        self.edit_queue(cx, Queue::play);
+    }
+
+    fn use_defaults(&mut self, id: EntryId, cx: &mut Context<Self>) {
+        let key = FormKey::Entry(id);
+        let Some(values) = self
+            .inputs_form(&key)
+            .and_then(|form| form.read(cx).current_values(cx))
+        else {
+            return;
+        };
+        self.unfinished.remove(&key);
+        self.edit_queue(cx, |queue| queue.set_values(id, Some(values)));
     }
 
     fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -2458,11 +2653,89 @@ impl ScriptsWindow {
             .width(px(376.0))
     }
 
-    fn inputs(&self, theme: &Theme, key: &FormKey, cx: &App) -> Vec<AnyElement> {
-        match self.inputs_form(key) {
-            Some(form) => inputs_form::elements(form, theme, cx),
-            None => vec![muted(theme, "Reading inputs…").into_any_element()],
+    fn inputs(
+        &mut self,
+        theme: &Theme,
+        key: &FormKey,
+        script: &Path,
+        discovery: SkuaDiscovery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let skua = scripting::is_skua(script);
+        let button = self.load_button.take().filter(|(target, _)| target == key);
+        if let Some(FormSource::Unverified(previous @ SkuaDiscovery::Installed(_))) =
+            self.forms.get(key).map(|form| &form.source)
+            && *previous != discovery
+        {
+            self.forms.remove(key);
         }
+        let form = self.inputs_form(key);
+        let mut body = form.map_or_else(Vec::new, |form| inputs_form::elements(form, theme, cx));
+        if skua
+            && matches!(key, FormKey::Script(_))
+            && inputs_form::needs_script_recovery(script, cx)
+            && form.is_none_or(|form| form.read(cx).definition().is_none())
+        {
+            body.insert(
+                0,
+                inputs_form::unreadable_alert(script.to_owned(), script, cx).into_any_element(),
+            );
+        }
+        if let Some(form) = form {
+            if !skua
+                || !matches!(
+                    form.read(cx).state,
+                    FormState::Broken { .. } | FormState::Plain { unread: Some(_) }
+                )
+            {
+                if let Some((_, focus)) = button
+                    && focus.is_focused(window)
+                {
+                    match form.read(cx).focus_handle(0, cx) {
+                        Some(first) => window.focus(&first, cx),
+                        None => window.focus_prev(cx),
+                    }
+                }
+                return body;
+            }
+        } else if !skua {
+            return vec![muted(theme, "Reading inputs…").into_any_element()];
+        }
+        let busy = self
+            .inspecting
+            .as_ref()
+            .is_some_and(|load| load.script == script && load.discovery == SkuaDiscovery::Explicit);
+        if discovery != SkuaDiscovery::Explicit && form.is_none() && !busy {
+            if self.inspecting.is_none() {
+                self.load_options(key.clone(), script.to_owned(), discovery, cx);
+            }
+            body.push(muted(theme, "Loading options…").into_any_element());
+            return body;
+        }
+        let (target, focus) = button.unwrap_or_else(|| (key.clone(), cx.focus_handle()));
+        self.load_button = Some((target, focus.clone()));
+        let pending = self.draft_blocks_launch(key, cx);
+        let key = key.clone();
+        let script = script.to_owned();
+        const WARNING: &str = "Loading options runs C#.";
+        let load = Button::new("load-options", "Load options")
+            .tooltip(WARNING)
+            .focus(focus)
+            .busy(busy)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.load_options(key.clone(), script.clone(), SkuaDiscovery::Explicit, cx)
+            }));
+        let mut controls = Vec::new();
+        if pending {
+            controls.push(
+                note("Load options to review unfinished inputs.", true, theme).into_any_element(),
+            );
+        }
+        controls.push(note(WARNING, true, theme).into_any_element());
+        controls.push(h_flex().child(load).into_any_element());
+        controls.extend(body);
+        controls
     }
 
     fn input_errors(&self, path: &Path, cx: &App) -> usize {
@@ -2523,6 +2796,7 @@ impl ScriptsWindow {
             .flat_map(|library| &library.entries)
             .find(|entry| entry.path == path);
         About {
+            discovery: listed.map_or(SkuaDiscovery::Explicit, |entry| entry.discovery),
             name: meta
                 .and_then(|meta| meta.name.clone())
                 .map(SharedString::from)
@@ -2537,9 +2811,10 @@ impl ScriptsWindow {
     }
 
     fn script_detail(
-        &self,
+        &mut self,
         theme: &Theme,
         entry: Option<&Entry>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Detail> {
         let entry = entry?;
@@ -2548,17 +2823,25 @@ impl ScriptsWindow {
         let key = FormKey::Script(entry.path.clone());
         let about = self.about(&entry.path, &key, cx);
         Some(Detail {
-            heading: heading(theme, &about, home_relative(&entry.path), None).into_any_element(),
-            body: self.inputs(theme, &key, cx),
+            heading: heading(
+                theme,
+                &about,
+                home_relative(&entry.path),
+                self.inputs_form(&key)
+                    .and_then(|form| inputs_form::presets::control(form, true, cx)),
+            )
+            .into_any_element(),
+            body: self.inputs(theme, &key, &entry.path, entry.discovery, window, cx),
             bar,
         })
     }
 
     fn queued_detail(
-        &self,
+        &mut self,
         theme: &Theme,
         queue: &[queue::Entry],
         selected: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Detail> {
         let layout = theme.layout;
@@ -2571,30 +2854,70 @@ impl ScriptsWindow {
         let about = self.about(&queued.script, &key, cx);
         let form = self.inputs_form(&key).map(|form| form.read(cx));
         let available = self.available();
-        let body = match form.map(|form| &form.state) {
-            _ if queued.waiting() && available => self.inputs(theme, &key, cx),
-            None if !available => {
-                vec![muted(theme, "Inputs unavailable").into_any_element()]
+        let value_row = |(index, (label, value)): (usize, (SharedString, SharedString))| {
+            row(
+                layout,
+                label.clone(),
+                true,
+                div().truncate().child(value.clone()),
+            )
+            .id(("queued-value", index))
+            .role(gpui::Role::Label)
+            .aria_label(label)
+            .aria_value(value)
+            .into_any_element()
+        };
+        let skua = scripting::is_skua(&queued.script);
+        let captured = |values: &Values| {
+            let definition = form.and_then(InputsForm::definition);
+            if values.is_empty() {
+                if !skua && definition.is_none() {
+                    return vec![inputs_form::no_inputs(None)];
+                }
+                return vec![
+                    inputs_form::status_text("queue-defaults", "Defaults").into_any_element(),
+                ];
             }
-            None => vec![muted(theme, "Reading inputs…").into_any_element()],
-            Some(FormState::Broken { title, message }) => vec![
-                Alert::new("queued-broken", Tone::Danger, *title)
-                    .body(message.clone())
-                    .into_any_element(),
-            ],
-            Some(FormState::Plain { unread }) => {
-                vec![inputs_form::no_inputs(unread.as_ref())]
-            }
-            Some(FormState::Fields { definition, .. }) => queued
-                .values
-                .as_ref()
-                .map(|values| rows(definition, values))
-                .unwrap_or_default()
+            rows(definition, values)
                 .into_iter()
-                .map(|(label, value)| {
-                    row(layout, label, true, div().truncate().child(value)).into_any_element()
-                })
-                .collect(),
+                .enumerate()
+                .map(value_row)
+                .collect()
+        };
+        let body = if queued.waiting() && !queued.frozen && available {
+            let mut body = Vec::new();
+            if skua
+                && form.is_none_or(|form| form.definition().is_none())
+                && let Some(values) = &queued.values
+                && (form.is_none() || !values.is_empty())
+            {
+                body = captured(values);
+            }
+            if skua
+                && queued.values.is_none()
+                && !self.draft_blocks_launch(&key, cx)
+                && form.is_some_and(|form| form.ready_values(cx).is_some())
+            {
+                let id = queued.id;
+                body.push(
+                    Alert::new("queue-defaults", Tone::Warning, "Queued inputs are missing")
+                        .action(
+                            Button::new("use-defaults", "Use defaults")
+                                .size(Size::Small)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.use_defaults(id, cx);
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+            body.extend(self.inputs(theme, &key, &queued.script, about.discovery, window, cx));
+            body
+        } else {
+            match &queued.values {
+                Some(values) => captured(values),
+                None => vec![muted(theme, "Inputs unavailable").into_any_element()],
+            }
         };
         Some(Detail {
             heading: heading(
@@ -2644,10 +2967,18 @@ impl ScriptsWindow {
                 let form = self.inputs_form(&key).map(|form| form.read(cx));
                 let meta: Option<(SharedString, Hsla)> = match &queued.state {
                     queue::State::Waiting => match form {
+                        Some(form)
+                            if matches!(form.state, FormState::Broken { .. })
+                                && scripting::is_skua(&queued.script) =>
+                        {
+                            Some("Options unavailable".into())
+                        }
                         Some(form) if matches!(form.state, FormState::Broken { .. }) => {
                             Some("Can't start".into())
                         }
-                        Some(form) if form.ready_values(cx).is_none() => {
+                        _ if queued.values.is_none()
+                            || form.is_some_and(|form| form.ready_values(cx).is_none()) =>
+                        {
                             Some("Needs inputs".into())
                         }
                         _ => None,
@@ -2856,7 +3187,12 @@ impl ScriptsWindow {
         .selected(selected)
         .state(list)
         .on_visible(move |range, _, cx| {
-            let _ = watcher.update(cx, |this, cx| this.saw(range, cx));
+            let _ = watcher.update(cx, |this, cx| {
+                if this.visible != range {
+                    this.visible = range;
+                    cx.notify();
+                }
+            });
         })
         .fill()
         .flush()
@@ -2935,18 +3271,6 @@ fn caption_width(text: &str, window: &Window, theme: &Theme) -> Pixels {
         .width
 }
 
-impl Drop for ScriptsWindow {
-    fn drop(&mut self) {
-        self.describing.fetch_add(1, Ordering::SeqCst);
-        if let Some((_, cancelled)) = &self.preloading {
-            cancelled.store(true, Ordering::SeqCst);
-        }
-        for removed in self.probes.values() {
-            removed.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
 impl Render for ScriptsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -2959,12 +3283,7 @@ impl Render for ScriptsWindow {
             let target = self.target_in(&rows, cx);
             let path = target.as_ref().map(|target| target.path.clone());
             let chosen = target.map(|target| {
-                self.load_form(
-                    FormKey::Script(target.path.clone()),
-                    &target.path,
-                    Load::Shown,
-                    cx,
-                );
+                self.load_form(Load::Shown(&target.path), cx);
                 self.detail_entry(source, self.searching(cx), target)
             });
             (rows, chosen, path)
@@ -2981,43 +3300,68 @@ impl Render for ScriptsWindow {
             .iter()
             .flat_map(|view| view.read(cx).script.entry_ids())
             .collect();
-        self.forms.retain(|key, _| match key {
+        let kept = |key: &FormKey| match key {
             FormKey::Script(_) => true,
             FormKey::Entry(id) => queued.contains(id),
-        });
-        self.probes.retain(|id, removed| {
-            let kept = queued.contains(id);
-            if !kept {
-                removed.store(true, Ordering::SeqCst);
-            }
-            kept
-        });
+        };
+        self.forms.retain(|key, _| kept(key));
+        self.unfinished.retain(|key, _| kept(key));
         if page == Page::Queue && available {
             for entry in &queue {
-                self.load_form(FormKey::Entry(entry.id), &entry.script, Load::Shown, cx);
+                self.load_form(Load::Queued(entry), cx);
             }
         }
         if matches!(page, Page::Library(_)) {
             self.preload(&rows, cx);
             self.evict(&rows, target.as_deref(), cx);
         }
-        if let Some(shown) = &self.shown {
+        let selected = self.shown.as_ref().and_then(|shown| {
             let navigation = self.queues.entry(shown.id).or_default();
-            navigation.pick(navigation.index(&queue), &queue);
+            let index = navigation.index(&queue);
+            navigation.pick(index, &queue);
+            index
+        });
+        if let Some(load) = &self.inspecting {
+            let keep = match (load.discovery, load.entry) {
+                (SkuaDiscovery::Explicit, id) => id.is_none_or(|id| queued.contains(&id)),
+                (SkuaDiscovery::Installed(_), None) => chosen.as_ref().is_some_and(|entry| {
+                    entry.discovery == load.discovery && entry.path == load.script
+                }),
+                (SkuaDiscovery::Installed(_), Some(id)) => {
+                    page == Page::Queue
+                        && available
+                        && selected.is_some_and(|i| {
+                            let entry = &queue[i];
+                            entry.id == id && entry.waiting() && !entry.frozen
+                        })
+                }
+            };
+            if !keep {
+                self.inspecting = None;
+            }
         }
-        let valid = chosen
-            .as_ref()
-            .is_some_and(|entry| self.launch_values(&entry.path, cx).is_some());
+        let valid = chosen.as_ref().is_some_and(|entry| {
+            self.ready(
+                &FormKey::Script(entry.path.clone()),
+                &entry.path,
+                !crate::script_inputs::unreadable(&entry.path, cx),
+                cx,
+            )
+        });
         let can_run = self.can_run(cx);
         let unfinished = queue
             .iter()
             .filter(|entry| !matches!(entry.state, queue::State::Ended { .. }))
             .count();
         let waiting = queue.iter().any(queue::Entry::waiting);
-        let startable = queue
-            .iter()
-            .filter(|entry| entry.waiting())
-            .all(|entry| self.entry_ready(entry.id, cx));
+        let startable = queue.iter().filter(|entry| entry.waiting()).all(|entry| {
+            self.ready(
+                &FormKey::Entry(entry.id),
+                &entry.script,
+                entry.values.is_some(),
+                cx,
+            )
+        });
         let finished = queue.len() > unfinished;
         let underway = queue.iter().any(queue::Entry::underway);
         let status = self.run_status(cx);
@@ -3156,6 +3500,7 @@ impl Render for ScriptsWindow {
                 .items_center()
                 .children(self.library_empty(no_scripts, cx)),
             Page::Library(_) => {
+                let detail = self.script_detail(&theme, chosen.as_ref(), window, cx);
                 let navigation = self.library_navigation(cx);
                 let list = if rows.is_empty() {
                     self.library_empty(no_scripts, cx)
@@ -3168,7 +3513,6 @@ impl Render for ScriptsWindow {
                             self.library(library, rows, list_width * 0.45, &navigation.list, cx)
                         })
                 };
-                let detail = self.script_detail(&theme, chosen.as_ref(), cx);
                 body.child(v_flex().flex_1().min_w_0().children(list))
                     .child(theme.column_rule())
                     .children(navigation.map(|navigation| inspected(detail, &navigation.detail)))
@@ -3181,9 +3525,10 @@ impl Render for ScriptsWindow {
                 Empty::new("Nothing queued", "Pick a script and choose Add to queue."),
             ),
             Page::Queue => {
-                let navigation = &self.queues[&self.shown.as_ref().unwrap().id];
+                let id = self.shown.as_ref().unwrap().id;
+                let detail = self.queued_detail(&theme, &queue, selected, window, cx);
+                let navigation = &self.queues[&id];
                 let list = self.queue_list(&theme, &queue, navigation, list_width, window, cx);
-                let detail = self.queued_detail(&theme, &queue, navigation.index(&queue), cx);
                 body.child(v_flex().flex_1().min_w_0().child(list))
                     .child(theme.column_rule())
                     .child(inspected(detail, &navigation.detail))
@@ -3253,7 +3598,7 @@ impl Render for ScriptsWindow {
                                     .variant(Variant::Primary)
                                     .disabled(!available || !waiting || !startable)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.edit_queue(cx, Queue::play)
+                                        this.start_queue(cx);
                                     }))
                             }),
                     ),
@@ -3291,6 +3636,14 @@ impl Render for ScriptsWindow {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .children(self.dotnet.clone())
+                            .children(inputs_form::global_alert(cx).map(|alert| {
+                                div()
+                                    .flex_none()
+                                    .px(layout.space(3.0))
+                                    .pt(layout.space(3.0))
+                                    .child(alert)
+                            }))
                             .children(source_header)
                             .child(body)
                             .children(footer),
@@ -3469,15 +3822,25 @@ fn heading(
         .min_w_0()
         .child(
             h_flex()
-                .h(typography.body_line)
+                .min_h(typography.body_line)
+                .flex_wrap()
                 .gap(layout.space(2.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
+                        .min_w(px(106.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(about.name.clone()),
+                        .child(
+                            HoverCard::new("full-script-name", about.name.clone())
+                                .fit()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(about.name.clone()),
+                                ),
+                        ),
                 )
                 .children(action),
         )
@@ -3702,237 +4065,6 @@ fn options_panel(
         .into_any_element()
 }
 
-#[cfg(any(test, feature = "storyboard"))]
-pub(crate) fn board() -> crate::storyboard::Board {
-    use crate::storyboard::{Board, Story};
-    Board {
-        name: "Scripts",
-        size: size(px(WIDTH), px(HEIGHT)),
-        min_size: size(px(MIN_WIDTH), px(MIN_HEIGHT)),
-        stories: vec![
-            Story {
-                name: "A few sources",
-                build: |window, cx| {
-                    sources_story(
-                        "A few sources",
-                        2,
-                        2,
-                        Sources::Healthy,
-                        EXPANDED,
-                        window,
-                        cx,
-                    )
-                },
-            },
-            Story {
-                name: "Update waiting",
-                build: |window, cx| {
-                    sources_story(
-                        "Update waiting",
-                        2,
-                        2,
-                        Sources::UpdateWaiting,
-                        EXPANDED,
-                        window,
-                        cx,
-                    )
-                },
-            },
-            Story {
-                name: "Broken sources",
-                build: |window, cx| {
-                    sources_story(
-                        "Broken sources",
-                        2,
-                        2,
-                        Sources::Broken,
-                        EXPANDED,
-                        window,
-                        cx,
-                    )
-                },
-            },
-            Story {
-                name: "No packages",
-                build: |window, cx| {
-                    sources_story("No packages", 2, 0, Sources::Healthy, EXPANDED, window, cx)
-                },
-            },
-            Story {
-                name: "Many folders",
-                build: |window, cx| {
-                    sources_story(
-                        "Many folders",
-                        12,
-                        3,
-                        Sources::Healthy,
-                        EXPANDED,
-                        window,
-                        cx,
-                    )
-                },
-            },
-            Story {
-                name: "Many of both",
-                build: |window, cx| {
-                    sources_story(
-                        "Many of both",
-                        12,
-                        10,
-                        Sources::Healthy,
-                        EXPANDED,
-                        window,
-                        cx,
-                    )
-                },
-            },
-            Story {
-                name: "Folders collapsed",
-                build: |window, cx| {
-                    let collapsed = CollapsedSources {
-                        folders: true,
-                        packages: false,
-                    };
-                    sources_story(
-                        "Folders collapsed",
-                        12,
-                        3,
-                        Sources::Healthy,
-                        collapsed,
-                        window,
-                        cx,
-                    )
-                },
-            },
-        ],
-    }
-}
-
-#[cfg(any(test, feature = "storyboard"))]
-const EXPANDED: CollapsedSources = CollapsedSources {
-    folders: false,
-    packages: false,
-};
-
-#[cfg(any(test, feature = "storyboard"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sources {
-    Healthy,
-    UpdateWaiting,
-    Broken,
-}
-
-#[cfg(any(test, feature = "storyboard"))]
-fn sources_story(
-    name: &str,
-    folders: usize,
-    installed: usize,
-    sources: Sources,
-    collapsed: CollapsedSources,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyView {
-    const FOLDERS: [&str; 12] = [
-        "community",
-        "bosses",
-        "dailies",
-        "merge",
-        "rep",
-        "classes",
-        "quests",
-        "events",
-        "story",
-        "weekly",
-        "ultras",
-        "legion",
-    ];
-    const PACKAGES: [&str; 10] = [
-        "Daily quests",
-        "Farming",
-        "Legion",
-        "Nulgath",
-        "Ultras",
-        "Void",
-        "Armies",
-        "Drops",
-        "Gold",
-        "Faction",
-    ];
-    let folder = crate::storyboard::scratch(name);
-    let script = |dir: &Path| {
-        fs::create_dir_all(dir).expect("create a story folder");
-        fs::write(dir.join("hunt.ts"), "").expect("write a story script");
-    };
-    let package = |name: &str, manifest: &str| {
-        let root = folder
-            .join("packages")
-            .join(name.to_lowercase().replace(' ', "-"));
-        script(&root.join("scripts"));
-        fs::write(root.join("package.json"), manifest).expect("write a story manifest");
-        root
-    };
-    let theme = cx.theme().clone();
-    script(&folder.join("scripts"));
-    for added in settings::script_folders(cx).to_vec() {
-        settings::remove_script_folder(&added, cx);
-    }
-    settings::collapse_sources(cx, |sources| *sources = collapsed);
-    for name in &FOLDERS[..folders] {
-        let added = folder.join("aqw").join(name);
-        script(&added);
-        settings::add_script_folder(added, cx);
-    }
-    for name in &PACKAGES[..installed] {
-        let root = package(name, &format!(r#"{{"name":"{name}","mira":{{}}}}"#));
-        if sources == Sources::UpdateWaiting && *name == "Daily quests" {
-            let commit = format!("4e1c2f0{}", "0".repeat(33));
-            fs::write(
-                root.join(packages::RECEIPT),
-                format!(
-                    r#"{{"repository":1,"owner":"o","repo":"r","path":"","branch":"main","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
-                ),
-            )
-            .expect("write a story receipt");
-        }
-    }
-    if sources == Sources::Broken {
-        settings::add_script_folder(folder.join("aqw").join("unplugged"), cx);
-        package(
-            "future",
-            r#"{"name":"future","mira":{"requires":"999.0.0"}}"#,
-        );
-    }
-    crate::packages::init(
-        folder.join("packages"),
-        folder.join("skua"),
-        folder.join("github-token"),
-        cx,
-    );
-    if sources == Sources::UpdateWaiting {
-        let newer =
-            packages::Sha::parse(&format!("9a8b7c6{}", "0".repeat(33))).expect("a story commit");
-        crate::packages::packages(cx).update(cx, |packages, _| {
-            packages.mark(
-                folder.join("packages/daily-quests"),
-                Status::Available(newer),
-            )
-        });
-    }
-    cx.set_global(theme);
-    let client = Client::empty_for_tests(&folder, cx);
-    cx.new(|cx| {
-        ScriptsWindow::new(
-            client,
-            folder.join("scripts"),
-            folder.join("types"),
-            Target::Selected,
-            window,
-            cx,
-        )
-    })
-    .into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::script_log::ScriptLog;
@@ -3940,7 +4072,7 @@ mod tests {
     use crate::{
         ruffle_view::script_form::Draft,
         script_inputs,
-        scripting::{Definition, Kind, Meta},
+        scripting::{Definition, Kind},
     };
 
     fn form_of(
@@ -4518,7 +4650,23 @@ mod tests {
             }
         }
         let smallest = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
-        let shots: [(&str, Interaction); 3] = [
+        let shots: [(&str, Interaction); 4] = [
+            (
+                "scripts-skua-update-min",
+                Box::new({
+                    let skua = temp.join("skua/Scripts");
+                    let pick = select(skua.clone());
+                    move |cx, window| {
+                        cx.update(|cx| {
+                            let commit = packages::Sha::parse(&"c".repeat(40)).unwrap();
+                            packages::packages(cx).update(cx, |p, _| {
+                                p.mark(skua.clone(), Status::Available(commit));
+                            });
+                        });
+                        pick(cx, window);
+                    }
+                }),
+            ),
             ("scripts-sources-min", Box::new(|_, _| {})),
             ("scripts-source-package-min", all_current()),
             (
@@ -4534,15 +4682,16 @@ mod tests {
         fs::remove_dir_all(temp).unwrap();
     }
 
-    struct SkuaInputs(Entity<ScriptsWindow>, FormKey);
+    struct SkuaInputs(Entity<ScriptsWindow>, PathBuf);
 
     impl Render for SkuaInputs {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
-            let key = self.1.clone();
-            let inputs = self
-                .0
-                .update(cx, |scripts, cx| scripts.inputs(&theme, &key, cx));
+            let script = &self.1;
+            let key = FormKey::Script(script.clone());
+            let inputs = self.0.update(cx, |scripts, cx| {
+                scripts.inputs(&theme, &key, script, SkuaDiscovery::Explicit, window, cx)
+            });
             div()
                 .size_full()
                 .window_surface(&theme)
@@ -4601,13 +4750,23 @@ mod tests {
                 Kind::Boolean { default: false },
             ),
         ]);
-        let size = gpui::size(px(372.0), px(320.0));
-        let unread: SharedString = "Object reference not set to an instance of an object. (at CoreBots.CheckInventory(String item, Int32 quant, Boolean toInv) in CoreBots.cs:line 938)".into();
+        let size = gpui::size(px(372.0), px(360.0));
+        let unread = "Object reference not set to an instance of an object. (at CoreBots.CheckInventory(String item, Int32 quant, Boolean toInv) in CoreBots.cs:line 938)";
         let scenes = [
-            ("scripts-skua-inputs", Some(definition), None),
-            ("scripts-skua-unread", None, Some(unread)),
+            (
+                "scripts-skua-inputs",
+                Ok(scripting::SkuaDescribed::Inputs(Some(definition))),
+            ),
+            (
+                "scripts-skua-unread",
+                Ok(scripting::SkuaDescribed::Unread(unread.to_string())),
+            ),
+            (
+                "scripts-skua-error",
+                Err("The Skua runner is missing.".into()),
+            ),
         ];
-        for (name, definition, unread) in scenes {
+        for (name, described) in scenes {
             let temp = temp.clone();
             for written in mira_ui::snapshot(name, size, move |window, cx| {
                 let temp = temp.clone();
@@ -4619,7 +4778,7 @@ mod tests {
                     temp.join("github-token"),
                     cx,
                 );
-                let key = FormKey::Script(temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs"));
+                let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
                 let scripts = cx.new(|cx| {
                     let client = Client::empty_for_tests(&temp, cx);
                     ScriptsWindow::new(
@@ -4631,22 +4790,19 @@ mod tests {
                         cx,
                     )
                 });
-                let shown = key.clone();
-                let definition = definition.clone();
-                let unread = unread.clone();
+                let shown = FormKey::Script(script.clone());
+                let (read, unread) = inputs_form::skua_read(described.clone());
                 scripts.update(cx, |scripts, cx| {
                     scripts.loaded(
                         shown,
-                        0,
-                        Ok(Declared {
-                            meta: Meta::default(),
-                            inputs: Ok(definition),
-                        }),
+                        FormSource::Unverified(SkuaDiscovery::Explicit),
+                        read,
                         unread,
+                        None,
                         cx,
                     )
                 });
-                cx.new(|_| SkuaInputs(scripts, key))
+                cx.new(|_| SkuaInputs(scripts, script))
             }) {
                 assert!(written.exists(), "{} was not written", written.display());
             }
@@ -5035,7 +5191,9 @@ export default function* () {}"#,
         for (name, toast) in [
             (
                 "scripts-toast-installing-min",
-                Toast::new("Installing package…").loading(),
+                Toast::new("Installing package…")
+                    .loading()
+                    .action("Cancel", |_, _| {}),
             ),
             (
                 "scripts-toast-installed-min",
@@ -5047,7 +5205,8 @@ export default function* () {}"#,
                     .body(
                         "Couldn't find o/missing. If it's private, add a GitHub token in Settings.",
                     )
-                    .tone(Tone::Danger),
+                    .tone(Tone::Danger)
+                    .action("Retry", |_, _| {}),
             ),
         ] {
             snapshot_window_with(
@@ -5060,6 +5219,83 @@ export default function* () {}"#,
                     update_scripts(cx, window, |scripts, cx| {
                         Toaster::push(&scripts.toasts, toast.clone(), cx);
                     })
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_preset_menu() {
+        snapshot_window_with(
+            "scripts-save-preset",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[("scripts/hunt.ts", include_str!("../../examples/hunt.ts"))],
+            |_| {},
+            |cx, window| {
+                pointer(
+                    gpui::point(px(703.0), px(62.0)),
+                    Some(gpui::MouseButton::Left),
+                )(cx, window);
+                cx.update_window(window, |_, window, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string("W".repeat(40)));
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-v").unwrap(), cx);
+                })
+                .unwrap();
+            },
+        );
+        for (name, long, label) in [
+            ("scripts-presets", false, "Daily restock"),
+            (
+                "scripts-presets-long",
+                true,
+                "Weekly restock for daily quests",
+            ),
+            ("scripts-presets-wide", true, &"M".repeat(32)),
+        ] {
+            let mut source = include_str!("../../examples/farm.ts").to_owned();
+            if long {
+                source = source.replace(
+                    "name: \"Farm\"",
+                    "name: \"Farm every reagent for the ArchMage quest and replenish all daily crafting materials\"",
+                );
+            }
+            snapshot_window_with(
+                name,
+                (MIN_WIDTH, MIN_HEIGHT),
+                "Alt 1",
+                &[("scripts/farm.ts", &source)],
+                |_| {},
+                move |cx, window| {
+                    update_scripts(cx, window, |scripts, cx| {
+                        let path = scripts.folder.join("farm.ts");
+                        crate::script_inputs::edit(&path, cx, |i| {
+                            if !i.presets.is_empty() {
+                                return;
+                            }
+                            let values = |quantity: u32| {
+                                serde_json::json!({
+                                    "monster": "Skeleton Warrior",
+                                    "item": "Bone Dust",
+                                    "quantity": quantity
+                                })
+                                .as_object()
+                                .unwrap()
+                                .clone()
+                            };
+                            i.create(&"W".repeat(32), values(1000));
+                            i.create(label, values(500));
+                            i.current = values(750);
+                        });
+                        cx.notify();
+                    });
+                    if !long {
+                        pointer(
+                            gpui::point(px(663.0), px(62.0)),
+                            Some(gpui::MouseButton::Left),
+                        )(cx, window);
+                        pointer(gpui::point(px(644.0), px(99.0)), None)(cx, window);
+                    }
                 },
             );
         }
@@ -5134,6 +5370,8 @@ export default function* () {}"#,
         );
     }
 
+    const SKUA_RECEIPT: &str = r#"{"repository":42,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{"CoreBots.cs":"a","scripts.json":"b","Dailies/FreeDailyBoost.cs":"c","s39.cs":"d","s38.cs":"e"}}"#;
+
     const SKUA: &[(&str, &str)] = &[
         ("skua/Scripts/.mira-install.json", RECEIPT),
         (
@@ -5143,6 +5381,194 @@ export default function* () {}"#,
         ("skua/Scripts/CoreBots.cs", ""),
         ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
     ];
+
+    fn skua_field(path: &Path, name: &str, kind: Kind) -> Arc<SkuaOptions> {
+        let described =
+            scripting::SkuaDescribed::Inputs(Some(Definition::new(vec![scripting::Field {
+                key: name.into(),
+                group: None,
+                label: name.into(),
+                description: None,
+                kind,
+            }])));
+        Arc::new(SkuaOptions {
+            entry: path.to_owned(),
+            root: SkuaRoot::locate(
+                path,
+                &path
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("skua/Scripts"),
+            ),
+            described,
+            sources: scripting::SkuaSources::single(path),
+        })
+    }
+
+    fn count_options(path: &Path) -> Arc<SkuaOptions> {
+        skua_field(
+            path,
+            "Count",
+            Kind::Number {
+                integer: true,
+                min: None,
+                max: None,
+                default: Some(1.0),
+            },
+        )
+    }
+
+    fn unread_options(path: &Path) -> Arc<SkuaOptions> {
+        let mut options = count_options(path);
+        Arc::get_mut(&mut options).unwrap().described = scripting::SkuaDescribed::Unread(
+            "Inventory unavailable while checking the daily boost reward.".into(),
+        );
+        options
+    }
+
+    #[test]
+    fn snapshot_skua_preset_and_unfinished_inputs() {
+        for name in ["scripts-skua-preset", "scripts-skua-unfinished"] {
+            snapshot_window_with(
+                name,
+                (MIN_WIDTH, MIN_HEIGHT),
+                "Alt 1",
+                SKUA,
+                |scripts| {
+                    scripts.page = Page::Library(Some(scripts.skua.clone()));
+                    let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                    scripts
+                        .skua_options
+                        .insert(path.clone(), count_options(&path));
+                },
+                move |cx, window| {
+                    update_scripts(cx, window, |scripts, cx| {
+                        let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                        script_inputs::edit(&path, cx, |inputs| {
+                            if inputs.presets.is_empty() {
+                                inputs.create(
+                                    "Daily restock",
+                                    [("Count".into(), 7.into())].into_iter().collect(),
+                                );
+                            }
+                        });
+                    });
+                    if name == "scripts-skua-unfinished" {
+                        update_scripts(cx, window, |scripts, cx| {
+                            let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                            scripts
+                                .inputs_form(&FormKey::Script(path.clone()))
+                                .unwrap()
+                                .update(cx, |form, cx| {
+                                    form.set_draft(0, Draft::Text("".into()), cx)
+                                });
+                            fs::write(path, "// changed").unwrap();
+                            scripts.rescan(cx);
+                        });
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_empty_library_input_recovery() {
+        snapshot_window(
+            "scripts-empty-damaged-inputs",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &[("inputs.json", "{")],
+            |_| {},
+        );
+    }
+
+    #[test]
+    fn snapshot_skua_input_recovery() {
+        snapshot_window(
+            "scripts-skua-retry",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            SKUA,
+            |scripts| {
+                scripts.page = Page::Library(Some(scripts.skua.clone()));
+                let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                scripts
+                    .skua_options
+                    .insert(path.clone(), unread_options(&path));
+            },
+        );
+        let mut files = SKUA.to_vec();
+        files.push(("inputs.json", "{"));
+        for (name, size) in [
+            ("scripts-skua-store", (MIN_WIDTH, MIN_HEIGHT)),
+            ("scripts-skua-store-full", (WIDTH, HEIGHT)),
+        ] {
+            snapshot_window(name, size, "Alt 1", &files, |scripts| {
+                scripts.page = Page::Library(Some(scripts.skua.clone()))
+            });
+        }
+        for (name, unread) in [
+            ("scripts-skua-queue-recovery", false),
+            ("scripts-skua-queue-unread", true),
+        ] {
+            snapshot_window_with(
+                name,
+                (MIN_WIDTH, MIN_HEIGHT),
+                "Alt 1",
+                SKUA,
+                |_| {},
+                move |cx, window| {
+                    cx.update_window(window, |root, window, cx| {
+                        let scripts = root.downcast::<ScriptsWindow>().unwrap();
+                        let client = scripts.read(cx).client.clone();
+                        let tab = cx.new(|cx| RuffleView::detached(window, cx));
+                        client.update(cx, |client, cx| client.hold(tab, window, cx));
+                        scripts.update(cx, |scripts, cx| {
+                            scripts.show(cx);
+                            let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                            scripts.skua_options.insert(
+                                path.clone(),
+                                if unread {
+                                    unread_options(&path)
+                                } else {
+                                    count_options(&path)
+                                },
+                            );
+                            scripts.edit_queue(cx, |queue| {
+                                let id = queue.add(path, Values::new());
+                                queue.set_values(id, None);
+                            });
+                            scripts.set_page(Page::Queue, cx);
+                        });
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_skua_library() {
+        let mut installed = SKUA.to_vec();
+        installed[0].1 = SKUA_RECEIPT;
+        snapshot_window(
+            "scripts-skua-loading",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            &installed,
+            |scripts| scripts.page = Page::Library(Some(scripts.skua.clone())),
+        );
+        snapshot_window(
+            "scripts-skua-library",
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            SKUA,
+            |scripts| scripts.page = Page::Library(Some(scripts.skua.clone())),
+        );
+    }
 
     #[test]
     fn snapshot_core_bots() {
@@ -5629,11 +6055,17 @@ Cells visited: Enter, r1, r2, r3, r4.";
             let entries = self.entries.clone();
             let (list, detail) = self.scripts.update(cx, |scripts, cx| {
                 for entry in &entries {
-                    scripts.load_form(FormKey::Entry(entry.id), &entry.script, Load::Shown, cx);
+                    scripts.load_form(Load::Queued(entry), cx);
                 }
                 (
                     scripts.queue_list(&theme, &entries, &self.navigation, width, window, cx),
-                    scripts.queued_detail(&theme, &entries, self.navigation.index(&entries), cx),
+                    scripts.queued_detail(
+                        &theme,
+                        &entries,
+                        self.navigation.index(&entries),
+                        window,
+                        cx,
+                    ),
                 )
             });
             h_flex()
@@ -5658,6 +6090,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     #[test]
     fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
         let waiting = |script: &str| queue::Entry {
+            frozen: false,
             id: EntryId::next(),
             script: script.into(),
             values: Some(Values::new()),
@@ -5715,6 +6148,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, contents).unwrap();
             entries.push(queue::Entry {
+                frozen: false,
                 id: EntryId::next(),
                 script: path,
                 values: Some(Values::new()),
@@ -5724,16 +6158,70 @@ Cells visited: Enter, r1, r2, r3, r4.";
         for (name, width, height, held) in [
             ("scripts-queue", WIDTH - 208.0, HEIGHT - 78.0, false),
             (
+                "scripts-queue-no-inputs",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            (
+                "scripts-queue-skua-waiting-defaults",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            (
                 "scripts-queue-narrow",
                 MIN_WIDTH - 208.0,
                 MIN_HEIGHT - 78.0,
                 false,
             ),
             ("scripts-queue-held", WIDTH - 208.0, HEIGHT - 78.0, true),
+            (
+                "scripts-queue-skua",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            (
+                "scripts-queue-skua-running",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            (
+                "scripts-queue-skua-finished",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
+            (
+                "scripts-queue-skua-defaults",
+                MIN_WIDTH - 208.0,
+                MIN_HEIGHT - 78.0,
+                false,
+            ),
         ] {
             let mut entries = entries.clone();
+            let skua = name.starts_with("scripts-queue-skua");
+            let selected = match name {
+                "scripts-queue-skua-running" | "scripts-queue-no-inputs" => 1,
+                "scripts-queue-skua-finished" | "scripts-queue-skua-defaults" => 0,
+                _ => 2,
+            };
+            if skua {
+                entries[selected].script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
+                entries[selected].values = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "Count": 7, "BoostReward": "Gold", "Collect": true
+                    }))
+                    .unwrap(),
+                );
+            }
             if held {
                 entries[1].state = queue::State::Underway(ScriptPhase::Held);
+            }
+            if name.ends_with("-defaults") {
+                entries[selected].values = Some(Values::new());
             }
             let size = gpui::size(px(width), px(height));
             for written in mira_ui::snapshot(name, size, |window, cx| {
@@ -5756,9 +6244,21 @@ Cells visited: Enter, r1, r2, r3, r4.";
                         cx,
                     )
                 });
+                if skua {
+                    scripts.update(cx, |scripts, _| {
+                        scripts.shown = Some(ShownTab::fake("Alt 1", Default::default()));
+                        if !entries[selected].waiting() {
+                            let script = &entries[selected].script;
+                            scripts.skua_options.insert(
+                                script.clone(),
+                                skua_field(script, "Items", Kind::Boolean { default: true }),
+                            );
+                        }
+                    });
+                }
                 let entries = entries.clone();
                 let mut navigation = QueueNavigation::default();
-                navigation.pick(Some(2), &entries);
+                navigation.pick(Some(selected), &entries);
                 cx.new(|_| QueuePage {
                     scripts,
                     entries,
@@ -5909,6 +6409,8 @@ Cells visited: Enter, r1, r2, r3, r4.";
 
     #[gpui::test]
     fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -5918,7 +6420,15 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         };
-        write("scripts/hunt.ts", "export const meta = { name: \"Hunt\" };");
+        let hunt = temp.join("scripts/hunt.ts");
+        let source = include_str!("../../examples/hunt.ts");
+        write("first.ts", source);
+        write(
+            "second.ts",
+            &source.replace("name: \"Hunt\"", "name: \"Hunt Ultra\""),
+        );
+        fs::create_dir(temp.join("scripts")).unwrap();
+        symlink(temp.join("first.ts"), &hunt).unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
             crate::settings::init(temp.join("settings.json"), |_| {}, cx);
@@ -5929,6 +6439,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
+            crate::script_inputs::save(
+                &hunt,
+                [("kills".into(), 10.into())].into_iter().collect(),
+                cx,
+            );
             window.activate_window();
             let client = Client::empty_for_tests(&temp, cx);
             ScriptsWindow::new(
@@ -5954,12 +6469,20 @@ Cells visited: Enter, r1, r2, r3, r4.";
             })
         };
         assert_eq!(names(cx), ["Hunt"]);
+        let kills = |cx: &mut gpui::VisualTestContext| {
+            scripts.read_with(cx, |scripts, cx| {
+                scripts.launch(cx).unwrap().1["kills"].clone()
+            })
+        };
+        assert_eq!(kills(cx), 10);
 
         cx.deactivate_window();
-        write(
-            "scripts/hunt.ts",
-            "export const meta = { name: \"Hunt Ultra\" };",
-        );
+        fs::remove_file(&hunt).unwrap();
+        symlink(temp.join("second.ts"), &hunt).unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(kills(cx), 5);
+        cx.deactivate_window();
         write("scripts/daily.ts", "");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -5968,7 +6491,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     }
 
     #[gpui::test]
-    fn installing_a_package_selects_its_first_script(cx: &mut gpui::TestAppContext) {
+    fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::TestAppContext) {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let temp =
@@ -6020,6 +6543,13 @@ Cells visited: Enter, r1, r2, r3, r4.";
             selected(cx),
             Some(temp.join("packages/dailies/scripts/spin.ts"))
         );
+
+        scripts.update(cx, |scripts, cx| scripts.set_page(Page::Log, cx));
+        dialogs.update(cx, |_, cx| {
+            cx.emit(PackageEvent::Installed(temp.join("packages/dailies")))
+        });
+        cx.run_until_parked();
+        assert!(scripts.read_with(cx, |scripts, _| scripts.page == Page::Log));
         fs::remove_dir_all(temp).unwrap();
     }
 
@@ -6103,26 +6633,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
         fs::remove_dir_all(temp).unwrap();
     }
 
-    #[gpui::test]
-    fn skua_scripts_in_view_load_one_at_a_time_once_the_list_settles(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let temp = std::env::temp_dir().join(format!(
-            "mira-skua-preload-{:x}",
-            u64::from_ne_bytes(random)
-        ));
-        let skua = temp.join("skua/Scripts");
-        let listed: Vec<String> = (0..40)
-            .map(|index| format!(r#"{{"name":"Script {index:02}","path":"s{index:02}.cs"}}"#))
-            .collect();
-        fs::create_dir_all(&skua).unwrap();
-        fs::write(skua.join(".mira-install.json"), RECEIPT).unwrap();
-        fs::write(skua.join("scripts.json"), format!("[{}]", listed.join(","))).unwrap();
-        for index in 0..40 {
-            fs::write(skua.join(format!("s{index:02}.cs")), "").unwrap();
-        }
+    fn open_skua<'a>(
+        temp: &Path,
+        script: &Path,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
             crate::settings::init(temp.join("settings.json"), |_| {}, cx);
@@ -6133,7 +6648,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
-            let client = Client::empty_for_tests(&temp, cx);
+            let client = Client::empty_for_tests(temp, cx);
+            let tab = cx.new(|cx| RuffleView::detached(window, cx));
+            tab.update(cx, |tab, cx| tab.load_script(script.to_owned(), false, cx));
+            client.update(cx, |client, cx| client.hold(tab, window, cx));
+            window.activate_window();
             ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -6144,35 +6663,1330 @@ Cells visited: Enter, r1, r2, r3, r4.";
             )
         });
         cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
-        let frames = |count: usize, cx: &mut gpui::VisualTestContext| {
-            for _ in 0..count {
-                cx.run_until_parked();
-                cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        (scripts, cx)
+    }
+
+    fn skua_fixture<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        saved: &str,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<ScriptsWindow>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let mut random = [0; 8];
+        getrandom::getrandom(&mut random).unwrap();
+        let temp =
+            std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
+        let script = temp.join("scripts/daily.cs");
+        fs::create_dir_all(temp.join("scripts")).unwrap();
+        fs::write(&script, "// ScriptMain(").unwrap();
+        fs::write(temp.join("inputs.json"), saved).unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        (temp, script, scripts, cx)
+    }
+
+    fn tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        serde_json::from_str(&tree).unwrap()
+    }
+
+    fn enabled(label: &str, cx: &mut gpui::VisualTestContext) -> bool {
+        tree(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == label)
+            .unwrap_or_else(|| panic!("{label} was missing"))["aria"]["on_action"]
+            .is_array()
+    }
+
+    fn focused_label(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        let tree = tree(cx);
+        tree["nodes"][tree["gpui_focus"].as_str()?]["aria"]["label"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    fn tab_to(scripts: &Entity<ScriptsWindow>, label: &str, cx: &mut gpui::VisualTestContext) {
+        let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&search, cx));
+        for _ in 0..32 {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            if focused_label(cx).as_deref() == Some(label) {
+                return;
             }
+        }
+        panic!("{label} was unreachable by keyboard");
+    }
+
+    fn press_enter(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dotnet_retry_restores_setup_without_loading_or_running_c_sharp(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{ruffle_view::dotnet::test_runtime, scripting::RuntimeState};
+        let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
+        let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
+        assert!(enabled("Retry", cx));
+        tab_to(&scripts, "Retry", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("Checking .NET"));
+        progress.send_replace(RuntimeState::Downloading {
+            received: 11_000_000,
+            total: 33_000_000,
+        });
+        cx.run_until_parked();
+        assert!(tree(cx).to_string().contains("11.0 of 33.0 MB · 33%"));
+        progress.send_replace(RuntimeState::Verifying);
+        cx.run_until_parked();
+        assert!(tree(cx).to_string().contains("Verifying .NET"));
+        progress.send_replace(RuntimeState::Ready);
+        cx.run_until_parked();
+        let screen = tree(cx).to_string();
+        assert!(!screen.contains(".NET"));
+        assert!(enabled("Load options", cx));
+        assert!(enabled("Run", cx));
+        assert!(!screen.contains("Couldn't load Skua options"));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_load_options_warns_keyboard_users_in_library_and_queue(cx: &mut gpui::TestAppContext) {
+        let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
+        for page in [Page::Library(None), Page::Queue] {
+            scripts.update(cx, |scripts, cx| {
+                if page == Page::Queue {
+                    scripts.add_to_queue(cx);
+                }
+                scripts.set_page(page, cx);
+            });
+            cx.run_until_parked();
+            tab_to(&scripts, "Load options", cx);
+            let tree = tree(cx);
+            let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
+            assert_eq!(focused["aria"]["description"], "Loading options runs C#.");
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    fn skua_alias() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(temp.join("scripts")).unwrap();
+        let a = temp.join("a.cs");
+        let b = temp.join("b.cs");
+        let alias = temp.join("scripts/daily.cs");
+        for script in [&a, &b] {
+            fs::write(script, "// ScriptMain(").unwrap();
+        }
+        std::os::unix::fs::symlink(&a, &alias).unwrap();
+        (temp, alias, a, b)
+    }
+
+    fn retarget(alias: &Path, target: &Path) {
+        let replacement = alias.with_extension("new");
+        std::os::unix::fs::symlink(target, &replacement).unwrap();
+        fs::rename(replacement, alias).unwrap();
+    }
+
+    fn damage_inputs(temp: &Path, script: &Path) -> PathBuf {
+        let legacy = temp.join("inputs.json");
+        fs::write(
+            &legacy,
+            serde_json::json!({(script.to_str().unwrap()): {"Count": 42}}).to_string(),
+        )
+        .unwrap();
+        let folder = temp.join("inputs.d");
+        drop(script_inputs::Store::open(legacy, folder.clone()));
+        let file = fs::read_dir(folder)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(&file, "{").unwrap();
+        file
+    }
+
+    #[gpui::test]
+    fn skua_rescan_refreshes_damaged_aliases_even_when_selected_later(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, alias, a, b) = skua_alias();
+        let other = temp.join("scripts/other.cs");
+        std::os::unix::fs::symlink(&a, &other).unwrap();
+        let file = damage_inputs(&temp, &a);
+        let (scripts, cx) = open_skua(&temp, &alias, cx);
+        let select = |path: &Path, cx: &mut gpui::VisualTestContext| {
+            scripts.update(cx, |scripts, cx| {
+                scripts.pick(path.to_owned());
+                cx.notify();
+            });
             cx.run_until_parked();
         };
-        frames(2, cx);
-        scripts.update(cx, |scripts, cx| {
-            scripts.set_page(Page::Library(Some(skua.clone())), cx)
-        });
-        frames(3, cx);
-        let loaded = |name: &str, cx: &mut gpui::VisualTestContext| {
-            let key = FormKey::Script(skua.join(name));
-            scripts.read_with(cx, |scripts, _| scripts.forms.contains_key(&key))
-        };
-        assert!(loaded("s00.cs", cx), "the chosen script loads at once");
-        assert!(
-            !loaded("s03.cs", cx),
-            "the rest wait for the list to settle"
-        );
-
-        cx.executor().advance_clock(SETTLE);
-        frames(40, cx);
-        for name in ["s01.cs", "s02.cs", "s03.cs", "s05.cs"] {
-            assert!(loaded(name, cx), "{name} loads once the list settles");
+        for path in [&other, &alias] {
+            select(path, cx);
+            assert!(tree(cx).to_string().contains("Start fresh"));
+            assert!(!enabled("Run", cx));
         }
-        assert!(!loaded("s39.cs", cx), "rows out of view don't load");
+        cx.deactivate_window();
+        for path in [&alias, &other] {
+            retarget(path, &b);
+        }
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        for path in [&alias, &other] {
+            select(path, cx);
+            assert!(!tree(cx).to_string().contains("Start fresh"));
+            assert!(enabled("Run", cx));
+            scripts.read_with(cx, |scripts, cx| {
+                assert_eq!(scripts.launch(cx), Some((path.clone(), Values::new())))
+            });
+        }
+        assert_eq!(fs::read_to_string(file).unwrap(), "{");
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_start_fresh_rechecks_the_alias_before_moving_inputs(cx: &mut gpui::TestAppContext) {
+        let (temp, alias, a, b) = skua_alias();
+        let file = damage_inputs(&temp, &a);
+        let (scripts, cx) = open_skua(&temp, &alias, cx);
+        tab_to(&scripts, "Start fresh", cx);
+        retarget(&alias, &b);
+        press_enter(cx);
+        assert_eq!(fs::read_to_string(file).unwrap(), "{");
+        assert!(!tree(cx).to_string().contains("Start fresh"));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_reactivation_cannot_launch_queue_or_save_a_retargeted_form(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, alias, a, b) = skua_alias();
+        cx.update(bind_keys);
+        let (scripts, cx) = open_skua(&temp, &alias, cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(alias.clone(), count_options(&alias));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let count = form_of(&scripts, &alias, cx).read_with(cx, |form, _| form.text(0).unwrap());
+        cx.update(|window, cx| window.focus(&count.focus_handle(cx), cx));
+        count.update(cx, |input, cx| input.set_text("17", cx));
+        cx.run_until_parked();
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.launch(cx).unwrap().1["Count"], 17)
+        });
+        cx.deactivate_window();
+        retarget(&alias, &b);
+        count.update(cx, |input, cx| input.set_text("23", cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        while !scripts.read_with(cx, |scripts, _| scripts.scanning.is_some()) {
+            assert!(cx.executor().tick());
+        }
+        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+        let launch = scripts.read_with(cx, |scripts, cx| scripts.launch(cx));
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        scripts.read_with(cx, |scripts, cx| {
+            let queue = scripts.queue(cx);
+            assert!(queue.is_empty(), "queued {:?}", queue[0].values);
+            assert!(launch.is_none());
+            assert_eq!(scripts.launch(cx), Some((alias.clone(), Values::new())));
+            assert_eq!(script_inputs::values(&a, cx).unwrap()["Count"], 17);
+            assert!(script_inputs::values(&b, cx).unwrap().is_empty());
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Save as preset", cx);
+        press_enter(cx);
+        cx.simulate_input(&"雪".repeat(40));
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("!");
+        press_enter(cx);
+        let name = format!("{}!", "雪".repeat(31));
+        tab_to(&scripts, &name, cx);
+        press_enter(cx);
+        cx.simulate_keystrokes("r");
+        press_enter(cx);
+        cx.simulate_input(&"é".repeat(40));
+        press_enter(cx);
+        cx.update(|_, cx| {
+            let inputs = script_inputs::inputs(&path, cx).unwrap();
+            assert_eq!(inputs.presets.len(), 1);
+            assert_eq!(inputs.selected().unwrap().name, "é".repeat(32));
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAppContext) {
+        let (temp, alias, a, b) = skua_alias();
+        let (scripts, cx) = open_skua(&temp, &alias, cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(alias.clone(), count_options(&alias));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Save as preset", cx);
+        press_enter(cx);
+        cx.simulate_input("Daily");
+        cx.run_until_parked();
+        assert!(enabled("Save", cx));
+        retarget(&alias, &b);
+        press_enter(cx);
+        cx.update(|_, cx| {
+            for path in [&a, &b] {
+                assert!(script_inputs::inputs(path, cx).unwrap().presets.is_empty());
+            }
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_queue_rejects_defaults_and_edits_from_a_retargeted_form(cx: &mut gpui::TestAppContext) {
+        let (temp, alias, _, b) = skua_alias();
+        let (scripts, cx) = open_skua(&temp, &alias, cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(alias.clone(), count_options(&alias));
+            scripts.edit_queue(cx, |queue| {
+                let id = queue.add(alias.clone(), Values::new());
+                queue.set_values(id, None);
+            });
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Use defaults", cx);
+        retarget(&alias, &b);
+        press_enter(cx);
+        let count = scripts.read_with(cx, |scripts, cx| {
+            let queued = &scripts.queue(cx)[0];
+            assert!(queued.values.is_none());
+            scripts
+                .inputs_form(&FormKey::Entry(queued.id))
+                .unwrap()
+                .read(cx)
+                .text(0)
+                .unwrap()
+        });
+        count.update(cx, |input, cx| input.set_text("23", cx));
+        cx.run_until_parked();
+        scripts.read_with(cx, |scripts, cx| {
+            assert!(scripts.queue(cx)[0].values.is_none())
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn unreadable_skua_inputs_can_be_recovered_before_loading_options(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{");
+        assert!(tree(cx).to_string().contains("Damaged inputs"));
+        scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
+        tab_to(&scripts, "Start fresh", cx);
+        press_enter(cx);
+        assert!(!tree(cx).to_string().contains("Start fresh"));
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.launch(cx), Some((path, Values::new())));
+            assert!(scripts.skua_options.is_empty());
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        for (draft, repaired, newer, expected) in [
+            ("12", false, None, Some(12)),
+            ("-", false, None, None),
+            ("12", false, Some(7), Some(7)),
+            ("12", true, None, Some(1)),
+        ] {
+            let dir = temp.join(uuid::Uuid::new_v4().to_string());
+            let path = dir.join("scripts/daily.cs");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "// ScriptMain(").unwrap();
+            fs::write(dir.join("inputs.json"), "{").unwrap();
+            let (scripts, cx) = open_skua(&dir, &path, cx);
+            tab_to(&scripts, "Load options", cx);
+            press_enter(cx);
+            let field = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
+            field.update(cx, |input, cx| input.set_text(draft, cx));
+            cx.run_until_parked();
+            assert!(scripts.read_with(cx, |scripts, cx| scripts.launch(cx).is_none()));
+            cx.deactivate_window();
+            fs::write(&path, "// ScriptMain( edited").unwrap();
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            if repaired {
+                // Another copy repaired the file while the options were detached.
+                fs::write(dir.join("inputs.json"), "{}").unwrap();
+            }
+            tab_to(&scripts, "Start fresh", cx);
+            press_enter(cx);
+            if let Some(value) = newer {
+                cx.update(|_, cx| {
+                    script_inputs::save(
+                        &path,
+                        [("Count".into(), value.into())].into_iter().collect(),
+                        cx,
+                    )
+                });
+            }
+            tab_to(&scripts, "Load options", cx);
+            press_enter(cx);
+            scripts.read_with(cx, |scripts, cx| {
+                let launched = scripts
+                    .launch(cx)
+                    .map(|(_, values)| values["Count"].clone());
+                assert_eq!(launched, expected.map(Into::into));
+                let saved = script_inputs::values(&path, cx).unwrap();
+                if repaired {
+                    assert!(saved.is_empty());
+                } else {
+                    assert_eq!(saved.get("Count").cloned(), launched);
+                }
+            });
+            let field = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
+            assert_eq!(
+                field.read_with(cx, |input, _| input.text().to_owned()),
+                expected.map_or_else(|| draft.to_owned(), |value| value.to_string())
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        scripts.update(cx, |scripts, cx| {
+            scripts.edit_queue(cx, |queue| {
+                queue.add(path.clone(), Values::new());
+            });
+            scripts.set_page(Page::Queue, cx);
+        });
+        let load = |unread, cx: &mut gpui::VisualTestContext| {
+            let options = if unread {
+                unread_options(&path)
+            } else {
+                count_options(&path)
+            };
+            scripts.update(cx, |scripts, cx| {
+                scripts.skua_options.insert(path.clone(), options);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let count = |cx: &mut gpui::VisualTestContext| {
+            scripts.read_with(cx, |scripts, cx| {
+                let key = FormKey::Entry(scripts.queue(cx)[0].id);
+                scripts.inputs_form(&key).unwrap().read(cx).text(0).unwrap()
+            })
+        };
+        load(false, cx);
+        for accept in [false, true] {
+            count(cx).update(cx, |input, cx| input.set_text("-", cx));
+            cx.run_until_parked();
+            fs::write(&path, format!("// ScriptMain( changed {accept}")).unwrap();
+            scripts.update(cx, |scripts, cx| scripts.rescan(cx));
+            cx.run_until_parked();
+            load(true, cx);
+            assert!(!enabled("Start queue", cx));
+            assert!(enabled("Use defaults", cx));
+            if accept {
+                tab_to(&scripts, "Use defaults", cx);
+                press_enter(cx);
+                assert!(enabled("Start queue", cx));
+                scripts.read_with(cx, |scripts, cx| {
+                    assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()))
+                });
+            }
+            load(false, cx);
+            let text = count(cx).read_with(cx, |field, _| field.text().to_owned());
+            assert_eq!(text, if accept { "1" } else { "-" });
+            assert_eq!(enabled("Start queue", cx), accept);
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        let saved =
+            serde_json::from_value::<Values>(serde_json::json!({"Count":7,"Other":true})).unwrap();
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            scripts.edit_queue(cx, |queue| {
+                queue.add(path.clone(), Values::new());
+                queue.add(path.clone(), saved.clone());
+            });
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        let count = scripts.read_with(cx, |scripts, cx| {
+            let key = FormKey::Entry(scripts.queue(cx)[0].id);
+            scripts.inputs_form(&key).unwrap().read(cx).text(0).unwrap()
+        });
+        count.update(cx, |input, cx| input.set_text("", cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            scripts.update(cx, |scripts, cx| {
+                assert!(scripts.queue(cx)[0].values.is_none());
+                *scripts = ScriptsWindow::new(
+                    scripts.client.clone(),
+                    temp.join("scripts"),
+                    temp.join("types"),
+                    Target::Selected,
+                    window,
+                    cx,
+                );
+                scripts.set_page(Page::Queue, cx);
+            })
+        });
+        cx.run_until_parked();
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!enabled("Start queue", cx));
+        tab_to(&scripts, "Use defaults", cx);
+        press_enter(cx);
+        assert!(enabled("Start queue", cx));
+        scripts.read_with(cx, |scripts, cx| {
+            let queue = scripts.queue(cx);
+            assert_eq!(queue[0].values.as_ref().unwrap()["Count"], 1);
+            assert_eq!(queue[1].values, Some(saved));
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_drafts_survive_matching_options_but_follow_changed_includes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        let include = temp.join("scripts/common.cs");
+        fs::write(&include, "").unwrap();
+        let load = |mut options: Arc<SkuaOptions>, cx: &mut gpui::VisualTestContext| {
+            let loaded = Arc::get_mut(&mut options).unwrap();
+            loaded.entry = path.clone();
+            loaded.sources.selected = fs::canonicalize(&path).unwrap();
+            scripts.update(cx, |scripts, cx| {
+                scripts.skua_options.insert(path.clone(), options);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        load(count_options(&include), cx);
+        let count = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
+        count.update(cx, |input, cx| input.set_text("", cx));
+        cx.run_until_parked();
+        scripts.update(cx, |scripts, cx| {
+            scripts.edit_queue(cx, |queue| {
+                queue.add(path.clone(), Values::new());
+            });
+        });
+        for changed in [false, true] {
+            fs::write(&include, if changed { "new fields" } else { "same fields" }).unwrap();
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            tab_to(&scripts, "Load options", cx);
+            assert!(!tree(cx).to_string().contains("\"Count\""));
+            count.update(cx, |input, cx| input.set_text("9", cx));
+            cx.run_until_parked();
+            scripts.read_with(cx, |scripts, cx| {
+                assert!(scripts.launch(cx).is_none());
+                assert!(script_inputs::values(&path, cx).unwrap().is_empty());
+            });
+            scripts.update(cx, |scripts, cx| scripts.set_page(Page::Queue, cx));
+            cx.run_until_parked();
+            tab_to(&scripts, "Load options", cx);
+            let options = if changed {
+                skua_field(&include, "Items", Kind::Boolean { default: true })
+            } else {
+                count_options(&include)
+            };
+            load(options, cx);
+            scripts.update(cx, |scripts, cx| scripts.set_page(Page::Library(None), cx));
+            cx.run_until_parked();
+            if !changed {
+                let form = form_of(&scripts, &path, cx);
+                form.read_with(cx, |form, cx| {
+                    assert_eq!(form.text(0).unwrap().read(cx).text(), "");
+                    assert!(form.ready_values(cx).is_none());
+                });
+            }
+        }
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.launch(cx).unwrap().1["Items"], true);
+            assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()));
+        });
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        let plain = path.with_extension("ts");
+        fs::write(&plain, "export default function* () {}").unwrap();
+        let entries = scripts.update(cx, |scripts, cx| {
+            scripts.edit_queue(cx, |queue| {
+                queue.add(path, Values::new());
+                queue.add(plain, Values::new());
+            });
+            scripts.queue(cx)
+        });
+        let (page, cx) = cx.add_window_view(|_, _| QueuePage {
+            scripts: scripts.clone(),
+            entries,
+            navigation: QueueNavigation::default(),
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let shown = tree(cx).to_string();
+        assert!(shown.contains("Load options") && shown.contains("\"Defaults\""));
+        for state in [
+            queue::State::Underway(ScriptPhase::Running),
+            queue::State::Ended {
+                outcome: Outcome::Completed,
+                took: Duration::from_secs(1),
+            },
+        ] {
+            page.update(cx, |page, cx| {
+                page.navigation.pick(Some(1), &page.entries);
+                page.entries[1].state = state;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let shown = tree(cx).to_string();
+            assert!(shown.contains("No inputs") && !shown.contains("\"Defaults\""));
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        let (page, cx) = cx.add_window_view(|_, _| QueuePage {
+            scripts: scripts.clone(),
+            entries: vec![queue::Entry {
+                frozen: false,
+                id: EntryId::next(),
+                script: path.clone(),
+                values: Some(serde_json::from_value(serde_json::json!({"Count":7})).unwrap()),
+                state: queue::State::Waiting,
+            }],
+            navigation: QueueNavigation::default(),
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let shows_count = |cx: &mut gpui::VisualTestContext| {
+            let tree = tree(cx);
+            let mut labels = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"]);
+            assert!(!labels.clone().any(|row| row["label"] == "Items"));
+            assert!(labels.any(|row| row["label"] == "Count" && row["value"] == "7"));
+        };
+        assert!(tree(cx).to_string().contains("Load options"));
+        shows_count(cx);
+        scripts.update(cx, |scripts, _| {
+            scripts.skua_options.insert(
+                path.clone(),
+                skua_field(&path, "Items", Kind::Boolean { default: true }),
+            );
+        });
+        for state in [
+            queue::State::Waiting,
+            queue::State::Underway(ScriptPhase::Running),
+            queue::State::Ended {
+                outcome: Outcome::Completed,
+                took: Duration::from_secs(1),
+            },
+        ] {
+            page.update(cx, |page, cx| {
+                page.entries[0].state = state;
+                page.entries[0].frozen = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(!tree(cx).to_string().contains("Load options"));
+            shows_count(cx);
+        }
+        page.update(cx, |page, cx| {
+            page.entries[0].values = Some(Values::new());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(tree(cx).to_string().contains("\"Defaults\""));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[gpui::test]
+    fn skua_options_do_not_take_focus_from_another_control_or_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+        tab_to(&scripts, "Load options", cx);
+        let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&search, cx));
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        scripts.update(cx, |scripts, cx| {
+            scripts.add_to_queue(cx);
+            scripts.skua_options.clear();
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Load options", cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+            scripts.set_page(Page::Library(None), cx);
+        });
+        cx.run_until_parked();
+        assert_ne!(focused_label(cx).as_deref(), Some("Count"));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    fn fake_skua_runner() -> Option<PathBuf> {
+        use std::{env, process::Command, thread};
+
+        const CHILD: &str = "MIRA_SKUA_INSPECT_TEST";
+        let Some(temp) = env::var_os(CHILD) else {
+            let mut random = [0; 8];
+            getrandom::getrandom(&mut random).unwrap();
+            let temp = env::temp_dir().join(format!(
+                "mira-skua-inspect-{:x}",
+                u64::from_ne_bytes(random)
+            ));
+            fs::create_dir(&temp).unwrap();
+            fs::create_dir(temp.join("skua")).unwrap();
+            scripting::fake_skua_runner(
+                &temp.join("Resources"),
+                r#"#!/bin/sh
+echo "$*" >> "$MIRA_SKUA_INSPECT_TEST/calls"
+[ "$1" = compile ] || [ "$1" = compile-installed ] || exit 1
+command=$1
+if [ "$command" = compile-installed ]; then shift 2; fi
+if [ "$command" = compile-installed ] && [ -f "$MIRA_SKUA_INSPECT_TEST/edited" ]; then
+    echo '{"error":{"message":"The helper differs from the installed Skua package."}}'
+elif [ "$7" = "empty.cs" ]; then
+    echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[]}}}'
+elif [ "$7" = "unreadable.cs" ] && [ ! -f "$MIRA_SKUA_INSPECT_TEST/recovered" ]; then
+    echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[],"unread":"Inventory unavailable"}}}'
+elif [ "${7##*/}" = "local.cs" ]; then
+    helper=$(/bin/realpath "$3/Settings.cs")
+    read -r count < "$helper"
+    if [ -L "$3/replacement" ]; then
+        /bin/mv -f "$3/replacement" "$3/Settings.cs"
+    fi
+    if [ -d "$MIRA_SKUA_INSPECT_TEST/staged" ]; then
+        /bin/mv "$3" "$MIRA_SKUA_INSPECT_TEST/old"
+        /bin/mv "$MIRA_SKUA_INSPECT_TEST/staged" "$3"
+    fi
+    printf '{"ok":{"assembly":"Daily.dll","class":"Daily","sources":{"%s/Settings.cs":"%s"},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$3" "$helper" "$count"
+elif [ "$7" = "quest.cs" ]; then
+    count=1
+    farms=null
+    if [ -f "$3/CoreFarms.cs" ]; then
+        count=9
+        farms=\"$(/bin/realpath "$3/CoreFarms.cs")\"
+    fi
+    if [ -L "$3/replacement" ]; then
+        /bin/mv -f "$3/replacement" "$3/quest.cs"
+    fi
+    printf '{"ok":{"assembly":"Quest.dll","class":"Quest","sources":{"%s/CoreFarms.cs":%s},"options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":%s}]}}}\n' "$3" "$farms" "$count"
+else
+    echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":1}]}}}'
+fi"#,
+            );
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, &temp)
+                .env("PATH", &temp)
+                .status()
+                .unwrap();
+            fs::remove_dir_all(temp).unwrap();
+            assert!(status.success());
+            return None;
+        };
+        let temp = PathBuf::from(temp);
+        scripting::init_skua_runner(
+            Some(temp.join("Resources")),
+            temp.join("skua"),
+            temp.join("packages"),
+            temp.join("cache"),
+            temp.join("private"),
+            Default::default(),
+        );
+        Some(temp)
+    }
+
+    #[gpui::test]
+    fn unreadable_skua_options_keep_keyboard_focus_for_an_explicit_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let folder = temp.join("scripts");
+        let script = folder.join("unreadable.cs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("CoreBots.cs"), "").unwrap();
+        fs::write(&script, "// ScriptMain(").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        tab_to(&scripts, "Load options", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("Inventory unavailable"));
+        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx).as_deref(), Some("Add to queue"));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        fs::write(temp.join("recovered"), "").unwrap();
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let calls = || {
+            fs::read_to_string(temp.join("calls"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(calls(), 1);
+        press_enter(cx);
+        assert_eq!(calls(), 2);
+        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+    }
+
+    #[gpui::test]
+    fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let folder = temp.join("scripts");
+        let script = folder.join("unreadable.cs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("CoreBots.cs"), "").unwrap();
+        fs::write(&script, "// ScriptMain(").unwrap();
+        let recovered = temp.join("recovered");
+        fs::write(&recovered, "").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        tab_to(&scripts, "Load options", cx);
+        press_enter(cx);
+        let count = form_of(&scripts, &script, cx).read_with(cx, |form, _| form.text(0).unwrap());
+        for text in ["7", ""] {
+            count.update(cx, |input, cx| input.set_text(text, cx));
+            cx.run_until_parked();
+        }
+        cx.deactivate_window();
+        fs::remove_file(&recovered).unwrap();
+        fs::write(&script, "// ScriptMain( edited").unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!enabled("Run", cx));
+        tab_to(&scripts, "Load options", cx);
+        for _ in 0..2 {
+            press_enter(cx);
+            assert!(tree(cx).to_string().contains("Inventory unavailable"));
+            assert!(enabled("Run", cx));
+            scripts.read_with(cx, |scripts, cx| {
+                assert_eq!(scripts.launch(cx).unwrap().1["Count"], 7)
+            });
+        }
+        fs::write(recovered, "").unwrap();
+        press_enter(cx);
+        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+        assert!(!enabled("Run", cx));
+        form_of(&scripts, &script, cx).read_with(cx, |form, cx| {
+            assert_eq!(form.text(0).unwrap().read(cx).text(), "");
+        });
+    }
+
+    #[gpui::test]
+    fn skua_empty_options_return_focus_to_the_scripts_list(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let folder = temp.join("scripts");
+        let script = folder.join("empty.cs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("CoreBots.cs"), "").unwrap();
+        fs::write(&script, "// ScriptMain(").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        tab_to(&scripts, "Load options", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("No inputs"));
+        assert_eq!(focused_label(cx).as_deref(), Some("Scripts"));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx).as_deref(), Some("Add to queue"));
+    }
+
+    #[gpui::test]
+    fn skua_rejects_an_entry_or_helper_retargeted_during_discovery(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let folder = temp.join("scripts");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("CoreBots.cs"), "").unwrap();
+        let entry = folder.join("quest.cs");
+        let local = folder.join("local.cs");
+        fs::write(&local, "// ScriptMain(").unwrap();
+        for (link, first, second) in [
+            (&entry, "// ScriptMain(", "// ScriptMain( changed"),
+            (&folder.join("Settings.cs"), "1\n", "9\n"),
+        ] {
+            let old = temp.join(link.file_name().unwrap());
+            let new = old.with_extension("new");
+            fs::write(&old, first).unwrap();
+            fs::write(&new, second).unwrap();
+            symlink(old, link).unwrap();
+            symlink(&new, folder.join("replacement")).unwrap();
+            let script = if link == &entry { &entry } else { &local };
+            let (scripts, cx) = open_skua(&temp, script, cx);
+            tab_to(&scripts, "Load options", cx);
+            press_enter(cx);
+            assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+            assert!(tree(cx).to_string().contains("The script changed"));
+            scripts.read_with(cx, |scripts, cx| {
+                assert!(scripts.launch(cx).is_none());
+                assert!(script_inputs::values(&new, cx).unwrap().is_empty());
+            });
+            press_enter(cx);
+            assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+            if script == &local {
+                scripts.read_with(cx, |scripts, cx| {
+                    assert_eq!(scripts.launch(cx).unwrap().1["Count"], 9)
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn skua_rechecks_missing_core_helpers_without_running_discovery(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let folder = temp.join("scripts");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("CoreBots.cs"), "").unwrap();
+        let script = folder.join("quest.cs");
+        fs::write(&script, "// ScriptMain(").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        let load = |count, cx: &mut gpui::VisualTestContext| {
+            tab_to(&scripts, "Load options", cx);
+            press_enter(cx);
+            scripts.read_with(cx, |scripts, cx| {
+                assert_eq!(scripts.launch(cx).unwrap().1["Count"], count)
+            });
+        };
+        load(1, cx);
+        let calls = temp.join("calls");
+        let before = fs::read(&calls).unwrap();
+        cx.deactivate_window();
+        fs::write(folder.join("CoreFarms.cs"), "").unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(fs::read(&calls).unwrap(), before);
+        scripts.read_with(cx, |scripts, cx| {
+            assert!(scripts.launch(cx).unwrap().1.is_empty())
+        });
+        load(9, cx);
+    }
+
+    #[gpui::test]
+    fn skua_package_replacements_discard_stale_discovery(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let package = temp.join("skua/Scripts");
+        let staged = temp.join("staged");
+        let local = temp.join("scripts");
+        for (folder, value) in [(&package, "5\n"), (&staged, "9\n")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("Settings.cs"), value).unwrap();
+        }
+        fs::create_dir_all(&local).unwrap();
+        let script = local.join("local.cs");
+        fs::write(&script, "// ScriptMain(").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        tab_to(&scripts, "Load options", cx);
+        press_enter(cx);
+        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        let result = tree(cx).to_string();
+        assert!(result.contains("The script changed. Load its options again."));
+        assert!(!result.contains("This Skua script can't start"));
+        press_enter(cx);
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.launch(cx).unwrap().1["Count"], 9)
+        });
+        let calls = temp.join("calls");
+        let previous = fs::read(&calls).unwrap();
+        fs::rename(&package, &staged).unwrap();
+        fs::rename(temp.join("old"), &package).unwrap();
+        let dialogs = scripts.read_with(cx, |scripts, _| scripts.package_dialogs.clone());
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        cx.run_until_parked();
+        tab_to(&scripts, "Load options", cx);
+        assert_eq!(fs::read(&calls).unwrap(), previous);
+    }
+
+    #[gpui::test]
+    fn skua_options_follow_the_nearest_core_bots_after_reactivation(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let package = temp.join("skua/Scripts");
+        let local = temp.join("scripts");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        fs::write(package.join("Settings.cs"), "5\n").unwrap();
+        let script = local.join("local.cs");
+        fs::write(&script, "// ScriptMain(\n//cs_include Scripts/Settings.cs").unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        let load = |count, cx: &mut gpui::VisualTestContext| {
+            tab_to(&scripts, "Load options", cx);
+            press_enter(cx);
+            scripts.read_with(cx, |scripts, cx| {
+                assert_eq!(scripts.launch(cx).unwrap().1["Count"], count);
+            });
+        };
+        load(5, cx);
+        let calls = temp.join("calls");
+        let first = fs::read(&calls).unwrap();
+        cx.deactivate_window();
+        fs::write(local.join("CoreBots.cs"), "").unwrap();
+        fs::write(local.join("Settings.cs"), "9\n").unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(fs::read(&calls).unwrap(), first);
+        scripts.read_with(cx, |scripts, cx| {
+            assert!(scripts.launch(cx).unwrap().1.is_empty())
+        });
+        load(9, cx);
+        let previous = fs::read(&calls).unwrap();
+        cx.deactivate_window();
+        fs::remove_file(local.join("Settings.cs")).unwrap();
+        std::os::unix::fs::symlink(package.join("Settings.cs"), local.join("Settings.cs")).unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(fs::read(&calls).unwrap(), previous);
+        load(5, cx);
+    }
+
+    #[gpui::test]
+    async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let skua = temp.join("skua/Scripts");
+        fs::create_dir_all(&skua).unwrap();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::packages::init(
+                temp.join("packages"),
+                temp.join("skua"),
+                temp.join("github-token"),
+                cx,
+            );
+            script_inputs::init(temp.join("inputs.json"), cx);
+        });
+        let app = cx.clone();
+        let (tab, cx) = cx.add_window_view(RuffleView::detached);
+        cx.simulate_accessibility_activation();
+        for (file, message) in [
+            ("empty.cs", "No inputs"),
+            ("unreadable.cs", "Inventory unavailable"),
+        ] {
+            let path = skua.join(file);
+            fs::write(&path, "").unwrap();
+            tab.update(cx, |tab, cx| {
+                tab.selected = true;
+                tab.load_script(path, false, cx);
+                tab.edit_inputs(cx);
+                assert!(tab.script.loading_options);
+                tab.edit_inputs(cx);
+            });
+            while tab.read_with(cx, |tab, _| tab.script.loading_options) {
+                tab.next_notification(Duration::ZERO, &app).await;
+            }
+            cx.run_until_parked();
+            let result = tree(cx).to_string();
+            assert_eq!(result.matches(message).count(), 1);
+            let dialog = tab.read_with(cx, |tab, _| tab.script.inputs().unwrap());
+            dialog.update(cx, |dialog, cx| dialog.close(cx));
+            cx.run_until_parked();
+        }
+        let calls = fs::read_to_string(temp.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2);
+    }
+
+    #[gpui::test]
+    fn only_selected_installed_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let calls = temp.join("calls");
+        let skua = temp.join("skua/Scripts");
+        let listed: Vec<String> = (0..40)
+            .map(|index| format!(r#"{{"name":"Script {index:02}","path":"s{index:02}.cs"}}"#))
+            .collect();
+        fs::create_dir_all(&skua).unwrap();
+        fs::write(skua.join(".mira-install.json"), RECEIPT).unwrap();
+        fs::write(skua.join("scripts.json"), format!("[{}]", listed.join(","))).unwrap();
+        for index in 0..40 {
+            fs::write(skua.join(format!("s{index:02}.cs")), "").unwrap();
+        }
+        let (scripts, cx) = open_skua(&temp, &skua.join("s00.cs"), cx);
+        let dialogs = scripts.read_with(cx, |scripts, _| scripts.package_dialogs.clone());
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        settle(cx);
+        assert!(tree(cx).to_string().contains("Load options"));
+        fs::write(skua.join(packages::RECEIPT), SKUA_RECEIPT).unwrap();
+        fs::write(skua.join("CoreBots.cs"), "").unwrap();
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Installed(skua.clone())));
+        settle(cx);
+        assert!(tree(cx).to_string().contains("Load options"));
+        assert!(!calls.exists());
+
+        scripts.update(cx, |scripts, cx| {
+            scripts.pick(skua.join("s38.cs"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!tree(cx).to_string().contains("Load options"));
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        let script = skua.join("s39.cs");
+        let values = |count| {
+            serde_json::json!({"Count":count})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        scripts.update(cx, |scripts, cx| {
+            script_inputs::save(&script, values(7), cx);
+            scripts.pick(script.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        scripts.update(cx, |scripts, cx| {
+            scripts
+                .search
+                .update(cx, |input, cx| input.set_text("s39", cx));
+        });
+        cx.run_until_parked();
+        scripts.update(cx, |scripts, cx| {
+            scripts.add_to_queue(cx);
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        assert!(!calls.exists(), "browsing or queuing invoked the runner");
+        let entry = scripts.read_with(cx, |scripts, cx| {
+            let entries = scripts.queue(cx);
+            assert_eq!(entries[0].script, script);
+            assert_eq!(entries[0].values, Some(values(7)));
+            entries[0].id
+        });
+
+        let assert_compiles = |expected: &[&str]| {
+            let log = fs::read_to_string(&calls).unwrap();
+            let entries: Vec<_> = log
+                .lines()
+                .map(|line| line.split_once(" --entry ").unwrap().1)
+                .collect();
+            assert_eq!(entries, expected);
+            log
+        };
+        settle(cx);
+        let inspected = assert_compiles(&["s39.cs"]);
+        assert!(inspected.starts_with(&format!(
+            "compile-installed --receipt {} ",
+            hex::encode(Sha256::digest(SKUA_RECEIPT))
+        )));
+        tab_to(&scripts, "Count", cx);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+        assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
+        let form = scripts.read_with(cx, |scripts, _| {
+            scripts
+                .inputs_form(&FormKey::Entry(entry))
+                .expect("the queue shows the loaded options")
+                .clone()
+        });
+        assert_eq!(
+            form.read_with(cx, |form, cx| form.ready_values(cx)),
+            Some(values(7))
+        );
+        form.update(cx, |form, cx| {
+            form.set_draft(0, Draft::Text("9".into()), cx)
+        });
+        cx.run_until_parked();
+        scripts.update(cx, |scripts, cx| {
+            assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+            scripts.set_page(Page::Library(Some(skua.clone())), cx);
+        });
+        cx.run_until_parked();
+        let form = form_of(&scripts, &script, cx);
+        assert_eq!(
+            form.read_with(cx, |form, cx| form.ready_values(cx)),
+            Some(values(7))
+        );
+        scripts.update(cx, |scripts, cx| scripts.step(-1, cx));
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
+        fs::write(temp.join("edited"), "").unwrap();
+        settle(cx);
+        assert!(enabled("Run", cx));
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        settle(cx);
+        assert_compiles(&["s39.cs", "s38.cs"]);
+        fs::write(
+            skua.join(packages::RECEIPT),
+            SKUA_RECEIPT.replace("11111111", "33333333"),
+        )
+        .unwrap();
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        settle(cx);
+        assert_compiles(&["s39.cs", "s38.cs", "s38.cs"]);
+        tab_to(&scripts, "Load options", cx);
+        press_enter(cx);
+        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
+        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s38.cs", "s38.cs"]);
+        scripts.update(cx, |scripts, cx| {
+            scripts.rescan(cx);
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+        });
+        scripts.update(cx, |scripts, cx| {
+            scripts.set_page(Page::Library(Some(skua.clone())), cx);
+            let other = skua.join("s37.cs");
+            scripts.pick(other.clone());
+            scripts.load_options(
+                FormKey::Script(other.clone()),
+                other,
+                SkuaDiscovery::Explicit,
+                cx,
+            );
+            scripts
+                .package_dialogs
+                .update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        });
+        cx.run_until_parked();
+        let other = skua.join("s37.cs");
+        form_of(&scripts, &other, cx);
+        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s38.cs", "s38.cs", "s37.cs"]);
+        fs::write(&other, "// changed").unwrap();
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        scripts.read_with(cx, |scripts, _| {
+            assert!(scripts.inputs_form(&FormKey::Script(other)).is_none());
+            assert!(scripts.skua_options.contains_key(&script));
+        });
+        let package = temp.join("packages/typescript");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), r#"{"name":"TS","mira":{}}"#).unwrap();
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        cx.run_until_parked();
+        scripts.read_with(cx, |scripts, cx| {
+            assert!(scripts.skua_options.contains_key(&script));
+            assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+        });
+        assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
+
+        fs::write(&script, "// edited").unwrap();
+        scripts.update(cx, |scripts, cx| {
+            scripts.rescan(cx);
+            scripts.set_page(Page::Queue, cx);
+        });
+        settle(cx);
+        assert!(tree(cx).to_string().contains("Load options"));
+        assert!(enabled("Start queue", cx));
+        tab_to(&scripts, "Start queue", cx);
+        press_enter(cx);
+        assert!(tree(cx).to_string().contains("Stop queue"));
     }
 
     #[gpui::test]
@@ -6372,6 +8186,61 @@ Cells visited: Enter, r1, r2, r3, r4.";
         fs::remove_dir_all(temp).unwrap();
     }
 
+    fn open_damaged_library<'a>(
+        temp: &Path,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
+        fs::write(temp.join("inputs.json"), "{").unwrap();
+        cx.update(mira_ui::init);
+        let (scripts, cx) = cx.add_window_view(|window, cx| {
+            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::packages::init(
+                temp.join("packages"),
+                temp.join("skua"),
+                temp.join("github-token"),
+                cx,
+            );
+            crate::script_inputs::init(temp.join("inputs.json"), cx);
+            let client = Client::empty_for_tests(temp, cx);
+            window.activate_window();
+            ScriptsWindow::new(
+                client,
+                temp.join("scripts"),
+                temp.join("types"),
+                Target::Selected,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        (scripts, cx)
+    }
+
+    #[test]
+    fn saved_inputs_can_be_recovered_without_a_working_input_form() {
+        for source in [
+            None,
+            Some("export default function* () {}"),
+            Some("export const inputs = {"),
+        ] {
+            let mut app = gpui::TestAppContext::single();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("scripts/hunt.ts");
+            if let Some(source) = source {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, source).unwrap();
+            }
+            let (scripts, cx) = open_damaged_library(temp.path(), &mut app);
+            assert!(cx.read(|cx| script_inputs::unreadable(&path, cx)));
+            tab_to(&scripts, "Start fresh", cx);
+            press_enter(cx);
+            assert!(!tree(cx).to_string().contains("Start fresh"));
+            assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
+        }
+    }
+
     #[gpui::test]
     fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(
         cx: &mut gpui::TestAppContext,
@@ -6395,28 +8264,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#,
         )
         .unwrap();
-        fs::write(temp.join("inputs.json"), "{ \"oops\": ").unwrap();
-        cx.update(mira_ui::init);
-        let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                cx,
-            );
-            crate::script_inputs::init(temp.join("inputs.json"), cx);
-            let client = Client::empty_for_tests(&temp, cx);
-            ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                Target::Selected,
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
+        let (scripts, cx) = open_damaged_library(&temp, cx);
         let select = |script: &Path, cx: &mut gpui::VisualTestContext| {
             scripts.update(cx, |scripts, cx| {
                 scripts.pick(script.to_owned());
@@ -6429,7 +8277,17 @@ Cells visited: Enter, r1, r2, r3, r4.";
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::start_fresh(cx));
+        assert_eq!(
+            tree(cx)["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["label"] == "Start fresh")
+                .count(),
+            1
+        );
+        tab_to(&scripts, "Start fresh", cx);
+        press_enter(cx);
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };

@@ -3,7 +3,7 @@ title: Unsupported calls
 order: 13
 ---
 
-An unsupported Skua call stops the script. The error names the call.
+Calling any of these Skua APIs stops the script with an error naming the call.
 
 - `Bot.Auto`, `Bot.Stats`, `Bot.AuraMonitor`, and `Bot.GameProxy`
 - `Bot.SellJunk`
@@ -13,5 +13,3 @@ An unsupported Skua call stops the script. The error names the call.
 - `Bot.Quests.LoadCachedQuests` and `Bot.Quests.GetCachedQuests`
 - `Bot.Servers.ConnectIP` and `Bot.Servers.ReloginIP`
 - `Bot.UltraBossHelper.IsCounterAttackActive`, `AnalyzeChargeMechanics`, `CheckAuraThreshold`, `GetAurasMatchingPattern`, and `ShouldUseSkill`
-
-Skua scripts can't restart themselves or launch other scripts.

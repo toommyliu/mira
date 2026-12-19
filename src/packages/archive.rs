@@ -44,7 +44,7 @@ pub(crate) enum ArchiveError {
     Io(#[from] io::Error),
 }
 
-pub(crate) fn extract(
+pub(super) fn extract(
     zip: &Path,
     folder: &PackagePath,
     into: &Path,
@@ -54,22 +54,20 @@ pub(crate) fn extract(
     let mut top: Option<String> = None;
     let mut files = Files::new();
     let mut unpacked = 0;
+    let mut buffer = vec![0; 64 * 1024];
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|_| ArchiveError::Unreadable)?;
-        let name = entry.name().to_owned();
-        let (first, rest) = name.split_once('/').unwrap_or((&name, ""));
+        let name = entry.name();
+        let (first, rest) = name.split_once('/').unwrap_or((name, ""));
         match &top {
             None => top = Some(first.to_owned()),
             Some(top) if top != first => return Err(ArchiveError::Unreadable),
             Some(_) => {}
         }
         let rest = rest.strip_suffix('/').unwrap_or(rest);
-        if rest.is_empty() {
-            continue;
-        }
-        let path = PackagePath::parse(rest).ok_or_else(|| ArchiveError::Unsafe(rest.to_owned()))?;
+        let path = PackagePath::parse(rest).ok_or_else(|| ArchiveError::Unsafe(rest.into()))?;
         let Some(path) = path.strip_prefix(folder).filter(|path| !path.is_root()) else {
             continue;
         };
@@ -102,7 +100,6 @@ pub(crate) fn extract(
         };
         let mut hasher = Sha256::new();
         let mut size = 0;
-        let mut buffer = vec![0; 64 * 1024];
         loop {
             let read = entry
                 .read(&mut buffer)

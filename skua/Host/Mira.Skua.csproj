@@ -3,10 +3,10 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>Mira.Skua</AssemblyName>
     <RootNamespace>Mira.Skua</RootNamespace>
-    <UseAppHost>false</UseAppHost>
-    <RollForward>Major</RollForward>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version Condition="'$(MiraVersion)' != ''">$(MiraVersion)</Version>
+    <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Protocol/Mira.Skua.Protocol.csproj" />

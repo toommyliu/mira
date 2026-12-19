@@ -35,6 +35,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "combat.hasTarget",
     "combat.useSkill",
     "drops.accept",
+    "drops.contains",
     "drops.getItem",
     "drops.getItems",
     "drops.isUsingCustomDrops",
@@ -149,10 +150,10 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setFrameRate",
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
+    "settings.setSkipCutscenes",
     "settings.setStageFrameRate",
     "settings.setWalkSpeed",
     "settings.setWorldVisible",
-    "settings.skipCutscenes",
     "shops.buy",
     "shops.canBuyItem",
     "shops.canEnhance",
@@ -166,40 +167,29 @@ pub(crate) const EXPORTS: &[&str] = &[
     "shops.loadHairShop",
     "shops.openArmorCustomizer",
     "shops.sell",
-    "skua.attackMonsterID",
-    "skua.attackMonsterName",
     "skua.attackPlayer",
     "skua.availableMonsters",
-    "skua.buyItemByID",
-    "skua.buyItemByName",
     "skua.canUseSkill",
-    "skua.clickServer",
-    "skua.connectToServer",
+    "skua.cellPlayers",
+    "skua.currentClassCandidates",
     "skua.disableDeathAd",
-    "skua.disableFX",
+    "skua.findAddedItem",
     "skua.findItemsById",
     "skua.findItemsByName",
-    "skua.gender",
     "skua.GetAuraRuleStacks",
     "skua.GetAuraSnapshots",
     "skua.GetAurasValue",
-    "skua.getAvatar",
-    "skua.getLoadouts",
     "skua.GetMonsterAuraByID",
     "skua.GetMonsterAuraByName",
     "skua.getMonsters",
     "skua.GetPlayerAura",
-    "skua.getShopItem",
-    "skua.getShopItemByID",
-    "skua.getSubjectAuras",
     "skua.getTargetMonster",
     "skua.getUnmetPurchaseRequirements",
     "skua.globalCooldownRemaining",
     "skua.HasAnyActiveAura",
     "skua.hasInventoryCategories",
+    "skua.hasItem",
     "skua.hasTarget",
-    "skua.hidePlayers",
-    "skua.infiniteRange",
     "skua.inventoryBagUsedSlots",
     "skua.inventoryHasSpaceFor",
     "skua.inventoryMiscSlots",
@@ -210,16 +200,8 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.isLoggedIn",
     "skua.isPlayerLoaded",
     "skua.jumpCorrectRoom",
-    "skua.killLag",
-    "skua.magnetize",
-    "skua.rebuildAuraArray",
-    "skua.rebuildmonTree",
-    "skua.rebuilduoTree",
     "skua.rejectExcept",
-    "skua.skillCooldownRemaining",
-    "skua.skipCutscenes",
     "skua.untargetSelf",
-    "skua.useSkill",
     "skua.walkTo",
     "tempInventory.getItem",
     "tempInventory.getItems",
@@ -525,6 +507,16 @@ pub(crate) mod drops {
         let call_args = vec![selector];
         let reply = loader.call("drops.accept", call_args)?;
         Ok(decode("drops.accept", reply)?)
+    }
+
+    pub(crate) fn contains(
+        loader: &impl Loader,
+        selector: Value,
+        quantity: i32,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![selector, Value::Number(f64::from(quantity))];
+        let reply = loader.call("drops.contains", call_args)?;
+        Ok(decode("drops.contains", reply)?)
     }
 
     pub(crate) fn get_item(loader: &impl Loader, selector: Value) -> Result<Value, CallError> {
@@ -1428,6 +1420,12 @@ pub(crate) mod settings {
         Ok(decode("settings.setOtherPlayersVisible", reply)?)
     }
 
+    pub(crate) fn set_skip_cutscenes(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("settings.setSkipCutscenes", call_args)?;
+        Ok(decode("settings.setSkipCutscenes", reply)?)
+    }
+
     pub(crate) fn set_stage_frame_rate(loader: &impl Loader, fps: i32) -> Result<(), CallError> {
         let call_args = vec![Value::Number(f64::from(fps))];
         let reply = loader.call("settings.setStageFrameRate", call_args)?;
@@ -1444,12 +1442,6 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setWorldVisible", call_args)?;
         Ok(decode("settings.setWorldVisible", reply)?)
-    }
-
-    pub(crate) fn skip_cutscenes(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("settings.skipCutscenes", call_args)?;
-        Ok(decode("settings.skipCutscenes", reply)?)
     }
 }
 
@@ -1557,24 +1549,6 @@ pub(crate) mod shops {
 pub(crate) mod skua {
     use crate::bridge::{CallError, Loader, Value, decode};
 
-    pub(crate) fn attack_monster_id(
-        loader: &impl Loader,
-        id: i32,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(id))];
-        let reply = loader.call("skua.attackMonsterID", call_args)?;
-        Ok(decode("skua.attackMonsterID", reply)?)
-    }
-
-    pub(crate) fn attack_monster_name(
-        loader: &impl Loader,
-        name: &str,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::String(name.to_owned())];
-        let reply = loader.call("skua.attackMonsterName", call_args)?;
-        Ok(decode("skua.attackMonsterName", reply)?)
-    }
-
     pub(crate) fn attack_player(
         loader: &impl Loader,
         name: &str,
@@ -1590,34 +1564,6 @@ pub(crate) mod skua {
         Ok(decode("skua.availableMonsters", reply)?)
     }
 
-    pub(crate) fn buy_item_by_id(
-        loader: &impl Loader,
-        id: i32,
-        shop_item_id: i32,
-        quantity: Option<i32>,
-    ) -> Result<(), CallError> {
-        let call_args = vec![
-            Value::Number(f64::from(id)),
-            Value::Number(f64::from(shop_item_id)),
-            Value::Number(f64::from(quantity.unwrap_or(-1))),
-        ];
-        let reply = loader.call("skua.buyItemByID", call_args)?;
-        Ok(decode("skua.buyItemByID", reply)?)
-    }
-
-    pub(crate) fn buy_item_by_name(
-        loader: &impl Loader,
-        name: &str,
-        quantity: Option<i32>,
-    ) -> Result<(), CallError> {
-        let call_args = vec![
-            Value::String(name.to_owned()),
-            Value::Number(f64::from(quantity.unwrap_or(-1))),
-        ];
-        let reply = loader.call("skua.buyItemByName", call_args)?;
-        Ok(decode("skua.buyItemByName", reply)?)
-    }
-
     pub(crate) fn can_use_skill(
         loader: &impl Loader,
         index: i32,
@@ -1631,22 +1577,18 @@ pub(crate) mod skua {
         Ok(decode("skua.canUseSkill", reply)?)
     }
 
-    pub(crate) fn click_server(
-        loader: &impl Loader,
-        server_name: &str,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::String(server_name.to_owned())];
-        let reply = loader.call("skua.clickServer", call_args)?;
-        Ok(decode("skua.clickServer", reply)?)
+    pub(crate) fn cell_players(loader: &impl Loader) -> Result<Option<String>, CallError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.cellPlayers", call_args)?;
+        Ok(decode("skua.cellPlayers", reply)?)
     }
 
-    pub(crate) fn connect_to_server(
+    pub(crate) fn current_class_candidates(
         loader: &impl Loader,
-        server: &str,
     ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::String(server.to_owned())];
-        let reply = loader.call("skua.connectToServer", call_args)?;
-        Ok(decode("skua.connectToServer", reply)?)
+        let call_args = vec![];
+        let reply = loader.call("skua.currentClassCandidates", call_args)?;
+        Ok(decode("skua.currentClassCandidates", reply)?)
     }
 
     pub(crate) fn disable_death_ad(loader: &impl Loader, enable: bool) -> Result<(), CallError> {
@@ -1655,10 +1597,13 @@ pub(crate) mod skua {
         Ok(decode("skua.disableDeathAd", reply)?)
     }
 
-    pub(crate) fn disable_fx(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
-        let call_args = vec![Value::Bool(enabled)];
-        let reply = loader.call("skua.disableFX", call_args)?;
-        Ok(decode("skua.disableFX", reply)?)
+    pub(crate) fn find_added_item(
+        loader: &impl Loader,
+        item_id: i32,
+    ) -> Result<Option<String>, CallError> {
+        let call_args = vec![Value::Number(f64::from(item_id))];
+        let reply = loader.call("skua.findAddedItem", call_args)?;
+        Ok(decode("skua.findAddedItem", reply)?)
     }
 
     pub(crate) fn find_items_by_id(
@@ -1685,12 +1630,6 @@ pub(crate) mod skua {
         ];
         let reply = loader.call("skua.findItemsByName", call_args)?;
         Ok(decode("skua.findItemsByName", reply)?)
-    }
-
-    pub(crate) fn gender(loader: &impl Loader) -> Result<Option<String>, CallError> {
-        let call_args = vec![];
-        let reply = loader.call("skua.gender", call_args)?;
-        Ok(decode("skua.gender", reply)?)
     }
 
     pub(crate) fn get_aura_rule_stacks(
@@ -1728,18 +1667,6 @@ pub(crate) mod skua {
         Ok(decode("skua.GetAurasValue", reply)?)
     }
 
-    pub(crate) fn get_avatar(loader: &impl Loader, id: i32) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(id))];
-        let reply = loader.call("skua.getAvatar", call_args)?;
-        Ok(decode("skua.getAvatar", reply)?)
-    }
-
-    pub(crate) fn get_loadouts(loader: &impl Loader) -> Result<Option<String>, CallError> {
-        let call_args = vec![];
-        let reply = loader.call("skua.getLoadouts", call_args)?;
-        Ok(decode("skua.getLoadouts", reply)?)
-    }
-
     pub(crate) fn get_monster_aura_by_id(
         loader: &impl Loader,
         mon_id: i32,
@@ -1771,34 +1698,6 @@ pub(crate) mod skua {
         let call_args = vec![Value::String(player_name.to_owned())];
         let reply = loader.call("skua.GetPlayerAura", call_args)?;
         Ok(decode("skua.GetPlayerAura", reply)?)
-    }
-
-    pub(crate) fn get_shop_item(loader: &impl Loader, name: &str) -> Result<Value, CallError> {
-        let call_args = vec![Value::String(name.to_owned())];
-        let reply = loader.call("skua.getShopItem", call_args)?;
-        Ok(decode("skua.getShopItem", reply)?)
-    }
-
-    pub(crate) fn get_shop_item_by_id(
-        loader: &impl Loader,
-        item_id: i32,
-        shop_item_id: i32,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![
-            Value::Number(f64::from(item_id)),
-            Value::Number(f64::from(shop_item_id)),
-        ];
-        let reply = loader.call("skua.getShopItemByID", call_args)?;
-        Ok(decode("skua.getShopItemByID", reply)?)
-    }
-
-    pub(crate) fn get_subject_auras(
-        loader: &impl Loader,
-        subject: &str,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![Value::String(subject.to_owned())];
-        let reply = loader.call("skua.getSubjectAuras", call_args)?;
-        Ok(decode("skua.getSubjectAuras", reply)?)
     }
 
     pub(crate) fn get_target_monster(loader: &impl Loader) -> Result<Option<String>, CallError> {
@@ -1851,22 +1750,25 @@ pub(crate) mod skua {
         Ok(decode("skua.hasInventoryCategories", reply)?)
     }
 
+    pub(crate) fn has_item(
+        loader: &impl Loader,
+        name: &str,
+        quantity: i32,
+        temporary: bool,
+    ) -> Result<bool, CallError> {
+        let call_args = vec![
+            Value::String(name.to_owned()),
+            Value::Number(f64::from(quantity)),
+            Value::Bool(temporary),
+        ];
+        let reply = loader.call("skua.hasItem", call_args)?;
+        Ok(decode("skua.hasItem", reply)?)
+    }
+
     pub(crate) fn has_target(loader: &impl Loader) -> Result<bool, CallError> {
         let call_args = vec![];
         let reply = loader.call("skua.hasTarget", call_args)?;
         Ok(decode("skua.hasTarget", reply)?)
-    }
-
-    pub(crate) fn hide_players(loader: &impl Loader, enabled: bool) -> Result<(), CallError> {
-        let call_args = vec![Value::Bool(enabled)];
-        let reply = loader.call("skua.hidePlayers", call_args)?;
-        Ok(decode("skua.hidePlayers", reply)?)
-    }
-
-    pub(crate) fn infinite_range(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("skua.infiniteRange", call_args)?;
-        Ok(decode("skua.infiniteRange", reply)?)
     }
 
     pub(crate) fn inventory_bag_used_slots(loader: &impl Loader) -> Result<i32, CallError> {
@@ -1957,42 +1859,6 @@ pub(crate) mod skua {
         Ok(decode("skua.jumpCorrectRoom", reply)?)
     }
 
-    pub(crate) fn kill_lag(loader: &impl Loader, enable: bool) -> Result<(), CallError> {
-        let call_args = vec![Value::Bool(enable)];
-        let reply = loader.call("skua.killLag", call_args)?;
-        Ok(decode("skua.killLag", reply)?)
-    }
-
-    pub(crate) fn magnetize(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("skua.magnetize", call_args)?;
-        Ok(decode("skua.magnetize", reply)?)
-    }
-
-    pub(crate) fn rebuild_aura_array(
-        loader: &impl Loader,
-        auras: Value,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![auras];
-        let reply = loader.call("skua.rebuildAuraArray", call_args)?;
-        Ok(decode("skua.rebuildAuraArray", reply)?)
-    }
-
-    pub(crate) fn rebuildmon_tree(loader: &impl Loader, mon_id: i32) -> Result<Value, CallError> {
-        let call_args = vec![Value::Number(f64::from(mon_id))];
-        let reply = loader.call("skua.rebuildmonTree", call_args)?;
-        Ok(decode("skua.rebuildmonTree", reply)?)
-    }
-
-    pub(crate) fn rebuilduo_tree(
-        loader: &impl Loader,
-        player_name: &str,
-    ) -> Result<Value, CallError> {
-        let call_args = vec![Value::String(player_name.to_owned())];
-        let reply = loader.call("skua.rebuilduoTree", call_args)?;
-        Ok(decode("skua.rebuilduoTree", reply)?)
-    }
-
     pub(crate) fn reject_except(
         loader: &impl Loader,
         whitelist: &str,
@@ -2002,31 +1868,10 @@ pub(crate) mod skua {
         Ok(decode("skua.rejectExcept", reply)?)
     }
 
-    pub(crate) fn skill_cooldown_remaining(
-        loader: &impl Loader,
-        index: i32,
-    ) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(index))];
-        let reply = loader.call("skua.skillCooldownRemaining", call_args)?;
-        Ok(decode("skua.skillCooldownRemaining", reply)?)
-    }
-
-    pub(crate) fn skip_cutscenes(loader: &impl Loader) -> Result<(), CallError> {
-        let call_args = vec![];
-        let reply = loader.call("skua.skipCutscenes", call_args)?;
-        Ok(decode("skua.skipCutscenes", reply)?)
-    }
-
     pub(crate) fn untarget_self(loader: &impl Loader) -> Result<(), CallError> {
         let call_args = vec![];
         let reply = loader.call("skua.untargetSelf", call_args)?;
         Ok(decode("skua.untargetSelf", reply)?)
-    }
-
-    pub(crate) fn use_skill(loader: &impl Loader, index: i32) -> Result<Option<String>, CallError> {
-        let call_args = vec![Value::Number(f64::from(index))];
-        let reply = loader.call("skua.useSkill", call_args)?;
-        Ok(decode("skua.useSkill", reply)?)
     }
 
     pub(crate) fn walk_to(

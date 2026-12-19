@@ -3,11 +3,11 @@ title: Army scripts
 order: 8
 ---
 
-An army runs the same script on several accounts. Use [`Army`](/reference/army/) to meet in one room, share progress, and take turns.
+An army coordinates several accounts running the same script so they can join one room, synchronize progress, and take turns using [`Army`](/reference/army/).
 
 ## Create an army config
 
-Save `~/Mira/armies/example.yaml`. Replace the player names and quote the room number. Player numbers start at 1 in list order.
+Save a YAML config under `~/Mira/armies/` (for example `~/Mira/armies/example.yaml`), quoting the room number so YAML keeps it as a string. Accounts are numbered starting at 1 in the order they appear in `players`:
 
 ```yaml
 players:
@@ -24,15 +24,11 @@ sets:
       class: Lord of Order
 ```
 
-## Define gear sets
-
-`items` defines aliases. In the `battle` set, player 1 uses `tank` (Legion Revenant). Player 2 overrides just the class with Lord of Order.
-
-Set gear under `default` or `playerN`. Use `class`, `weapon`, `cape`, `helm`, `armor`, `pet`, `scroll`, `safeClass`, `safePot`, or `pots`. Only `pots` takes a list.
+`items` defines reusable item aliases, and each set under `sets` can specify `default` gear plus per-player overrides (`player1`, `player2`, etc.). Supported fields are `safeClass`, `safePot`, `class`, `weapon`, `cape`, `helm`, `armor`, `pet`, `pots` (a list), and `scroll`. When [`Army.equipSet`](/reference/army/#equipSet) runs, it swaps through `safeClass` and `safePot` before switching to `class` and gear, consumes `pots` in order, and equips `scroll` last so drinking potions doesn't overwrite the consumable slot.
 
 ## Start the army
 
-Run the script on every account, individually or through **Manager**. Pass the config name without `.yaml`.
+Run the script on each account (individually or as a setup in **Manager**), passing the config filename without `.yaml`:
 
 ```ts
 import { Army } from "mira";
@@ -48,7 +44,7 @@ export default function* () {
 
 ## Sync and gather
 
-All players must reach shared steps in the same order. [`Army.sync`](/reference/army/#sync) waits at a label. [`Army.gather`](/reference/army/#gather) also shares each player's value in config order.
+Every player must reach shared steps in the same order. [`Army.sync`](/reference/army/#sync) holds everyone at a named label until the whole group arrives, and [`Army.gather`](/reference/army/#gather) also exchanges a value from each player in config order:
 
 ```ts
 import { Army, Inventory } from "mira";
@@ -62,11 +58,11 @@ export default function* () {
 }
 ```
 
-Steps wait indefinitely by default. A timeout on `start` returns `null`. A timeout on a shared step ends the army.
+Shared steps wait indefinitely unless you pass a `timeout`, which returns `null` on `start` and ends the army on any later step.
 
-## Coordinate work in rounds
+## Work until everyone is done
 
-[`Army.until`](/reference/army/#until) keeps everyone working until all players meet the goal. Faster players may get more than three kills here.
+[`Army.until`](/reference/army/#until) keeps running `work` (defaulting to a 500 ms minimum `interval` between rounds) until `done` returns `true` for every player:
 
 ```ts
 import { Army, Combat } from "mira";
@@ -87,13 +83,9 @@ export default function* () {
 }
 ```
 
-Set `interval` to change the minimum time between rounds. The default is 500 ms.
-
 ## Take turns
 
-[`Army.takeTurns`](/reference/army/#takeTurns) starts when all listed players join the same rotation. Return `true` after acting. Returning `false` or omitting the return value counts as a pass. If everyone passes, the next round waits 1 second.
-
-Reserve skill 3 for the rotation by leaving it out of `Combat.kill`.
+[`Army.takeTurns`](/reference/army/#takeTurns) starts a background rotation once all listed players join the same label. Have `turn` return `true` when you act, or return `false` or nothing to pass your turn:
 
 ```ts
 import { Army, Combat } from "mira";

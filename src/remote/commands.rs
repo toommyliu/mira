@@ -1,4 +1,6 @@
-use gpui::{App, AppContext as _, Entity};
+use std::path::PathBuf;
+
+use gpui::{App, AppContext as _, AsyncApp, Entity};
 use serde::{
     Deserialize, Serialize,
     de::value::{Error, StrDeserializer},
@@ -9,7 +11,7 @@ use super::{catalog, devices::DeviceId, now, tabs};
 use crate::{
     ruffle_view::{self, RuffleView, Unready},
     script_inputs,
-    scripting::Launch,
+    scripting::{self, Launch},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -76,12 +78,14 @@ pub(super) enum Refusal {
     Stale,
     Script,
     Broken,
+    DotnetUnavailable,
     Inputs,
 }
 
 impl From<Unready> for Refusal {
     fn from(unready: Unready) -> Self {
         match unready {
+            Unready::DotnetUnavailable => Refusal::DotnetUnavailable,
             Unready::Broken => Refusal::Broken,
             Unready::Inputs => Refusal::Inputs,
         }
@@ -123,8 +127,16 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
             });
         }
         Order::Run(script) | Order::Replace(script) => {
+            let Some(listed) = catalog::find(script, cx) else {
+                let _ = reply.send(Err(Refusal::Script));
+                return;
+            };
             let script = script.clone();
-            start(&view, command, script, reply, cx);
+            cx.spawn(async move |cx| {
+                let result = start(&command, &script, listed, &reply, cx).await;
+                let _ = reply.send(result);
+            })
+            .detach();
         }
     }
 }
@@ -144,47 +156,54 @@ fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
     Ok(view)
 }
 
-fn start(view: &Entity<RuffleView>, command: Command, script: String, reply: Reply, cx: &mut App) {
-    let Some((entry, identity)) = catalog::find(&script, cx) else {
-        let _ = reply.send(Err(Refusal::Script));
-        return;
+async fn start(
+    command: &Command,
+    script: &str,
+    (entry, identity): (PathBuf, catalog::Identity),
+    reply: &Reply,
+    cx: &mut AsyncApp,
+) -> Result<(), Refusal> {
+    let unchanged = |cx: &AsyncApp| {
+        let entry = entry.clone();
+        cx.background_spawn(async move { catalog::identity(&entry) == Some(identity) })
     };
-    let read = view.update(cx, |view, cx| view.check_script_inputs(entry.clone(), cx));
-    cx.spawn(async move |cx| {
-        let Some(read) = read.await else {
-            let _ = reply.send(Err(Refusal::NotNow));
-            return;
-        };
-        let unchanged = cx
-            .background_spawn({
-                let entry = entry.clone();
-                async move { catalog::identity(&entry) == Some(identity) }
-            })
-            .await;
-        cx.update(|cx| {
-            if reply.is_closed() {
-                return;
+    let current = |cx: &mut App| {
+        if reply.is_closed() {
+            return Err(Refusal::NotNow);
+        }
+        let view = check(command, cx)?;
+        let (path, file) = catalog::find(script, cx).ok_or(Refusal::Script)?;
+        if path != entry || file != identity {
+            return Err(Refusal::Script);
+        }
+        Ok((view, path))
+    };
+
+    // Reading Skua options can run the script's constructor.
+    if scripting::is_skua(&entry) && !unchanged(cx).await {
+        return Err(Refusal::Script);
+    }
+    let read = cx.update(|cx| -> Result<_, Refusal> {
+        let (view, entry) = current(cx)?;
+        Ok(view.update(cx, |view, cx| view.check_script_inputs(entry, cx)))
+    })?;
+    let read = read.await.ok_or(Refusal::NotNow)?;
+    if !unchanged(cx).await {
+        return Err(Refusal::Script);
+    }
+    cx.update(|cx| {
+        let (view, entry) = current(cx)?;
+        let inputs = script_inputs::saved(&entry, cx);
+        let inputs = ruffle_view::ready_to_run(&read, &inputs)?;
+        view.update(cx, |view, cx| {
+            if matches!(command.order, Order::Replace(_)) {
+                view.load_script(entry, true, cx);
+            } else {
+                view.start_script(Launch { entry, inputs }, cx);
             }
-            let listed = catalog::find(&script, cx) == Some((entry.clone(), identity));
-            let started = check(&command, cx).and_then(|view| {
-                if !unchanged || !listed {
-                    return Err(Refusal::Script);
-                }
-                let inputs = script_inputs::saved(&entry, cx);
-                ruffle_view::ready_to_run(&read, &inputs)?;
-                view.update(cx, |view, cx| {
-                    if matches!(command.order, Order::Replace(_)) {
-                        view.load_script(entry, true, cx);
-                    } else {
-                        view.start_script(Launch { entry, inputs }, cx);
-                    }
-                    dispatched(view)
-                })
-            });
-            let _ = reply.send(started);
-        });
+            dispatched(view)
+        })
     })
-    .detach();
 }
 
 #[cfg(test)]

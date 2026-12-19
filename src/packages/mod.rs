@@ -10,20 +10,22 @@ mod state;
 mod store;
 mod token;
 
-use std::{fmt, path::Path};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) use bundled::{Recommended, resources};
-#[cfg(test)]
 pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
 pub(crate) use service::{Failure, Installed, Updated};
-pub(crate) use skua::{FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, listed as skua_listed};
+pub(crate) use skua::{
+    DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua,
+    listed as skua_listed,
+};
+pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
 #[cfg(test)]
-pub(crate) use state::init_against;
-pub(crate) use state::{Activity, Status, init, packages, start};
-pub(crate) use store::Edits;
+pub(crate) use state::{init_against, skua_tests::Fixture as SkuaFixture};
+pub(crate) use store::{Edits, Receipt, SkuaScripts};
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";
 
@@ -34,14 +36,6 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(locator: &github::Locator) -> Self {
-        if skua::is(locator) {
-            Self::Skua
-        } else {
-            Self::Mira
-        }
-    }
-
     fn generated(self) -> &'static [&'static str] {
         match self {
             Self::Mira => &["tsconfig.json"],
@@ -63,17 +57,17 @@ pub(crate) struct Origin {
     pub(crate) commit: String,
 }
 
-pub(crate) fn origin(package: &Path) -> Result<Option<Origin>, String> {
-    Ok(store::Receipt::read(package)?.map(|receipt| {
-        let mut url = format!("https://github.com/{}/{}", receipt.owner, receipt.repo);
-        if !receipt.path.is_root() {
-            url = format!("{url}/tree/{}/{}", receipt.branch, receipt.path);
+impl Receipt {
+    pub(crate) fn origin(&self) -> Origin {
+        let mut url = format!("https://github.com/{}/{}", self.owner, self.repo);
+        if !self.path.is_root() {
+            url = format!("{url}/tree/{}/{}", self.branch, self.path);
         }
         Origin {
             url,
-            commit: receipt.commit.short().to_owned(),
+            commit: self.commit.short().to_owned(),
         }
-    }))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -97,6 +91,14 @@ impl PackagePath {
 
     pub(crate) fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('/').filter(|segment| !segment.is_empty())
+    }
+
+    pub(crate) fn split_first(&self) -> Option<(&str, Self)> {
+        match self.0.split_once('/') {
+            Some((first, rest)) => Some((first, Self(rest.to_owned()))),
+            None if self.is_root() => None,
+            None => Some((&self.0, Self::default())),
+        }
     }
 
     pub(crate) fn split_last(&self) -> Option<(Self, &str)> {

@@ -27,7 +27,7 @@ use super::{
         limits::Clock,
         runtime::{Command, Level},
     },
-    Event, Halt,
+    Event, Halt, REPAIR, Runner, SkuaScripts,
 };
 
 const PROTOCOL: u32 = 1;
@@ -114,16 +114,22 @@ pub(crate) enum Ended {
 }
 
 pub(super) struct Worker {
+    runner: Runner,
     child: Mutex<Option<Child>>,
     writer: Mutex<UnixStream>,
     state: Mutex<State>,
+}
+
+struct Stopping {
+    deadline: Instant,
+    _files: Arc<SkuaScripts>,
 }
 
 #[derive(Default)]
 struct State {
     routes: HashMap<RunId, mpsc::Sender<Command>>,
     ended: HashSet<RunId>,
-    stopping: HashMap<RunId, Instant>,
+    stopping: HashMap<RunId, Stopping>,
     retired: bool,
     lost: bool,
 }
@@ -131,7 +137,7 @@ struct State {
 impl State {
     fn overdue(&self) -> bool {
         let now = Instant::now();
-        self.stopping.values().any(|deadline| now >= *deadline)
+        self.stopping.values().any(|run| now >= run.deadline)
     }
 
     fn retire(&mut self) {
@@ -186,6 +192,7 @@ impl Startup {
 }
 
 pub(super) fn attach(
+    runner: Runner,
     run: RunId,
     inbox: &mpsc::Sender<Command>,
     clock: &Clock,
@@ -195,32 +202,45 @@ pub(super) fn attach(
     if clock.stop_requested() {
         return Err(Halt::Stopped);
     }
+    if super::compile::compiler_id(runner.bundle)? != runner.identity {
+        return Err(Halt::Failed(
+            "C# support changed. Run the script again.".into(),
+        ));
+    }
     if let Some(worker) = current.as_ref()
+        && worker.runner == runner
         && worker.admit(run, inbox)
     {
         return Ok(worker.clone());
     }
-    let setup = super::setup().map_err(Halt::Failed)?;
-    let process = super::runner(setup, &|| clock.stop_requested())?;
-    let worker = spawn(process, clock, startup).map_err(|message| {
+    let worker = spawn(runner, clock, startup).map_err(|error| {
         if clock.stop_requested() {
             Halt::Stopped
         } else {
-            Halt::Failed(message)
+            error
         }
     })?;
-    worker.admit(run, inbox);
-    *current = Some(worker.clone());
+    if !worker.admit(run, inbox) {
+        return Err(Halt::Failed(format!(
+            "The Skua runner quit while starting. {REPAIR}"
+        )));
+    }
+    if let Some(previous) = current.replace(worker.clone()) {
+        let mut state = lock(&previous.state);
+        state.retire();
+        previous.settle(&mut state);
+    }
     Ok(worker)
 }
 
-fn spawn(
-    mut process: std::process::Command,
-    clock: &Clock,
-    startup: &Startup,
-) -> Result<Arc<Worker>, String> {
-    let (ours, theirs) = UnixStream::pair()
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>, Halt> {
+    let channel_error = |error| {
+        Halt::Failed(format!(
+            "Couldn't open a channel to the Skua runner: {error}."
+        ))
+    };
+    let (ours, theirs) = UnixStream::pair().map_err(channel_error)?;
+    let mut process = runner.command();
     process
         .arg("worker")
         .stdout(Stdio::piped())
@@ -232,13 +252,11 @@ fn spawn(
         process.pre_exec(move || inherit(fd));
     }
     ours.set_write_timeout(Some(WRITE_WAIT))
-        .map_err(|error| format!("Couldn't open a channel to the Skua runner: {error}."))?;
+        .map_err(channel_error)?;
     let mut reader = ours
         .try_clone()
-        .map_err(|error| format!("Couldn't read from the Skua runner: {error}."))?;
-    let mut child = process
-        .spawn()
-        .map_err(|error| super::not_started(&error))?;
+        .map_err(|error| Halt::Failed(format!("Couldn't read from the Skua runner: {error}.")))?;
+    let mut child = process.spawn().map_err(super::not_started)?;
     drop(theirs);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let echoes = [
@@ -256,12 +274,17 @@ fn spawn(
             let stderr = text(&tail);
             match status {
                 Ok(status) if !status.success() && problem.is_none() => {
-                    super::quit(status, &stderr)
+                    super::startup_failure(status, &stderr)
                 }
-                _ => problem.unwrap_or_else(|| "The Skua runner quit while starting.".into()),
+                _ => {
+                    let message =
+                        problem.unwrap_or_else(|| "The Skua runner quit while starting.".into());
+                    Halt::Failed(format!("{message} {REPAIR}"))
+                }
             }
         })?;
     let worker = Arc::new(Worker {
+        runner,
         child: Mutex::new(Some(child)),
         writer: Mutex::new(ours),
         state: Mutex::default(),
@@ -270,7 +293,7 @@ fn spawn(
     thread::Builder::new()
         .name("mira-skua-worker".into())
         .spawn(move || listening.listen(reader, &tail))
-        .map_err(|error| format!("Couldn't watch the Skua runner: {error}."))?;
+        .map_err(|error| Halt::Failed(format!("Couldn't watch the Skua runner: {error}.")))?;
     Ok(worker)
 }
 
@@ -298,7 +321,7 @@ fn greet(reader: &mut UnixStream) -> Result<(), Option<String>> {
         Ok(Some(frame)) => match serde_json::from_value(frame) {
             Ok(Inbound::Ready { protocol }) if protocol == PROTOCOL => Ok(()),
             _ => Err(Some(
-                "This Skua runner doesn't match this copy of Mira. Reinstall Mira.".into(),
+                "This Skua runner doesn't match this copy of Mira.".into(),
             )),
         },
         Ok(None) => Err(None),
@@ -345,6 +368,12 @@ impl Worker {
     #[cfg(test)]
     pub(super) fn connected(stream: UnixStream) -> Arc<Self> {
         let worker = Arc::new(Self {
+            runner: Runner {
+                bundle: std::path::Path::new(""),
+                dotnet: std::path::Path::new(""),
+                identity: Default::default(),
+                home: std::path::Path::new(""),
+            },
             child: Mutex::new(None),
             writer: Mutex::new(stream.try_clone().unwrap()),
             state: Mutex::default(),
@@ -398,7 +427,12 @@ impl Worker {
         self.settle(&mut state);
     }
 
-    pub(super) fn abandon(self: &Arc<Self>, run: RunId, deadline: Instant) {
+    pub(super) fn abandon(
+        self: &Arc<Self>,
+        run: RunId,
+        deadline: Instant,
+        files: Arc<SkuaScripts>,
+    ) {
         let ended = {
             let mut state = lock(&self.state);
             if state.routes.remove(&run).is_none() {
@@ -406,7 +440,13 @@ impl Worker {
             }
             let ended = state.ended.remove(&run);
             if !ended {
-                state.stopping.insert(run, deadline);
+                state.stopping.insert(
+                    run,
+                    Stopping {
+                        deadline,
+                        _files: files,
+                    },
+                );
             }
             ended
         };

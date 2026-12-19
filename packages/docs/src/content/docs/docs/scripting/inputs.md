@@ -3,11 +3,11 @@ title: Script inputs
 order: 2
 ---
 
-Set values in **Scripts** without editing the script. Mira saves them and checks them before each run.
+Inputs let you configure a script from the **Scripts** window without editing code. Mira validates values before starting and remembers your last valid configuration.
 
 ## Define inputs
 
-Export `inputs` as an object literal. Pass it to [`Script.inputs`](/reference/script/#inputs) without `yield*`.
+Export `inputs` as an object literal and read the values synchronously with [`Script.inputs`](/reference/script/#inputs):
 
 ```ts
 import { Combat, Script, type Inputs } from "mira";
@@ -27,19 +27,21 @@ export default function* () {
 }
 ```
 
-`as const satisfies Inputs` checks the definition and keeps `mode` typed as `"Cell" | "Map"`.
+Using `as const satisfies Inputs` validates the schema and preserves literal types like `"Cell" | "Map"`.
 
-## Choose input types
+## Input types
 
-Each [input](/reference/script/#Input) needs a `label`. All types accept `description` and `default`.
+Every [input](/reference/script/#Input) requires a `label`, and all types accept optional `description` and `default` fields:
 
-| Type      | Options                                           |
-| --------- | ------------------------------------------------- |
-| `string`  | Set `required: true` to reject blank text.        |
-| `number`  | Restrict values with `integer`, `min`, and `max`. |
-| `boolean` | Defaults to `false`.                              |
-| `select`  | Provide at least one choice in `options`.         |
+| Type      | Options                                            |
+| --------- | -------------------------------------------------- |
+| `string`  | Set `required: true` to disallow blank values.     |
+| `number`  | Constrain values with `integer`, `min`, and `max`. |
+| `boolean` | Defaults to `false`.                               |
+| `select`  | Provide at least one choice in `options`.          |
 
-For a list, set `multiple: true` on a `string` or `select` input. Use an array for its default.
+Add `multiple: true` on `string` or `select` inputs (with an array `default`) to accept a list of values. In a text list, separate entries with Return or commas; blanks and duplicates are ignored.
 
-In a text list, press Return or separate entries with commas. Mira skips blanks and duplicates. A required list needs at least one entry.
+## Presets
+
+Click **Save as preset** in the script header to save named configurations you can reuse later or assign to setups in **Manager** independently of your current form values.

@@ -254,6 +254,7 @@ pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
 
 impl Projector {
     fn new(cx: &mut App) -> Self {
+        SetupRuns::refresh_finished(cx);
         let path = cx
             .try_global::<Remote>()
             .map(|remote| remote.accounts.clone());
@@ -521,7 +522,7 @@ mod tests {
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(
         cx: &mut gpui::TestAppContext,
     ) {
-        let folder = crate::storyboard::scratch("remote-first-snapshot");
+        let folder = crate::test_support::scratch("remote-first-snapshot");
         std::fs::write(
             folder.join("accounts.json"),
             serde_json::to_vec(&json!({
@@ -560,7 +561,7 @@ mod tests {
 
     #[gpui::test]
     fn the_dashboard_omits_setups_if_their_ids_cannot_be_saved(cx: &mut gpui::TestAppContext) {
-        let folder = crate::storyboard::scratch("remote-unsaved-ids");
+        let folder = crate::test_support::scratch("remote-unsaved-ids");
         std::fs::write(
             folder.join("accounts.json"),
             r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,

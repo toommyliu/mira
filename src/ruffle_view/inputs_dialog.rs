@@ -58,6 +58,7 @@ pub(super) struct InputsDialog {
     script: PathBuf,
     purpose: Purpose,
     running: bool,
+    pub(super) running_preset: Option<String>,
     form: Entity<InputsForm>,
     open: bool,
     scroll: ScrollHandle,
@@ -70,12 +71,19 @@ pub(super) struct InputsDialog {
 impl InputsDialog {
     pub(super) fn new(
         script: PathBuf,
-        read: Read,
+        (read, unread): inputs_form::Inspected,
         purpose: Purpose,
         running: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let form = cx.new(|cx| InputsForm::saved(script.clone(), read, None, cx));
+        let form = cx.new(|cx| {
+            InputsForm::saved(
+                inputs_form::ScriptFile::new(&script, None),
+                read,
+                unread,
+                cx,
+            )
+        });
         let watch = [
             cx.observe(&form, |_, _, cx| cx.notify()),
             cx.subscribe(&form, |this, _, _: &Submitted, cx| this.accept(cx)),
@@ -84,6 +92,7 @@ impl InputsDialog {
             script,
             purpose,
             running,
+            running_preset: None,
             form,
             open: true,
             scroll: ScrollHandle::new(),
@@ -128,9 +137,9 @@ impl InputsDialog {
             return self.step(1, cx);
         }
         match self.purpose {
-            Purpose::Start if script_inputs::unreadable(cx) => {}
+            Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
             Purpose::Start => {
-                let Some(values) = self.form.read(cx).ready_values(cx) else {
+                let Some(values) = self.form.read(cx).current_values(cx) else {
                     return;
                 };
                 cx.emit(InputsEvent::Start(values));
@@ -150,12 +159,20 @@ impl InputsDialog {
         cx.notify();
     }
 
+    fn field_row(&self, field: usize, cx: &gpui::App) -> usize {
+        let recovery = cx
+            .global::<script_inputs::Store>()
+            .recovery_path()
+            .is_some();
+        usize::from(recovery) + self.form.read(cx).item_of(field, cx)
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let Some((cursor, field)) = form.step(self.cursor, by, cx) else {
             return;
         };
-        let item = form.item_of(field, cx);
+        let item = self.field_row(field, cx);
         let focus = form.focus_handle(field, cx);
         let margin = cx.theme().space(1.0);
         reveal_item(&self.scroll, item, margin, margin);
@@ -168,7 +185,9 @@ impl InputsDialog {
         match self.purpose {
             Purpose::Fill => Some("Fill in its inputs before it starts."),
             Purpose::Start => Some("Fill in its inputs to start it."),
-            Purpose::Edit if self.running => Some("Changes apply the next time it starts."),
+            Purpose::Edit if self.running => {
+                Some("Edits change shared inputs for future starts. Saved presets stay unchanged.")
+            }
             Purpose::Edit => None,
         }
     }
@@ -184,7 +203,7 @@ impl Render for InputsDialog {
         let theme = cx.theme().clone();
         let body = inputs_form::elements(&self.form, &theme, cx);
         let reveal = self.reveal.map(|field| {
-            let item = self.form.read(cx).item_of(field, cx);
+            let item = self.field_row(field, cx);
             let margin = theme.space(1.0);
             let scroll = self.scroll.clone();
             let this = cx.weak_entity();
@@ -204,7 +223,7 @@ impl Render for InputsDialog {
         let errors = self.form.read(cx).errored(cx).len();
         let title: SharedString = script_names::name(&self.script, cx);
         let start = self.purpose == Purpose::Start;
-        let blocked = start && script_inputs::unreadable(cx);
+        let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
             let step = cx.listener(|this, by: &isize, _, cx| this.step(*by, cx));
             h_flex()
@@ -219,9 +238,22 @@ impl Render for InputsDialog {
             self.open,
             title,
         )
-        .when_some(self.description(), Dialog::description)
+        .when_some(
+            self.running_preset
+                .as_ref()
+                .map(|name| {
+                    format!("Running “{name}”. Edits here change shared inputs for future starts.")
+                })
+                .or_else(|| self.description().map(str::to_owned)),
+            Dialog::description,
+        )
+        .when_some(
+            inputs_form::presets::control(&self.form, false, cx),
+            Dialog::header_end_slot,
+        )
         .max_height((window.viewport_size().height * 0.6).min(px(480.0)))
-        .scroll(self.scroll.clone());
+        .scroll(self.scroll.clone())
+        .when_some(inputs_form::global_alert(cx), Dialog::body);
         let dialog = body
             .into_iter()
             .chain(reveal.map(IntoElement::into_any_element))
@@ -328,7 +360,8 @@ mod tests {
             window.activate_window();
             window.focus(&focus, cx);
             let read = read(&script);
-            let dialog = cx.new(|cx| InputsDialog::new(script.clone(), read, purpose, false, cx));
+            let dialog =
+                cx.new(|cx| InputsDialog::new(script.clone(), (read, None), purpose, false, cx));
             let events = Rc::new(RefCell::new(Vec::new()));
             let started = Rc::new(RefCell::new(None));
             let (seen, ran) = (events.clone(), started.clone());
@@ -418,7 +451,10 @@ mod tests {
             preflight(&read(&script), &Supplied::StoreUnreadable),
             Preflight::Start
         );
-        let broken: Read = Err(("This script has a syntax error", "hunt.ts:1:1".into()));
+        let broken: Read = Err(inputs_form::InputError::Script(
+            "This script has a syntax error",
+            "hunt.ts:1:1".into(),
+        ));
         assert_eq!(
             preflight(&broken, &saved(json!({}))),
             Preflight::Start,
@@ -516,6 +552,27 @@ mod tests {
                 && item.bottom() + offset.y <= viewport.bottom(),
             "{item:?} shows in {viewport:?} at {offset:?}"
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn recovery_banner_does_not_hide_the_focused_field(cx: &mut TestAppContext) {
+        let folder = scratch("reveal-recovery");
+        fs::write(folder.join("inputs.json"), "{").unwrap();
+        let switches = (0..12)
+            .map(|i| format!("s{i}: {{type: 'boolean', label: 'Option {i}', default: true}},"))
+            .collect::<String>();
+        let source = format!(
+            "export const inputs = {{ {switches} name: {{type: 'string', label: 'Name', required: true}}, extra: {{type: 'string', label: 'Extra'}} }};"
+        );
+        let (cx, host, _) = host(cx, &folder, &source, Purpose::Edit);
+        assert!(focused(&text(&host, 12, cx), cx));
+        host.read_with(cx, |host, cx| {
+            let scroll = &host.dialog.read(cx).scroll;
+            let field = scroll.bounds_for_item(13).unwrap();
+            assert!(field.top() + scroll.offset().y >= scroll.bounds().top());
+            assert!(field.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        });
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -665,12 +722,12 @@ mod tests {
                 dialog.reveal = Some(12);
             })
         });
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         cx.update(|_, cx| {
             script_inputs::save(&folder.join("other.ts"), values(json!({ "kills": 1 })), cx)
         });
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         cx.run_until_parked();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
         settle(cx);
 
         let (viewport, last, offset) = laid_out(13, cx);
@@ -757,18 +814,18 @@ mod tests {
 
         let folder = scratch("unwritable");
         let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Start);
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         text(&host, 1, cx).update(cx, |input, cx| input.set_text("Frogzard", cx));
         cx.run_until_parked();
         press(cx, "enter");
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
             host.read_with(cx, |host, _| host.started.borrow().clone()),
             Some(values(json!({ "kills": 5, "monster": "Frogzard" })))
         );
-        assert!(cx.update(|_, cx| script_inputs::unsaved(cx)));
+        assert!(cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
         assert_eq!(
             cx.update(|_, cx| script_inputs::values(&script, cx).unwrap()),
             values(json!({ "kills": 5, "monster": "Frogzard" })),
@@ -792,7 +849,7 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (true, vec![]));
 
-        cx.update(|_, cx| script_inputs::start_fresh(cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&script, cx).run(&script, cx));
         cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
@@ -825,7 +882,7 @@ mod tests {
             move |window, cx| {
                 script_inputs::init(inputs.clone(), cx);
                 let script = script.clone();
-                cx.new(|cx| shown(script, purpose, running, window, cx))
+                cx.new(|cx| shown((read(&script), None), script, purpose, running, window, cx))
             },
         );
         for path in paths {
@@ -835,6 +892,7 @@ mod tests {
     }
 
     fn shown(
+        inspected: inputs_form::Inspected,
         script: PathBuf,
         purpose: Purpose,
         running: bool,
@@ -843,8 +901,7 @@ mod tests {
     ) -> Host {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let read = read(&script);
-        let dialog = cx.new(|cx| InputsDialog::new(script, read, purpose, running, cx));
+        let dialog = cx.new(|cx| InputsDialog::new(script, inspected, purpose, running, cx));
         let subscription = cx.subscribe(&dialog, |_, _, _: &InputsEvent, _| {});
         Host {
             focus,
@@ -856,14 +913,128 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_script_inputs_dialog_recovery() {
+        for name in ["retry", "unsupported", "conflict"] {
+            let folder = scratch(name);
+            let script = folder.join("hunt.ts");
+            fs::write(&script, HUNT).unwrap();
+            let legacy = folder.join("inputs.json");
+            match name {
+                "retry" => fs::create_dir(&legacy).unwrap(),
+                "unsupported" => fs::write(&legacy, r#"{"version":2}"#).unwrap(),
+                _ => {
+                    let write = |count| {
+                        fs::write(
+                            &legacy,
+                            json!({(script.display().to_string()):{"kills":count}}).to_string(),
+                        )
+                        .unwrap()
+                    };
+                    write(7);
+                    let inputs = legacy.with_extension("d");
+                    drop(script_inputs::Store::open(legacy.clone(), inputs.clone()));
+                    fs::remove_dir_all(inputs).unwrap();
+                    write(9);
+                }
+            }
+            mira_ui::snapshot(
+                &format!("script-inputs-{name}"),
+                gpui::size(px(920.), px(566.)),
+                move |window, cx| {
+                    script_inputs::init(legacy.clone(), cx);
+                    let script = script.clone();
+                    cx.new(|cx| {
+                        shown(
+                            (read(&script), None),
+                            script,
+                            Purpose::Start,
+                            false,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            );
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    fn other_copy_saves(legacy: &Path, script: &Path) {
+        fs::write(
+            legacy,
+            json!({(script.display().to_string()): {"monster": "Slime"}}).to_string(),
+        )
+        .unwrap();
+        drop(script_inputs::Store::open(
+            legacy.to_owned(),
+            legacy.with_extension("d"),
+        ));
+    }
+
+    #[gpui::test]
+    fn reload_replaces_the_visible_draft(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (cx, host, script) = host(cx, folder.path(), HUNT, Purpose::Edit);
+        other_copy_saves(&folder.path().join("inputs.json"), &script);
+        let monster = text(&host, 1, cx);
+        monster.update(cx, |input, cx| input.set_text("Frogzard", cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
+        let kills = text(&host, 0, cx);
+        kills.update(cx, |input, cx| input.set_text("", cx));
+        cx.run_until_parked();
+        for key in ["shift-tab", "shift-tab", "space"] {
+            press(cx, key);
+        }
+        assert!(!cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
+        assert_eq!(
+            monster.read_with(cx, |input, _| input.text().to_owned()),
+            "Slime"
+        );
+        assert_eq!(kills.read_with(cx, |input, _| input.text().to_owned()), "5");
+    }
+
+    #[test]
+    fn snapshot_script_inputs_dialog_reload() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("hunt.ts");
+        fs::write(&script, HUNT).unwrap();
+        mira_ui::snapshot(
+            "script-inputs-reload",
+            gpui::size(px(920.), px(566.)),
+            |window, cx| {
+                let legacy = folder.path().join(format!("{}.json", uuid::Uuid::new_v4()));
+                script_inputs::init(legacy.clone(), cx);
+                other_copy_saves(&legacy, &script);
+                script_inputs::edit(&script, cx, |i| {
+                    i.create(
+                        "Daily hunt with a long name",
+                        values(json!({"kills": 7, "monster": "Frogzard"})),
+                    );
+                });
+                cx.new(|cx| {
+                    shown(
+                        (read(&script), None),
+                        script.clone(),
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            },
+        );
+    }
+
+    #[test]
     fn snapshot_script_inputs_dialog_unsaved() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let folder = scratch("unsaved");
         let script = folder.join("hunt.ts");
         fs::write(&script, HUNT).unwrap();
-        fs::write(folder.join("inputs.json"), "{}").unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::create_dir(folder.join("inputs.d")).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         let inputs = folder.join("inputs.json");
         let paths = mira_ui::snapshot(
             "script-inputs-unsaved",
@@ -873,12 +1044,54 @@ mod tests {
                 let edited = values(json!({ "kills": 7, "monster": "Frogzard" }));
                 script_inputs::save(&script, edited, cx);
                 let script = script.clone();
-                cx.new(|cx| shown(script, Purpose::Edit, false, window, cx))
+                cx.new(|cx| {
+                    shown(
+                        (read(&script), None),
+                        script,
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
             },
         );
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
         for path in paths {
             assert!(path.exists(), "{} was not written", path.display());
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn snapshot_script_inputs_dialog_skua() {
+        let folder = scratch("skua");
+        for (name, options) in [
+            (
+                "script-inputs-skua-empty",
+                scripting::SkuaDescribed::Inputs(None),
+            ),
+            (
+                "script-inputs-skua-unread",
+                scripting::SkuaDescribed::Unread(
+                    "The inventory isn't available until the character signs in.".into(),
+                ),
+            ),
+        ] {
+            mira_ui::snapshot(name, gpui::size(px(920.0), px(566.0)), |window, cx| {
+                script_inputs::init(folder.join("inputs.json"), cx);
+                let inspected = inputs_form::skua_read(Ok(options.clone()));
+                cx.new(|cx| {
+                    shown(
+                        inspected,
+                        folder.join("Daily.cs"),
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            });
         }
         fs::remove_dir_all(folder).unwrap();
     }

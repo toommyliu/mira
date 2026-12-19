@@ -4103,7 +4103,7 @@ dependencies = [
 
 [[package]]
 name = "mira"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4123,9 +4123,11 @@ dependencies = [
  "gpui_platform_apple",
  "hex",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "libc",
+ "lru",
  "mira-platform",
  "mira-ui",
  "objc2 0.6.5",
@@ -4158,6 +4160,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
  "zip",
 ]
 
