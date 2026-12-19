@@ -25,9 +25,42 @@ const STREAM: [&str; 10] = [
     FIGHT, FIGHT, FIGHT, COUNTER, FIGHT, FIGHT, FIGHT, FIGHT, FIGHT, FADE,
 ];
 
-#[tokio::test]
-#[ignore = "manual packet benchmark"]
-async fn packet_pipeline_benchmark() {
+pub(crate) async fn run<F: Fn() -> usize>(packet_feeds: impl Fn(&Events, u64) -> F) {
+    let packets = std::env::var("MIRA_BENCH_PACKETS")
+        .map(|count| count.parse::<usize>().unwrap())
+        .unwrap_or(50_000);
+    assert_eq!(packets % STREAM.len(), 0);
+
+    for (name, listeners, batch) in [
+        ("inactive", 0, 1),
+        ("single", 1, 1),
+        ("burst", 1, 100),
+        ("fan-out", 8, 1),
+    ] {
+        let events = Events::default();
+        let subscriptions: Vec<_> = (0..listeners).map(|_| events.subscribe(|_| true)).collect();
+        measure(name, packets, &events, batch, listeners, || {
+            subscriptions
+                .iter()
+                .map(|sub| {
+                    let drained = sub.try_drain().unwrap();
+                    assert!(!drained.lagged);
+                    drained.events.len()
+                })
+                .sum()
+        });
+    }
+    for (name, listeners, batch) in [
+        ("raw normal", 1, 1),
+        ("raw burst", 1, 100),
+        ("raw fan-out", 4, 1),
+        ("raw fan-out burst", 8, 100),
+    ] {
+        let events = Events::default();
+        let drain = packet_feeds(&events, listeners as u64);
+        measure(name, packets, &events, batch, listeners, drain);
+    }
+
     let events = Events::default();
     let cooldown = events.subscribe(CombatCooldown::wants);
     let counter = game_settings::Settings::default()
@@ -46,24 +79,11 @@ async fn packet_pipeline_benchmark() {
     let _extras = events.subscribe(|event| *event == Event::Loaded);
     let mut read = Vec::new();
 
-    let packets = std::env::var("MIRA_BENCH_PACKETS")
-        .map(|count| count.parse::<usize>().unwrap())
-        .unwrap_or(50_000);
-    assert_eq!(packets % STREAM.len(), 0);
     for run in 0..8 {
         let start = Instant::now();
         let mut outputs = 0;
         for packet in STREAM.into_iter().cycle().take(packets) {
-            let event = Event::parse(
-                "onExtensionResponse",
-                &[Value::List(vec![
-                    "json".into(),
-                    "ct".into(),
-                    black_box(packet).into(),
-                ])],
-            )
-            .unwrap()
-            .unwrap();
+            let event = combat(packet);
             events.publish(&event);
             outputs += usize::from(
                 black_box(own_state(&cooldown.next().await.unwrap(), &PLAYER)).is_some(),
@@ -80,7 +100,57 @@ async fn packet_pipeline_benchmark() {
         assert_eq!(outputs, packets / STREAM.len() * 14);
         if run > 0 {
             eprintln!(
-                "run {run} ({packets} packets): {:.1} ns/packet",
+                "combat run {run} ({packets} packets, {outputs} outputs): {:.1} ns/packet",
+                elapsed.as_nanos() as f64 / packets as f64
+            );
+        }
+    }
+}
+
+fn combat(packet: &'static str) -> Event {
+    Event::parse(
+        "onExtensionResponse",
+        &[Value::List(vec![
+            "json".into(),
+            "ct".into(),
+            black_box(packet).into(),
+        ])],
+    )
+    .unwrap()
+    .unwrap()
+}
+
+fn measure(
+    name: &str,
+    packets: usize,
+    events: &Events,
+    batch: usize,
+    listeners: usize,
+    drain: impl Fn() -> usize,
+) {
+    for run in 0..8 {
+        let start = Instant::now();
+        let mut outputs = 0;
+        for i in 0..packets {
+            let event = match i % STREAM.len() {
+                0 | 5 => Event::parse(
+                    "onSmartFoxDebug",
+                    &[black_box("[Sending - STR]: %xt%zm%afk%1%false%, (len: 19)").into()],
+                )
+                .unwrap()
+                .unwrap(),
+                index => combat(STREAM[index]),
+            };
+            events.publish(black_box(&event));
+            if (i + 1) % batch == 0 || i + 1 == packets {
+                outputs += drain();
+            }
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(outputs, packets * listeners);
+        if run > 0 {
+            eprintln!(
+                "{name} run {run} ({packets} packets, {outputs} outputs): {:.1} ns/packet",
                 elapsed.as_nanos() as f64 / packets as f64
             );
         }

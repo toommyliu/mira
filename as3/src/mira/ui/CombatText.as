@@ -1,5 +1,6 @@
 package mira.ui {
   import flash.display.DisplayObject;
+  import flash.display.DisplayObjectContainer;
   import flash.display.Sprite;
   import flash.events.Event;
   import flash.system.ApplicationDomain;
@@ -40,24 +41,25 @@ package mira.ui {
     private static var lastFrame:int;
 
     public static function setDamageEnabled(enabled:Boolean):void {
-      damage.enabled = enabled;
-      if (!enabled) {
-        damage.clear();
-      }
-      listen(damage.enabled || auras.enabled);
+      setEnabled(damage, enabled);
     }
 
     public static function setAurasEnabled(enabled:Boolean):void {
-      auras.enabled = enabled;
       mine.leaf = theirs.leaf = null;
-      if (!enabled) {
-        auras.clear();
-      }
-      listen(damage.enabled || auras.enabled);
+      setEnabled(auras, enabled);
     }
 
-    private static function listen(active:Boolean):void {
+    private static function setEnabled(column:TextColumn, enabled:Boolean):void {
+      column.enabled = enabled;
+      if (!enabled) {
+        column.clear();
+      }
+
+      var active:Boolean = damage.enabled || auras.enabled;
       if (active == listening) {
+        if (enabled && world != null) {
+          hideExisting(world.CHARS);
+        }
         return;
       }
 
@@ -114,6 +116,7 @@ package mira.ui {
         world = nextWorld;
         if (world != null) {
           world.addEventListener(Event.ADDED, hideNative);
+          hideExisting(world.CHARS);
         }
       }
 
@@ -128,8 +131,25 @@ package mira.ui {
       }
     }
 
+    private static function hideExisting(characters:DisplayObjectContainer):void {
+      if (characters == null) {
+        return;
+      }
+      for (var i:int = 0; i < characters.numChildren; i++) {
+        var actor:DisplayObjectContainer = characters.getChildAt(i) as DisplayObjectContainer;
+        if (actor != null) {
+          for (var j:int = 0; j < actor.numChildren; j++) {
+            hideClip(actor.getChildAt(j));
+          }
+        }
+      }
+    }
+
     private static function hideNative(event:Event):void {
-      var clip:DisplayObject = event.target as DisplayObject;
+      hideClip(event.target as DisplayObject);
+    }
+
+    private static function hideClip(clip:DisplayObject):void {
       var owner:TextColumn = clip == null ? null : nativeClips[Object(clip).constructor];
       if (owner != null && owner.enabled) {
         clip.visible = false;
