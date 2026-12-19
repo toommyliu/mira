@@ -20,7 +20,9 @@ use super::{
     poll,
     rotation::Fighter,
     taunt::{Acknowledged, Applied},
-    world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
+    world::{
+        self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
+    },
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
@@ -141,7 +143,7 @@ pub(crate) fn fight_any(
     Ok(())
 }
 
-pub(super) fn targeting(loader: &impl Loader, id: f64) -> Result<bool, BridgeError> {
+pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
     Ok(matches!(target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == id))
 }
 
@@ -150,7 +152,9 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
         return Ok(false);
     };
     match ids.into_iter().find_map(|id| match id {
-        Value::Number(id) if !counter_attacks.countering(id) => Some(id),
+        Value::Number(id) => {
+            MonMapId::from_number(id).filter(|id| !counter_attacks.countering(*id))
+        }
         _ => None,
     }) {
         Some(id) => attack_id(loader, id),
@@ -158,8 +162,14 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
     }
 }
 
-pub(super) fn attack_id(loader: &impl Loader, id: f64) -> Result<bool, BridgeError> {
-    bridge::combat::attack_monster(loader, selector("monsterMapId", Value::Number(id)))
+impl MonMapId {
+    pub(super) fn selector(self) -> Value {
+        selector("monsterMapId", Value::Number(f64::from(self.0)))
+    }
+}
+
+pub(super) fn attack_id(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+    bridge::combat::attack_monster(loader, id.selector())
 }
 
 pub(crate) async fn hunt(
@@ -296,12 +306,12 @@ async fn wait_for_target(
 }
 
 fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
-    let matching = |id: f64| matches.iter().any(|monster| monster.mon_map_id == id);
+    let matching = |id: MonMapId| matches.iter().any(|monster| monster.mon_map_id == id);
     let Event::ExtensionResponse { packet } = event else {
         return false;
     };
     if let Some(respawn) = packet.read::<RespawnMonLine>() {
-        return respawn.ids.iter().copied().map(f64::from).any(matching);
+        return respawn.ids.iter().copied().any(matching);
     }
     if let Some(line) = packet.read::<MonsterStateLine>() {
         return line.id.is_some_and(matching);
@@ -311,7 +321,12 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     }
     packet.read::<CtPacket>().is_some_and(|packet| {
         packet.monsters.iter().any(|(id, monster)| {
-            monster.state.is_some_and(|state| state > 0.0) && id.parse().is_ok_and(matching)
+            monster.state.is_some_and(|state| state > 0.0)
+                && id
+                    .parse()
+                    .ok()
+                    .and_then(MonMapId::from_number)
+                    .is_some_and(matching)
         })
     })
 }
@@ -398,9 +413,7 @@ pub(crate) async fn use_skill(
         None if targets_countering(loader, counter_attacks)? => return Ok(false),
         None => None,
         Some(query) => match world::available_mon_map_id(loader, query)? {
-            Some(id) if !counter_attacks.countering(id) => {
-                Some(selector("monsterMapId", Value::Number(id)))
-            }
+            Some(id) if !counter_attacks.countering(id) => Some(id.selector()),
             _ => return Ok(false),
         },
     };
@@ -524,21 +537,19 @@ impl Packet for UserMessagePacket {
 }
 
 impl CtPacket {
-    pub(crate) fn deaths(&self) -> Vec<i32> {
-        let mut deaths: Vec<i32> = self
+    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
+        let mut deaths: Vec<MonMapId> = self
             .monsters
             .iter()
             .filter(|(_, monster)| monster.state == Some(0.0))
-            .filter_map(|(id, _)| id.parse().ok())
+            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
             .collect();
         deaths.sort_unstable();
         deaths
     }
 
-    fn killed(&self, id: f64) -> bool {
-        self.deaths()
-            .into_iter()
-            .any(|death| f64::from(death) == id)
+    fn killed(&self, id: MonMapId) -> bool {
+        self.deaths().contains(&id)
     }
 }
 
@@ -833,9 +844,9 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
 fn wanted(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
-    id: f64,
+    id: MonMapId,
     priority: &[MonsterQuery],
-) -> Result<Option<f64>, BridgeError> {
+) -> Result<Option<MonMapId>, BridgeError> {
     Ok(
         world::first_available_mon_map_id(loader, priority, |other| {
             !counter_attacks.countering(other)
@@ -848,7 +859,7 @@ async fn fight(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
-    id: f64,
+    id: MonMapId,
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
@@ -885,7 +896,7 @@ async fn fight(
                 event = fights.next() => match event {
                     Ok(packet) if packet.killed(id) => return Ok(true),
                     Ok(_) => {}
-                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, id)? {
+                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, f64::from(id.0))? {
                         return Ok(true);
                     },
                     Err(Interruption::Disconnected) => return Ok(false),
@@ -1463,7 +1474,9 @@ mod tests {
             ..Fight::default()
         });
         let counter_attacks = CounterAttacks::default();
-        let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let kill = kill(
             &loader,
             |wants| events.subscribe(wants),
@@ -1504,7 +1517,9 @@ mod tests {
             ..Fight::default()
         });
         let counter_attacks = CounterAttacks::default();
-        let prey = MonsterQuery::MonMapId { mon_map_id: 2.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(2),
+        };
         let kill = kill(
             &loader,
             |wants| events.subscribe(wants),
@@ -1550,7 +1565,9 @@ mod tests {
                 ..Fight::default()
             });
             let counter_attacks = CounterAttacks::default();
-            let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+            let prey = MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            };
             let kill = kill(
                 &loader,
                 |wants| events.subscribe(wants),
@@ -1580,7 +1597,9 @@ mod tests {
             monsters: frogzards(),
             ..Fight::default()
         });
-        let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let hunt = hunt(&loader, |wants| events.subscribe(wants), &prey, true);
         pin!(hunt);
         assert!(timeout(TICK, &mut hunt).await.is_err());
@@ -1596,7 +1615,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .mon_map_id,
-            1.0
+            MonMapId(1)
         );
     }
 
@@ -1638,7 +1657,9 @@ mod tests {
                 &loader,
                 |wants| events.subscribe(wants),
                 &counter_attacks,
-                &MonsterQuery::MonMapId { mon_map_id: 3.0 },
+                &MonsterQuery::MonMapId {
+                    mon_map_id: MonMapId(3),
+                },
                 Fighter::fixed(Profile::generic()),
                 TICK,
                 &[],
@@ -1803,12 +1824,12 @@ mod tests {
             ("Slime", "r3", 1.0),
         ];
         for (cell, query, most_matches, expected) in [
-            ("r2", named("Frogzard"), false, Some(("r3", 3.0))),
-            ("r3", named("Frogzard"), false, Some(("r3", 3.0))),
-            ("r2", named("Frogzard"), true, Some(("r4", 4.0))),
-            ("r3", named("Frogzard"), true, Some(("r4", 4.0))),
-            ("r4", named("*"), true, Some(("r4", 4.0))),
-            ("r3", named("*"), true, Some(("r3", 3.0))),
+            ("r2", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
+            ("r3", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
+            ("r2", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
+            ("r3", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
+            ("r4", named("*"), true, Some(("r4", MonMapId(4)))),
+            ("r3", named("*"), true, Some(("r3", MonMapId(3)))),
             ("r2", named("Dragon"), true, None),
         ] {
             let here = Rc::new(RefCell::new(cell.to_owned()));
@@ -2073,7 +2094,7 @@ mod tests {
         let counter_attacks = CounterAttacks::default();
         for id in ids {
             counter_attacks.apply(Signal::Begin {
-                mon_map_id: *id,
+                mon_map_id: MonMapId(*id),
                 lasts: Duration::from_secs(7),
             });
         }
@@ -2431,7 +2452,9 @@ mod tests {
             });
             let (counter_attacks, dead) = (
                 CounterAttacks::default(),
-                MonsterQuery::MonMapId { mon_map_id: 1.0 },
+                MonsterQuery::MonMapId {
+                    mon_map_id: MonMapId(1),
+                },
             );
             let subscribe = |wants| events.subscribe(wants);
             let moving = loader.moves().begin();
@@ -2504,7 +2527,9 @@ mod tests {
         });
         let (counter_attacks, dead) = (
             CounterAttacks::default(),
-            MonsterQuery::MonMapId { mon_map_id: 1.0 },
+            MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            },
         );
         let kill = kill(
             &loader,
@@ -2705,7 +2730,9 @@ mod tests {
             monsters: frogzards(),
             ..Fight::default()
         });
-        let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let dead = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let hunted_and_jumped = timeout(Duration::from_secs(60), async {
             tokio::join!(
                 hunt(&loader, |wants| events.subscribe(wants), &dead, false),
@@ -2728,7 +2755,9 @@ mod tests {
                 transfer_lock: 1,
                 ..Fight::default()
             });
-            let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+            let dead = MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            };
             let subscribe = |wants| events.subscribe(wants);
             let hunted_and_arrived = timeout(Duration::from_secs(60), async {
                 tokio::join!(

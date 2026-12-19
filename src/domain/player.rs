@@ -5,7 +5,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
     POLL, Readiness, State, WarningLine, arrive, bank, combat,
-    events::{Kind, Myself, own_state},
+    events::{GameEventKind, LoaderIdentity, own_state},
     inventory::{self, ItemQuery, Row},
     players, poll,
     rooms::{self, Rooms},
@@ -73,7 +73,7 @@ pub(crate) async fn wait_for_combat_exit(
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     timeout: Option<Duration>,
 ) -> Result<bool, BridgeError> {
-    let events = subscribe(|event| Kind::PlayerState.wants(event));
+    let events = subscribe(|event| GameEventKind::PlayerState.wants(event));
     let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
     while super::has_avatar(loader)? && state(loader)? == Some(State::Combat) {
         let now = Instant::now();
@@ -88,7 +88,7 @@ pub(crate) async fn wait_for_combat_exit(
                 return Ok(true);
             }
             if matches!(
-                own_state(&event, &Myself(loader)),
+                own_state(&event, &LoaderIdentity(loader)),
                 Some(State::Idle | State::Dead)
             ) {
                 break;

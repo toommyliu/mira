@@ -1443,7 +1443,7 @@ mod tests {
         }];
         let boss = Assignment {
             group: 0,
-            mon_map_id: 7,
+            mon_map_id: crate::domain::world::MonMapId(7),
             players: vec![1, 0],
             on: On::Focus,
         };

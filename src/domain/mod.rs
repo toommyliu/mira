@@ -34,7 +34,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription,
 };
-use events::{Kind, Myself, own_state};
+use events::{GameEventKind, LoaderIdentity, own_state};
 
 const POLL: Duration = Duration::from_millis(100);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -141,13 +141,13 @@ enum Fight {
 
 impl CombatCooldown {
     pub(crate) fn wants(event: &Event) -> bool {
-        Kind::PlayerState.wants(event)
+        GameEventKind::PlayerState.wants(event)
     }
 
     pub(crate) async fn track(self, loader: impl Loader, events: Subscription) {
         loop {
             if let Ok(event) = events.next().await
-                && let Some(state) = own_state(&event, &Myself(&loader))
+                && let Some(state) = own_state(&event, &LoaderIdentity(&loader))
             {
                 self.observe(state);
             }
