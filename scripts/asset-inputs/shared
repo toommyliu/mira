@@ -1,0 +1,6 @@
+.node-version
+package.json
+pnpm-lock.yaml
+pnpm-workspace.yaml
+build.rs
+scripts/build-assets.ts
