@@ -445,15 +445,35 @@ fn row(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
+macro_rules! exhaustive_cases {
+    ($ty:ident; $(
+        $($key:literal =>)? $variant:ident $(($arg:expr))? $({ $($fields:tt)* })?
+    ),+ $(,)?) => {{
+        let _ = |value: $ty| match value {
+            $($ty::$variant { .. })|+ => (),
+        };
+        [$(($($key,)? $ty::$variant $(($arg))? $({$($fields)*})?)),+]
+    }};
+}
 
-    use serde_json::json;
+#[cfg(test)]
+pub(super) use exhaustive_cases;
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, sync::Arc};
+
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::{
-        tabs::jobs::ScriptStatus,
-        tabs::presence::{Character, Place},
+        accounts::setups::{Member, SetupId},
+        tabs::{
+            jobs::ScriptStatus,
+            presence::{Character, Place, ScriptState},
+            queue::EntryId,
+            requests::MemberProgress,
+        },
     };
 
     #[gpui::test]
@@ -509,14 +529,73 @@ mod tests {
         cx.update(|cx| crate::remote::watch(&folder, cx));
         cx.run_until_parked();
         let snapshot = cx.read(crate::remote::published);
-        assert!(snapshot.get("setups").is_none());
+        let expected: Value =
+            serde_json::from_str(include_str!("../../packages/web/test/fixtures/empty.json"))
+                .unwrap();
+        assert_eq!(snapshot, expected);
         drop(blocked);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    fn snapshot_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../packages/web/test/fixtures/snapshot.json"
+        ))
+        .unwrap()
+    }
+
     #[test]
-    fn a_row_sends_only_what_the_tab_has_and_never_error_text() {
+    fn the_snapshot_covers_every_script_phase_login_and_action() {
+        fn check<'a, const N: usize>(
+            cases: [impl Serialize; N],
+            shown: impl Iterator<Item = &'a Value>,
+        ) {
+            let sent = HashSet::from(cases.map(|case| json!(case)));
+            assert_eq!(sent.len(), N);
+            assert_eq!(shown.cloned().collect::<HashSet<_>>(), sent);
+        }
+
+        let fixture = snapshot_fixture();
+        let tabs = fixture["tabs"].as_array().unwrap();
+        check(
+            exhaustive_cases!(Phase; Queued, Running, NeedsInput, Stopping, Finished, Stopped, Failed),
+            tabs.iter()
+                .filter_map(|tab| tab.get("script").map(|script| &script["phase"])),
+        );
+        check(
+            exhaustive_cases!(Action; Run, Replace, Stop, Login),
+            tabs.iter()
+                .filter_map(|tab| tab["actions"].as_array())
+                .flatten(),
+        );
+        let logins = exhaustive_cases!(Login;
+            Loading(None),
+            LoggingIn { attempt: 1, of: 3 },
+            Retrying { attempt: 2, of: 3 },
+            ChooseServer,
+            Online,
+            Reconnecting,
+            Disconnected,
+            Failed("failed".into()),
+            Broken("broken".into()),
+        );
         let clock = Clock::now();
+        check(
+            logins.map(|login| {
+                row(
+                    "abc-1".into(),
+                    (None, "Main".into()),
+                    Summary::test(login, None),
+                    (1, vec![]),
+                    &clock,
+                )
+                .login
+            }),
+            tabs.iter().map(|tab| &tab["login"]),
+        );
+    }
+
+    fn dashboard_tabs(clock: &Clock) -> Vec<Row> {
         let online = Summary {
             login: Login::Online,
             activity: Some("18/50 Bone Dust".into()),
@@ -540,33 +619,6 @@ mod tests {
             }),
             name: Some("Hunt".into()),
         };
-        let encoded = serde_json::to_value(row(
-            "abc-3".into(),
-            (Some("Farm".into()), "Main".into()),
-            online,
-            (7, vec![Action::Stop]),
-            &clock,
-        ))
-        .unwrap();
-        assert_eq!(
-            encoded,
-            json!({
-                "id": "abc-3",
-                "setup": "Farm",
-                "title": "Main",
-                "login": "online",
-                "server": "Artix",
-                "area": "battleon-2",
-                "cell": "Enter",
-                "class": "ArchPaladin",
-                "level": 100,
-                "script": {"name": "Hunt", "phase": "running", "activity": "18/50 Bone Dust", "since": clock.unix_ms + 90_000},
-                "queue": {"waiting": 2},
-                "revision": 7,
-                "actions": ["stop"],
-            })
-        );
-
         let failed = Summary {
             activity: None,
             login: Login::Failed("Wrong password for alt@example.com".into()),
@@ -582,76 +634,153 @@ mod tests {
             }),
             name: Some("Hunt".into()),
         };
-        let encoded = serde_json::to_value(row(
-            "abc-4".into(),
-            (None, "Alt".into()),
-            failed,
-            (8, Vec::new()),
-            &clock,
-        ))
-        .unwrap();
-        assert_eq!(
-            encoded,
-            json!({
-                "id": "abc-4",
-                "title": "Alt",
-                "login": "failed",
-                "script": {"name": "Hunt", "phase": "failed"},
-                "queue": {"waiting": 1, "paused": true},
-                "revision": 8,
-            })
-        );
 
-        let loading = Summary::test(Login::LoggingIn { attempt: 2, of: 3 }, None);
-        let encoded = serde_json::to_value(row(
-            "abc-5".into(),
-            (None, "New tab".into()),
-            loading,
-            (9, Vec::new()),
-            &clock,
-        ))
-        .unwrap();
-        assert_eq!(
-            encoded,
-            json!({"id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3], "revision": 9})
-        );
+        let login = |login| Summary::test(login, None);
+        let script =
+            |login, phase| Summary::test(login, Some(ScriptState::test("hunt.ts", phase, None)));
+        let signing_in = Login::LoggingIn { attempt: 2, of: 3 };
+        let retrying = Login::Retrying { attempt: 3, of: 5 };
+        let tab = |id, title: &'static str, status, revision, actions| {
+            row(
+                format!("abc-{id}"),
+                (None, title.into()),
+                status,
+                (revision, actions),
+                clock,
+            )
+        };
+        vec![
+            row(
+                "abc-3".into(),
+                (Some("Farm".into()), "Main".into()),
+                online,
+                (7, vec![Action::Replace, Action::Stop]),
+                clock,
+            ),
+            tab(4, "Alt", failed, 8, vec![Action::Login]),
+            tab(5, "New tab", login(signing_in), 9, vec![]),
+            tab(6, "Loading", login(Login::Loading(Some(35))), 10, vec![]),
+            tab(
+                7,
+                "Retry",
+                script(retrying, ScriptPhase::Queued),
+                11,
+                vec![],
+            ),
+            tab(8, "Server", login(Login::ChooseServer), 12, vec![]),
+            tab(9, "Reconnect", login(Login::Reconnecting), 13, vec![]),
+            tab(10, "Offline", login(Login::Disconnected), 14, vec![]),
+            tab(
+                11,
+                "Closed",
+                login(Login::Broken("private".into())),
+                15,
+                vec![],
+            ),
+            tab(
+                12,
+                "Prompt",
+                script(Login::Online, ScriptPhase::NeedsInput),
+                16,
+                vec![],
+            ),
+            tab(
+                13,
+                "Ending",
+                script(Login::Online, ScriptPhase::Stopping),
+                17,
+                vec![],
+            ),
+            tab(
+                14,
+                "Done",
+                script(Login::Online, ScriptPhase::Finished),
+                18,
+                vec![Action::Run],
+            ),
+            tab(
+                15,
+                "Idle",
+                script(Login::Online, ScriptPhase::Stopped),
+                19,
+                vec![],
+            ),
+        ]
     }
 
-    #[test]
-    fn a_row_sends_only_the_phases_the_web_client_parses() {
-        fn after(phase: Option<Phase>) -> Option<Phase> {
-            match phase {
-                None => Some(Phase::Queued),
-                Some(Phase::Queued) => Some(Phase::Running),
-                Some(Phase::Running) => Some(Phase::NeedsInput),
-                Some(Phase::NeedsInput) => Some(Phase::Stopping),
-                Some(Phase::Stopping) => Some(Phase::Finished),
-                Some(Phase::Finished) => Some(Phase::Stopped),
-                Some(Phase::Stopped) => Some(Phase::Failed),
-                Some(Phase::Failed) => None,
+    #[gpui::test]
+    fn dashboard_snapshot_matches_the_web_contract(cx: &mut gpui::TestAppContext) {
+        let clock = Clock {
+            instant: Instant::now(),
+            unix_ms: 1_700_000_000_000,
+        };
+        let tabs = dashboard_tabs(&clock);
+        let setup = |id, name: &str, script: Option<&str>, users: &[&str]| {
+            Setup::new(
+                SetupId::numbered(id),
+                name.into(),
+                script.map(Into::into),
+                users
+                    .iter()
+                    .map(|user| Member {
+                        username: (*user).into(),
+                        assignment: None,
+                    })
+                    .collect(),
+            )
+        };
+        let saved = [
+            setup(
+                1,
+                "Farm",
+                Some("/s/hunt.ts"),
+                &["main", "alt", "third", "done"],
+            ),
+            setup(2, "Daily", Some("/s/daily.ts"), &["main"]),
+            setup(3, "New", Some("/s/daily.ts"), &["main"]),
+            setup(4, "Empty", None, &["main"]),
+            setup(5, "Pending", Some("/s/boss.ts"), &["alt"]),
+        ];
+        let mut runs = SetupCoordinator::default();
+        let mut begin = |setup: &Setup, progress: &[MemberProgress]| {
+            let script = setup.script.as_deref().unwrap();
+            let (run, _) = runs.begin(setup.id(), script, true, clock.instant);
+            for (member, state) in setup.members.iter().zip(progress) {
+                run.fixture(member.id(), *state);
             }
+            runs.latest_request_revision(setup.id()).unwrap()
+        };
+        let farm = begin(
+            &saved[0],
+            &[
+                MemberProgress::Running(EntryId::next()),
+                MemberProgress::Waiting(EntryId::next()),
+                MemberProgress::Held(EntryId::next()),
+                MemberProgress::Finished(clock.instant),
+            ],
+        );
+        begin(&saved[1], &[MemberProgress::Finished(clock.instant)]);
+        let pending = begin(&saved[4], &[MemberProgress::Opening]);
+        let folder = crate::test_support::scratch("dashboard-snapshot");
+        let setups = cx.update(|cx| {
+            crate::remote::fake(&folder, &[], None, None, cx);
+            cx.global_mut::<Remote>().instance = "abc".into();
+            cx.set_global(runs);
+            setups::rows(&saved, cx)
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+        let mut snapshot = serde_json::to_value(Body {
+            api: API,
+            revision: 42,
+            tabs: &tabs,
+            setups: &setups,
+        })
+        .unwrap();
+        for (index, revision, fixed) in [(0, farm, "abc-21"), (4, pending, "abc-22")] {
+            let actual = &mut snapshot["setups"][index]["revision"];
+            assert_eq!(*actual, format!("abc-{revision}"));
+            *actual = json!(fixed);
         }
-        let mut sent: Vec<String> = std::iter::successors(after(None), |phase| after(Some(*phase)))
-            .map(|phase| {
-                serde_json::to_value(phase)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        let api = include_str!("../../packages/web/src/api.ts");
-        let (_, list) = api
-            .split_once("export const Phase = Schema.Literals([")
-            .expect("api.ts lists the phases it parses");
-        let (list, _) = list.split_once("]);").expect("the list of phases ends");
-        let mut parsed: Vec<String> = list
-            .split(',')
-            .map(|phase| phase.trim().trim_matches('"').to_owned())
-            .filter(|phase| !phase.is_empty())
-            .collect();
-        sent.sort();
-        parsed.sort();
-        assert_eq!(sent, parsed);
+        assert_eq!(snapshot, snapshot_fixture());
     }
 }

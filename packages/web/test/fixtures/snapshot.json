@@ -1,0 +1,103 @@
+{
+  "api": 3,
+  "revision": 42,
+  "tabs": [
+    {
+      "id": "abc-3",
+      "setup": "Farm",
+      "title": "Main",
+      "login": "online",
+      "server": "Artix",
+      "area": "battleon-2",
+      "cell": "Enter",
+      "class": "ArchPaladin",
+      "level": 100,
+      "script": {
+        "name": "Hunt",
+        "phase": "running",
+        "activity": "18/50 Bone Dust",
+        "since": 1700000090000
+      },
+      "queue": { "waiting": 2 },
+      "revision": 7,
+      "actions": ["replace", "stop"]
+    },
+    {
+      "id": "abc-4",
+      "title": "Alt",
+      "login": "failed",
+      "script": { "name": "Hunt", "phase": "failed" },
+      "queue": { "waiting": 1, "paused": true },
+      "revision": 8,
+      "actions": ["login"]
+    },
+    { "id": "abc-5", "title": "New tab", "login": "loggingIn", "attempt": [2, 3], "revision": 9 },
+    { "id": "abc-6", "title": "Loading", "login": "loading", "percent": 35, "revision": 10 },
+    {
+      "id": "abc-7",
+      "title": "Retry",
+      "login": "retrying",
+      "attempt": [3, 5],
+      "script": { "name": "hunt.ts", "phase": "queued" },
+      "revision": 11
+    },
+    { "id": "abc-8", "title": "Server", "login": "chooseServer", "revision": 12 },
+    { "id": "abc-9", "title": "Reconnect", "login": "reconnecting", "revision": 13 },
+    { "id": "abc-10", "title": "Offline", "login": "disconnected", "revision": 14 },
+    { "id": "abc-11", "title": "Closed", "login": "broken", "revision": 15 },
+    {
+      "id": "abc-12",
+      "title": "Prompt",
+      "login": "online",
+      "script": { "name": "hunt.ts", "phase": "needsInput" },
+      "revision": 16
+    },
+    {
+      "id": "abc-13",
+      "title": "Ending",
+      "login": "online",
+      "script": { "name": "hunt.ts", "phase": "stopping" },
+      "revision": 17
+    },
+    {
+      "id": "abc-14",
+      "title": "Done",
+      "login": "online",
+      "script": { "name": "hunt.ts", "phase": "finished" },
+      "revision": 18,
+      "actions": ["run"]
+    },
+    {
+      "id": "abc-15",
+      "title": "Idle",
+      "login": "online",
+      "script": { "name": "hunt.ts", "phase": "stopped" },
+      "revision": 19
+    }
+  ],
+  "setups": [
+    {
+      "id": 1,
+      "name": "Farm",
+      "script": "hunt.ts",
+      "members": 4,
+      "running": 1,
+      "waiting": 2,
+      "done": 1,
+      "revision": "abc-21"
+    },
+    { "id": 2, "name": "Daily", "script": "daily.ts", "members": 1, "running": 0, "done": 1 },
+    { "id": 3, "name": "New", "script": "daily.ts", "members": 1, "running": 0, "done": 0 },
+    { "id": 4, "name": "Empty", "members": 1, "running": 0, "done": 0 },
+    {
+      "id": 5,
+      "name": "Pending",
+      "script": "boss.ts",
+      "members": 1,
+      "running": 0,
+      "waiting": 1,
+      "done": 0,
+      "revision": "abc-22"
+    }
+  ]
+}
