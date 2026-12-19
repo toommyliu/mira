@@ -3,11 +3,12 @@ using Skua.Core.Models.Items;
 
 namespace Mira.Skua.Bot.Members;
 
-internal sealed class House(IFlashUtil flash, Paths paths, IScriptInterface bot)
+internal sealed class House(Game game, IFlashUtil flash, Paths paths, IScriptInterface bot)
     : AvatarItems<InventoryItem>(flash, "world.myAvatar.houseitems"), IScriptHouseInv
 {
     public int Slots => paths.Get<int>("world.myAvatar.objData.iHouseSlots");
     public int UsedSlots => paths.Get<int>("world.myAvatar.houseitems.length");
+    int ILimitedInventory.FreeSlots => game.TryRead("skua", "houseFreeSlots")?.GetValue<int>() ?? 0;
 
     public bool ToBank(InventoryItem item)
     {

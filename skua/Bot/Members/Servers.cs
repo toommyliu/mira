@@ -14,7 +14,7 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
 
     public List<Server> ServerList => paths.Get<List<Server>>("serialCmd.servers", null!);
     public List<Server> CachedServers => ServerList ?? [];
-    public bool IsConnected => paths.Get("sfc.isConnected", false, "sfc");
+    public bool IsConnected => game.Request("skua", "isConnected")?.GetValue<bool>() ?? false;
 
     public void SetLoginInfo(string username, string password)
     {

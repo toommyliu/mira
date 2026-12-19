@@ -23,18 +23,23 @@ static partial class Worker
     public static int Run()
     {
         RunContext.ContainFaults();
-        var host = new Host();
+        Listen(Channel);
+        Environment.Exit(0);
+        return 0;
+    }
+
+    internal static void Listen(int channel)
+    {
+        var host = new Host(channel);
         host.Send(json =>
         {
             json.WriteString("type", "ready");
             json.WriteNumber("protocol", ProtocolVersion);
         });
         host.Listen();
-        Environment.Exit(0);
-        return 0;
     }
 
-    private sealed class Host
+    private sealed class Host(int channel)
     {
         private static readonly TimeSpan Closing = TimeSpan.FromSeconds(5);
         private const int BusyCollectionInterval = 8;
@@ -145,11 +150,11 @@ static partial class Worker
             return Fill(body) ? body : null;
         }
 
-        private static void Write(ReadOnlySpan<byte> buffer)
+        private void Write(ReadOnlySpan<byte> buffer)
         {
             while (!buffer.IsEmpty)
             {
-                var count = WriteChannel(Channel, ref MemoryMarshal.GetReference(buffer), buffer.Length);
+                var count = WriteChannel(channel, ref MemoryMarshal.GetReference(buffer), buffer.Length);
                 if (count < 0 && Marshal.GetLastPInvokeError() == Interrupted)
                     continue;
                 if (count <= 0)
@@ -163,7 +168,7 @@ static partial class Worker
             var read = 0;
             while (read < buffer.Length)
             {
-                var count = ReadChannel(Channel, ref buffer[read], buffer.Length - read);
+                var count = ReadChannel(channel, ref buffer[read], buffer.Length - read);
                 if (count < 0 && Marshal.GetLastPInvokeError() == Interrupted)
                     continue;
                 if (count <= 0)

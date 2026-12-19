@@ -17,6 +17,7 @@ public sealed class Bank(Game game, IFlashUtil flash, Paths paths, Func<IScriptI
     public bool Contains(int id, int quantity = 1) => Stock.Contains(id, quantity);
     public int Slots => paths.Get<int>("world.myAvatar.objData.iBankSlots");
     public int UsedSlots => paths.Get<int>("world.myAvatar.iBankCount");
+    int ILimitedInventory.FreeSlots => game.TryRead("skua", "bankFreeSlots")?.GetValue<int>() ?? 0;
 
     public bool Loaded { get; set; }
 

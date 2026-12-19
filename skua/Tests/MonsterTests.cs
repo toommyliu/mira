@@ -5,17 +5,19 @@ namespace Mira.Skua.Tests;
 
 public class MonsterTests
 {
+    private const string Monsters = """
+        [{"strMonName":" Moss Bat ","MonID":3,"MonMapID":11,"strFrame":"den","intHP":28,"intState":1,
+          "intHPMax":30,"sRace":"Beast","strMonFileName":"bat.swf"},
+         {"strMonName":"Wolf","MonID":4,"MonMapID":12,"strFrame":"DEN","intHP":0,"intState":2},
+         {"strMonName":"Moss Bat","MonID":3,"MonMapID":13,"strFrame":"Clearing","intHP":27,"intState":0},
+         {"strMonName":"Moss Bat","MonID":3,"MonMapID":14,"strFrame":" Den ","intHP":10,"intState":2}]
+        """;
+
     private static Offline Forest() => new(new Dictionary<string, JsonNode?>
     {
-        ["flash.getGameObject:world.strFrame"] = "\"Den\"",
         ["flash.selectArrayObjects:world.map.currentScene.labels"] = """["Clearing","Den","Empty","DEN","Den"]""",
-        ["skua.getMonsters:"] = """
-            [{"strMonName":" Moss Bat ","MonID":3,"MonMapID":11,"strFrame":"den","intHP":28,"intState":1,
-              "intHPMax":30,"sRace":"Beast","strMonFileName":"bat.swf"},
-             {"strMonName":"Wolf","MonID":4,"MonMapID":12,"strFrame":"DEN","intHP":0,"intState":2},
-             {"strMonName":"Moss Bat","MonID":3,"MonMapID":13,"strFrame":"Clearing","intHP":27,"intState":0},
-             {"strMonName":"Moss Bat","MonID":3,"MonMapID":14,"strFrame":" Den ","intHP":10,"intState":2}]
-            """,
+        ["skua.getMonsters:"] = Monsters,
+        ["skua.currentMonsters"] = new JsonObject { ["cell"] = "Den", ["monsters"] = Monsters },
         ["skua.availableMonsters:"] = """
             [{"strMonName":" Fox ","MonID":5,"MonMapID":19,"strFrame":"Den","intHP":4,"intState":1}]
             """,
@@ -30,7 +32,7 @@ public class MonsterTests
         Assert.Equal([11, 12], current.Select(monster => monster.MapID));
         Assert.True(current[0].Alive);
         Assert.False(current[1].Alive);
-        Assert.Equal(["skua.getMonsters", "flash.getGameObject"], game.Calls.Select(call => (string?)call["function"]));
+        Assert.Equal("currentMonsters", Assert.Single(game.Calls)["op"]?.ToString());
     }
 
     [Fact]
@@ -97,24 +99,24 @@ public class MonsterTests
     [InlineData("invalid")]
     public void Missing_lists_skip_dependent_reads(string? reply)
     {
-        var game = new Offline((_, _) => reply);
+        var game = new Offline((key, _) => key == "skua.currentMonsters" ? new JsonObject { ["monsters"] = reply } : reply);
         var monsters = game.Bot().Monsters;
 
         Assert.Empty(monsters.CurrentMonsters);
         Assert.Empty(monsters.CurrentAvailableMonsters);
         Assert.Empty(monsters.GetCellMonsters());
-        Assert.Equal(["skua.getMonsters", "skua.availableMonsters", "flash.selectArrayObjects"],
-            game.Calls.Select(call => (string?)call["function"]));
+        Assert.Equal(["currentMonsters", "skua.availableMonsters", "flash.selectArrayObjects"],
+            game.Calls.Select(call => (string?)(call["function"] ?? call["op"])));
     }
 
     [Fact]
-    public void A_null_monster_stops_the_query_before_reading_the_cell()
+    public void A_null_monster_still_fails_the_current_cell_query()
     {
-        var game = new Offline((_, _) => "[null]");
+        var game = new Offline((_, _) => new JsonObject { ["monsters"] = "[null]" });
         var monsters = game.Bot().Monsters;
 
         Assert.Throws<NullReferenceException>(() => monsters.CurrentMonsters);
-        Assert.Equal("skua.getMonsters", Assert.Single(game.Calls)["function"]?.ToString());
+        Assert.Equal("currentMonsters", Assert.Single(game.Calls)["op"]?.ToString());
     }
 
     [Fact]

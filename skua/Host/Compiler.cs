@@ -39,7 +39,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Latest);
 
-    public static int Run(string scripts, string cache, string entry)
+    public static int Run(string scripts, string cache, string entry, TextWriter? output = null)
     {
         JsonObject printed;
         try
@@ -50,7 +50,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         {
             printed = new JsonObject { ["error"] = failure.Json() };
         }
-        Console.Out.WriteLine(printed.ToJsonString());
+        (output ?? Console.Out).WriteLine(printed.ToJsonString());
         return 0;
     }
 

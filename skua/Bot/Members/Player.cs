@@ -1,4 +1,7 @@
+using System.Drawing;
+using System.Text.Json.Nodes;
 using Mira.Skua.Protocol;
+using Newtonsoft.Json;
 using Skua.Core.Interfaces;
 using Skua.Core.Models.Items;
 using Skua.Core.Models.Monsters;
@@ -92,6 +95,27 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
     public bool AFK => paths.Get<bool>("world.myAvatar.dataLeaf.afk");
     public int X => paths.Get<int>("world.myAvatar.pMC.x");
     public int Y => paths.Get<int>("world.myAvatar.pMC.y");
+    Point IScriptPlayer.Position
+    {
+        get
+        {
+            var point = game.TryRead("skua", "position") as JsonObject;
+            return new(Coordinate(point?["x"]), Coordinate(point?["y"]));
+        }
+    }
+
+    private static int Coordinate(JsonNode? value)
+    {
+        try
+        {
+            return value is null ? 0 : JsonConvert.DeserializeObject<int>(value.GetValue<string>());
+        }
+        catch (JsonException)
+        {
+            return 0;
+        }
+    }
+
     public int Scale
     {
         get => paths.Get<int>("world.SCALE");

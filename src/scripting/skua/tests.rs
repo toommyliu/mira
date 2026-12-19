@@ -1,3 +1,6 @@
+mod properties;
+mod protocol;
+
 use std::{
     cell::RefCell,
     env, fs,
@@ -24,11 +27,15 @@ use crate::{
     },
 };
 
+pub(super) fn protocol() -> Json {
+    serde_json::from_str(include_str!("../../../skua/Fixtures/protocol-v1.json")).unwrap()
+}
+
 fn compiled() -> Compiled {
     Compiled {
-        assembly: PathBuf::from("/cache/entry.dll"),
-        core: None,
-        class: "FreeDailyBoost".into(),
+        assembly: PathBuf::from("/cache/assembly/Entry.dll"),
+        core: Some("/cache/core/SkuaCore.dll".into()),
+        class: "Trip".into(),
         sources: Default::default(),
         source_hashes: None,
         outputs: Default::default(),
@@ -176,10 +183,11 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
         );
         (start, reply, refused)
     });
-    let options: Values = serde_json::from_value(json!({ "Mode": "Farm Mode" })).unwrap();
+    let v1 = protocol();
+    let options: Values = serde_json::from_value(v1["start"]["options"].clone()).unwrap();
     let outcome = harness.session.run(
         &compiled(),
-        Path::new("/skua/Scripts/Dailies/FreeDailyBoost.cs"),
+        Path::new("/Scripts/Trip.cs"),
         options,
         &Clock::new(),
         &harness.commands,
@@ -187,14 +195,7 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
     let (start, reply, refused) = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Completed);
     assert!(!harness.home.in_use());
-    assert_eq!(
-        start,
-        json!({
-            "type": "start", "run": 7, "assembly": "/cache/entry.dll", "core": null,
-            "class": "FreeDailyBoost", "script": "/skua/Scripts/Dailies/FreeDailyBoost.cs",
-            "options": { "Mode": "Farm Mode" }
-        })
-    );
+    assert_eq!(start, v1["start"]);
     assert_eq!(
         reply,
         json!({ "type": "reply", "run": 7, "id": 1, "ok": "pong" })
@@ -265,10 +266,7 @@ fn stopping_asks_the_worker_and_waits_for_it_to_end_the_run() {
     let fake = thread::spawn(move || {
         let start = next(&mut theirs);
         let stop = next(&mut theirs);
-        frame(
-            &mut theirs,
-            json!({ "type": "ended", "run": 7, "outcome": { "kind": "stopped" } }),
-        );
+        frame(&mut theirs, protocol()["stopped"].take());
         (start["type"].clone(), stop, theirs)
     });
     let outcome = harness.session.run(
@@ -281,7 +279,7 @@ fn stopping_asks_the_worker_and_waits_for_it_to_end_the_run() {
     let (start, stop, _open) = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(start, "start");
-    assert_eq!(stop, json!({ "type": "stop", "run": 7 }));
+    assert_eq!(stop, protocol()["stop"]);
     let (other, _) = mpsc::channel();
     assert!(worker.admit(RunId(8), &other));
 }
@@ -639,14 +637,28 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
         ),
         Err(OperationError::NotExposed("world.jumpToCell".into()))
     );
-    let id: FeedId = serde_json::from_value(json!(1)).unwrap();
+    let mut v1 = protocol();
+    let call = |frame| {
+        let Inbound::Call {
+            run: 7,
+            id,
+            request,
+        } = serde_json::from_value(frame).unwrap()
+        else {
+            panic!("expected a call for run 7");
+        };
+        (id, asked(request).unwrap())
+    };
+    let (1, calls::ScriptRequest::Skua(subscribe)) = call(v1["events"].take()) else {
+        panic!("expected an event subscription");
+    };
     assert_eq!(
         serve(
             &loader,
             true,
             |wants| events.subscribe_unbounded(wants),
             &feeds,
-            Request::Events { id }
+            subscribe
         ),
         Ok(Json::Null)
     );
@@ -660,22 +672,26 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
     });
     events.publish(&LoaderEvent::Loaded);
     events.publish(&LoaderEvent::ExtensionResponse {
-        packet: r#"{"cmd":"ct"}"#.into(),
+        packet: r#"{"type":"json","dataObj":{"cmd":"moveToArea","strMapName":"Town"}}"#.into(),
     });
     events.publish(&LoaderEvent::SmartFoxDebug {
-        line: "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%".into(),
+        line: "[Sending - STR]: %xt%zm%acceptQuest%1%42%".into(),
     });
     tab.turn();
-    let next = || serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();
+    let (2, calls::ScriptRequest::Feeds(next)) = call(v1["next"].take()) else {
+        panic!("expected a feed request");
+    };
     assert_eq!(
-        feeds::serve(&feeds, next()).await,
-        Ok(json!({ "lagged": false, "items": [
-            { "event": "loaded" },
-            { "event": "connection", "status": "OnConnectionLost" },
-            { "event": "loaded" },
-            { "event": "extensionResponse", "packet": r#"{"cmd":"ct"}"# },
-            { "event": "smartFoxDebug", "line": "[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%" },
-        ]}))
+        feeds::serve(&feeds, next.clone()).await,
+        Ok(v1["notifications"]["ok"].take())
+    );
+    for _ in 0..=bridge::MAILBOX_CAPACITY {
+        events.publish(&LoaderEvent::Loaded);
+    }
+    tab.turn();
+    assert_eq!(
+        feeds::serve(&feeds, next).await,
+        Ok(v1["lagged"]["ok"].take())
     );
 }
 
@@ -1004,7 +1020,6 @@ fn free_daily_boost_runs_through_the_real_worker() {
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
-        "flash.getGameObject:world.strMapName": "\"battleon\"",
         "flash.getGameObject:world.myAvatar.items": "[]",
         "flash.getGameObject:world.myAvatar.houseitems": "[]",
     }))
@@ -1032,6 +1047,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
                         _ => Json::Null,
                     })
                 }
+                calls::ScriptRequest::Skua(Request::MapName) => json!("battleon"),
                 calls::ScriptRequest::Feeds(_) => {
                     thread::sleep(Duration::from_millis(50));
                     json!({ "items": [], "lagged": false })

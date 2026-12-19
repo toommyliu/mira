@@ -68,14 +68,13 @@ public class HouseTests
     }
 
     [Fact]
-    public void Free_house_space_uses_the_slot_limit_and_count()
+    public void An_overfull_house_has_negative_free_space()
     {
         var game = new Offline(answers: new()
         {
-            ["flash.getGameObject:world.myAvatar.objData.iHouseSlots"] = 20,
-            ["flash.getGameObject:world.myAvatar.houseitems.length"] = 7,
+            ["skua.houseFreeSlots"] = -3,
         });
-        Assert.Equal(13, game.Bot().House.FreeSlots);
-        Assert.Equal(2, game.Calls.Count);
+        Assert.Equal(-3, game.Bot().House.FreeSlots);
+        Assert.Single(game.Calls);
     }
 }

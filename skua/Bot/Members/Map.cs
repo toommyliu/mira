@@ -12,11 +12,9 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
     public bool Loading => paths.Get("world.mapLoadInProgress", false);
     public string FilePath { get; set; } = string.Empty;
     public string FileName => string.IsNullOrEmpty(FilePath) ? string.Empty : FilePath.Split('/', '\\').Last();
-    public string Name => paths.Get("world.strMapName", string.Empty, "world");
-    public string FullName => Loaded
-        ? paths.Get<string>("ui.mcInterface.areaList.title.t1.text", null!)?.Split(' ').Last().Replace("\"", string.Empty) ?? string.Empty
-        : string.Empty;
-    public bool Loaded => !Loading && flash.IsNull("mcConnDetail.stage");
+    public string Name => game.Request("skua", "mapName")?.GetValue<string>() ?? string.Empty;
+    public string FullName => game.Request("skua", "mapTitle")?.GetValue<string>()?.Split(' ').Last().Replace("\"", string.Empty) ?? string.Empty;
+    public bool Loaded => game.Request("skua", "mapLoaded")?.GetValue<bool>() ?? false;
     public int RoomID => paths.Get<int>("world.curRoom");
     public int PlayerCount => paths.Get<int>("world.areaUsers.length");
     public List<string> Cells => flash.SelectArrayObjects<string>("world.map.currentScene.labels", "name");

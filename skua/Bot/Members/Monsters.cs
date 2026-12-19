@@ -1,9 +1,10 @@
+using Newtonsoft.Json;
 using Skua.Core.Interfaces;
 using Skua.Core.Models.Monsters;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Monsters(IFlashUtil flash, IScriptMap map, IScriptPlayer player) : IScriptMonster
+public sealed class Monsters(Game game, IFlashUtil flash, IScriptMap map) : IScriptMonster
 {
     public List<Monster> MapMonsters => Read("getMonsters");
     public List<Monster> CurrentAvailableMonsters => Read("availableMonsters");
@@ -12,9 +13,21 @@ public sealed class Monsters(IFlashUtil flash, IScriptMap map, IScriptPlayer pla
     {
         get
         {
-            string? cell = null;
-            return MapMonsters.FindAll(monster =>
-                string.Equals(monster.Cell, cell ??= player.Cell, StringComparison.OrdinalIgnoreCase));
+            string cell;
+            List<Monster> monsters;
+            try
+            {
+                var current = game.Request("skua", "currentMonsters");
+                if (current?["monsters"]?.GetValue<string>() is not { } rows)
+                    return [];
+                cell = current["cell"]?.GetValue<string>() ?? string.Empty;
+                monsters = JsonConvert.DeserializeObject<List<Monster>>(rows) ?? [];
+            }
+            catch
+            {
+                return [];
+            }
+            return monsters.FindAll(monster => string.Equals(monster.Cell, cell, StringComparison.OrdinalIgnoreCase));
         }
     }
 
