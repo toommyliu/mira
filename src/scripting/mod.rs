@@ -4,6 +4,7 @@ mod automation;
 mod bank;
 mod beep;
 mod calls;
+pub(crate) mod catalog;
 mod combat;
 mod dialog;
 mod drops;
@@ -44,6 +45,8 @@ pub(crate) use skua::{
     SourceScan as SkuaSourceScan, Sources as SkuaSources, describe as describe_skua,
     init as init_skua_runner, locate as locate_skua,
 };
-pub(crate) use typings::{install_types, link_packages, link_types};
+pub(crate) use typings::{
+    begin_package_link, install_types, link_importable, link_packages, link_types,
+};
 #[cfg(test)]
 mod tests;

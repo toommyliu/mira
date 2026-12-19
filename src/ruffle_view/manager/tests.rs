@@ -1052,7 +1052,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("meta-name", None, cx);
-    cx.update(|_, cx| crate::ruffle_view::script_names::init(cx));
+    cx.update(|_, cx| crate::ruffle_view::script_catalog::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
     cx.update(|_, cx| {

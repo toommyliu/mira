@@ -45,7 +45,7 @@ use crate::{
     ruffle_view::{
         account_card::{About, Action, Card, Job, Line, Mood, Presence, Status, ago, card, status},
         client::{CloseSession, bar_title, drag_area, window_bar},
-        script_names,
+        script_catalog,
         scripts::{fit_path_to, home_relative},
     },
     schedules, script_inputs,
@@ -336,7 +336,7 @@ fn script_items(
         items.push(MenuItem::header(header));
         items.extend(listed.into_iter().map(|script| {
             let folder = script.parent().map(home_relative).unwrap_or_default();
-            let row = item(script_names::name(script, cx), Some(script.to_path_buf()))
+            let row = item(script_catalog::name(script, cx), Some(script.to_path_buf()))
                 .description(fit_path_to(&folder, room, window, theme));
             match recents {
                 Recents::Removable => {
@@ -379,11 +379,11 @@ fn script_picker(
         "None"
     };
     let title = match current.as_deref() {
-        Some(script) => script_names::name(script, cx),
+        Some(script) => script_catalog::name(script, cx),
         None if member.is_some()
             && let Some(default) = &setup.script =>
         {
-            format!("Default · {}", script_names::name(default, cx)).into()
+            format!("Default · {}", script_catalog::name(default, cx)).into()
         }
         None => initial.into(),
     };
@@ -1133,7 +1133,7 @@ impl Manager {
                 .and_then(|i| i.preset(id))
                 .map_or_else(|| "Missing preset".into(), |p| p.name.clone().into())
         } else {
-            script_names::name(script, cx)
+            script_catalog::name(script, cx)
         };
         Some(match Self::primary_start(setup, done) {
             Some(Start::Fresh) => StartLabel {
@@ -2320,7 +2320,7 @@ impl Manager {
             } => {
                 let one = conflicts.len() == 1;
                 (
-                    format!("Run {}?", script_names::name(script, cx)),
+                    format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
                         [(name, running)] => format!("{name} is already running {running}."),
                         many => format!(

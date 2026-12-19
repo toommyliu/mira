@@ -13,9 +13,9 @@ use super::{
     inputs_form::{self, Read},
     jobs::{Asked, Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
     queue::{Entry, EntryId},
+    script_catalog,
     script_dialog::ScriptDialogs,
     script_log::Event as Logged,
-    script_names,
 };
 use crate::{
     accounts::AccountId,
@@ -526,7 +526,7 @@ impl RuffleView {
     }
 
     pub(super) fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
-        let script = script_names::name(entry, cx);
+        let script = script_catalog::name(entry, cx);
         self.script_log
             .update(cx, |log, cx| log.run(script, event, cx));
     }
@@ -540,7 +540,7 @@ impl RuffleView {
             return Err("couldn't spawn the script thread".into());
         }
         let entry = launch.entry.clone();
-        script_names::refresh(&entry, cx);
+        script_catalog::refresh(&entry, cx);
         let inbox = self.session.inbox();
         let path = entry.clone();
         let (finished, outcome) = async_channel::bounded(1);
@@ -1029,7 +1029,7 @@ export default function* () {
         let script = tab.summary(cx).script;
         let shown = script.shown.as_ref()?;
         Some((
-            super::super::account::file_name(&shown.entry),
+            crate::scripting::catalog::file_name(&shown.entry),
             shown.phase.clone(),
         ))
     }

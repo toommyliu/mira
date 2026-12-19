@@ -19,7 +19,7 @@ use super::{
 use crate::{
     accounts::{Accounts, setups::Setup},
     ruffle_view::{
-        self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
+        self, Changed, Client, Login, Manager, RuffleView, ScriptCatalog, ScriptLog, ScriptPhase,
         SessionsChanged, SetupRuns, Summary, Tab, Updated,
     },
 };
@@ -61,7 +61,7 @@ struct Projector {
     _new_clients: Subscription,
     _new_managers: Subscription,
     _runs: Subscription,
-    _names: Subscription,
+    _script_catalog: Subscription,
 }
 
 struct Feed {
@@ -291,7 +291,7 @@ impl Projector {
             _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
             _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
             _runs: cx.observe_global::<SetupRuns>(mark),
-            _names: cx.observe_global::<ScriptNames>(mark),
+            _script_catalog: cx.observe_global::<ScriptCatalog>(mark),
         }
     }
 

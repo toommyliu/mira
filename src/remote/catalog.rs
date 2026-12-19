@@ -15,7 +15,7 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use super::Remote;
-use crate::ruffle_view;
+use crate::scripting::catalog::runnable_scripts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Identity {
@@ -169,7 +169,7 @@ fn scan(key: &RandomState, roots: Roots) -> Listing {
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     let listed: Vec<_> =
-        ruffle_view::runnable_scripts(&roots.built_in, &roots.added, &roots.packages, &roots.skua)
+        runnable_scripts(&roots.built_in, &roots.added, &roots.packages, &roots.skua)
             .filter(|listed| {
                 fs::canonicalize(&listed.path)
                     .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))

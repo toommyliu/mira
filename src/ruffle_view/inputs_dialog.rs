@@ -13,7 +13,7 @@ use mira_ui::{
 
 use super::{
     inputs_form::{self, InputsForm, Read, Submitted, reveal_item},
-    script_names,
+    script_catalog,
 };
 use crate::script_inputs::{self, Declared, Supplied, Values};
 
@@ -218,7 +218,7 @@ impl Render for InputsDialog {
             .size_0()
         });
         let errors = self.form.read(cx).errored(cx).len();
-        let title: SharedString = script_names::name(&self.script, cx);
+        let title: SharedString = script_catalog::name(&self.script, cx);
         let start = self.purpose == Purpose::Start;
         let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
@@ -291,7 +291,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{ruffle_view::account::file_name, scripting};
+    use crate::scripting::{self, catalog::file_name};
 
     const HUNT: &str = r#"export const inputs = {
         kills: { type: "number", label: "Kills", integer: true, min: 1, default: 5 },
