@@ -7399,7 +7399,9 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 r#"#!/bin/sh
 echo "$*" >> "$MIRA_SKUA_INSPECT_TEST/calls"
 [ "$1" = compile ] || [ "$1" = inspect ] || exit 1
-if [ "$7" = "empty.cs" ]; then
+if [ "$7" = "slow.cs" ]; then
+    exec /bin/sleep 30
+elif [ "$7" = "empty.cs" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[]}}}'
 elif [ "$7" = "unreadable.cs" ] && [ ! -f "$MIRA_SKUA_INSPECT_TEST/recovered" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[],"unread":"Inventory unavailable"}}}'
@@ -7731,20 +7733,43 @@ fi"#,
         let app = cx.clone();
         let (tab, cx) = cx.add_window_view(RuffleView::detached);
         cx.simulate_accessibility_activation();
+        let slow = skua.join("slow.cs");
+        fs::write(&slow, "").unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.selected = true;
+            tab.load_script(slow, false, cx);
+        });
+        let started = Instant::now();
+        while !temp.join("calls").exists() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         for (file, message) in [
-            ("empty.cs", "No inputs"),
-            ("unreadable.cs", "Inventory unavailable"),
+            ("empty.cs", None),
+            ("unreadable.cs", Some("Inventory unavailable")),
+            ("daily.cs", Some("Count")),
         ] {
             let path = skua.join(file);
             fs::write(&path, "").unwrap();
             tab.update(cx, |tab, cx| {
-                tab.selected = true;
                 tab.load_script(path, false, cx);
+                assert!(tab.script.loading_options.is_some());
+            });
+            while tab.read_with(cx, |tab, _| tab.script.loading_options.is_some()) {
+                tab.next_notification(Duration::ZERO, &app).await;
+            }
+            cx.run_until_parked();
+            assert_eq!(
+                tab.read_with(cx, |tab, _| tab.script.has_inputs()),
+                message.is_some()
+            );
+            let Some(message) = message else { continue };
+            tab.update(cx, |tab, cx| {
                 tab.edit_inputs(cx);
-                assert!(tab.script.loading_options);
+                assert!(tab.script.loading_options.is_some());
                 tab.edit_inputs(cx);
             });
-            while tab.read_with(cx, |tab, _| tab.script.loading_options) {
+            while tab.read_with(cx, |tab, _| tab.script.loading_options.is_some()) {
                 tab.next_notification(Duration::ZERO, &app).await;
             }
             cx.run_until_parked();
@@ -7755,7 +7780,9 @@ fi"#,
             cx.run_until_parked();
         }
         let calls = fs::read_to_string(temp.join("calls")).unwrap();
-        assert_eq!(calls.lines().count(), 2);
+        assert_eq!(calls.lines().count(), 6);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(calls.lines().all(|call| call.starts_with("inspect ")));
     }
 
     #[gpui::test]

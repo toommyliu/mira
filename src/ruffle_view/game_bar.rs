@@ -964,7 +964,7 @@ pub(super) fn bar(view: &mut RuffleView, cx: &mut Context<RuffleView>) -> impl I
         attack: available && view.automation.auto_attack().enabled,
         script,
         has_inputs: view.script.has_inputs(),
-        loading_options: view.script.loading_options,
+        loading_options: view.script.loading_options.is_some(),
         toggle_panel: view.bar.toggle_panel.take(),
     };
     menubar(bar, cx.weak_entity(), cx)
@@ -1032,15 +1032,7 @@ fn menubar(bar: Bar, this: WeakEntity<RuffleView>, cx: &App) -> Menubar {
                 .size(Size::Small)
                 .joined(Joined::Previous)
                 .hide_tooltip(),
-            {
-                let this = this.clone();
-                move |_, cx| {
-                    let skua = this
-                        .read_with(cx, |view, _| view.script.skua_selected())
-                        .unwrap_or(false);
-                    script_menu(can_edit, skua, cx)
-                }
-            },
+            move |_, cx| script_menu(can_edit, cx),
         )
         .when(bar.loading_options, |bar| {
             bar.child(
@@ -1138,7 +1130,7 @@ fn script_button(script: ScriptControl, this: WeakEntity<RuffleView>) -> Button 
     }
 }
 
-fn script_menu(can_edit: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
+fn script_menu(can_edit: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
@@ -1148,11 +1140,7 @@ fn script_menu(can_edit: bool, skua: bool, cx: &App) -> Vec<MenuItem> {
     };
     let edit =
         |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
-    let inputs = if skua {
-        MenuItem::action("Load options…", edit).description("Runs C#.")
-    } else {
-        MenuItem::action("Edit inputs…", edit)
-    };
+    let inputs = MenuItem::action("Edit inputs…", edit);
     vec![load, inputs.disabled(!can_edit)]
 }
 
@@ -1906,6 +1894,7 @@ mod tests {
 
     #[gpui::test]
     fn loading_skua_options_keeps_load_script_on_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         cx.update(|cx| {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
@@ -1917,7 +1906,7 @@ mod tests {
         cx.simulate_accessibility_activation();
         tab.update(cx, |view, cx| {
             view.load_script("Daily.cs".into(), false, cx);
-            view.script.loading_options = true;
+            view.script.loading_options = Some(gpui::Task::ready(()));
             cx.notify();
         });
         cx.run_until_parked();
@@ -1952,7 +1941,7 @@ mod tests {
             Some("Load script…")
         );
         tab.update(cx, |view, cx| {
-            view.script.loading_options = false;
+            view.script.loading_options = None;
             cx.notify();
         });
         cx.run_until_parked();
@@ -1960,7 +1949,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             selected("active_descendant_focus", cx).as_deref(),
-            Some("Load options…")
+            Some("Edit inputs…")
         );
     }
 
@@ -2698,7 +2687,7 @@ mod tests {
                         .map(|menu| match self {
                             Self::Skua => menu
                                 .menu(Button::new("script", "Script options"), |_, cx| {
-                                    script_menu(true, true, cx)
+                                    script_menu(true, cx)
                                 }),
                             Self::Windows => menu
                                 .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
