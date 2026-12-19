@@ -830,7 +830,9 @@ mod tests {
         };
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
-        let runtime = inputs_form::InputError::DotnetUnavailable("Offline".into());
+        let runtime = inputs_form::InputError::DotnetUnavailable(scripting::RuntimeFailure::Setup(
+            "Offline".into(),
+        ));
         assert_eq!(
             ready_to_run(&Err(runtime), &saved(None)),
             Err(Unready::DotnetUnavailable)

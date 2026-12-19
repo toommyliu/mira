@@ -299,10 +299,8 @@ impl Manager {
                     Err(Unstarted::InputsUnreadable(detail)) => {
                         detail.map_or_else(|| INPUTS_UNREADABLE.into(), Into::into)
                     }
-                    Err(
-                        Unstarted::DotnetUnavailable(message)
-                        | Unstarted::NeedsInputs(Some(message)),
-                    ) => message.into(),
+                    Err(Unstarted::DotnetUnavailable(error)) => error.into_message().into(),
+                    Err(Unstarted::NeedsInputs(Some(message))) => message.into(),
                     Err(_) => INPUTS_UNREADY.into(),
                     Ok(_) => return this.store_schedule(trigger, cx),
                 };

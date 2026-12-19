@@ -15,7 +15,7 @@ use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
 pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
-pub(crate) use dotnet::prefetch_runtime;
+pub(crate) use dotnet::{RuntimeState, prefetch_runtime, retry_runtime, runtime_progress};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};
@@ -114,6 +114,20 @@ impl Runner {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RuntimeFailure {
+    Setup(String),
+    Runner(String),
+}
+
+impl RuntimeFailure {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Setup(message) | Self::Runner(message) => message,
+        }
+    }
+}
+
 fn not_started(error: io::Error) -> Halt {
     let message = format!("Couldn't start the C# runner ({error}). Restart Mira and try again.");
     if matches!(
@@ -121,7 +135,7 @@ fn not_started(error: io::Error) -> Halt {
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
     ) || error.raw_os_error() == Some(libc::ENOEXEC)
     {
-        Halt::Runtime(message)
+        Halt::Runtime(RuntimeFailure::Runner(message))
     } else {
         Halt::Failed(message)
     }
@@ -130,10 +144,10 @@ fn not_started(error: io::Error) -> Halt {
 fn startup_failure(status: ExitStatus, stderr: &str) -> Halt {
     // macOS preserves the low byte of .NET's missing host, CoreCLR and framework exit codes.
     if matches!(status.code(), Some(131 | 135 | 150)) {
-        return Halt::Runtime(format!(
+        return Halt::Runtime(RuntimeFailure::Runner(format!(
             "Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
             dotnet::PIN.version
-        ));
+        )));
     }
     Halt::Failed(format!("{}\n{REPAIR}", quit(status, stderr)))
 }
@@ -265,8 +279,10 @@ pub(super) fn execute(
     }
     let (runner, compiled, files) = match result {
         Ok(compiled) => compiled,
-        Err(Halt::Stopped) => return Outcome::Stopped,
-        Err(Halt::Runtime(message) | Halt::Failed(message)) => {
+        Err(error) => {
+            let Some(message) = error.into_message() else {
+                return Outcome::Stopped;
+            };
             let _ = has_inputs.send(true);
             return failed(message);
         }
@@ -286,8 +302,7 @@ pub(super) fn execute(
     };
     let worker = match worker::attach(runner, link.run, &link.commands, clock, startup) {
         Ok(worker) => worker,
-        Err(Halt::Stopped) => return Outcome::Stopped,
-        Err(Halt::Runtime(message) | Halt::Failed(message)) => return failed(message),
+        Err(error) => return error.into_message().map_or(Outcome::Stopped, failed),
     };
     Session {
         files: Some(files),
