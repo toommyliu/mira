@@ -17,7 +17,3 @@ This installs the [Skua branch of auqw/Scripts](https://github.com/auqw/Scripts/
 ## Run your own scripts
 
 Save `.cs` files containing `ScriptMain(` in `~/Mira/scripts` or add their folder in **Scripts**. Relative includes resolve from the nearest parent folder containing `CoreBots.cs`, falling back to `~/Mira/skua/Scripts`.
-
-## Options and cleanup
-
-Package scripts load their [inputs](/docs/scripting/inputs/) automatically when selected; for local or edited scripts, click **Load options** first. When a Skua script finishes, Mira restores your previous drop, quest, boost, and game settings.
