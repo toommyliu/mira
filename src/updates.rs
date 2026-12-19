@@ -1,7 +1,6 @@
 mod bundle;
 mod release;
 mod relocate;
-mod view;
 
 use std::{
     cell::RefCell,
@@ -20,7 +19,6 @@ use semver::Version;
 use bundle::Staged;
 use release::Update;
 pub(crate) use relocate::offer as offer_move;
-pub(crate) use view::{arrival, button, dot, footer};
 
 use crate::{packages::packages, settings::Channel, worker::AppIoRuntime};
 
@@ -29,7 +27,7 @@ actions!(mira, [CheckForUpdates]);
 const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 const SPIN: Duration = Duration::from_secs(1);
 const COOLDOWN: Duration = Duration::from_secs(30);
-static CURRENT: LazyLock<Version> =
+pub(crate) static CURRENT: LazyLock<Version> =
     LazyLock::new(|| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"));
 
 pub(crate) fn channel(cx: &App) -> Channel {
@@ -80,7 +78,7 @@ fn nightly_parts(version: &Version) -> Option<(&str, &str)> {
     (date.len() == 8 && digits(date) && digits(run)).then_some((date, run))
 }
 
-fn version_label(version: &Version) -> impl fmt::Display + '_ {
+pub(crate) fn version_label(version: &Version) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| match nightly_parts(version) {
         Some((_, run)) => write!(f, "Nightly #{run}"),
         None => write!(f, "{version}"),
@@ -168,6 +166,10 @@ impl UpdateController {
 
     pub(crate) fn state(cx: &App) -> Option<&UpdateState> {
         Some(&cx.try_global::<Self>()?.state)
+    }
+
+    pub(crate) fn offered_at(cx: &App) -> Option<Instant> {
+        cx.try_global::<Self>()?.offered
     }
 
     pub(crate) fn set(cx: &mut App, state: UpdateState) {
@@ -500,7 +502,7 @@ impl UpdateController {
         })
     }
 
-    fn download(cx: &mut App) {
+    pub(crate) fn download(cx: &mut App) {
         let Some(UpdateState::Available { update, .. }) = Self::state(cx) else {
             return;
         };
@@ -586,7 +588,7 @@ impl UpdateController {
         .detach();
     }
 
-    fn restart(cx: &mut App) {
+    pub(crate) fn restart(cx: &mut App) {
         let Some(UpdateState::Ready { update, staged, .. }) = Self::state(cx) else {
             return;
         };
