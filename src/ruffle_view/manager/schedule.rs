@@ -13,7 +13,7 @@ use super::{Manager, Topic, input};
 use crate::{
     clock::Hours,
     ruffle_view,
-    schedules::{self, Days, Planned, RunResult, Trigger},
+    schedules::{self, Days, NextRun, Planned, RunResult, Trigger},
     setups::{Setup, SetupId},
 };
 
@@ -83,6 +83,13 @@ impl ScheduleForm {
 
     pub(super) fn next_reset(&self, hours: Hours, cx: &App) -> Option<String> {
         let days = Days::of(self.days).filter(|_| self.kind == Kind::Reset)?;
+        if cx
+            .global::<crate::script_inputs::Store>()
+            .open_error()
+            .is_some()
+        {
+            return Some("Schedules paused until saved inputs are available.".into());
+        }
         let next = schedules::next(Trigger::Reset { days }, cx)?;
         Some(format!(
             "Next run {}",
@@ -175,7 +182,12 @@ pub(super) type CardRow = (&'static str, String, Tone);
 pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
     let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
     if let Some(next) = planned.next {
-        rows.push(("Next run", when(next, now, hours), Tone::Neutral));
+        let (text, tone) = match next {
+            NextRun::At(at) => (when(at, now, hours), Tone::Neutral),
+            NextRun::Paused => ("Paused".into(), Tone::Warning),
+            NextRun::Overdue => ("Overdue · After recovery".into(), Tone::Warning),
+        };
+        rows.push(("Next run", text, tone));
     }
     if let Some(last) = planned.last {
         let tone = match last.result {

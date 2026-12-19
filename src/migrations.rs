@@ -13,6 +13,9 @@ use mira_ui::{
 
 use crate::ruffle_view::{CloseSession, bar_title, drag_area, window_bar};
 
+mod startup;
+pub(crate) use startup::{reopen, start};
+
 const TITLE: &str = "Updating Mira";
 
 fn window_size() -> Size<Pixels> {

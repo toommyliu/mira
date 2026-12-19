@@ -929,6 +929,10 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     if !cx.windows().is_empty() {
         return Task::ready(true);
     }
+    open_initial_window(cx)
+}
+
+pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     let Some(game) = cx.try_global::<Game>() else {
         return Task::ready(false);
     };

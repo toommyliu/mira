@@ -86,8 +86,8 @@ pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updat
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
-    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_launch_window,
-    open_tabs, show as show_client, tabs, window_bar,
+    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
+    open_launch_window, open_tabs, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
