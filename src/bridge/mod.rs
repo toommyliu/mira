@@ -235,12 +235,6 @@ impl ExternalInterfaceProvider for Bridge {
                 }
                 self.0.events.publish(&event);
             }
-            Ok(None)
-                if name == "lowercaseAuraName"
-                    && let [Value::String(aura)] = args =>
-            {
-                return Value::String(aura.to_lowercase());
-            }
             Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
             Err(error) => tracing::warn!(%error, "couldn't read a loader event"),
         }

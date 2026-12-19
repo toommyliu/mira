@@ -1009,11 +1009,8 @@ pub(crate) mod player {
         Ok(decode("player.getAcs", reply)?)
     }
 
-    pub(crate) fn get_aura(
-        loader: &impl Loader,
-        lowercase_name: &str,
-    ) -> Result<Value, BridgeError> {
-        let call_args = vec![Value::String(lowercase_name.to_owned())];
+    pub(crate) fn get_aura(loader: &impl Loader, name: &str) -> Result<Value, BridgeError> {
+        let call_args = vec![Value::String(name.to_owned())];
         let reply = loader.call("player.getAura", call_args)?;
         Ok(decode("player.getAura", reply)?)
     }
@@ -1165,11 +1162,8 @@ pub(crate) mod player {
         Ok(decode("player.hasActiveBoost", reply)?)
     }
 
-    pub(crate) fn has_aura(
-        loader: &impl Loader,
-        lowercase_name: &str,
-    ) -> Result<bool, BridgeError> {
-        let call_args = vec![Value::String(lowercase_name.to_owned())];
+    pub(crate) fn has_aura(loader: &impl Loader, name: &str) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::String(name.to_owned())];
         let reply = loader.call("player.hasAura", call_args)?;
         Ok(decode("player.hasAura", reply)?)
     }
