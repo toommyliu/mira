@@ -150,12 +150,10 @@ mod tests {
 
     #[test]
     fn only_the_current_map_needs_a_room_lookup() {
-        let loader = FakeLoader::new(|callback, args| {
+        let loader = FakeLoader::new(|callback, _| {
             Ok(match callback {
                 "player.getMap" => Value::String("yulgar".into()),
-                "flash.getGameObject" if args == ["world.strAreaName".into()] => {
-                    Value::String(r#""yulgar-20000""#.into())
-                }
+                "world.getAreaName" => Value::String("yulgar-20000".into()),
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -165,7 +163,7 @@ mod tests {
             destination(&loader, "yulgar", pinned(4242)),
             Ok(Some("yulgar-4242".into()))
         );
-        let rooms_read = loader.count("flash.getGameObject");
+        let rooms_read = loader.count("world.getAreaName");
         for rooms in [Rooms::Public, Rooms::default(), pinned(4242)] {
             assert_eq!(
                 destination(&loader, "bossmap-7", rooms),
@@ -174,7 +172,7 @@ mod tests {
             assert_eq!(destination(&loader, "", rooms), Ok(Some(String::new())));
             destination(&loader, "battleon", rooms).unwrap();
         }
-        assert_eq!(loader.count("flash.getGameObject"), rooms_read);
+        assert_eq!(loader.count("world.getAreaName"), rooms_read);
     }
 
     #[test]

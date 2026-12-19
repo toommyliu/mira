@@ -31,16 +31,6 @@ pub(crate) enum Request {
     },
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Items => json!([]),
-            Request::Item { .. } => serde_json::Value::Null,
-            _ => json!(false),
-        }
-    }
-}
-
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -53,10 +43,11 @@ pub(super) async fn serve(
             query.as_ref(),
             quantity.unwrap_or(1)
         )?),
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Items => json!(drops::items(loader)?),
         Request::Item { query } => json!(drops::item(loader, &query)?),
-        Request::Reject { query } => json!(drops::reject(loader, &query)?),
+        Request::Reject { query } => {
+            json!(domain::has_avatar(loader)? && drops::reject(loader, &query)?)
+        }
     })
 }
 
@@ -101,6 +92,8 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" | "drops.contains" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "drops.getItem" => Ok(Value::Null),
+            "drops.getItems" => Ok(Value::List(vec![])),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();

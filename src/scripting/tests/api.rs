@@ -185,13 +185,12 @@ fn room_call(map: &str, room: u32, callback: &str, args: &[Value]) -> Value {
     match callback {
         "player.getReadiness" => readiness(true, true, true),
         "player.getMap" => Value::String(map.into()),
-        "flash.getGameObject" if args == ["world.strAreaName".into()] => {
-            Value::String(format!(r#""{map}-{room}""#))
-        }
+        "world.getAreaName" => Value::String(format!("{map}-{room}")),
         "player.getCell" => Value::String("Enter".into()),
         "world.isCellReady" | "world.isActionAvailable" => Value::Bool(true),
-        "player.getHp" | "player.getLevel" => Value::Number(100.0),
-        "player.getState" => Value::Number(1.0),
+        "player.isAlive" => Value::Bool(true),
+        "player.getLevel" => Value::Number(100.0),
+        "player.getAvatarState" => Value::Number(1.0),
         "inventory.getItem" => value(json!({ "itemId": 5, "slot": "Weapon" })),
         "player.isMember" => Value::Bool(false),
         other => panic!("unexpected call {other} {args:?}"),
@@ -243,7 +242,7 @@ async fn joining_a_public_room_leaves_a_private_room_on_the_same_map() {
             "an unanswered transfer must fail"
         );
         assert_eq!(loader.count("player.getMap"), 1);
-        assert_eq!(loader.count("flash.getGameObject"), 1);
+        assert_eq!(loader.count("world.getAreaName"), 1);
     }
 }
 
@@ -286,7 +285,7 @@ async fn enhancements_follow_the_script_room_setting_on_the_same_map() {
             usize::from(destination.is_none())
         );
         assert_eq!(loader.count("player.getMap"), 1);
-        assert_eq!(loader.count("flash.getGameObject"), 1);
+        assert_eq!(loader.count("world.getAreaName"), 1);
     }
 }
 

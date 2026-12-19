@@ -15,8 +15,7 @@ package mira.game {
 
     [BridgeExport]
     public static function getMap():String {
-      var game:Object = Main.Game;
-      return game.world.strMapName;
+      return hasAvatar() ? Main.Game.world.strMapName : null;
     }
 
     [BridgeExport]
@@ -30,19 +29,18 @@ package mira.game {
 
     [BridgeExport]
     public static function getCell():String {
-      var game:Object = Main.Game;
-      return game.world.strFrame;
+      return hasAvatar() ? Main.Game.world.strFrame : null;
     }
 
     [BridgeExport]
     public static function getPad():String {
-      var game:Object = Main.Game;
-      return game.world.strPad;
+      return hasAvatar() ? Main.Game.world.strPad : null;
     }
 
     [BridgeExport]
     public static function getFactions():Array {
-      return hasAvatar() ? Main.Game.world.myAvatar.factions : null;
+      var me:Object = avatar();
+      return me ? me.factions : null;
     }
 
     [BridgeExport]
@@ -76,78 +74,87 @@ package mira.game {
       return faction ? faction.iRep : 0;
     }
 
-    [BridgeExport]
-    public static function hasAvatar():Boolean {
+    internal static function avatar():Object {
       var game:Object = Main.Game;
-      var avatar:Object = game && game.world ? game.world.myAvatar : null;
-      return Auth.isLoggedIn() && avatar != null && avatar.dataLeaf != null && avatar.objData != null;
+      var me:Object = Auth.isLoggedIn() && game.world ? game.world.myAvatar : null;
+      return me && me.dataLeaf != null && me.objData != null ? me : null;
     }
 
     [BridgeExport]
-    public static function getState():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intState;
+    public static function hasAvatar():Boolean {
+      return avatar() != null;
+    }
+
+    [BridgeExport]
+    public static function isAlive():Boolean {
+      var me:Object = avatar();
+      return me != null && int(me.dataLeaf.intHP) > 0 && int(me.dataLeaf.intState) != 0;
+    }
+
+    [BridgeExport]
+    public static function getAvatarState():* {
+      var me:Object = avatar();
+      return me ? int(me.dataLeaf.intState) : null;
     }
 
     [BridgeExport]
     public static function getHp():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intHP;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.intHP : 0;
     }
 
     [BridgeExport]
     public static function getMaxHp():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intHPMax;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.intHPMax : 0;
     }
 
     [BridgeExport]
     public static function getMp():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intMP;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.intMP : 0;
     }
 
     [BridgeExport]
     public static function getMaxMp():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intMPMax;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.intMPMax : 0;
     }
 
     [BridgeExport]
     public static function getLevel():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.intLevel;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.intLevel : 0;
     }
 
     [BridgeExport]
     public static function getGold():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.objData.intGold;
+      var me:Object = avatar();
+      return me ? me.objData.intGold : 0;
     }
 
     [BridgeExport]
     public static function getAcs():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.objData.intCoins;
+      var me:Object = avatar();
+      return me ? me.objData.intCoins : 0;
     }
 
     [BridgeExport]
     public static function isMember():Boolean {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.isUpgraded();
+      var me:Object = avatar();
+      return me ? me.isUpgraded() : false;
     }
 
     [BridgeExport]
     public static function isAfk():Boolean {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.dataLeaf.afk;
+      var me:Object = avatar();
+      return me ? me.dataLeaf.afk : false;
     }
 
     [BridgeExport]
     public static function getPosition():Array {
-      var game:Object = Main.Game;
-      var avatar:Object = game && game.world ? game.world.myAvatar : null;
-      var mc:Object = avatar ? avatar.pMC : null;
+      var me:Object = avatar();
+      var mc:Object = me ? me.pMC : null;
       return mc ? [mc.x, mc.y] : null;
     }
 
@@ -169,36 +176,46 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function isFullyRested():* {
+      var me:Object = avatar();
+      if (!me) {
+        return null;
+      }
+      var leaf:Object = me.dataLeaf;
+      var maxHp:int = leaf.intHPMax;
+      return maxHp > 0 && int(leaf.intHP) >= maxHp && int(leaf.intMP) >= int(leaf.intMPMax);
+    }
+
+    [BridgeExport]
     public static function rest():Boolean {
-      var world:Object = Main.Game.world;
-      var avatar:Object = world ? world.myAvatar : null;
-      if (!avatar || !avatar.dataLeaf || avatar.dataLeaf.intState != 1) {
+      var me:Object = avatar();
+      if (!me || me.dataLeaf.intState != 1) {
         return false;
       }
-      world.rest();
+      Main.Game.world.rest();
       return true;
     }
 
     [BridgeExport]
     public static function hasActiveBoost(boostType:String):Boolean {
-      if (!boostType)
+      var me:Object = avatar();
+      if (!me || !boostType)
         return false;
 
-      var game:Object = Main.Game;
       if (boostType.indexOf("gold") > -1) {
-        return game.world.myAvatar.objData.iBoostG > 0;
+        return me.objData.iBoostG > 0;
       }
 
       if (boostType.indexOf("xp") > -1) {
-        return game.world.myAvatar.objData.iBoostXP > 0;
+        return me.objData.iBoostXP > 0;
       }
 
       if (boostType.indexOf("rep") > -1) {
-        return game.world.myAvatar.objData.iBoostRep > 0;
+        return me.objData.iBoostRep > 0;
       }
 
       if (boostType.indexOf("class") > -1) {
-        return game.world.myAvatar.objData.iBoostCP > 0;
+        return me.objData.iBoostCP > 0;
       }
 
       return false;
@@ -206,25 +223,26 @@ package mira.game {
 
     [BridgeExport]
     public static function getAuras():Array {
-      return Auras.rows(Main.Game.world.myAvatar.dataLeaf);
+      var me:Object = avatar();
+      return Auras.rows(me ? me.dataLeaf : null);
     }
 
     [BridgeExport]
     public static function getClassName():String {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.objData.strClassName.toUpperCase();
+      var me:Object = avatar();
+      return me ? me.objData.strClassName.toUpperCase() : null;
     }
 
     [BridgeExport]
     public static function getUserId():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.uid;
+      var me:Object = avatar();
+      return me ? me.uid : 0;
     }
 
     [BridgeExport]
     public static function getCharId():int {
-      var game:Object = Main.Game;
-      return game.world.myAvatar.objData.CharID;
+      var me:Object = avatar();
+      return me ? me.objData.CharID : 0;
     }
 
     [BridgeExport]

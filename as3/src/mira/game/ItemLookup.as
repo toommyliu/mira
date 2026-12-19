@@ -13,6 +13,14 @@ package mira.game {
       return NaN;
     }
 
+    internal static function validItem(item:Object):Boolean {
+      return item && item.ItemID is Number && item.ItemID > 0 && int(item.ItemID) == item.ItemID;
+    }
+
+    internal static function rawQuantity(item:Object):int {
+      return validItem(item) && item.iQty is Number && int(item.iQty) == item.iQty ? item.iQty : 0;
+    }
+
     public static function find(items:Array, selector:Object):Object {
       if (!selector || !(items is Array)) {
         return null;

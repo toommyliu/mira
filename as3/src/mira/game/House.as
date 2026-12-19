@@ -11,7 +11,11 @@ package mira.game {
     [BridgeExport]
     public static function getItems():Array {
       var rows:Array = [];
-      for each (var item:Object in Main.Game.world.myAvatar.houseitems) {
+      var me:Object = Player.avatar();
+      if (!me) {
+        return rows;
+      }
+      for each (var item:Object in me.houseitems) {
         rows.push(Inventory.row(item));
       }
 
@@ -19,19 +23,32 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function getQuantity(selector:Object):int {
+      return ItemLookup.rawQuantity(Player.hasAvatar() ? find(selector) : null);
+    }
+
+    [BridgeExport]
     public static function getItem(selector:Object):Object {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
       return item ? Inventory.row(item) : null;
     }
 
     [BridgeExport]
     public static function getSlots():int {
-      return Main.Game.world.myAvatar.objData.iHouseSlots;
+      var me:Object = Player.avatar();
+      return me ? me.objData.iHouseSlots : 0;
     }
 
     [BridgeExport]
     public static function getUsedSlots():int {
-      return Main.Game.world.myAvatar.houseitems.length;
+      var me:Object = Player.avatar();
+      return me ? me.houseitems.length : 0;
+    }
+
+    [BridgeExport]
+    public static function getAvailableSlots():int {
+      var me:Object = Player.avatar();
+      return me ? Math.max(0, int(me.objData.iHouseSlots) - me.houseitems.length) : 0;
     }
   }
 }

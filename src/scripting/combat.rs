@@ -74,25 +74,6 @@ pub(crate) struct Farm {
     pub(crate) profile: Option<ProfileChoice>,
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Target
-            | Request::CancelTarget
-            | Request::CancelAutoAttack
-            | Request::Hunt { .. } => serde_json::Value::Null,
-            Request::SkillCooldown { .. } => json!(0),
-            Request::HasTarget
-            | Request::Attack { .. }
-            | Request::UseSkill { .. }
-            | Request::CanUseSkill { .. }
-            | Request::Exit
-            | Request::Kill { .. } => json!(false),
-            Request::Farm(_) => json!(Farmed::Interrupted),
-        }
-    }
-}
-
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -148,7 +129,19 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
+        Request::Target => json!(combat::target(loader)?),
+        Request::HasTarget => json!(bridge::combat::has_target(loader)?),
+        Request::CanUseSkill { skill } => {
+            json!(bridge::combat::can_use_skill(loader, skill.index())?)
+        }
+        Request::SkillCooldown { skill } => {
+            json!(bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0))
+        }
+        Request::Farm(_) if !domain::has_avatar(loader)? => json!(Farmed::Interrupted),
+        Request::CancelTarget | Request::CancelAutoAttack if !domain::has_avatar(loader)? => {
+            serde_json::Value::Null
+        }
+        Request::Attack { .. } | Request::Exit if !domain::has_avatar(loader)? => json!(false),
         Request::Farm(farm) => {
             let Farm {
                 monster,
@@ -186,15 +179,7 @@ pub(super) async fn serve(
             )
         }
         Request::Exit => json!(combat::exit(loader).await?),
-        Request::Target => json!(combat::target(loader)?),
-        Request::HasTarget => json!(bridge::combat::has_target(loader)?),
         Request::Attack { query } => json!(combat::attack(loader, counter_attacks, &query).await?),
-        Request::CanUseSkill { skill } => {
-            json!(bridge::combat::can_use_skill(loader, skill.index())?)
-        }
-        Request::SkillCooldown { skill } => {
-            json!(bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0))
-        }
         Request::CancelTarget => json!(bridge::combat::cancel_target(loader)?),
         Request::CancelAutoAttack => json!(bridge::combat::cancel_auto_attack(loader)?),
     })
@@ -235,6 +220,9 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "combat.getTarget" => Ok(Value::Null),
+            "combat.hasTarget" | "combat.canUseSkill" => Ok(Value::Bool(false)),
+            "combat.getSkillCooldownRemaining" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();

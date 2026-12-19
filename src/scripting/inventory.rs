@@ -5,7 +5,7 @@ use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
-        self, CombatCooldown,
+        CombatCooldown,
         enhancements::Slot,
         inventory::{self, ItemQuery, Pool},
     },
@@ -61,26 +61,6 @@ pub(crate) enum Request {
     },
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Items => json!([]),
-            Request::Item { .. } => serde_json::Value::Null,
-            Request::Quantity { .. }
-            | Request::Slots
-            | Request::UsedSlots { .. }
-            | Request::AvailableSlots { .. } => json!(0),
-            Request::Contains { .. }
-            | Request::Equipped { .. }
-            | Request::Equip { .. }
-            | Request::EquipByEnhancement { .. }
-            | Request::Unequip { .. }
-            | Request::Wear { .. }
-            | Request::Use { .. } => json!(false),
-        }
-    }
-}
-
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -118,18 +98,16 @@ pub(super) async fn serve(
             json!(inventory::wear(loader, subscribe, cooldown, &query).await?)
         }
         Request::Use { query } => json!(inventory::use_item(loader, subscribe, &query).await?),
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Items => json!(inventory::items(loader)?),
         Request::Item { query } => json!(inventory::item(loader, &query)?),
         Request::Quantity { query } => {
-            json!(inventory::item(loader, &query)?.map_or(0, |item| item.quantity))
+            json!(inventory::quantity(loader, &query)?)
         }
-        Request::Contains { query, quantity } => json!(
-            inventory::item(loader, &query)?
-                .is_some_and(|item| item.quantity >= quantity.unwrap_or(1).max(1))
-        ),
+        Request::Contains { query, quantity } => {
+            json!(inventory::quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+        }
         Request::Equipped { query } => {
-            json!(inventory::item(loader, &query)?.is_some_and(|item| item.equipped))
+            json!(inventory::is_equipped(loader, &query)?)
         }
         Request::Slots => json!(bridge::inventory::get_slots(loader)?),
         Request::UsedSlots { pool } => {
@@ -166,24 +144,15 @@ pub(crate) enum TempRequest {
 }
 
 pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> CallResult {
-    if !domain::has_avatar(loader)? {
-        return Ok(match request {
-            TempRequest::Items => json!([]),
-            TempRequest::Item { .. } => serde_json::Value::Null,
-            TempRequest::Quantity { .. } => json!(0),
-            TempRequest::Contains { .. } => json!(false),
-        });
-    }
     Ok(match request {
         TempRequest::Items => json!(inventory::temp_items(loader)?),
         TempRequest::Item { query } => json!(inventory::temp_item(loader, &query)?),
         TempRequest::Quantity { query } => {
-            json!(inventory::temp_item(loader, &query)?.map_or(0, |item| item.quantity))
+            json!(inventory::temp_quantity(loader, &query)?)
         }
-        TempRequest::Contains { query, quantity } => json!(
-            inventory::temp_item(loader, &query)?
-                .is_some_and(|item| item.quantity >= quantity.unwrap_or(1).max(1))
-        ),
+        TempRequest::Contains { query, quantity } => {
+            json!(inventory::temp_quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+        }
     })
 }
 
@@ -200,6 +169,13 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "inventory.getItems" | "tempInventory.getItems" => Ok(Value::List(vec![])),
+            "inventory.getItem" | "tempInventory.getItem" => Ok(Value::Null),
+            "inventory.isEquipped" => Ok(Value::Bool(false)),
+            "inventory.getQuantity"
+            | "tempInventory.getQuantity"
+            | "inventory.getSlots"
+            | "inventory.getAvailableSlots" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();
@@ -272,19 +248,16 @@ mod tests {
 
     #[tokio::test]
     async fn counts_compare_against_the_stack_a_script_asks_for() {
-        let loader = FakeLoader::new(|callback, _| {
+        let loader = FakeLoader::new(|callback, args| {
             Ok(match callback {
-                "player.hasAvatar" => Value::Bool(true),
-                "player.getReadiness" => readiness(true, true, true),
-                "inventory.getItem" | "tempInventory.getItem" => Value::Object(
-                    [
-                        ("itemId".to_owned(), Value::Number(9.0)),
-                        ("quantity".to_owned(), Value::Number(3.0)),
-                    ]
-                    .into(),
-                ),
-                "inventory.getSlots" => Value::Number(30.0),
-                "inventory.getUsedSlots" => Value::Number(32.0),
+                "inventory.getQuantity" | "tempInventory.getQuantity" => {
+                    assert_eq!(args, [crate::bridge::from_json(json!({"itemId": 9}))]);
+                    Value::Number(3.0)
+                }
+                "inventory.getAvailableSlots" => {
+                    assert_eq!(args, [Value::String("misc".to_owned())]);
+                    Value::Number(0.0)
+                }
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -320,6 +293,7 @@ mod tests {
             );
         }
         assert_eq!(ask(Request::Quantity { query: item() }).await, Ok(json!(3)));
+        assert_eq!(loader.total_calls(), 9);
         assert_eq!(
             ask(Request::AvailableSlots {
                 pool: Some(Pool::Misc)
@@ -327,5 +301,6 @@ mod tests {
             .await,
             Ok(json!(0))
         );
+        assert_eq!(loader.total_calls(), 10);
     }
 }

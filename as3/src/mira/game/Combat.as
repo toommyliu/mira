@@ -55,6 +55,9 @@ package mira.game {
 
     [BridgeExport]
     public static function hasTarget():Boolean {
+      if (!Player.hasAvatar()) {
+        return false;
+      }
       var world:Object = Main.Game.world;
       return isEnemy(world, world.myAvatar.target);
     }
@@ -62,6 +65,9 @@ package mira.game {
     [BridgeExport]
     [BridgeTsReturnType("FlashTypes.TargetInfo | null")]
     public static function getTarget():Object {
+      if (!Player.hasAvatar()) {
+        return null;
+      }
       var game:Object = Main.Game;
       var target:Object = game.world.myAvatar.target;
       if (target != null) {
@@ -186,6 +192,9 @@ package mira.game {
 
     [BridgeExport]
     public static function getSkillCooldownRemaining(index:int):int {
+      if (!Player.hasAvatar()) {
+        return 0;
+      }
       var game:Object = Main.Game;
       var skill:* = game.world.actions.active[index];
       if (!skill) {
@@ -219,7 +228,7 @@ package mira.game {
     // Mirrors the refusals in the client's World.testAction, except range.
     [BridgeExport]
     public static function canUseSkill(index:int):Boolean {
-      return skillReady(index, false);
+      return Player.hasAvatar() && skillReady(index, false);
     }
 
     internal static function skillReady(index:int, ignoreTarget:Boolean):Boolean {

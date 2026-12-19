@@ -65,7 +65,10 @@ pub(crate) struct Faction {
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
-    Ok(State::from_game(bridge::player::get_state(loader)?))
+    Ok(match bridge::player::get_avatar_state(loader)? {
+        Value::Number(state) => wire::whole(state).and_then(State::from_game),
+        _ => None,
+    })
 }
 
 pub(crate) async fn wait_for_combat_exit(
@@ -75,7 +78,7 @@ pub(crate) async fn wait_for_combat_exit(
 ) -> Result<bool, BridgeError> {
     let events = subscribe(|event| GameEventKind::PlayerState.wants(event));
     let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
-    while super::has_avatar(loader)? && state(loader)? == Some(State::Combat) {
+    while state(loader)? == Some(State::Combat) {
         let now = Instant::now();
         if deadline.is_some_and(|end| now >= end) {
             return Ok(false);
@@ -99,7 +102,7 @@ pub(crate) async fn wait_for_combat_exit(
 }
 
 pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(bridge::player::get_hp(loader)? > 0 && state(loader)? != Some(State::Dead))
+    bridge::player::is_alive(loader)
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
@@ -730,14 +733,15 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    let full = || -> Result<bool, BridgeError> {
-        Ok(
-            bridge::player::get_hp(loader)? >= bridge::player::get_max_hp(loader)?
-                && bridge::player::get_mp(loader)? >= bridge::player::get_max_mp(loader)?,
-        )
+    let recovery = || -> Result<Option<bool>, BridgeError> {
+        Ok(match bridge::player::is_fully_rested(loader)? {
+            Value::Bool(false) => None,
+            Value::Bool(true) => Some(true),
+            _ => Some(false),
+        })
     };
-    if until_full && full()? {
-        return Ok(true);
+    if until_full && let Some(result) = recovery()? {
+        return Ok(result);
     }
     if !wait_for_action(loader, GameAction::Rest).await? || !bridge::player::rest(loader)? {
         return Ok(false);
@@ -745,9 +749,7 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
     if !until_full {
         return Ok(true);
     }
-    Ok(poll(POLL, REST_TIMEOUT, || Ok(full()?.then_some(())))
-        .await?
-        .is_some())
+    Ok(poll(POLL, REST_TIMEOUT, recovery).await?.unwrap_or(false))
 }
 
 pub(crate) async fn equip_outfit(
@@ -939,9 +941,7 @@ mod tests {
                     readiness(true, world_loaded, avatar_loaded)
                 }
                 "player.getMap" => Value::String(place.map.clone()),
-                "flash.getGameObject" if args == ["world.strAreaName".into()] => {
-                    Value::String(format!(r#""{}-{}""#, place.map, place.room))
-                }
+                "world.getAreaName" => Value::String(format!("{}-{}", place.map, place.room)),
                 "world.getCells" => Value::List(
                     ["Enter", "r2", "Room"]
                         .map(|cell| Value::String(cell.into()))
@@ -990,16 +990,12 @@ mod tests {
                     }
                     Value::Undefined
                 }
-                "player.getState" => Value::Number(match place.state {
+                "player.getAvatarState" => Value::Number(match place.state {
                     State::Dead => 0.0,
                     State::Idle => 1.0,
                     State::Combat => 2.0,
                 }),
-                "player.getHp" => Value::Number(if place.state == State::Dead {
-                    0.0
-                } else {
-                    100.0
-                }),
+                "player.isAlive" => Value::Bool(place.logged_in && place.state != State::Dead),
                 "flash.isNull" => match text(&args[0]).strip_prefix("world.map.") {
                     Some(child) => Value::Bool(!children(&place.cell).contains(&child)),
                     None => Value::Bool(false),
@@ -2203,15 +2199,14 @@ mod tests {
         let listener = events.subscribe(|_| true);
         let initial_capacity = events.mailbox_capacity();
         let loader = FakeLoader::new(|callback, _| match callback {
-            "player.hasAvatar" => Ok(Value::Bool(true)),
-            "player.getState" => Ok(Value::Number(1.0)),
+            "player.getAvatarState" => Ok(Value::Number(1.0)),
             other => panic!("unexpected call {other}"),
         });
         for _ in 0..4096 {
             let exit = wait_for_combat_exit(&loader, |wants| events.subscribe(wants), None);
             assert_eq!(exit.await, Ok(true));
         }
-        assert_eq!(loader.total_calls(), 8192);
+        assert_eq!(loader.total_calls(), 4096);
         assert_eq!(events.mailbox_capacity(), initial_capacity);
         events.publish(&Event::Loaded);
         assert_eq!(listener.next().await, Ok(Event::Loaded));

@@ -72,6 +72,15 @@ pub(crate) enum Pool {
     Misc,
 }
 
+impl Pool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bag => "bag",
+            Self::Misc => "misc",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ItemPool {
@@ -427,6 +436,14 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
     )?))
 }
 
+pub(crate) fn quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, BridgeError> {
+    bridge::inventory::get_quantity(loader, query.selector())
+}
+
+pub(crate) fn is_equipped(loader: &impl Loader, query: &ItemQuery) -> Result<bool, BridgeError> {
+    bridge::inventory::is_equipped(loader, query.selector())
+}
+
 pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, BridgeError> {
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,
@@ -444,16 +461,16 @@ pub(crate) fn temp_item(
     )?))
 }
 
+pub(crate) fn temp_quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, BridgeError> {
+    bridge::temp_inventory::get_quantity(loader, query.selector())
+}
+
 pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
-    let pool = match pool {
-        Pool::Bag => "bag",
-        Pool::Misc => "misc",
-    };
-    bridge::inventory::get_used_slots(loader, pool)
+    bridge::inventory::get_used_slots(loader, pool.label())
 }
 
 pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
-    Ok((bridge::inventory::get_slots(loader)? - used_slots(loader, pool)?).max(0))
+    bridge::inventory::get_available_slots(loader, pool.label())
 }
 
 #[derive(Deserialize)]

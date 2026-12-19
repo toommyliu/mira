@@ -11,6 +11,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "auth.login",
     "auth.logout",
     "bank.deposit",
+    "bank.getAvailableSlots",
     "bank.getBoostCandidates",
     "bank.getItem",
     "bank.getItems",
@@ -66,16 +67,21 @@ pub(crate) const EXPORTS: &[&str] = &[
     "flash.setGameObject",
     "flash.setGameObjectKey",
     "flash.setServerPacketLines",
+    "house.getAvailableSlots",
     "house.getItem",
     "house.getItems",
+    "house.getQuantity",
     "house.getSlots",
     "house.getUsedSlots",
     "inventory.equip",
+    "inventory.getAvailableSlots",
     "inventory.getBoostCandidates",
     "inventory.getItem",
     "inventory.getItems",
+    "inventory.getQuantity",
     "inventory.getSlots",
     "inventory.getUsedSlots",
+    "inventory.isEquipped",
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
@@ -86,7 +92,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.getAll",
     "outfits.wear",
     "player.getAcs",
+    "player.getAura",
     "player.getAuras",
+    "player.getAvatarState",
     "player.getCell",
     "player.getCharId",
     "player.getClassName",
@@ -106,12 +114,14 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getPad",
     "player.getPosition",
     "player.getReadiness",
-    "player.getState",
     "player.getUserId",
     "player.goToPlayer",
     "player.hasActiveBoost",
+    "player.hasAura",
     "player.hasAvatar",
     "player.isAfk",
+    "player.isAlive",
+    "player.isFullyRested",
     "player.isInGameAt",
     "player.isMember",
     "player.joinMap",
@@ -205,6 +215,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.walkTo",
     "tempInventory.getItem",
     "tempInventory.getItems",
+    "tempInventory.getQuantity",
+    "world.getAreaId",
+    "world.getAreaName",
     "world.getAvailableMonsterMapIds",
     "world.getAvailableMonstersHere",
     "world.getCellPads",
@@ -311,6 +324,12 @@ pub(crate) mod bank {
         let call_args = vec![selector];
         let reply = loader.call("bank.deposit", call_args)?;
         Ok(decode("bank.deposit", reply)?)
+    }
+
+    pub(crate) fn get_available_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("bank.getAvailableSlots", call_args)?;
+        Ok(decode("bank.getAvailableSlots", reply)?)
     }
 
     pub(crate) fn get_boost_candidates(loader: &impl Loader) -> Result<Value, BridgeError> {
@@ -807,6 +826,12 @@ pub(crate) mod flash {
 pub(crate) mod house {
     use crate::bridge::{BridgeError, Loader, Value, decode};
 
+    pub(crate) fn get_available_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("house.getAvailableSlots", call_args)?;
+        Ok(decode("house.getAvailableSlots", reply)?)
+    }
+
     pub(crate) fn get_item(loader: &impl Loader, selector: Value) -> Result<Value, BridgeError> {
         let call_args = vec![selector];
         let reply = loader.call("house.getItem", call_args)?;
@@ -817,6 +842,12 @@ pub(crate) mod house {
         let call_args = vec![];
         let reply = loader.call("house.getItems", call_args)?;
         Ok(decode("house.getItems", reply)?)
+    }
+
+    pub(crate) fn get_quantity(loader: &impl Loader, selector: Value) -> Result<i32, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("house.getQuantity", call_args)?;
+        Ok(decode("house.getQuantity", reply)?)
     }
 
     pub(crate) fn get_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
@@ -841,6 +872,15 @@ pub(crate) mod inventory {
         Ok(decode("inventory.equip", reply)?)
     }
 
+    pub(crate) fn get_available_slots(
+        loader: &impl Loader,
+        pool: &str,
+    ) -> Result<i32, BridgeError> {
+        let call_args = vec![Value::String(pool.to_owned())];
+        let reply = loader.call("inventory.getAvailableSlots", call_args)?;
+        Ok(decode("inventory.getAvailableSlots", reply)?)
+    }
+
     pub(crate) fn get_boost_candidates(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("inventory.getBoostCandidates", call_args)?;
@@ -859,6 +899,12 @@ pub(crate) mod inventory {
         Ok(decode("inventory.getItems", reply)?)
     }
 
+    pub(crate) fn get_quantity(loader: &impl Loader, selector: Value) -> Result<i32, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("inventory.getQuantity", call_args)?;
+        Ok(decode("inventory.getQuantity", reply)?)
+    }
+
     pub(crate) fn get_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("inventory.getSlots", call_args)?;
@@ -869,6 +915,12 @@ pub(crate) mod inventory {
         let call_args = vec![Value::String(pool.to_owned())];
         let reply = loader.call("inventory.getUsedSlots", call_args)?;
         Ok(decode("inventory.getUsedSlots", reply)?)
+    }
+
+    pub(crate) fn is_equipped(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("inventory.isEquipped", call_args)?;
+        Ok(decode("inventory.isEquipped", reply)?)
     }
 
     pub(crate) fn unequip(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
@@ -957,10 +1009,25 @@ pub(crate) mod player {
         Ok(decode("player.getAcs", reply)?)
     }
 
+    pub(crate) fn get_aura(
+        loader: &impl Loader,
+        lowercase_name: &str,
+    ) -> Result<Value, BridgeError> {
+        let call_args = vec![Value::String(lowercase_name.to_owned())];
+        let reply = loader.call("player.getAura", call_args)?;
+        Ok(decode("player.getAura", reply)?)
+    }
+
     pub(crate) fn get_auras(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("player.getAuras", call_args)?;
         Ok(decode("player.getAuras", reply)?)
+    }
+
+    pub(crate) fn get_avatar_state(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getAvatarState", call_args)?;
+        Ok(decode("player.getAvatarState", reply)?)
     }
 
     pub(crate) fn get_cell(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
@@ -1077,12 +1144,6 @@ pub(crate) mod player {
         Ok(decode("player.getReadiness", reply)?)
     }
 
-    pub(crate) fn get_state(loader: &impl Loader) -> Result<i32, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("player.getState", call_args)?;
-        Ok(decode("player.getState", reply)?)
-    }
-
     pub(crate) fn get_user_id(loader: &impl Loader) -> Result<i32, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("player.getUserId", call_args)?;
@@ -1104,6 +1165,15 @@ pub(crate) mod player {
         Ok(decode("player.hasActiveBoost", reply)?)
     }
 
+    pub(crate) fn has_aura(
+        loader: &impl Loader,
+        lowercase_name: &str,
+    ) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::String(lowercase_name.to_owned())];
+        let reply = loader.call("player.hasAura", call_args)?;
+        Ok(decode("player.hasAura", reply)?)
+    }
+
     pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("player.hasAvatar", call_args)?;
@@ -1114,6 +1184,18 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.isAfk", call_args)?;
         Ok(decode("player.isAfk", reply)?)
+    }
+
+    pub(crate) fn is_alive(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("player.isAlive", call_args)?;
+        Ok(decode("player.isAlive", reply)?)
+    }
+
+    pub(crate) fn is_fully_rested(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("player.isFullyRested", call_args)?;
+        Ok(decode("player.isFullyRested", reply)?)
     }
 
     pub(crate) fn is_in_game_at(
@@ -1927,10 +2009,28 @@ pub(crate) mod temp_inventory {
         let reply = loader.call("tempInventory.getItems", call_args)?;
         Ok(decode("tempInventory.getItems", reply)?)
     }
+
+    pub(crate) fn get_quantity(loader: &impl Loader, selector: Value) -> Result<i32, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("tempInventory.getQuantity", call_args)?;
+        Ok(decode("tempInventory.getQuantity", reply)?)
+    }
 }
 
 pub(crate) mod world {
     use crate::bridge::{BridgeError, Loader, Value, decode};
+
+    pub(crate) fn get_area_id(loader: &impl Loader) -> Result<f64, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getAreaId", call_args)?;
+        Ok(decode("world.getAreaId", reply)?)
+    }
+
+    pub(crate) fn get_area_name(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getAreaName", call_args)?;
+        Ok(decode("world.getAreaName", reply)?)
+    }
 
     pub(crate) fn get_available_monster_map_ids(
         loader: &impl Loader,

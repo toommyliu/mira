@@ -55,12 +55,20 @@ package mira.game {
 
     [BridgeExport]
     public static function getSlots():int {
-      return Main.Game.world.myAvatar.objData.iBankSlots;
+      var me:Object = Player.avatar();
+      return me ? me.objData.iBankSlots : 0;
     }
 
     [BridgeExport]
     public static function getUsedSlots():int {
-      return Main.Game.world.myAvatar.iBankCount;
+      var me:Object = Player.avatar();
+      return me ? me.iBankCount : 0;
+    }
+
+    [BridgeExport]
+    public static function getAvailableSlots():int {
+      var me:Object = Player.avatar();
+      return me ? Math.max(0, int(me.objData.iBankSlots) - int(me.iBankCount)) : 0;
     }
 
     // Mirrors the refusals in the client's World.sendBankFromInvRequest, without its message boxes.
@@ -139,6 +147,9 @@ package mira.game {
 
     [BridgeExport]
     public static function isOpen():Boolean {
+      if (!Player.hasAvatar()) {
+        return false;
+      }
       var popup:Object = Main.Game.ui.mcPopup;
       return popup.currentLabel == "Bank" && popup.getChildByName("mcBank") != null;
     }

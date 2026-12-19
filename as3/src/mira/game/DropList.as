@@ -102,6 +102,9 @@ package mira.game {
 
     [BridgeExport]
     public static function getItems():Array {
+      if (!Player.hasAvatar()) {
+        return [];
+      }
       var rows:Array = [];
       find(null, rows);
       return rows;
@@ -114,6 +117,9 @@ package mira.game {
 
     [BridgeExport]
     public static function getItem(selector:Object):Object {
+      if (!Player.hasAvatar()) {
+        return null;
+      }
       var entry:Object = find(selector);
       return entry ? row(entry) : null;
     }

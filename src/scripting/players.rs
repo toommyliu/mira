@@ -2,10 +2,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::calls::CallResult;
-use crate::{
-    bridge::Loader,
-    domain::{self, players},
-};
+use crate::{bridge::Loader, domain::players};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
@@ -20,12 +17,6 @@ pub(crate) enum Request {
 }
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
-    if !domain::has_avatar(loader)? {
-        return Ok(match request {
-            Request::All => json!([]),
-            Request::Get { .. } => serde_json::Value::Null,
-        });
-    }
     Ok(match request {
         Request::All => json!(players::all(loader)?),
         Request::Get { username } => json!(players::get(loader, &username)?),
@@ -35,16 +26,13 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        bridge::Value,
-        domain::testing::{FakeLoader, readiness},
-    };
+    use crate::{bridge::Value, domain::testing::FakeLoader};
 
     #[test]
     fn out_of_game_reads_are_empty() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
-            "player.getReadiness" => Ok(readiness(false, false, false)),
+            "players.getAll" => Ok(Value::List(vec![])),
+            "players.get" => Ok(Value::Null),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [

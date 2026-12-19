@@ -59,17 +59,6 @@ pub(crate) enum Request {
     },
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Items => json!([]),
-            Request::Current | Request::Item { .. } => serde_json::Value::Null,
-            Request::MaxBuyQuantity { .. } => json!(0),
-            _ => json!(false),
-        }
-    }
-}
-
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -100,12 +89,13 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Current => json!(shops::current(loader)?),
         Request::Items => json!(shops::current(loader)?.map_or_else(Vec::new, |shop| shop.items)),
         Request::Item { query } => json!(shops::item(loader, &query)?),
         Request::IsOpen { shop_id } => json!(bridge::shops::is_open(loader, shop_id)?),
-        Request::Close { shop_id } => json!(bridge::shops::close(loader, shop_id)?),
+        Request::Close { shop_id } => {
+            json!(domain::has_avatar(loader)? && bridge::shops::close(loader, shop_id)?)
+        }
         Request::CanBuy { query, quantity } => {
             json!(shops::can_buy(loader, &query, quantity.unwrap_or(1))?)
         }
@@ -142,6 +132,9 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "shops.getShop" | "shops.getItem" => Ok(Value::Null),
+            "shops.isOpen" | "shops.canBuyItem" => Ok(Value::Bool(false)),
+            "shops.getMaxBuyQuantity" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();

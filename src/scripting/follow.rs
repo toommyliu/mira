@@ -151,8 +151,8 @@ mod tests {
                         }
                         "auth.isLoggedIn" => Flash::Bool(true),
                         "player.getReadiness" => readiness(true, true, true),
-                        "player.getHp" => Flash::Number(100.0),
-                        "player.getState" => Flash::Number(1.0),
+                        "player.isAlive" => Flash::Bool(true),
+                        "player.getAvatarState" => Flash::Number(1.0),
                         "world.isActionAvailable" => Flash::Bool(true),
                         "player.getCell" => Flash::String("Enter".into()),
                         "players.get" | "player.goToPlayer" => Flash::Null,

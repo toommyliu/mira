@@ -210,13 +210,16 @@ package mira.game {
     [BridgeExport]
     public static function getEligibility(questIds:Array):Array {
       var actions:Array = [];
+      if (!Player.hasAvatar()) {
+        return actions;
+      }
       for (var index:int = 0; index < questIds.length; index++) {
         var id:int = questIds[index];
         var quest:Object = find(id);
         if (!quest) {
           actions.push({id: id, action: "load"});
         }
-        else if (isInProgress(id)) {
+        else if (inProgress(id)) {
           if (maxTurnIns(quest) > 0) {
             actions.push({id: id, action: "complete", needsChoice: needsRewardChoice(quest)});
           }
@@ -230,6 +233,9 @@ package mira.game {
 
     [BridgeExport]
     public static function getAccepted():Array {
+      if (!Player.hasAvatar()) {
+        return [];
+      }
       var rows:Array = [];
       for each (var quest:Object in Main.Game.world.questTree) {
         if (quest && quest.status != null) {
@@ -309,26 +315,30 @@ package mira.game {
       return true;
     }
 
-    [BridgeExport]
-    public static function isInProgress(questId:int):Boolean {
+    private static function inProgress(questId:int):Boolean {
       return Main.Game.world.isQuestInProgress(questId);
     }
 
     [BridgeExport]
+    public static function isInProgress(questId:int):Boolean {
+      return Player.hasAvatar() && inProgress(questId);
+    }
+
+    [BridgeExport]
     public static function isAvailable(questId:int):Boolean {
-      var quest:Object = find(questId);
+      var quest:Object = Player.hasAvatar() ? find(questId) : null;
       return quest != null && canAccept(quest);
     }
 
     [BridgeExport]
     public static function canComplete(questId:int):Boolean {
-      var quest:Object = find(questId);
-      return quest != null && isInProgress(questId) && maxTurnIns(quest) > 0;
+      var quest:Object = Player.hasAvatar() ? find(questId) : null;
+      return quest != null && inProgress(questId) && maxTurnIns(quest) > 0;
     }
 
     [BridgeExport]
     public static function getMaxTurnIns(questId:int):int {
-      var quest:Object = find(questId);
+      var quest:Object = Player.hasAvatar() ? find(questId) : null;
       return quest ? maxTurnIns(quest) : 0;
     }
 
@@ -375,8 +385,8 @@ package mira.game {
 
     [BridgeExport]
     public static function accept(questId:int):Boolean {
-      var quest:Object = find(questId);
-      if (!quest || isInProgress(questId) || !canAccept(quest) || !ready("acceptQuest")) {
+      var quest:Object = Player.hasAvatar() ? find(questId) : null;
+      if (!quest || inProgress(questId) || !canAccept(quest) || !ready("acceptQuest")) {
         return false;
       }
 
@@ -396,8 +406,8 @@ package mira.game {
     }
 
     private static function submit(questId:int, rewardItemId:int, requested:* = null):String {
-      var quest:Object = find(questId);
-      if (!quest || !isInProgress(questId)) {
+      var quest:Object = Player.hasAvatar() ? find(questId) : null;
+      if (!quest || !inProgress(questId)) {
         return "ineligible";
       }
 

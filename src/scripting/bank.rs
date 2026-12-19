@@ -4,7 +4,7 @@ use serde_json::json;
 use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
-    domain::{self, bank, inventory::ItemQuery},
+    domain::{bank, inventory::ItemQuery},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -72,8 +72,7 @@ pub(super) async fn serve(
             inventory_query,
             bank_query,
         } => json!(bank::swap(loader, subscribe, &inventory_query, &bank_query).await?),
-        Request::IsOpen => json!(domain::has_avatar(loader)? && bridge::bank::is_open(loader)?),
-        _ if !domain::has_avatar(loader)? => json!(0),
+        Request::IsOpen => json!(bridge::bank::is_open(loader)?),
         Request::Slots => json!(bridge::bank::get_slots(loader)?),
         Request::UsedSlots => json!(bridge::bank::get_used_slots(loader)?),
         Request::AvailableSlots => json!(bank::available_slots(loader)?),
@@ -91,7 +90,10 @@ mod tests {
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
+            "auth.isLoggedIn" | "bank.isOpen" => Ok(Value::Bool(false)),
+            "bank.getSlots" | "bank.getUsedSlots" | "bank.getAvailableSlots" => {
+                Ok(Value::Number(0.0))
+            }
             "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });

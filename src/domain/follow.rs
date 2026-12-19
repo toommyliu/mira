@@ -582,7 +582,10 @@ pub(crate) mod tests {
                 if !world.online
                     && matches!(
                         callback,
-                        "player.getCell" | "players.get" | "player.getHp" | "player.getState"
+                        "player.getCell"
+                            | "players.get"
+                            | "player.isAlive"
+                            | "player.getAvatarState"
                     )
                 {
                     return Err(BridgeError::Threw {
@@ -599,16 +602,16 @@ pub(crate) mod tests {
                 let reply = match callback {
                     "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(world.online),
                     "player.getReadiness" => readiness(world.online, world.online, world.online),
-                    "player.getHp" => Value::Number(if world.dead { 0.0 } else { 100.0 }),
-                    "player.getState" => Value::Number(match (world.dead, world.fighting) {
+                    "player.isAlive" => Value::Bool(!world.dead),
+                    "player.getAvatarState" => Value::Number(match (world.dead, world.fighting) {
                         (true, _) => 0.0,
                         (false, true) => 2.0,
                         (false, false) => 1.0,
                     }),
                     "player.getCell" => Value::String(world.me.cell.into()),
                     "player.getMap" => Value::String(world.me.map.into()),
-                    "flash.getGameObject" if args == ["world.strAreaName".into()] => {
-                        quoted(&format!("{}-{}", world.me.map, world.me.room))
+                    "world.getAreaName" => {
+                        Value::String(format!("{}-{}", world.me.map, world.me.room))
                     }
                     "flash.getGameObject" if args == ["objServerInfo.sName".into()] => {
                         quoted(world.me.server)
@@ -1018,7 +1021,7 @@ pub(crate) mod tests {
                 settle().await;
                 assert_eq!(
                     scene.loader.calls()[calls..][..3],
-                    ["auth.isLoggedIn", "player.getCell", "player.getHp"]
+                    ["auth.isLoggedIn", "player.getCell", "player.isAlive"]
                 );
                 assert_eq!(scene.moves(), ["jump r2"]);
 
@@ -1032,7 +1035,7 @@ pub(crate) mod tests {
                         "auth.isLoggedIn",
                         "players.get",
                         "player.getCell",
-                        "player.getHp"
+                        "player.isAlive"
                     ]
                 );
                 assert_eq!(scene.moves(), ["jump r3"]);

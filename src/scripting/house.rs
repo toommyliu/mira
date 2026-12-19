@@ -4,7 +4,7 @@ use serde_json::json;
 use super::calls::CallResult;
 use crate::{
     bridge::{self, Loader},
-    domain::{self, house, inventory::ItemQuery},
+    domain::{house, inventory::ItemQuery},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -32,27 +32,15 @@ pub(crate) enum Request {
 }
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
-    if !domain::has_avatar(loader)? {
-        return Ok(match request {
-            Request::Items => json!([]),
-            Request::Item { .. } => serde_json::Value::Null,
-            Request::Contains { .. } => json!(false),
-            Request::Quantity { .. }
-            | Request::Slots
-            | Request::UsedSlots
-            | Request::AvailableSlots => json!(0),
-        });
-    }
     Ok(match request {
         Request::Items => json!(house::items(loader)?),
         Request::Item { query } => json!(house::item(loader, &query)?),
         Request::Quantity { query } => {
-            json!(house::item(loader, &query)?.map_or(0, |item| item.quantity))
+            json!(house::quantity(loader, &query)?)
         }
-        Request::Contains { query, quantity } => json!(
-            house::item(loader, &query)?
-                .is_some_and(|item| item.quantity >= quantity.unwrap_or(1).max(1))
-        ),
+        Request::Contains { query, quantity } => {
+            json!(house::quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+        }
         Request::Slots => json!(bridge::house::get_slots(loader)?),
         Request::UsedSlots => json!(bridge::house::get_used_slots(loader)?),
         Request::AvailableSlots => json!(house::available_slots(loader)?),
@@ -62,16 +50,17 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        bridge::Value,
-        domain::testing::{FakeLoader, readiness},
-    };
+    use crate::{bridge::Value, domain::testing::FakeLoader};
 
     #[test]
     fn out_of_game_reads_are_empty() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
-            "player.getReadiness" => Ok(readiness(false, false, false)),
+            "house.getItems" => Ok(Value::List(vec![])),
+            "house.getItem" => Ok(Value::Null),
+            "house.getQuantity"
+            | "house.getSlots"
+            | "house.getUsedSlots"
+            | "house.getAvailableSlots" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let chair = || ItemQuery::Name("Chair".into());
