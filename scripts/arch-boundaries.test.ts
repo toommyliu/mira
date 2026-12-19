@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const PROD = ["ruffle_view -> shortcuts", "shortcuts -> ruffle_view"];
+const PROD: string[] = [];
 const TEST_ONLY: string[] = [];
 const HEADLESS = new Set(["bridge", "domain", "automation", "army", "scripting", "ruffle"]);
 
@@ -262,7 +262,7 @@ function analyze(files: Record<string, string>) {
       if (
         (to === "windows" && from !== "app") ||
         (to === "app" && from !== "main") ||
-        (from === "tabs" && ["ruffle_view", "remote", "schedules"].includes(to)) ||
+        (from === "tabs" && ["remote", "schedules"].includes(to)) ||
         ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from))
       ) {
         violations.push(file + " imports " + to);
@@ -319,7 +319,7 @@ function cycles({ production, inclusive }: ReturnType<typeof analyze>) {
   return { prod, testOnly: cyclicEdges(inclusive).filter((edge) => !prod.includes(edge)) };
 }
 
-test("src respects layer boundaries and introduces no new cycles", () => {
+test("src respects layer boundaries and has no cycles", () => {
   const root = new URL("../src/", import.meta.url);
   const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
     file.endsWith(".rs"),
@@ -449,12 +449,12 @@ test("only main imports app and only app imports windows, including inline modul
 
 test("tabs stays independent of views, remote and schedules, including tests", () => {
   const result = analyze({
-    "main.rs": "mod tabs; mod ruffle_view; mod remote; mod schedules;",
-    "tabs/mod.rs": "use crate::ruffle_view::Client; #[cfg(test)] mod tests;",
+    "main.rs": "mod tabs; mod windows; mod remote; mod schedules;",
+    "tabs/mod.rs": "use crate::windows::Client; #[cfg(test)] mod tests;",
     "tabs/tests.rs": "use crate::{remote, schedules::Scheduler};",
   });
   assert.deepEqual(result.violations, [
-    "tabs/mod.rs imports ruffle_view",
+    "tabs/mod.rs imports windows",
     "tabs/tests.rs imports remote",
     "tabs/tests.rs imports schedules",
   ]);

@@ -6,20 +6,18 @@ use gpui::{App, AppContext as _, Task};
 
 use crate::{
     accounts::account_settings::AccountSettingsStore,
-    app_menu,
     army::Armies,
     combat_profiles::CombatProfileStore,
-    data_file, migrations,
+    data_file,
     net::DeviceId,
     packages::{self, PackageManager, dotnet::DotnetProgress, github::Account},
-    quit,
     remote::RemoteService,
-    ruffle_view,
     schedules::{self, ScheduleDriver},
     script_inputs::{self, ScriptInputStore},
-    scripting, settings, shortcuts,
+    scripting, settings,
     tabs::{registry::TabRegistry, script_catalog::ScriptCatalog, setup::SetupCoordinator},
     updates::{self, UpdateController},
+    windows::{self, app_menu, migrations, quit, shortcuts},
     worker::AppIoRuntime,
 };
 
@@ -68,7 +66,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                 cx.update(|cx| {
                     settings::load(paths.data.join("settings.json"), settings_changed, cx);
                     quit::init(cx);
-                    ruffle_view::bind_keys(cx);
+                    windows::bind_keys(cx);
                     migrations::start(
                         paths.data.join("script-inputs.json"),
                         paths.files.join("inputs"),
@@ -168,7 +166,7 @@ impl AppServices {
         cx.set_global(self.profiles);
         script_inputs::install(self.inputs, cx);
         cx.set_global(self.catalog);
-        ruffle_view::register_client(self.tabs, cx);
+        windows::register_client(self.tabs, cx);
         cx.set_global(self.setups);
         scripting::init_files(files.join("data"));
         if let Some(runtime) = self.dotnet {
@@ -185,33 +183,29 @@ impl AppServices {
         self.remote.start(cx);
         self.updates.start(prepared, cx);
 
-        ruffle_view::settings::bind_actions(cx);
-        ruffle_view::bind_profile_keys(cx);
+        windows::settings::bind_actions(cx);
+        windows::bind_profile_keys(cx);
         shortcuts::apply(cx);
         cx.on_keyboard_layout_change(keyboard_layout_changed)
             .detach();
         app_menu::set_menus(cx);
-        ruffle_view::init_tools(scripts, types, cx);
-        cx.on_action(|_: &ruffle_view::OpenClient, cx| {
-            cx.defer(ruffle_view::show_client);
+        windows::init_tools(scripts, types, cx);
+        cx.on_action(|_: &windows::OpenClient, cx| {
+            cx.defer(windows::show_client);
         });
-        cx.on_action(|_: &ruffle_view::OpenCombatProfiles, cx| {
-            cx.defer(|cx| ruffle_view::open_combat_profiles(None, cx));
+        cx.on_action(|_: &windows::OpenCombatProfiles, cx| {
+            cx.defer(|cx| windows::open_combat_profiles(None, cx));
         });
-        cx.on_action(|_: &ruffle_view::OpenManager, cx| {
+        cx.on_action(|_: &windows::OpenManager, cx| {
             cx.defer(|cx| {
                 if let Some(resources) = TabRegistry::resources(cx) {
-                    ruffle_view::open_manager(
-                        resources.accounts.clone(),
-                        resources.device.clone(),
-                        cx,
-                    )
-                    .detach();
+                    windows::open_manager(resources.accounts.clone(), resources.device.clone(), cx)
+                        .detach();
                 }
             });
         });
         cx.activate(true);
-        ruffle_view::open_initial_window(cx)
+        windows::open_initial_window(cx)
     }
 }
 
@@ -241,7 +235,7 @@ fn link_scripts(scripts: PathBuf, types: PathBuf, installed: PathBuf, cx: &mut A
 }
 
 fn settings_changed(impact: settings::ChangeImpact, cx: &mut App) {
-    ruffle_view::settings::apply_changes(impact, cx);
+    windows::settings::apply_changes(impact, cx);
     if impact.menus {
         app_menu::set_menus(cx);
     }
@@ -255,15 +249,15 @@ fn keyboard_layout_changed(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use crate::{settings, shortcuts};
+    use crate::{settings, windows::shortcuts};
 
     #[gpui::test]
     fn settings_and_keyboard_layout_changes_rebuild_the_right_bindings_and_menus(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::{
-            ruffle_view::OpenBank,
             settings::{Overrides, Shortcut, theme::Appearance},
+            windows::OpenBank,
         };
         let dir = crate::test_support::scratch("menu-changes");
         cx.update(|cx| {
