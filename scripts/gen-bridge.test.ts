@@ -49,7 +49,9 @@ package mira.generated
 
 test("a static method without bridge metadata is rejected with its location", () => {
   const source = world(`
-    public static function forgotten():void {}
+    public static function forgotten(
+      arg:String
+    ):void {}
 `);
   assert.throws(() => parseBridge([source]), /forgotten.*World\.as:7/);
 });
@@ -99,7 +101,10 @@ test("a parameter can take a Rust type that converts into a loader value", () =>
   const source = world(`
     [BridgeExport]
     [BridgeRustType("gameAction: GameAction")]
-    public static function isActionAvailable(gameAction:String):Boolean { return true; }
+    public static
+      function isActionAvailable(
+        gameAction:String
+      ):Boolean { return true; }
 `);
   assert.match(
     renderRust(parseBridge([source])),
@@ -111,4 +116,43 @@ test("a parameter can take a Rust type that converts into a loader value", () =>
     public static function isActionAvailable(gameAction:String):Boolean { return true; }
 `);
   assert.throws(() => parseBridge([unknown]), /unknown parameter action/);
+});
+
+test("wrapped signatures keep metadata, comments out of parameters, and punctuation in defaults", () => {
+  const source = world(`
+    [BridgeExport("go")]
+    public static function jump(
+      cell:String, // destination )
+      pad: /* optional
+        ) */ String = "Spawn), // here"
+    )
+      : String {}
+
+    [BridgeIgnore]
+    public static function helper(
+      arg:String
+    ):void {}
+
+    [BridgeEvent("changed")]
+    public function onChange(
+      name:String
+    ):void {}
+`);
+  const { exports, events } = parseBridge([source]);
+  assert.equal(exports.length, 1);
+  assert.equal(exports[0]?.name, "world.go");
+  assert.equal(exports[0]?.location, source.path + ":8");
+  assert.equal(exports[0]?.returnType, "String");
+  assert.deepEqual(exports[0]?.parameters, [
+    { kind: "required", name: "cell", type: "String" },
+    {
+      kind: "optional",
+      name: "pad",
+      type: "String",
+      fallback: { kind: "string", value: "Spawn), // here" },
+    },
+  ]);
+  assert.equal(events[0]?.name, "changed");
+  assert.equal(events[0]?.location, source.path + ":21");
+  assert.deepEqual(events[0]?.parameters, [{ kind: "required", name: "name", type: "String" }]);
 });
