@@ -18,11 +18,14 @@ use super::{
 };
 use crate::{
     accounts::{Accounts, setups::Setup},
-    ruffle_view::{
-        self, Changed, Client, Login, Manager, RuffleView, SessionsChanged, SetupRuns, Summary,
-        Tab, Updated,
+    ruffle_view::{self, Client, Manager, RuffleView, SessionsChanged, Tab},
+    tabs::{
+        jobs::ScriptPhase,
+        presence::{Login, PresenceChanged, Summary, TabSummaryChanged},
+        script_catalog::ScriptCatalog,
+        script_log::ScriptLog,
+        setup::SetupCoordinator,
     },
-    tabs::{jobs::ScriptPhase, script_catalog::ScriptCatalog, script_log::ScriptLog},
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
@@ -254,7 +257,7 @@ pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
 
 impl Projector {
     fn new(cx: &mut App) -> Self {
-        SetupRuns::refresh_finished(cx);
+        SetupCoordinator::refresh_finished(cx);
         let path = cx
             .try_global::<Remote>()
             .map(|remote| remote.accounts.clone());
@@ -291,7 +294,7 @@ impl Projector {
             }),
             _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
             _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
-            _runs: cx.observe_global::<SetupRuns>(mark),
+            _runs: cx.observe_global::<SetupCoordinator>(mark),
             _script_catalog: cx.observe_global::<ScriptCatalog>(mark),
         }
     }
@@ -320,8 +323,8 @@ impl Projector {
         for tab in tabs {
             self.views.entry(tab.view.entity_id()).or_insert_with(|| {
                 [
-                    cx.subscribe(&tab.view, |_, _: &Changed, cx| mark(cx)),
-                    cx.subscribe(&tab.view, |_, _: &Updated, cx| mark(cx)),
+                    cx.subscribe(&tab.view, |_, _: &TabSummaryChanged, cx| mark(cx)),
+                    cx.subscribe(&tab.view, |_, _: &PresenceChanged, cx| mark(cx)),
                 ]
             });
         }
@@ -517,8 +520,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ruffle_view::{Character, Place},
         tabs::jobs::ScriptStatus,
+        tabs::presence::{Character, Place},
     };
 
     #[gpui::test]

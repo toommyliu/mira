@@ -492,7 +492,7 @@ impl World {
         }
     }
 
-    fn listed(&self, script: &Path, values: Option<&Values>) -> Vec<EntryId> {
+    fn listed(&self, script: &Path, values: Option<&Arc<Values>>) -> Vec<EntryId> {
         let waiting = self.jobs.queue.waiting.iter();
         let listed = waiting.filter(|job| job.script == script && job.values() == values);
         listed.map(|job| job.id).collect()
@@ -514,7 +514,7 @@ impl World {
         JobRequest {
             claim: None,
             script,
-            values: values.unwrap_or_else(|| self.values()),
+            values: values.unwrap_or_else(|| self.values().into()),
             replace,
         }
     }
@@ -554,7 +554,7 @@ impl World {
         }
         for id in after.iter().filter(|id| !before.contains(id)) {
             self.accepted.insert(*id);
-            self.inputs.insert(*id, Supplied::Values(values.clone()));
+            self.inputs.insert(*id, Supplied::Values((*values).clone()));
             self.asked_for.insert(*id, self.expected.clone());
         }
         if let Some(claimed) = before.first().filter(|_| !replace) {

@@ -70,7 +70,7 @@ fn setup_job_joining_an_unnamed_manual_run_only_finishes_for_the_right_account()
         tab.run("hunt.ts");
         let request = JobRequest {
             claim: Some(claim),
-            values: Values::new(),
+            values: Default::default(),
             ..request("hunt.ts", 1, false)
         };
         assert!(tab.jobs.enqueue(request, &tab.tab).is_empty());
@@ -147,7 +147,7 @@ fn setup_job_returning_a_replacement_joins_the_new_tabs_matching_run() {
     first.edit(|queue| {
         queue.enqueue_request(JobRequest {
             claim: Some(claim),
-            values: Values::new(),
+            values: Default::default(),
             ..request("hunt.ts", 1, true)
         })
     });

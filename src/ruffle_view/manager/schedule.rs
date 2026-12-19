@@ -13,8 +13,11 @@ use super::{Manager, Topic, input};
 use crate::{
     accounts::setups::{Setup, SetupId},
     clock::Hours,
-    ruffle_view,
     schedules::{self, Days, NextRun, Planned, RunResult, Trigger},
+    tabs::{
+        inspector,
+        setup::{Check, Definitions, Unstarted},
+    },
 };
 
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";
@@ -288,15 +291,14 @@ impl Manager {
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
-            let mut definitions = schedules::Definitions::default();
+            let mut definitions = Definitions::default();
             while let Some(script) = definitions.next(&setup) {
                 let read = cx
-                    .update(|cx| ruffle_view::inputs_form::read_static(script.clone(), cx))
+                    .update(|cx| inspector::read_static(script.clone(), cx))
                     .await;
                 definitions.insert(script, read);
             }
             this.update(cx, |this, cx| {
-                use schedules::Unstarted;
                 if this.setup_by(setup.id()) != Some(&setup) {
                     return this.refuse_schedule(
                         Part::Setup,
@@ -304,7 +306,7 @@ impl Manager {
                         cx,
                     );
                 }
-                let message = match definitions.resolve(&setup, schedules::Check::Schedule, cx) {
+                let message = match definitions.resolve(&setup, Check::Schedule, cx) {
                     Err(Unstarted::ScriptBroken(detail)) => {
                         detail.map_or_else(|| SCRIPT_BROKEN.into(), Into::into)
                     }

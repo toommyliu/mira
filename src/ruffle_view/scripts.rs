@@ -43,11 +43,11 @@ use crate::{
 };
 
 use super::{
-    Changed, Client, RuffleView, Updated,
+    Client, RuffleView,
     client::{CloseSession, drag_area},
     core_bots::CoreBotsPage,
     form::{muted, note, row, row_label},
-    inputs_form::{self, Edited, FormState, InputsForm, Read, reveal_item},
+    inputs_form::{self, Edited, FormState, InputsForm, reveal_item},
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
     script::failure,
@@ -70,10 +70,13 @@ use crate::{
     settings::{self, CollapsedSources},
     shortcuts,
     tabs::{
+        inspector::{self, InputRead},
         jobs::{Queue, ScriptPhase},
+        presence::{PresenceChanged, TabSummaryChanged},
         queue::{self, EntryId},
         script_catalog::{self, ScriptCatalog},
         script_log::duration,
+        setup::SetupCoordinator,
     },
 };
 
@@ -792,15 +795,17 @@ impl ScriptsWindow {
     fn switched(&mut self, cx: &mut Context<Self>) {
         self._view_changes = self.view().map(|view| {
             vec![
-                cx.subscribe(&view, |this, _, change: &Changed, cx| {
-                    if matches!(change, Changed::State) {
+                cx.subscribe(&view, |this, _, change: &TabSummaryChanged, cx| {
+                    if matches!(change, TabSummaryChanged::State) {
                         this.follow_saved_room(cx);
                         this.follow_saved_minutes(cx);
                         this.refresh_core_bots(cx);
                     }
                     cx.notify();
                 }),
-                cx.subscribe(&view, |this, _, _: &Updated, cx| this.refresh_core_bots(cx)),
+                cx.subscribe(&view, |this, _, _: &PresenceChanged, cx| {
+                    this.refresh_core_bots(cx)
+                }),
             ]
         });
         let log = self.view().map(|view| view.read(cx).script_log.clone());
@@ -1932,7 +1937,7 @@ impl ScriptsWindow {
                 let unfinished = matches!(options.described, scripting::SkuaDescribed::Inputs(_))
                     .then(|| self.unfinished.remove(&key))
                     .flatten();
-                let (read, unread) = inputs_form::skua_read(Ok(options.described.clone()));
+                let (read, unread) = inspector::skua_read(Ok(options.described.clone()));
                 self.loaded(
                     key.clone(),
                     FormSource::Skua(options.clone()),
@@ -1951,7 +1956,7 @@ impl ScriptsWindow {
             }
             return;
         }
-        let read = inputs_form::read_static(path.to_owned(), cx);
+        let read = inspector::read_static(path.to_owned(), cx);
         let generation = self.generation;
         let task = cx.spawn({
             let key = key.clone();
@@ -2060,7 +2065,7 @@ impl ScriptsWindow {
                                 SkuaHalt::Runtime(RuntimeFailure::Runner(message))
                                 | SkuaHalt::Failed(message) => message,
                             };
-                            let (read, unread) = inputs_form::skua_read(Err(message));
+                            let (read, unread) = inspector::skua_read(Err(message));
                             let queued = entry.and_then(|id| {
                                 this.queue(cx).into_iter().find(|item| item.id == id)
                             });
@@ -2128,7 +2133,7 @@ impl ScriptsWindow {
         &mut self,
         key: FormKey,
         source: FormSource,
-        read: Read,
+        read: InputRead,
         unread: Option<SharedString>,
         queued: Option<&queue::Entry>,
         cx: &mut Context<Self>,
@@ -2141,7 +2146,7 @@ impl ScriptsWindow {
                 FormSource::Failed(_) => false,
             }
         {
-            super::SetupRuns::refresh_script(path, &read, cx);
+            SetupCoordinator::refresh_script(path, &read, cx);
         }
         if let Some(form) = self.forms.get_mut(&key)
             && let Ok(Declared {
@@ -4325,7 +4330,7 @@ mod tests {
                     )
                 });
                 let shown = FormKey::Script(script.clone());
-                let (read, unread) = inputs_form::skua_read(described.clone());
+                let (read, unread) = inspector::skua_read(described.clone());
                 scripts.update(cx, |scripts, cx| {
                     scripts.loaded(
                         shown,

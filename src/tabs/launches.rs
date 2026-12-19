@@ -183,7 +183,6 @@ pub(crate) fn jitter() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::{super::jobs::JobRequest, *};
-    use crate::script_inputs::Values;
 
     fn id(name: &str) -> AccountId {
         AccountId::of(name)
@@ -203,7 +202,7 @@ mod tests {
         add(launches, name).enqueue_request(JobRequest {
             claim: None,
             script: script.into(),
-            values: Values::new(),
+            values: Default::default(),
             replace,
         });
     }

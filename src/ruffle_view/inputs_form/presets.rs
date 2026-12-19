@@ -1,5 +1,6 @@
 use super::*;
 use crate::{accounts::Accounts, ruffle_view::script_form::shown, script_inputs::MAX_PRESET_NAME};
+use gpui::Task;
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -504,6 +505,7 @@ pub(in crate::ruffle_view) fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[gpui::test]
     fn switching_and_undo_restore_the_selection_and_unfinished_draft(

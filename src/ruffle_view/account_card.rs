@@ -5,158 +5,14 @@ use std::{
 
 use gpui::SharedString;
 
-use super::{Login, ScriptState, Summary, capitalized, scripts::home_relative};
+use super::{capitalized, scripts::home_relative};
 use crate::{
     accounts::Account,
-    tabs::jobs::{ScriptPhase, ScriptSummary},
+    tabs::{
+        jobs::{ScriptPhase, ScriptSummary},
+        presence::{Login, MemberStatus, Presence, Summary, open_status, status},
+    },
 };
-
-#[derive(Clone, Debug)]
-pub(super) enum Presence {
-    Open(Summary),
-    Waiting(Waits),
-    Unopened(SharedString),
-    Closed(Option<ScriptState>),
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum Waits {
-    ToOpen(Option<ScriptState>),
-    ToLogIn(Summary),
-}
-
-impl Waits {
-    fn queued(&self) -> Option<(&SharedString, &Path)> {
-        match self {
-            Waits::ToOpen(script) => {
-                let script = script.as_ref()?;
-                Some((&script.name, &script.shown.entry))
-            }
-            Waits::ToLogIn(summary) => {
-                let script = summary.script.shown.as_ref()?;
-                let name = summary.name.as_ref()?;
-                (script.phase == ScriptPhase::Queued).then_some((name, script.entry.as_path()))
-            }
-        }
-    }
-}
-
-impl Presence {
-    pub(super) fn live(&self) -> Option<&Summary> {
-        match self {
-            Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
-            _ => None,
-        }
-    }
-
-    pub(super) fn running(&self) -> Option<&Path> {
-        let script = &self.live()?.script;
-        let shown = script.shown.as_ref().filter(|_| script.engaged)?;
-        Some(&shown.entry)
-    }
-
-    pub(super) fn busy_with(&self) -> Option<&Path> {
-        let script = &self.live()?.script;
-        let shown = script.shown.as_ref().filter(|_| script.keeps)?;
-        Some(&shown.entry)
-    }
-
-    pub(super) fn queued(&self) -> Option<&Path> {
-        if let Presence::Waiting(Waits::ToOpen(Some(script))) = self {
-            return Some(&script.shown.entry);
-        }
-        let script = &self.live()?.script;
-        let stoppable = script.can_stop && !script.engaged;
-        let shown = script.shown.as_ref().filter(|_| stoppable)?;
-        Some(&shown.entry)
-    }
-
-    pub(super) fn mid_run(&self) -> bool {
-        self.live().is_some_and(|summary| summary.script.live)
-    }
-
-    pub(super) fn broken(&self) -> bool {
-        self.live()
-            .is_some_and(|tab| matches!(tab.login, Login::Broken(_)))
-    }
-
-    pub(super) fn signed_out(&self) -> bool {
-        self.live()
-            .is_some_and(|summary| matches!(summary.login, Login::Disconnected | Login::Failed(_)))
-    }
-
-    pub(super) fn opened(&self) -> bool {
-        matches!(self, Presence::Open(_) | Presence::Waiting(_))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Status {
-    NotOpen,
-    Starting,
-    Running,
-    Idle,
-    NeedsYou,
-    Failed,
-    Done,
-}
-
-impl Status {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Status::NotOpen => "Not open",
-            Status::Starting => "Starting",
-            Status::Running => "Running",
-            Status::Idle => "Idle",
-            Status::NeedsYou => "Needs you",
-            Status::Failed => "Failed",
-            Status::Done => "Done",
-        }
-    }
-
-    pub(super) fn needs_you(self) -> bool {
-        matches!(self, Status::NeedsYou | Status::Failed)
-    }
-}
-
-pub(super) fn status(presence: &Presence, done: bool) -> Status {
-    let status = match presence {
-        Presence::Waiting(_) => Status::Starting,
-        Presence::Unopened(_) => Status::Failed,
-        Presence::Closed(_) => Status::NotOpen,
-        Presence::Open(summary) => open_status(summary),
-    };
-    match status {
-        Status::Idle | Status::NotOpen if done => Status::Done,
-        status => status,
-    }
-}
-
-fn open_status(summary: &Summary) -> Status {
-    match &summary.login {
-        Login::Loading(_)
-        | Login::LoggingIn { .. }
-        | Login::Retrying { .. }
-        | Login::Reconnecting => Status::Starting,
-        Login::ChooseServer | Login::Disconnected => Status::NeedsYou,
-        Login::Failed(_) | Login::Broken(_) => Status::Failed,
-        Login::Online => match summary.script.shown.as_ref().map(|script| &script.phase) {
-            Some(ScriptPhase::Starting | ScriptPhase::Running | ScriptPhase::Stopping) => {
-                Status::Running
-            }
-            Some(ScriptPhase::Asking | ScriptPhase::NeedsInput) => Status::NeedsYou,
-            Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => Status::Failed,
-            Some(ScriptPhase::Queued | ScriptPhase::Held) => Status::Starting,
-            Some(
-                ScriptPhase::Loaded
-                | ScriptPhase::Finished
-                | ScriptPhase::Exited
-                | ScriptPhase::Stopped,
-            )
-            | None => Status::Idle,
-        },
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mood {
@@ -244,7 +100,7 @@ pub(super) enum Job {
 
 #[derive(Clone, Debug)]
 pub(super) struct Card {
-    pub(super) status: Status,
+    pub(super) status: MemberStatus,
     pub(super) state: SharedString,
     pub(super) job: Job,
     pub(super) held: Option<Line>,
@@ -330,7 +186,7 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
     }
 }
 
-fn open(summary: &Summary, status: Status, saved: Line, now: Instant) -> Card {
+fn open(summary: &Summary, status: MemberStatus, saved: Line, now: Instant) -> Card {
     let place = match &summary.place {
         Some(place) => Line::new(
             [&place.server, &place.area]
@@ -538,7 +394,7 @@ fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> Line {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Glance {
-    pub(super) status: Status,
+    pub(super) status: MemberStatus,
     pub(super) state: SharedString,
     pub(super) about: Option<SharedString>,
     pub(super) activity: Option<SharedString>,
@@ -553,7 +409,7 @@ pub(super) struct Glance {
 impl Glance {
     pub(super) fn quiet(state: impl Into<SharedString>) -> Self {
         Self {
-            status: Status::Idle,
+            status: MemberStatus::Idle,
             state: state.into(),
             about: None,
             activity: None,
@@ -587,7 +443,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
     let phase = script.map(|script| &script.phase);
     let finished = matches!(phase, Some(ScriptPhase::Finished | ScriptPhase::Exited));
     let status = match open_status(summary) {
-        Status::Idle if finished => Status::Done,
+        MemberStatus::Idle if finished => MemberStatus::Done,
         status => status,
     };
     let server = summary
@@ -601,9 +457,11 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
     };
     let held = held(summary);
     let state = match phase {
-        Some(ScriptPhase::Finished | ScriptPhase::Exited) => Status::Done.label().into(),
+        Some(ScriptPhase::Finished | ScriptPhase::Exited) => MemberStatus::Done.label().into(),
         Some(ScriptPhase::Stopped) => "Stopped".into(),
-        Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => Status::Failed.label().into(),
+        Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => {
+            MemberStatus::Failed.label().into()
+        }
         _ => state.into(),
     };
     let error = line
@@ -673,20 +531,16 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{scripting::Limit, tabs::jobs::ScriptStatus};
-
-    pub(in super::super) fn online(entry: &str, phase: ScriptPhase) -> Presence {
-        let script = ScriptState::test(entry, phase, None);
-        Presence::Open(Summary::test(Login::Online, Some(script)))
-    }
-
-    pub(in super::super) fn queued(entry: &str) -> ScriptState {
-        ScriptState::test(entry, ScriptPhase::Queued, None)
-    }
-
-    pub(in super::super) fn signing_in(login: Login) -> Presence {
-        Presence::Open(Summary::test(login, None))
-    }
+    use crate::{
+        scripting::Limit,
+        tabs::{
+            jobs::ScriptStatus,
+            presence::{
+                ScriptState, Waits,
+                fixtures::{online, queued, signing_in},
+            },
+        },
+    };
 
     pub(in super::super) fn phases() -> [ScriptPhase; 13] {
         [
@@ -861,31 +715,46 @@ pub(super) mod tests {
     fn every_session_state_reads_as_one_of_seven_words() {
         let failed = ScriptPhase::Failed("Bank is full".into());
         let cases = [
-            (Presence::Closed(None), Status::NotOpen),
-            (Presence::Waiting(Waits::ToOpen(None)), Status::Starting),
-            (Presence::Unopened("No player".into()), Status::Failed),
-            (signing_in(Login::Loading(Some(40))), Status::Starting),
+            (Presence::Closed(None), MemberStatus::NotOpen),
+            (
+                Presence::Waiting(Waits::ToOpen(None)),
+                MemberStatus::Starting,
+            ),
+            (Presence::Unopened("No player".into()), MemberStatus::Failed),
+            (signing_in(Login::Loading(Some(40))), MemberStatus::Starting),
             (
                 signing_in(Login::LoggingIn { attempt: 2, of: 3 }),
-                Status::Starting,
+                MemberStatus::Starting,
             ),
             (
                 signing_in(Login::Retrying { attempt: 1, of: 3 }),
-                Status::Starting,
+                MemberStatus::Starting,
             ),
-            (signing_in(Login::Reconnecting), Status::Starting),
-            (signing_in(Login::ChooseServer), Status::NeedsYou),
-            (signing_in(Login::Disconnected), Status::NeedsYou),
-            (signing_in(Login::Failed("x".into())), Status::Failed),
-            (signing_in(Login::Broken("x".into())), Status::Failed),
-            (signing_in(Login::Online), Status::Idle),
-            (online("/s/a.ts", ScriptPhase::Running), Status::Running),
-            (online("/s/a.ts", ScriptPhase::Stopping), Status::Running),
-            (online("/s/a.ts", ScriptPhase::Queued), Status::Starting),
-            (online("/s/a.ts", ScriptPhase::NeedsInput), Status::NeedsYou),
-            (online("/s/a.ts", failed), Status::Failed),
-            (online("/s/a.ts", ScriptPhase::Finished), Status::Idle),
-            (online("/s/a.ts", ScriptPhase::Stopped), Status::Idle),
+            (signing_in(Login::Reconnecting), MemberStatus::Starting),
+            (signing_in(Login::ChooseServer), MemberStatus::NeedsYou),
+            (signing_in(Login::Disconnected), MemberStatus::NeedsYou),
+            (signing_in(Login::Failed("x".into())), MemberStatus::Failed),
+            (signing_in(Login::Broken("x".into())), MemberStatus::Failed),
+            (signing_in(Login::Online), MemberStatus::Idle),
+            (
+                online("/s/a.ts", ScriptPhase::Running),
+                MemberStatus::Running,
+            ),
+            (
+                online("/s/a.ts", ScriptPhase::Stopping),
+                MemberStatus::Running,
+            ),
+            (
+                online("/s/a.ts", ScriptPhase::Queued),
+                MemberStatus::Starting,
+            ),
+            (
+                online("/s/a.ts", ScriptPhase::NeedsInput),
+                MemberStatus::NeedsYou,
+            ),
+            (online("/s/a.ts", failed), MemberStatus::Failed),
+            (online("/s/a.ts", ScriptPhase::Finished), MemberStatus::Idle),
+            (online("/s/a.ts", ScriptPhase::Stopped), MemberStatus::Idle),
         ];
         for (presence, expected) in cases {
             assert_eq!(status(&presence, false), expected, "{presence:?}");
@@ -894,18 +763,18 @@ pub(super) mod tests {
 
     #[test]
     fn done_only_replaces_a_quiet_status() {
-        assert_eq!(status(&Presence::Closed(None), true), Status::Done);
+        assert_eq!(status(&Presence::Closed(None), true), MemberStatus::Done);
         assert_eq!(
             status(&online("/s/a.ts", ScriptPhase::Finished), true),
-            Status::Done
+            MemberStatus::Done
         );
         assert_eq!(
             status(&online("/s/a.ts", ScriptPhase::Running), true),
-            Status::Running
+            MemberStatus::Running
         );
         assert_eq!(
             status(&signing_in(Login::Disconnected), true),
-            Status::NeedsYou
+            MemberStatus::NeedsYou
         );
     }
 
@@ -936,7 +805,7 @@ pub(super) mod tests {
         let held = online("/s/daily.ts", ScriptPhase::Held);
         assert_eq!(job(&held).0, "Waiting to restart daily.ts");
         let idle = signing_in(Login::Online);
-        assert_eq!(card(&account, &idle, true, now).status, Status::Done);
+        assert_eq!(card(&account, &idle, true, now).status, MemberStatus::Done);
         assert_eq!(card(&account, &idle, true, now).about(), About::Script);
         let loading = signing_in(Login::Loading(None));
         assert_eq!(card(&account, &loading, false, now).about(), About::Login);
@@ -1005,7 +874,7 @@ pub(super) mod tests {
         let actions = card(&account, &signed_out, false, now).actions;
         assert_eq!(actions, [Action::LogIn, Action::Stop]);
         let away = glance(&held(Login::Disconnected), now);
-        assert_eq!(away.status, Status::NeedsYou);
+        assert_eq!(away.status, MemberStatus::NeedsYou);
         assert_eq!(
             away.note.as_deref(),
             Some("Disconnected, auto relogin is off")
@@ -1017,7 +886,7 @@ pub(super) mod tests {
         let now = Instant::now();
         let minutes = |minutes: u64| Some(now - Duration::from_secs(minutes * 60));
         let tab = |login: Login, script: Option<(ScriptPhase, Option<Instant>)>| Summary {
-            place: Some(crate::ruffle_view::account::Place {
+            place: Some(crate::tabs::presence::Place {
                 server: Some("Twig".into()),
                 area: None,
                 cell: None,
@@ -1030,50 +899,50 @@ pub(super) mod tests {
         let online = |phase, since| tab(Login::Online, Some((phase, since)));
         let failed = ScriptPhase::Failed("bank is full".into());
         let cases = [
-            (tab(Login::Online, None), Status::Idle, "Online"),
+            (tab(Login::Online, None), MemberStatus::Idle, "Online"),
             (
                 online(ScriptPhase::Running, minutes(14)),
-                Status::Running,
+                MemberStatus::Running,
                 "Running · daily.ts · 14m",
             ),
             (
                 online(ScriptPhase::NeedsInput, minutes(14)),
-                Status::NeedsYou,
+                MemberStatus::NeedsYou,
                 "Needs input · daily.ts",
             ),
             (
                 online(ScriptPhase::Stopping, minutes(14)),
-                Status::Running,
+                MemberStatus::Running,
                 "Stopping · daily.ts",
             ),
             (
                 online(ScriptPhase::Queued, None),
-                Status::Starting,
+                MemberStatus::Starting,
                 "Queued · daily.ts",
             ),
             (
                 online(ScriptPhase::Held, None),
-                Status::Starting,
+                MemberStatus::Starting,
                 "Waiting to restart · daily.ts",
             ),
             (
                 online(failed, minutes(3)),
-                Status::Failed,
+                MemberStatus::Failed,
                 "Failed · Bank is full · 3m ago",
             ),
             (
                 online(ScriptPhase::Finished, minutes(20)),
-                Status::Done,
+                MemberStatus::Done,
                 "Done · daily.ts · 20m ago",
             ),
             (
                 online(ScriptPhase::Stopped, minutes(2)),
-                Status::Idle,
+                MemberStatus::Idle,
                 "Stopped · daily.ts · 2m ago",
             ),
             (
                 tab(Login::Loading(Some(46)), None),
-                Status::Starting,
+                MemberStatus::Starting,
                 "Loading 46%",
             ),
             (
@@ -1081,27 +950,27 @@ pub(super) mod tests {
                     Login::LoggingIn { attempt: 2, of: 3 },
                     Some((ScriptPhase::Queued, None)),
                 ),
-                Status::Starting,
+                MemberStatus::Starting,
                 "Logging in 2/3",
             ),
             (
                 tab(Login::Reconnecting, None),
-                Status::Starting,
+                MemberStatus::Starting,
                 "Reconnecting",
             ),
             (
                 tab(Login::ChooseServer, None),
-                Status::NeedsYou,
+                MemberStatus::NeedsYou,
                 "Choose server",
             ),
             (
                 tab(Login::Disconnected, None),
-                Status::NeedsYou,
+                MemberStatus::NeedsYou,
                 "Disconnected",
             ),
             (
                 tab(Login::Failed("wrong password".into()), None),
-                Status::Failed,
+                MemberStatus::Failed,
                 "Login failed · Wrong password",
             ),
         ];
@@ -1112,7 +981,7 @@ pub(super) mod tests {
         }
 
         let ready = glance(&online(ScriptPhase::Loaded, None), now);
-        assert_eq!(ready.status, Status::Idle);
+        assert_eq!(ready.status, MemberStatus::Idle);
         assert_eq!(ready.sentence(), "Online · daily.ts");
         assert_eq!(ready.script.as_deref(), Some("/s/daily.ts"));
         let loaded = Some((ScriptPhase::Loaded, None));

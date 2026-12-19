@@ -1,0 +1,158 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use futures::FutureExt as _;
+use gpui::{App, AppContext as _, SharedString, Task};
+
+use crate::{
+    script_inputs::{self, Declared, ExtractError, Meta, Supplied},
+    scripting::{self, catalog::file_name},
+};
+
+#[derive(Debug)]
+pub(crate) enum InputError {
+    Script(&'static str, String),
+    DotnetUnavailable(scripting::RuntimeFailure),
+}
+
+impl InputError {
+    pub(crate) fn invalid(message: String) -> Self {
+        Self::Script("This script's inputs are invalid", message)
+    }
+}
+
+pub(crate) type InputRead = Result<Declared, InputError>;
+pub(crate) type Inspected = (InputRead, Option<SharedString>);
+
+fn read_skua(
+    script: &Path,
+    discovery: scripting::SkuaDiscovery,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Inspected> {
+    match scripting::describe_skua(script, discovery, stopped) {
+        Ok((described, _)) => Some(skua_read(Ok(described))),
+        Err(scripting::SkuaHalt::Failed(message)) => Some(skua_read(Err(message))),
+        Err(scripting::SkuaHalt::Runtime(message)) => {
+            Some((Err(InputError::DotnetUnavailable(message)), None))
+        }
+        Err(scripting::SkuaHalt::Stopped) => None,
+    }
+}
+
+pub(crate) fn read_for_tab(
+    script: PathBuf,
+    exit: crate::ruffle::PlayerExit,
+    discovery: scripting::SkuaDiscovery,
+    cx: &mut App,
+) -> impl Future<Output = Option<Inspected>> + use<> {
+    if !crate::packages::is_skua_script(&script) {
+        return read_static(script, cx)
+            .map(|read| Some((read, None)))
+            .left_future();
+    }
+    let (send, result) = tokio::sync::oneshot::channel();
+    let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
+        let read = read_skua(&script, discovery, &|| exit.stopped() || send.is_closed());
+        let _ = send.send(read);
+    })
+    .map(|worker| worker.track((), None, cx));
+    async move {
+        if let Err(error) = started {
+            return Some(skua_read(Err(error.to_string())));
+        }
+        result.await.unwrap_or_else(|_| {
+            Some(skua_read(Err(
+                "The input check stopped unexpectedly.".into()
+            )))
+        })
+    }
+    .right_future()
+}
+
+pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
+    if !crate::packages::is_skua_script(&script) {
+        return read_static(script, cx);
+    }
+    cx.background_spawn(async move {
+        read_skua(&script, scripting::SkuaDiscovery::Explicit, &|| false)
+            .expect("nothing stops this read")
+            .0
+    })
+}
+
+pub(crate) fn read_static(script: PathBuf, cx: &App) -> Task<InputRead> {
+    cx.background_spawn(async move {
+        let display = file_name(&script);
+        let unreadable = |error| {
+            InputError::Script(
+                "This script can't be read",
+                format!("Couldn't read {display}: {error}"),
+            )
+        };
+        if crate::packages::is_skua_script(&script) {
+            fs::File::open(&script).map_err(unreadable)?;
+            return Ok(Declared {
+                meta: Meta::default(),
+                inputs: Ok(None),
+            });
+        }
+        let text = fs::read_to_string(&script).map_err(unreadable)?;
+        script_inputs::extract(&display, &script, &text).map_err(|error| match error {
+            ExtractError::Syntax(message) => {
+                InputError::Script("This script has a syntax error", message)
+            }
+            ExtractError::Meta(message) => {
+                InputError::Script("This script's meta is invalid", message)
+            }
+        })
+    })
+}
+
+pub(crate) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
+    let (inputs, unread) = match described {
+        Err(message) => {
+            return (
+                Err(InputError::Script("Couldn't load Skua options", message)),
+                None,
+            );
+        }
+        Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
+        Ok(scripting::SkuaDescribed::Unread(reason)) => (None, Some(reason.into())),
+    };
+    let declared = Declared {
+        meta: Meta::default(),
+        inputs: Ok(inputs),
+    };
+    (Ok(declared), unread)
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum StartBlocker {
+    Broken,
+    DotnetUnavailable,
+    Inputs,
+}
+
+pub(crate) fn ready_to_run(read: &InputRead, saved: &Supplied) -> Result<Supplied, StartBlocker> {
+    let definition = read
+        .as_ref()
+        .map_err(|error| match error {
+            InputError::DotnetUnavailable(_) => StartBlocker::DotnetUnavailable,
+            InputError::Script(..) => StartBlocker::Broken,
+        })?
+        .inputs
+        .as_ref()
+        .map_err(|_| StartBlocker::Broken)?;
+    let Some(definition) = definition else {
+        return Ok(saved.clone());
+    };
+    let Supplied::Values(values) = saved else {
+        return Err(StartBlocker::Inputs);
+    };
+    definition
+        .resolve(values)
+        .map(Supplied::Values)
+        .map_err(|_| StartBlocker::Inputs)
+}

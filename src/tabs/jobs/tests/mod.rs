@@ -212,15 +212,15 @@ fn request(script: &str, count: u32, replace: bool) -> JobRequest {
     JobRequest {
         claim: None,
         script: script.into(),
-        values: kills(count),
+        values: kills(count).into(),
         replace,
     }
 }
 
 fn waiting(queue: &Queue) -> Vec<(&str, Option<Values>)> {
     let listed = |job: &Job| match &job.inputs {
-        Inputs::Listed(values) => values.clone(),
-        Inputs::Saved | Inputs::Given(_) => None,
+        Inputs::Listed(values) => values.as_deref().cloned(),
+        _ => None,
     };
     queue
         .waiting

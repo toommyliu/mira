@@ -10,9 +10,15 @@ use crate::{
         Accounts,
         setups::{Setup, SetupId},
     },
-    ruffle_view::{self, SetupConflicts, SetupStart},
-    schedules::{self, Request, SavedSetup, Unstarted},
-    tabs::{launches::Attention, script_catalog},
+    ruffle_view,
+    tabs::{
+        launches::Attention,
+        script_catalog,
+        setup::{
+            self, DispatchOutcome, SavedSetup, SetupCoordinator, SetupLaunchRequest, StartMode,
+            Unstarted,
+        },
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -91,23 +97,24 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Order::Start { mode, conflicts } => (mode, conflicts),
     };
     let start = match mode {
-        Mode::Continue => SetupStart::Continue,
-        Mode::Fresh => SetupStart::Fresh,
+        Mode::Continue => StartMode::Continue,
+        Mode::Fresh => StartMode::Fresh,
     };
-    let reached = schedules::start_as_saved(
+    let reached = setup::start_as_saved(
         accounts,
-        Request {
+        SetupLaunchRequest {
             setup,
             start,
             conflicts: match conflicts {
-                None => SetupConflicts::Ask,
-                Some(Conflicts::Replace) => SetupConflicts::Replace,
-                Some(Conflicts::Skip) => SetupConflicts::Leave,
+                None => setup::Conflicts::Ask,
+                Some(Conflicts::Replace) => setup::Conflicts::Replace,
+                Some(Conflicts::Skip) => setup::Conflicts::Leave,
             },
             attention: Attention::Front,
             script: None,
         },
         |cx| holds(&command.device, cx),
+        &ruffle_view::SETUP_WINDOWS,
         cx,
     )
     .await
@@ -123,12 +130,15 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Unstarted::NeedsInputs(_) => Refusal::Inputs,
         Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
     })?;
-    reached.await.then_some(()).ok_or(Refusal::Window)
+    match reached.await {
+        DispatchOutcome::Reached => Ok(()),
+        DispatchOutcome::Unreached => Err(Refusal::Window),
+    }
 }
 
 fn revision(setup: SetupId, cx: &App) -> Option<String> {
     let version = cx
-        .try_global::<ruffle_view::SetupRuns>()?
+        .try_global::<SetupCoordinator>()?
         .latest_request_revision(setup)?;
     let instance = &cx.try_global::<Remote>()?.instance;
     Some(format!("{instance}-{version}"))
@@ -227,9 +237,9 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
     if setups.is_empty() {
         return Vec::new();
     }
-    ruffle_view::setup_activity(setups, cx)
+    setup::setup_activity(setups, cx)
         .map(|(setup, running, waiting)| {
-            let done = ruffle_view::setup_done(setup, cx).len();
+            let done = setup::setup_done(setup, cx).len();
             Row {
                 id: setup.id(),
                 name: setup.name.clone(),
@@ -332,7 +342,7 @@ export default function* () {}"#,
             crate::script_inputs::save(&hunt, kills, cx);
         });
         assert_eq!(replace(4, "Duplicate", cx), Err(Refusal::Unreadable));
-        assert!(!cx.read(|cx| cx.has_global::<ruffle_view::SetupRuns>()));
+        assert!(!cx.read(|cx| cx.has_global::<SetupCoordinator>()));
         assert_eq!(
             replace(2, "Hunt", cx),
             Err(Refusal::Window),
@@ -404,7 +414,7 @@ export default function* () {}"#,
             for _ in 0..moment {
                 assert!(cx.executor().tick());
             }
-            let started = cx.read(|cx| cx.has_global::<ruffle_view::SetupRuns>());
+            let started = cx.read(|cx| cx.has_global::<SetupCoordinator>());
             if !started {
                 edit(&folder);
                 cx.run_until_parked();
