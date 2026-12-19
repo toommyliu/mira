@@ -9,9 +9,10 @@ use std::{
 };
 
 use flate2::write::GzDecoder;
+use serde_json::{Value, json};
 
 use super::*;
-use crate::remote::{catalog, setups};
+use crate::remote::{catalog, setups, tabs::exhaustive_cases};
 
 const SNAPSHOT: &str = r#"{"api":3,"revision":1,"tabs":[]}"#;
 
@@ -112,6 +113,14 @@ struct Reply {
 }
 
 impl Reply {
+    fn contract(&self) -> Value {
+        let mut reply = json!({ "status": self.status });
+        if !self.body.is_empty() {
+            reply["body"] = serde_json::from_slice(&self.body).unwrap();
+        }
+        reply
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.head.lines().find_map(|line| {
             let (key, value) = line.split_once(':')?;
@@ -294,12 +303,27 @@ fn the_shell_loads_without_a_token_and_the_api_does_not() {
     assert_eq!(get(harness.port, "/api/v1/nothing", &[]).status, 404);
 }
 
+fn command_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../packages/web/test/fixtures/commands.json"
+    ))
+    .unwrap()
+}
+
 #[test]
 fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let harness = harness();
     let grant = harness.devices.grant(LOOPBACK, now());
     let body = format!(r#"{{"grant":"{grant}"}}"#);
-    let json = ("Content-Type", "application/json");
+    let fixture = command_fixture();
+    let json = ("Content-Type", fixture["contentType"].as_str().unwrap());
+    let refused = send(
+        harness.port,
+        "POST",
+        fixture["pair"]["path"].as_str().unwrap(),
+        &[("Origin", LOOPBACK), json],
+        &fixture["pair"]["body"].to_string(),
+    );
     let elsewhere = send(
         harness.port,
         "POST",
@@ -323,7 +347,17 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         &[("Origin", LOOPBACK), json],
         &body,
     );
-    assert_eq!(replayed.status, 403);
+    assert_eq!(replayed.contract(), fixture["pairReplies"]["refused"]);
+    let expired = harness
+        .devices
+        .grant(LOOPBACK, now() - devices::GRANT_LIFETIME);
+    let expired = send(
+        harness.port,
+        "POST",
+        "/api/v1/pair",
+        &[("Origin", LOOPBACK), json],
+        &json!({ "grant": expired }).to_string(),
+    );
 
     let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
@@ -361,7 +395,14 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         )
     };
     let blocked = crate::data_file::block_replacement(&harness.saved);
-    assert_eq!(repair().status, 500);
+    assert_eq!(
+        json!({
+            "refused": refused.contract(),
+            "expired": expired.contract(),
+            "failed": repair().contract(),
+        }),
+        fixture["pairReplies"]
+    );
     let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
     assert_eq!(
         tabs.status, 200,
@@ -376,6 +417,134 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         "pairing again retires the browser's old token"
     );
     assert_eq!(harness.devices.list(now()).len(), 1);
+}
+
+fn command_replies<R>(
+    send: impl Fn(Option<Result<(), R>>) -> Value,
+    refusals: impl IntoIterator<Item = (&'static str, R)>,
+) -> Value {
+    let mut replies = json!({
+        "sent": send(Some(Ok(()))),
+        "failed": send(None),
+    });
+    for (key, reason) in refusals {
+        let reply = send(Some(Err(reason)));
+        if let Some(previous) = replies.get(key) {
+            assert_eq!(previous, &reply, "{key}");
+        }
+        replies[key] = reply;
+    }
+    replies
+}
+
+#[test]
+fn dashboard_commands_and_refusals_match_the_web_contract() {
+    use setups::{Conflicts, Mode, Order as SetupOrder, Refusal as SetupRefusal};
+
+    let (tabs, tab_results) = std::sync::mpsc::channel();
+    let (setups, setup_results) = std::sync::mpsc::channel();
+    let harness = harness_with(move |request, _| match request {
+        Request::Command { command, reply } => {
+            let action = match (command.tab, command.revision, command.order) {
+                (14, 18, Order::Run(id)) if id == "hunt" => "run",
+                (3, 7, Order::Replace(id)) if id == "daily" => "replace",
+                (3, 7, Order::Stop) => "stop",
+                (4, 8, Order::Login) => "login",
+                _ => panic!("unexpected tab command"),
+            };
+            let (expected, result) = tab_results.try_recv().unwrap();
+            assert_eq!(action, expected);
+            if let Some(result) = result {
+                reply.send(result).unwrap();
+            }
+        }
+        Request::Setup { command, reply } => {
+            let (id, name, action) = match command.order {
+                SetupOrder::Start { mode, conflicts } => match (mode, conflicts) {
+                    (Mode::Continue, None) => (1, "Farm", "start"),
+                    (Mode::Continue, Some(Conflicts::Replace)) => (1, "Farm", "replace"),
+                    (Mode::Fresh, Some(Conflicts::Skip)) => (2, "Daily", "skip"),
+                    _ => panic!("unexpected setup start"),
+                },
+                SetupOrder::Stop { revision } => {
+                    assert_eq!(revision, "abc-21");
+                    (1, "Farm", "stop")
+                }
+            };
+            assert_eq!(command.id, SetupId::numbered(id));
+            assert_eq!(command.name, name);
+            let (expected, result) = setup_results.try_recv().unwrap();
+            assert_eq!(action, expected);
+            if let Some(result) = result {
+                reply.send(result).unwrap();
+            }
+        }
+        request => answer(request),
+    });
+    let controller = pair(&harness);
+    let fixture = command_fixture();
+    let post = |request: &Value| {
+        send(
+            harness.port,
+            "POST",
+            request["path"].as_str().unwrap(),
+            &[
+                ("Authorization", &controller),
+                ("Origin", LOOPBACK),
+                ("Content-Type", fixture["contentType"].as_str().unwrap()),
+            ],
+            &request["body"].to_string(),
+        )
+        .contract()
+    };
+    let tab = |action: &'static str, result| {
+        tabs.send((action, result)).unwrap();
+        post(&fixture["tabs"][action])
+    };
+    let setup = |action: &'static str, result| {
+        setups.send((action, result)).unwrap();
+        post(&fixture["setups"][action])
+    };
+
+    for action in ["replace", "stop", "login"] {
+        assert_eq!(tab(action, Some(Ok(()))), fixture["tabReplies"]["sent"]);
+    }
+    let tab_refusals = exhaustive_cases!(Refusal;
+        "signedOut" => Revoked,
+        "gone" => Gone,
+        "notNow" => NotNow,
+        "stale" => Stale,
+        "script" => Script,
+        "broken" => Broken,
+        "inputs" => Inputs,
+        "dotnet" => DotnetUnavailable,
+    );
+    assert_eq!(
+        command_replies(|result| tab("run", result), tab_refusals),
+        fixture["tabReplies"]
+    );
+
+    for action in ["replace", "skip", "stop"] {
+        assert_eq!(setup(action, Some(Ok(()))), fixture["setupReplies"]["sent"]);
+    }
+    let setup_refusals = exhaustive_cases!(SetupRefusal;
+        "signedOut" => Revoked,
+        "gone" => Gone,
+        "stale" => Stale,
+        "script" => NoScript,
+        "players" => PlayersFailed,
+        "conflicts" => Conflicts(vec!["Main".into(), "Alt".into()]),
+        "broken" => Broken,
+        "inputs" => Inputs,
+        "inputs" => InputsUnreadable,
+        "dotnet" => DotnetUnavailable,
+        "window" => Window,
+        "accounts" => Unreadable,
+    );
+    assert_eq!(
+        command_replies(|result| setup("start", result), setup_refusals),
+        fixture["setupReplies"]
+    );
 }
 
 #[test]
