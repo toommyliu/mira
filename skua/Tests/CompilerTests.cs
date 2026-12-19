@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
-
 namespace Mira.Skua.Tests;
 
 public class CompilerTests
@@ -70,20 +67,14 @@ public class CompilerTests
                     public void ScriptMain(IScriptInterface bot) { }
                 }
                 """);
-            var files = new[] { "Probe.cs", "Helper.cs" }.ToDictionary(name => name,
-                name => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(scripts, name)))));
-            var receipt = Path.Combine(scripts, ".mira-install.json");
-            File.WriteAllText(receipt, JsonSerializer.Serialize(new { files }));
-            var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(receipt)));
-
-            string Compile(int count, string? receiptHash = null)
+            string Compile(int count)
             {
-                var result = Compiler.Compile(scripts, cache, "Probe.cs", receiptHash);
+                var result = Compiler.Compile(scripts, cache, "Probe.cs");
                 Assert.Equal(count, result["options"]!["fields"]![0]!["default"]!.GetValue<int>());
                 return result["assembly"]!.ToString();
             }
 
-            var original = Compile(7, hash);
+            var original = Compile(7);
             File.SetLastWriteTimeUtc(first, DateTime.UtcNow.AddDays(-1));
             Assert.Equal(original, Compile(7));
             Assert.Equal("x", File.ReadAllText(described));
@@ -95,10 +86,6 @@ public class CompilerTests
             File.CreateSymbolicLink(helper, second);
             Assert.NotEqual(original, Compile(7));
             File.WriteAllText(second, "public class Helper { public const int Count = 11; }");
-            Assert.Throws<Compiler.Failure>(() => Compile(11, hash));
-            files["Helper.cs"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(second)));
-            File.WriteAllText(receipt, JsonSerializer.Serialize(new { files }));
-            Assert.Throws<Compiler.Failure>(() => Compile(11, hash));
             Assert.Equal("xx", File.ReadAllText(described));
             Compile(11);
             Assert.Equal("xxx", File.ReadAllText(described));

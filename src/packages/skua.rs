@@ -106,15 +106,6 @@ pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
     Ok(Some(receipt))
 }
 
-impl Receipt {
-    pub(crate) fn installed_skua(&self, root: &Path) -> bool {
-        recognizes(self)
-            && !root.is_symlink()
-            && !root.join(RECEIPT).is_symlink()
-            && root.parent().is_some_and(|home| !home.is_symlink())
-    }
-}
-
 pub(super) fn recognizes(receipt: &Receipt) -> bool {
     receipt.repository != 0
         && repository(&receipt.owner, &receipt.repo)

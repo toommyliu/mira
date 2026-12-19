@@ -28,7 +28,8 @@ use crate::{
     ruffle::{Command, Msg},
     script_inputs,
     scripting::{
-        Declared, Launch, Level, Limits, Outcome, Run, ScriptExecution, Supplied, is_skua,
+        Declared, Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, Supplied,
+        is_skua,
     },
 };
 
@@ -45,7 +46,7 @@ pub(super) struct Script {
     dialogs: Option<Dialogs>,
     inputs: Option<Inputs>,
     declares: Option<(PathBuf, bool)>,
-    pub(super) loading_options: bool,
+    pub(super) loading_options: Option<Task<()>>,
     reads: u64,
     walk: Option<Walk>,
     close_timeout: Option<Task<()>>,
@@ -111,10 +112,6 @@ impl Script {
         self.jobs.ids()
     }
 
-    pub(super) fn skua_selected(&self) -> bool {
-        self.jobs.upcoming().is_some_and(|path| is_skua(path))
-    }
-
     pub(super) fn has_inputs(&self) -> bool {
         let Some(entry) = self.jobs.upcoming() else {
             return false;
@@ -126,7 +123,7 @@ impl Script {
     }
 
     fn next_read(&mut self) -> u64 {
-        self.loading_options = false;
+        self.loading_options = None;
         self.reads += 1;
         self.reads
     }
@@ -308,8 +305,7 @@ impl RuffleView {
         if !self.ensure_player(cx) {
             return;
         }
-        let skua = is_skua(&entry);
-        if skua {
+        if is_skua(&entry) {
             self.script.forget_reads();
             self.script.declares = None;
         }
@@ -322,14 +318,14 @@ impl RuffleView {
             .iter()
             .any(|effect| matches!(effect, Effect::Check { .. }));
         self.carry_out(effects, cx);
-        if !checks && !skua {
+        if !checks {
             self.check_inputs(entry, Purpose::Fill, cx);
         }
         self.changed(cx);
     }
 
     pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) || self.script.loading_options {
+        if self.script.asking_inputs(cx) || self.script.loading_options.is_some() {
             return;
         }
         if let Some(entry) = self.script.jobs.upcoming().cloned() {
@@ -356,38 +352,43 @@ impl RuffleView {
     }
 
     fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
-        self.read_inputs(entry, cx, move |this, entry, read, _, cx| {
-            let saved = script_inputs::saved(&entry, cx);
-            let inputs = match ready_to_run(&read.0, &saved) {
-                Ok(inputs) => Some(inputs),
-                Err(Unready::Inputs) => None,
-                Err(Unready::Broken | Unready::DotnetUnavailable) => Some(saved),
-            };
-            this.script_event(Event::Checked { id, inputs }, cx);
-            if this.script.jobs.asking(id) {
-                this.ask_inputs(entry, read, Purpose::Start, cx);
-            }
-            this.changed(cx);
-        });
+        self.read_inputs(
+            entry,
+            SkuaDiscovery::Explicit,
+            cx,
+            move |this, entry, read, _, cx| {
+                let saved = script_inputs::saved(&entry, cx);
+                let inputs = match ready_to_run(&read.0, &saved) {
+                    Ok(inputs) => Some(inputs),
+                    Err(Unready::Inputs) => None,
+                    Err(Unready::Broken | Unready::DotnetUnavailable) => Some(saved),
+                };
+                this.script_event(Event::Checked { id, inputs }, cx);
+                if this.script.jobs.asking(id) {
+                    this.ask_inputs(entry, read, Purpose::Start, cx);
+                }
+                this.changed(cx);
+            },
+        );
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
-        let options = purpose == Purpose::Edit && is_skua(&entry);
-        self.read_inputs(entry, cx, move |this, entry, read, latest, cx| {
-            if !latest || this.script.jobs.upcoming() != Some(&entry) {
-                return;
-            }
-            if options
-                || (purpose == Purpose::Edit && declares_inputs(&read.0))
-                || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
-            {
-                this.ask_inputs(entry, read, purpose, cx);
-            }
-        });
-        if options && self.player_running() {
-            self.script.loading_options = true;
-            self.changed(cx);
-        }
+        let options = is_skua(&entry);
+        self.read_inputs(
+            entry,
+            SkuaDiscovery::Automatic,
+            cx,
+            move |this, entry, read, latest, cx| {
+                if !latest || this.script.jobs.upcoming() != Some(&entry) {
+                    return;
+                }
+                if (purpose == Purpose::Edit && (options || declares_inputs(&read.0)))
+                    || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
+                {
+                    this.ask_inputs(entry, read, purpose, cx);
+                }
+            },
+        );
     }
 
     pub(crate) fn check_script_inputs(
@@ -395,13 +396,19 @@ impl RuffleView {
         entry: PathBuf,
         cx: &mut App,
     ) -> impl Future<Output = Option<Read>> + use<> {
-        let read = inputs_form::read_for_tab(entry, self.session.exit.clone(), cx);
+        let read = inputs_form::read_for_tab(
+            entry,
+            self.session.exit.clone(),
+            SkuaDiscovery::Explicit,
+            cx,
+        );
         async move { read.await.map(|(read, _)| read) }
     }
 
     fn read_inputs(
         &mut self,
         entry: PathBuf,
+        discovery: SkuaDiscovery,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, inputs_form::Inspected, bool, &mut Context<Self>)
         + 'static,
@@ -410,8 +417,10 @@ impl RuffleView {
             return;
         }
         let issued = self.script.next_read();
-        let read = inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), cx);
-        cx.spawn(async move |this, cx| {
+        let preview = discovery == SkuaDiscovery::Automatic && is_skua(&entry);
+        let read =
+            inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), discovery, cx);
+        let task = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
             };
@@ -420,15 +429,20 @@ impl RuffleView {
                     return;
                 }
                 let latest = this.script.latest(issued);
-                let finished = latest && std::mem::take(&mut this.script.loading_options);
+                let finished = latest && this.script.loading_options.take().is_some();
                 let declares = read.1.is_some() || declares_inputs(&read.0);
                 if this.script.read(&entry, declares, issued) || finished {
                     this.changed(cx);
                 }
                 then(this, entry, read, latest, cx)
             });
-        })
-        .detach();
+        });
+        if preview {
+            self.script.loading_options = Some(task);
+            self.changed(cx);
+        } else {
+            task.detach();
+        }
     }
 
     fn ask_inputs(
@@ -578,7 +592,7 @@ impl RuffleView {
                 let inputs = match skua_inputs {
                     Some(inputs) => Some((entry, self.script.next_read(), inputs)),
                     None => {
-                        self.read_inputs(entry, cx, |_, _, _, _, _| {});
+                        self.read_inputs(entry, SkuaDiscovery::Automatic, cx, |_, _, _, _, _| {});
                         None
                     }
                 };
@@ -928,7 +942,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reloading_a_skua_script_reopens_options_without_reading_them(cx: &mut gpui::TestAppContext) {
+    fn reloading_a_skua_script_ignores_stale_input_checks(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let path = folder.join("daily.cs");
         std::fs::write(&path, "").unwrap();
@@ -1128,7 +1143,7 @@ export default function* () {
         let read = tab.update(cx, |tab, cx| {
             let exit = tab.session.exit.clone();
             tab.session.exit.fail("Renderer failed");
-            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, cx)
+            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
         std::fs::remove_dir_all(folder).unwrap();
@@ -1141,7 +1156,7 @@ export default function* () {
         let read = tab.update(cx, |tab, cx| {
             let exit = tab.session.exit.clone();
             tab.shutdown();
-            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, cx)
+            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
         std::fs::remove_dir_all(folder).unwrap();
